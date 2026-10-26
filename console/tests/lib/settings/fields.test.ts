@@ -25,16 +25,21 @@ const fixture = JSON.parse(readFileSync(new URL("../../fixtures/openapi.json", i
     schemas: {
       ServerPatch: { properties: Record<string, Property> }
       NodePatch: { properties: Record<string, Property> }
+      BlockingPatch: { properties: Record<string, Property> }
     }
   }
 }
 
-// The fields of blocking.toml come with the Blocking page
-// (docs/03-filter/05-blocking-settings.md), so its schema is empty here until then.
+// The four lists of blocking.toml are no fields: the Blocklists page and the
+// Rules page change them (ADR-040).
+const LISTS = ["source", "block", "allow", "regex"]
+
 const SCHEMAS: Record<SettingsFile, Record<string, Property>> = {
   server: fixture.components.schemas.ServerPatch.properties,
   node: fixture.components.schemas.NodePatch.properties,
-  blocking: {},
+  blocking: Object.fromEntries(
+    Object.entries(fixture.components.schemas.BlockingPatch.properties).filter(([key]) => !LISTS.includes(key)),
+  ),
 }
 
 // The property of a field in the schema. A field with no property fails the
@@ -149,7 +154,20 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
     clock: ["clock_grace_minutes", "clock_grace_names", "clock_synchronized_file"],
     diskAndApi: ["cache_snapshot_minutes", "console_listen", "api_listen", "api_trust", "api_client_header"],
   },
-  blocking: {},
+  blocking: {
+    answer: ["mode", "block_v4", "block_v6", "answer_ttl_seconds"],
+    alsoBlocks: ["cname_blocking", "canary", "private_relay", "block_report"],
+    never: ["bypass"],
+    reading: ["refresh_hours", "min_refresh_minutes"],
+    checks: [
+      "max_source_bytes",
+      "max_invalid_percent",
+      "min_rules",
+      "min_share_percent",
+      "max_compiled_bytes",
+      "max_count_drift_percent",
+    ],
+  },
 }
 
 for (const file of FILES) {
@@ -193,7 +211,8 @@ for (const file of FILES) {
 test("fieldsOf gives only the entries of its file", () => {
   assert.ok(fieldsOf("server").every((field) => field.file === "server"))
   assert.ok(fieldsOf("node").every((field) => field.file === "node"))
-  assert.equal(fieldsOf("server").length + fieldsOf("node").length, FIELDS.length)
+  assert.ok(fieldsOf("blocking").every((field) => field.file === "blocking"))
+  assert.equal(fieldsOf("server").length + fieldsOf("node").length + fieldsOf("blocking").length, FIELDS.length)
 })
 
 test("fieldsOf with a scope gives only the fields of its keys, in the order of the page", () => {
@@ -216,9 +235,12 @@ test("fieldsOf with a scope leaves out a key of another file", () => {
   assert.deepEqual(fieldsOf("blocking", ["forward"]), [])
 })
 
-test("blocking.toml has no field before its page", () => {
-  assert.deepEqual(fieldsOf("blocking"), [])
-  assert.deepEqual(SECTIONS.blocking, [])
+test("blocking.toml has its 17 single settings, and no field for the four lists", () => {
+  assert.equal(fieldsOf("blocking").length, 17)
+  assert.deepEqual(
+    fieldsOf("blocking").filter((field) => LISTS.includes(field.key)),
+    [],
+  )
 })
 
 test("readOnly is true only for api_listen and console_listen", () => {
@@ -235,7 +257,8 @@ test("only a whole field has a unit, and its description names that unit", () =>
   for (const field of FIELDS) {
     if (field.unit === undefined) continue
     assert.equal(field.kind, "whole", field.key)
-    assert.match(propertyOf(field).description ?? "", new RegExp(`\\b${field.unit}\\b`), field.key)
+    // blocking.toml says "as a percentage" for a field in percent.
+    assert.match(propertyOf(field).description ?? "", new RegExp(`\\b${field.unit}(age)?\\b`), field.key)
   }
 })
 

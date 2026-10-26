@@ -64,6 +64,7 @@
     "zones": "Zones",
     "dns": "DNS",
     "node": "This node",
+    "blocking": "Blocking",
     "accounts": "Accounts",
     "history": "History"
   },
@@ -167,6 +168,7 @@
       "seconds": "seconds",
       "milliseconds": "milliseconds",
       "minutes": "minutes",
+      "hours": "hours",
       "days": "days",
       "percent": "percent"
     },
@@ -290,6 +292,13 @@
       "logging": "Logging and metrics",
       "clock": "Clock",
       "diskAndApi": "Disk and API"
+    },
+    "blocking": {
+      "answer": "The answer",
+      "alsoBlocks": "What else blocks",
+      "never": "Never blocked",
+      "reading": "Reading lists",
+      "checks": "Checks of a copy"
     }
   },
   "settingsTabs": {
@@ -305,6 +314,10 @@
       "encryption": "Encryption",
       "loggingAndClock": "Logging and clock",
       "diskAndApi": "Disk and API"
+    },
+    "blocking": {
+      "answers": "Answers",
+      "lists": "Lists"
     }
   },
   "settingsFields": {
@@ -704,6 +717,76 @@
       "api_client_header": {
         "label": "API client header",
         "help": "The header in which a trusted API proxy names the client."
+      }
+    },
+    "blocking": {
+      "mode": {
+        "label": "Answer to a blocked name",
+        "help": "What a blocked name gets. zero answers 0.0.0.0 and ::, nodata answers nothing, nxdomain says that the name does not exist, and address answers the two addresses below. zero keeps a device asking this server."
+      },
+      "block_v4": {
+        "label": "IPv4 address of the answer",
+        "help": "The IPv4 address that a blocked A question gets. Only with the answer address."
+      },
+      "block_v6": {
+        "label": "IPv6 address of the answer",
+        "help": "The IPv6 address that a blocked AAAA question gets. Only with the answer address."
+      },
+      "answer_ttl_seconds": {
+        "label": "Life of a blocked answer",
+        "help": "How long a device keeps a blocked answer. It is short on purpose, so a name that you allow works again soon."
+      },
+      "cname_blocking": {
+        "label": "Test the names inside an answer",
+        "help": "The server also tests each name that an answer points to. It catches a tracker behind an alias of the site."
+      },
+      "canary": {
+        "label": "Tell Firefox that this network filters",
+        "help": "The server answers use-application-dns.net with NXDOMAIN, so Firefox keeps asking this server. Turn it off on a server that filters nothing."
+      },
+      "private_relay": {
+        "label": "Apple Private Relay",
+        "help": "Allow lets Apple devices start Private Relay. Block turns Private Relay off on this network, so the devices ask this server."
+      },
+      "block_report": {
+        "label": "Say why a name is blocked",
+        "help": "A TXT question about a blocked name gets the list and the rule that blocked it."
+      },
+      "bypass": {
+        "label": "Clients that are never blocked",
+        "help": "An address or a subnet, one on each line, such as 192.168.1.10 or 192.168.10.0/24. No rule blocks a client in this list."
+      },
+      "refresh_hours": {
+        "label": "Read the lists every",
+        "help": "The time between two reads of a list that names no time of its own."
+      },
+      "min_refresh_minutes": {
+        "label": "Shortest time between reads",
+        "help": "The server never reads a list more often than this, whatever the publisher of the list asks. It is at most the time of \"Read the lists every\"."
+      },
+      "max_source_bytes": {
+        "label": "Largest copy",
+        "help": "The most bytes that one copy of a list can hold. Default: 64 MiB."
+      },
+      "max_invalid_percent": {
+        "label": "Most unreadable lines",
+        "help": "How much of a copy can be lines that the server cannot read. Default: 20. An error page reads as many unreadable lines."
+      },
+      "min_rules": {
+        "label": "Fewest rules",
+        "help": "The fewest rules that a copy can give. Default: 100. A list in a file of the configuration folder needs 1, where it names no number of its own."
+      },
+      "min_share_percent": {
+        "label": "Least share of the old copy",
+        "help": "How much of the old copy a new copy must still hold. Default: 50. A list that lost half its names is broken."
+      },
+      "max_compiled_bytes": {
+        "label": "Largest compiled set",
+        "help": "The most memory that the rules of one list can take. Default: 256 MiB."
+      },
+      "max_count_drift_percent": {
+        "label": "Most rules short of the count",
+        "help": "How far a copy can fall short of the count of rules that its own header gives. Default: 5. A cut download falls short."
       }
     }
   },

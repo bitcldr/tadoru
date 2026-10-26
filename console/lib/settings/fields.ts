@@ -1,16 +1,17 @@
 // The table of the settings that the forms show: one entry for each setting
-// of server.toml and node.toml (ADR-022). An entry gives the place and the
+// of server.toml and node.toml, and each single setting of blocking.toml
+// (ADR-022). An entry gives the place and the
 // kind of a field. The limits, the default, the closed words and the restart
 // mark come from the schema of the server at run time (rules.ts, ADR-031). A
-// test holds the names and the kinds to the schemas ServerPatch and NodePatch
-// of tests/fixtures/openapi.json. The label and the help of a field are keys
+// test holds the names and the kinds to the schemas ServerPatch, NodePatch
+// and BlockingPatch of tests/fixtures/openapi.json. The label and the help of a field are keys
 // of common.json: settingsFields.<file>.<key>.label and .help. The design is
 // in docs/04-server/01-forms.md.
 
 import type { Phrase } from "../phrase.ts"
 
-// blocking.toml has no field yet. Its single settings come with the
-// Blocking page (docs/03-filter/05-blocking-settings.md).
+// The four lists of blocking.toml are no fields: the Blocklists page and the
+// Rules page change them (ADR-040).
 export type SettingsFile = "server" | "node" | "blocking"
 
 // `whole` is a whole number. `list` is a list of text, one entry on each
@@ -19,7 +20,7 @@ export type SettingsFile = "server" | "node" | "blocking"
 // a list of entries, each edited in a dialog (C3).
 export type FieldKind = "switch" | "whole" | "text" | "choice" | "list" | "ports" | "table"
 
-export type FieldUnit = "bytes" | "seconds" | "milliseconds" | "minutes" | "days" | "percent"
+export type FieldUnit = "bytes" | "seconds" | "milliseconds" | "minutes" | "hours" | "days" | "percent"
 
 export type Field = {
   // The name in the body of a PATCH, such as cache_bytes or zones.retry.
@@ -69,7 +70,10 @@ export const TABS: Record<SettingsFile, readonly TabGroup[]> = {
     tab("node", "loggingAndClock", ["logging", "clock"]),
     tab("node", "diskAndApi", ["diskAndApi"]),
   ],
-  blocking: [],
+  blocking: [
+    tab("blocking", "answers", ["answer", "alsoBlocks", "never"]),
+    tab("blocking", "lists", ["reading", "checks"]),
+  ],
 }
 
 // The ids of the sections, in the order of the page, from the tabs.
@@ -237,6 +241,30 @@ export const FIELDS: readonly Field[] = [
     { ...list("api_listen"), readOnly: true },
     list("api_trust"),
     text("api_client_header"),
+  ]),
+  // The two addresses show only while the draft holds the mode address
+  // (blocking.ts, ADR-040.7).
+  ...section("blocking", "answer", [
+    choice("mode"),
+    text("block_v4"),
+    text("block_v6"),
+    whole("answer_ttl_seconds", "seconds"),
+  ]),
+  ...section("blocking", "alsoBlocks", [
+    flag("cname_blocking"),
+    flag("canary"),
+    choice("private_relay"),
+    flag("block_report"),
+  ]),
+  ...section("blocking", "never", [list("bypass")]),
+  ...section("blocking", "reading", [whole("refresh_hours", "hours"), whole("min_refresh_minutes", "minutes")]),
+  ...section("blocking", "checks", [
+    whole("max_source_bytes", "bytes"),
+    whole("max_invalid_percent", "percent"),
+    whole("min_rules"),
+    whole("min_share_percent", "percent"),
+    whole("max_compiled_bytes", "bytes"),
+    whole("max_count_drift_percent", "percent"),
   ]),
 ]
 

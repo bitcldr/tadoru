@@ -36,6 +36,10 @@ export type Draft = {
   // it, and the server answers the check as it answers that save. It never
   // replaces pending, so the key of a save with no answer stays (ADR-023).
   checked?: Pending | null
+  // The settings that a rule of the form put back to null, such as an
+  // address of blocking.toml under a mode that is not address. The rule
+  // puts back only these, and never a null that the user chose.
+  ruled?: readonly string[]
 }
 
 // One row of the review list.

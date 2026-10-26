@@ -10,6 +10,7 @@ import { Setting, settingId } from "@/components/settings/field"
 import { Review } from "@/components/settings/review"
 import { SaveBar } from "@/components/settings/save-bar"
 import { TabMarkIcon } from "@/components/settings/tab-mark"
+import { fieldsInDraft } from "@/lib/settings/blocking"
 import { Button } from "@/components/ui/button"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
@@ -43,12 +44,12 @@ const REFUSAL_ID = "settings-refusal"
 // form with another file. The design is in docs/04-server/01-forms.md, under
 // "The form". A viewer sees each value as text, with no input and no save
 // bar (ADR-007).
-export function SettingsForm({ file }: { file: SettingsFile }) {
+export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: readonly string[] }) {
   const { t } = useTranslation()
   const session = useSession()
   const router = useRouter()
   const { leave } = useLeaveGuard()
-  const form = useSettingsForm(file)
+  const form = useSettingsForm(file, scope)
   const { panel, reading, readAgain, header, fields, noRules, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown, check, startCheck, closeCheck } = form
   const writer = session !== null && canWrite(session.identity.role)
@@ -174,7 +175,11 @@ type FormTabsProps = {
 // is ?tab= in the address. A field that the server refused, or the first
 // setting in conflict after a merge, opens its tab and takes the focus.
 function FormTabs(props: FormTabsProps) {
-  const { file, fields, draft, changes, conflicts, merged, waiting, refusal, writer, onInput, onPick } = props
+  const { file, draft, changes, conflicts, merged, waiting, refusal, writer, onInput, onPick } = props
+  // The fields that the draft shows, such as the addresses of blocking.toml
+  // only with the mode address. A field in conflict or refused always shows.
+  const shownAnyway = [...conflicts.map((conflict) => conflict.key), ...(refusal?.field ? [refusal.field] : [])]
+  const fields = fieldsInDraft(file, props.fields, draft, shownAnyway)
   const { t } = useTranslation()
   const others = otherSettings(draft.base, file)
   const tabs = tabsOf(file, others.length > 0)

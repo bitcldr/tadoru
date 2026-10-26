@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
+import { GATES } from "../../../lib/blocklists/sources.ts"
 import { FIELDS, type Field } from "../../../lib/settings/fields.ts"
 import { NO_RULES, rulesOf, withRules } from "../../../lib/settings/rules.ts"
 import { readFixture } from "../../helpers.ts"
@@ -9,6 +10,7 @@ import { readFixture } from "../../helpers.ts"
 const SPEC = readFixture()
 const SERVER = rulesOf(SPEC, "server")
 const NODE = rulesOf(SPEC, "node")
+const BOOKS = { server: SERVER, node: NODE, blocking: rulesOf(SPEC, "blocking") }
 
 function field(key: string): Field {
   const entry = FIELDS.find((item) => item.key === key)
@@ -75,16 +77,21 @@ test("rulesOf marks x-restart, and keeps no list as a default", () => {
 
 test("each choice field of the table has closed words in the schema", () => {
   for (const entry of FIELDS.filter((item) => item.kind === "choice")) {
-    const book = entry.file === "server" ? SERVER : NODE
-    assert.ok((book.get(entry.key)?.choices?.length ?? 0) > 1, entry.key)
+    assert.ok((BOOKS[entry.file].get(entry.key)?.choices?.length ?? 0) > 1, entry.key)
   }
 })
 
+// The six gates of blocking.toml have no default in the schema, and their
+// help gives it.
 test("each default of a whole field is a whole number within its limits", () => {
   for (const entry of FIELDS.filter((item) => item.kind === "whole")) {
-    const rules = (entry.file === "server" ? SERVER : NODE).get(entry.key)
+    const rules = BOOKS[entry.file].get(entry.key)
     assert.ok(rules, entry.key)
     const { least, most, fallback } = rules
+    if (entry.file === "blocking" && (GATES as readonly string[]).includes(entry.key)) {
+      assert.equal(fallback, undefined, entry.key)
+      continue
+    }
     assert.ok(Number.isInteger(fallback), entry.key)
     if (typeof fallback !== "number") continue
     if (least !== undefined) assert.ok(fallback >= least, entry.key)
