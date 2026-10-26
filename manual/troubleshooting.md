@@ -898,14 +898,23 @@ Delete the backslash where it is a typing mistake. A backslash that stands alone
 `)` is an empty word, and a TXT record keeps it as an empty string: write `""` to keep that string.
 Write `\\` to keep one backslash. A static stub gives the same warning about its `records.zone`.
 
-A backslash right before an LF line end is refused in every file:
+A backslash right before an LF (line feed) line end is refused in every file:
 
 ```
 tadoru config: ./data/config/zones/home/records.zone, line 12: a backslash escapes the end of the line
 ```
 
-Before a CRLF line end, the backslash escapes the CR instead, so the word holds a CR. Delete such a
-backslash, or write the file with LF line ends.
+Before a CRLF line end, the line end that Windows writes, the backslash escapes the CR (carriage
+return) instead, and the word keeps the CR. The server reads such a file as earlier builds did. It
+logs a warning that names the file, the first such line and how many more there are, each time it
+reads the zone:
+
+```
+zone home: the file records.zone has a backslash right before a CRLF line end on line 12, and on 2 more lines, so the server keeps the CR in the word. Remove the backslash if it was not meant, or write \013 for a CR
+```
+
+Delete the backslash where it is a typing mistake. Write `\013` where the word must keep the CR. A
+static stub gives the same warning about its `records.zone`.
 
 ## A record type that a zone file refuses
 

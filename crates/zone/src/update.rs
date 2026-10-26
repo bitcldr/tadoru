@@ -1004,14 +1004,17 @@ impl Zone {
             Self::compile(self.id.clone(), self.apex.clone(), records, anames)?.with_off(off)?;
         // A warning about the files of the zone stays: the change is of records, not files.
         // `compile` makes the warnings about records again. Review found the others dropped. A
-        // backslash at the end of a file is about the file too (ADR-173).
+        // backslash at the end of a file, or before a CRLF line end, is about the file too (ADR-173,
+        // ADR-174).
         let about_files = self
             .warnings
             .iter()
             .filter(|warning| {
                 matches!(
                     warning,
-                    ZoneWarning::Unread { .. } | ZoneWarning::DanglingEscape { .. }
+                    ZoneWarning::Unread { .. }
+                        | ZoneWarning::DanglingEscape { .. }
+                        | ZoneWarning::EscapedCrlf { .. }
                 )
             })
             .cloned();
@@ -3128,11 +3131,12 @@ a.b.deep A     192.0.2.60
         assert_eq!(refused.rcode(), Rcode::REFUSED);
     }
 
-    /// A warning about a file that no include reads, and one about a backslash at the end of a
-    /// file (ADR-173), stay after an update, which changes records and not files.
+    /// A warning about a file that no include reads, one about a backslash at the end of a file
+    /// (ADR-173), and one about a backslash before a CRLF line end (ADR-174) stay after an update,
+    /// which changes records and not files.
     #[test]
     fn a_warning_about_the_files_outlives_an_update() {
-        let ended = format!("{ZONE}note IN TXT a\\");
+        let ended = format!("{ZONE}crlf IN TXT b\\\r\nnote IN TXT a\\");
         let mut files = Files::one(&ended);
         files.insert("old.zone", "spare A 192.0.2.77\n");
         let held =
@@ -3158,6 +3162,15 @@ a.b.deep A     192.0.2.60
                 .warnings()
                 .iter()
                 .any(|warning| matches!(warning, ZoneWarning::DanglingEscape { .. })),
+            "{:?}",
+            applied.zone.warnings()
+        );
+        assert!(
+            applied
+                .zone
+                .warnings()
+                .iter()
+                .any(|warning| matches!(warning, ZoneWarning::EscapedCrlf { .. })),
             "{:?}",
             applied.zone.warnings()
         );
