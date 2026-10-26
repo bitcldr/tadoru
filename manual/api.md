@@ -84,8 +84,9 @@ parameter carries a value of the shape a real one has, and it names nothing on y
 server. The setup body carries a token of the right shape rather than yours. Yours is
 in the state root, and the block above reads it. Every other example runs as it is.
 
-A field a schema marks as not required is a field the answer leaves out rather than
-sends as null.
+A read of a file of settings, such as `GET /api/server` or `GET /api/blocking`, answers
+every field, with `null` where no one value applies. In every other answer, a field a schema
+marks as not required is a field the answer leaves out rather than sends as null.
 
 The schema of a setting in `/api/openapi.json` also carries the checks of the server:
 `minimum`, `maximum`, `enum`, `minLength`, `maxLength`, `pattern`, `minItems` and `maxItems`.
@@ -427,6 +428,79 @@ curl -s -X POST --unix-socket $S \
 ```
 
 ## Configuration
+
+### GET /api/blocking
+
+What this server blocks: `blocking.toml`.
+
+Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file
+runs every default, so the JSON is the defaults and the text is empty.
+
+Role: any role. On the socket, the server's own uid or root needs no credential.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `accept` | string | no | `text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the settings as JSON |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`Blocking`](#schema-blocking) as `application/json` | The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`. Carries `etag`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Asked for the text, and reading the generation failed |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/blocking
+```
+
+```json
+{
+  "allow": [],
+  "answer_ttl_seconds": 2,
+  "block": [
+    {
+      "name": "ads.example.com",
+      "note": "the banner of the news site"
+    }
+  ],
+  "block_report": true,
+  "block_v4": null,
+  "block_v6": null,
+  "bypass": [],
+  "canary": true,
+  "cname_blocking": true,
+  "max_compiled_bytes": null,
+  "max_count_drift_percent": null,
+  "max_invalid_percent": null,
+  "max_source_bytes": null,
+  "min_refresh_minutes": 60,
+  "min_rules": null,
+  "min_share_percent": null,
+  "mode": "zero",
+  "private_relay": "allow",
+  "refresh_hours": 24,
+  "regex": [],
+  "source": [
+    {
+      "exceptions": "source",
+      "format": "auto",
+      "id": "hagezi-pro",
+      "max_compiled_bytes": null,
+      "max_count_drift_percent": null,
+      "max_invalid_percent": null,
+      "max_source_bytes": null,
+      "min_rules": null,
+      "min_share_percent": null,
+      "path": null,
+      "refresh_hours": null,
+      "subtree": true,
+      "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
+    }
+  ]
+}
+```
 
 ### GET /api/node
 
@@ -2742,6 +2816,51 @@ One label below the name, and how many names at or below it hold something.
 | `label` | string | yes |  |
 | `names` | integer | yes |  |
 
+<a id="schema-blocking"></a>
+
+### Blocking
+
+`blocking.toml`: the lists this server blocks from, and the names an operator decided
+about.
+
+Mostly entries rather than settings. Each list is a TOML array of tables: `[[source]]`,
+`[[block]]` and `[[allow]]`. The two scalars decide how often a source is read.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
+| `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
+| `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever the lists say. |
+| `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
+| `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
+| `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
+| `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
+| `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
+| `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
+| `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
+| `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
+| `min_rules` | integer | no | The fewest block rules a published list may compile to. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
+| `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
+| `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
+| `refresh_hours` | integer | no | How many hours between reads of a source, where the source names no number of its own. A day by default, which is what both publishers' lists change in. |
+| `regex` | array of [`BlockingRegex`](#schema-blockingregex) | no | Rules that match a name by its shape rather than by the name. |
+| `source` | array of [`BlockingSource`](#schema-blockingsource) | no | The lists to block from, in the order they are tried. |
+
+<a id="schema-blockingentry"></a>
+
+### BlockingEntry
+
+One `[[block]]` or `[[allow]]`: a name an operator decided about.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | The name. It covers the names under it, the same as a plain name in a source with `subtree` on. |
+| `note` | string | no | Why, for the person reading the file in a year. Nothing reads it, and it goes in the audit row of the change that added it. |
+
 <a id="schema-blockinghealth"></a>
 
 ### BlockingHealth
@@ -2757,6 +2876,50 @@ a source serving no rules makes this not ok.
 | `ok` | boolean | yes | Whether every configured source is serving rules. |
 | `serving` | integer | yes | How many of them are serving rules right now. |
 | `sources` | integer | yes | How many sources the running configuration names. |
+
+<a id="schema-blockingregex"></a>
+
+### BlockingRegex
+
+One `[[regex]]`: a rule that matches a name by pattern rather than by name.
+
+Typed fields rather than the modifiers a common blocker writes inside the pattern string. Three
+decisions inside one string cannot be checked one at a time, and a typo in the middle is a rule
+that quietly means something else.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | string | no | What a match does: `block`, which is the default, or `allow`. An allow rule wins over every block, the same as an `[[allow]]` entry. An allow rule answers nothing, so it takes no `mode`, `block_v4` or `block_v6`. |
+| `block_v4` | string | no | The IPv4 address to answer with. Only where this rule's mode is `address`, which an address needs written. |
+| `block_v6` | string | no | The IPv6 address to answer with. Only where this rule's mode is `address`, which an address needs written. |
+| `groups` | array of string | no | The groups this rule applies to, by name. Every group where the key is absent, and an empty list is refused: a rule for nobody is a rule nothing reads. |
+| `invert` | boolean | no | Whether the rule fires for the names the pattern does **not** match. Off by default. An inverted block rule blocks everything apart from what the pattern matches. |
+| `mode` | string | no | What a blocked answer is for this rule: `zero`, `nodata`, `nxdomain` or `address`. The group's answer where this rule names none. `address` needs `block_v4` or `block_v6`, and an allow rule takes no mode. |
+| `note` | string | no | Why, for the person reading the file in a year. Nothing reads it. |
+| `pattern` | string | yes | The expression, matched against the name in lower case with no trailing dot. It is required, and it is matched unanchored, so `ads\.` matches `img.ads.example.com`. |
+| `qtype` | array of string | no | The query types this rule applies to, such as `["A", "AAAA"]`. Every type where the key is absent, and 16 distinct types at most: a type named twice counts once. An empty list is refused. |
+
+<a id="schema-blockingsource"></a>
+
+### BlockingSource
+
+One `[[source]]`: a published list, named by an id, at a URL or at a path.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `exceptions` | string | no | Whose blocks this source's own allow rules cancel: `source` for its own, which is the default, or `global` for every source. |
+| `format` | string | no | Which dialect to read this list as: `auto`, which classifies each line on its own, or `abp` for Adblock Plus, which counts everything that is not one of its forms. `auto` by default, and it reads an Adblock list without being told. |
+| `id` | string | yes | What to call this source. Lower case letters, digits and hyphens, 40 bytes at most, and unique in the file. It names the files the content is written to and the `block_list` column of a blocked query's row, so it is checked like a name. |
+| `max_compiled_bytes` | integer | no | The most bytes this one source's compiled set may take. |
+| `max_count_drift_percent` | integer | no | How far below its own declared count this one source's body may read, as a percentage. |
+| `max_invalid_percent` | integer | no | How much of this one source's rule lines may be unreadable, as a percentage. |
+| `max_source_bytes` | integer | no | The most decoded bytes this one source's body may hold. |
+| `min_rules` | integer | no | The fewest block rules this one source may compile to. |
+| `min_share_percent` | integer | no | How much of what this one source held before a new body must still hold, as a percentage. |
+| `path` | string | no | A file to read instead, relative to the config root. One of `url` or `path`, never both. No leading `/`, no `..`, and no symbolic link anywhere along it. 512 bytes and 8 parts at most. |
+| `refresh_hours` | integer | no | How many hours between reads of this one source. It wins over the file's own number and over the expiry the publisher declares. |
+| `subtree` | boolean | no | Whether a plain name in this list covers the names under it. On by default, which is what both publishers mean by their plain-domain files. |
+| `url` | string | no | Where to fetch it. `https` only: a blocklist over plain HTTP is a list anybody on the path can edit. One of `url` or `path`, never both. 2048 bytes at most, counted after the spaces at its ends are trimmed. |
 
 <a id="schema-blockingstate"></a>
 

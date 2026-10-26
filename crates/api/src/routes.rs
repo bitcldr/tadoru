@@ -41,6 +41,7 @@ pub fn router() -> Router<ApiState> {
             get(read_server).patch(patch_server).put(replace_server),
         )
         .route("/node", get(read_node).patch(patch_node).put(replace_node))
+        .route("/blocking", get(read_blocking))
         .route("/server/check", post(crate::dry_run::check_server))
         .route("/node/check", post(crate::dry_run::check_node))
         .route("/revisions", get(revisions))
@@ -125,6 +126,7 @@ pub const PATHS: &[&str] = &[
     "/api/node",
     "/api/server/check",
     "/api/node/check",
+    "/api/blocking",
     "/api/accounts",
     "/api/accounts/{account}",
     "/api/accounts/{account}/password",
@@ -1984,6 +1986,56 @@ async fn read_node(
         &state,
         snapshot.revision,
         Json(config::raw::Node::from(&snapshot.node)),
+    )
+    .await
+}
+
+/// What this server blocks: `blocking.toml`.
+///
+/// Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file
+/// runs every default, so the JSON is the defaults and the text is empty.
+///
+/// Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093).
+#[utoipa::path(
+    get,
+    path = "/api/blocking",
+    tag = "configuration",
+    params(
+        ("accept" = Option<String>, Header, description = "`text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the settings as JSON"),
+    ),
+    responses(
+        (
+            status = 200,
+            body = config::raw::Blocking,
+            description = "The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml`",
+            headers(("etag" = String, description = "The revision this answer is from, with its record. Send it back as If-Match to write against it")),
+            example = json!({"refresh_hours": 24, "min_refresh_minutes": 60, "mode": "zero", "block_v4": null, "block_v6": null, "answer_ttl_seconds": 2, "block_report": true, "cname_blocking": true, "canary": true, "private_relay": "allow", "bypass": [], "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null, "source": [{"id": "hagezi-pro", "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", "path": null, "subtree": true, "exceptions": "source", "format": "auto", "refresh_hours": null, "max_source_bytes": null, "max_invalid_percent": null, "min_rules": null, "min_share_percent": null, "max_compiled_bytes": null, "max_count_drift_percent": null}], "block": [{"name": "ads.example.com", "note": "the banner of the news site"}], "allow": [], "regex": []}),
+        ),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Asked for the text, and reading the generation failed"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+async fn read_blocking(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+) -> axum::response::Response {
+    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds()) {
+        return problem.into_response();
+    }
+    // One snapshot, so the JSON, the text and the tag all name its revision. The JSON is the
+    // checked value that runs, so a copy of the file that is damaged on disk fails the text alone,
+    // as for `/api/server`.
+    let snapshot = state.live.snapshot();
+    if wants_text(&headers) {
+        return file_text_at(&state, SettingsFile::Blocking, snapshot.revision).await;
+    }
+    tagged(
+        &state,
+        snapshot.revision,
+        Json(config::raw::Blocking::from(&snapshot.blocking)),
     )
     .await
 }
@@ -6012,6 +6064,7 @@ pub(crate) fn now_seconds() -> i64 {
         read_node,
         patch_node,
         replace_node,
+        read_blocking,
         crate::dry_run::check_server,
         crate::dry_run::check_node,
         read_accounts,
@@ -6058,6 +6111,7 @@ pub(crate) fn now_seconds() -> i64 {
         config::raw::ZoneDefaults,
         config::raw::Node,
         crate::setting_rules::NodePatch,
+        config::raw::Blocking,
         Health,
         Liveness,
         Failure,
@@ -6231,6 +6285,11 @@ impl utoipa::Modify for HealthIsEither {
 ///   such tags and a bare revision matches nothing, only the reads of the configuration carry a
 ///   tag, and a row of `/api/revisions` carries the tag of its revision (ADR-099).
 pub const CONTRACT_VERSION: &str = "2";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/read_blocking_tests.rs"]
+mod read_blocking_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8745,7 +8804,7 @@ mod tests {
         let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
         let record = tag.trim_matches('"').strip_prefix("1.").unwrap();
         assert_eq!(record.len(), 32, "{tag}");
-        for path in ["/api/server", "/api/node", "/api/clients"] {
+        for path in ["/api/server", "/api/node", "/api/blocking", "/api/clients"] {
             let response = router.clone().oneshot(get(path)).await.unwrap();
             assert_eq!(
                 response.headers().get("etag").unwrap(),

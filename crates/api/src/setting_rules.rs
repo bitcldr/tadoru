@@ -10,8 +10,8 @@ use serde_json::{Map, Value};
 
 /// Fills each property of the components of the files from its rule.
 ///
-/// The reads, `Server`, `ZoneDefaults`, `Node`, `Forward` and `NegativeTrustAnchor`, get the limits
-/// and `default`. The bodies, `ServerPatch` and `NodePatch`, get the limits alone: in a body, a key
+/// The reads, `Server`, `ZoneDefaults`, `Node`, `Forward`, `NegativeTrustAnchor`, `Blocking`,
+/// `BlockingSource`, `BlockingEntry` and `BlockingRegex`, get the limits and `default`. The bodies, `ServerPatch` and `NodePatch`, get the limits alone: in a body, a key
 /// that is left out means "leave it alone", not "the default".
 pub struct SettingRules;
 
@@ -50,9 +50,13 @@ impl utoipa::Modify for SettingRules {
             "node.toml",
             config::raw::Node::from(&config::Node::default()),
         );
+        let blocking = defaults_of(
+            "blocking.toml",
+            config::raw::Blocking::from(&config::Blocking::default()),
+        );
         let zones = server.get("zones").cloned().unwrap_or_default();
         let zone_rules = config::zone_defaults::RULES;
-        let tables: [(&str, &[&[Rule]], Defaults); 7] = [
+        let tables: [(&str, &[&[Rule]], Defaults); 11] = [
             ("Server", &[config::Server::RULES], Defaults::Code(server)),
             ("ZoneDefaults", &[zone_rules], Defaults::Code(zones)),
             ("Forward", &[config::raw::Forward::RULES], Defaults::Rules),
@@ -68,6 +72,26 @@ impl utoipa::Modify for SettingRules {
                 Defaults::None,
             ),
             ("NodePatch", &[config::Node::RULES], Defaults::None),
+            (
+                "Blocking",
+                &[config::Blocking::RULES],
+                Defaults::Code(blocking),
+            ),
+            (
+                "BlockingSource",
+                &[config::raw::Source::RULES],
+                Defaults::Rules,
+            ),
+            (
+                "BlockingEntry",
+                &[config::raw::Entry::RULES],
+                Defaults::Rules,
+            ),
+            (
+                "BlockingRegex",
+                &[config::raw::Regex::RULES],
+                Defaults::Rules,
+            ),
         ];
         for (name, rules, defaults) in tables {
             let filled = fill_component(components, name, rules, &defaults);
@@ -117,6 +141,27 @@ fn fill_component(
         };
         fill(property, rule, default);
         filled += 1;
+    }
+    // A key that an entry of an array of tables cannot leave out joins what the derive requires.
+    let marked: Vec<Value> = rules
+        .iter()
+        .flat_map(|table| table.iter())
+        .filter(|rule| rule.required)
+        .map(|rule| Value::from(rule.setting))
+        .collect();
+    if !marked.is_empty()
+        && let Some(object) = written.as_object_mut()
+    {
+        let required = object
+            .entry("required")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(keys) = required.as_array_mut() {
+            for key in marked {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
     }
     match serde_json::from_value(written) {
         Ok(read) => *schema = read,
@@ -325,8 +370,111 @@ mod tests {
         );
     }
 
+    /// The values of `blocking.toml` in the schema, written by hand from the checks of
+    /// `blocking.rs`, and the read of `GET /api/blocking` that refers to them.
+    #[test]
+    fn the_schema_of_blocking_says_what_its_checks_say() {
+        let document = document();
+        let at = |component: &str, key: &str, keyword: &str| {
+            node(&document, component, key).get(keyword).cloned()
+        };
+        assert_eq!(at("Blocking", "refresh_hours", "minimum"), Some(json!(1)));
+        assert_eq!(
+            at("Blocking", "refresh_hours", "maximum"),
+            Some(json!(8760))
+        );
+        assert_eq!(at("Blocking", "refresh_hours", "default"), Some(json!(24)));
+        assert_eq!(
+            at("Blocking", "min_refresh_minutes", "minimum"),
+            Some(json!(1))
+        );
+        assert_eq!(
+            at("Blocking", "min_refresh_minutes", "default"),
+            Some(json!(60))
+        );
+        assert_eq!(
+            at("Blocking", "mode", "enum"),
+            Some(json!(["zero", "nodata", "nxdomain", "address", null]))
+        );
+        assert_eq!(at("Blocking", "mode", "default"), Some(json!("zero")));
+        assert_eq!(
+            at("Blocking", "private_relay", "enum"),
+            Some(json!(["allow", "block", null]))
+        );
+        assert_eq!(
+            at("Blocking", "private_relay", "default"),
+            Some(json!("allow"))
+        );
+        assert_eq!(
+            at("Blocking", "answer_ttl_seconds", "maximum"),
+            Some(json!(86_400))
+        );
+        assert_eq!(
+            at("Blocking", "answer_ttl_seconds", "default"),
+            Some(json!(2))
+        );
+        assert_eq!(at("Blocking", "canary", "default"), Some(json!(true)));
+        assert_eq!(at("Blocking", "bypass", "maxItems"), Some(json!(64)));
+        assert_eq!(at("Blocking", "source", "maxItems"), Some(json!(64)));
+        assert_eq!(at("Blocking", "source", "default"), Some(json!([])));
+        assert_eq!(at("Blocking", "block", "maxItems"), Some(json!(10_000)));
+        assert_eq!(at("Blocking", "allow", "maxItems"), Some(json!(10_000)));
+        assert_eq!(
+            at("Blocking", "max_invalid_percent", "maximum"),
+            Some(json!(100))
+        );
+        // No one value applies, so no default: the gate gives each source its own number.
+        assert_eq!(at("Blocking", "max_source_bytes", "default"), None);
+        assert_eq!(at("Blocking", "min_rules", "default"), None);
+        assert_eq!(at("Blocking", "block_v4", "default"), None);
+        assert_eq!(
+            at("BlockingSource", "id", "pattern"),
+            Some(json!("^[a-z0-9-]+$"))
+        );
+        assert_eq!(at("BlockingSource", "id", "maxLength"), Some(json!(40)));
+        assert_eq!(
+            at("BlockingSource", "url", "x-max-bytes"),
+            Some(json!(2048))
+        );
+        assert_eq!(
+            at("BlockingSource", "exceptions", "enum"),
+            Some(json!(["source", "global", null]))
+        );
+        assert_eq!(
+            at("BlockingSource", "exceptions", "default"),
+            Some(json!("source"))
+        );
+        assert_eq!(
+            at("BlockingSource", "subtree", "default"),
+            Some(json!(true))
+        );
+        assert_eq!(
+            at("BlockingSource", "format", "default"),
+            Some(json!("auto"))
+        );
+        assert_eq!(at("BlockingSource", "refresh_hours", "default"), None);
+        assert_eq!(at("BlockingEntry", "name", "minLength"), Some(json!(1)));
+        assert_eq!(at("BlockingEntry", "note", "default"), None);
+        assert_eq!(
+            at("BlockingRegex", "action", "default"),
+            Some(json!("block"))
+        );
+        assert_eq!(at("BlockingRegex", "invert", "default"), Some(json!(false)));
+        assert_eq!(at("BlockingRegex", "qtype", "minItems"), Some(json!(1)));
+        assert_eq!(at("BlockingRegex", "mode", "default"), None);
+        let blocking = &document["paths"]["/api/blocking"]["get"]["responses"]["200"]["content"]["application/json"]
+            ["schema"]["$ref"];
+        assert_eq!(blocking, "#/components/schemas/Blocking");
+        // The entries of the file refer to their components, and no component of the generic
+        // names is left in the document.
+        let schemas = document["components"]["schemas"].as_object().unwrap();
+        for generic in ["Source", "Entry", "Regex"] {
+            assert!(!schemas.contains_key(generic), "{generic}");
+        }
+    }
+
     /// The components that take rules, with their tables, and whether they are reads.
-    fn components() -> [(&'static str, Vec<Rule>, bool); 7] {
+    fn components() -> [(&'static str, Vec<Rule>, bool); 11] {
         let zones = config::zone_defaults::RULES;
         let patch = [config::Server::RULES, zones].concat();
         [
@@ -341,6 +489,10 @@ mod tests {
             ("Node", config::Node::RULES.to_vec(), true),
             ("ServerPatch", patch, false),
             ("NodePatch", config::Node::RULES.to_vec(), false),
+            ("Blocking", config::Blocking::RULES.to_vec(), true),
+            ("BlockingSource", config::raw::Source::RULES.to_vec(), true),
+            ("BlockingEntry", config::raw::Entry::RULES.to_vec(), true),
+            ("BlockingRegex", config::raw::Regex::RULES.to_vec(), true),
         ]
     }
 
@@ -466,13 +618,209 @@ mod tests {
                     );
                 }
             }
-            if read {
+            // A block or allow entry is a read with no default: its name is required, and its note
+            // is free text.
+            if read && component != "BlockingEntry" {
                 let defaults = properties
                     .keys()
                     .filter(|key| node(&document, component, key).get("default").is_some())
                     .count();
                 assert!(defaults > 0, "{component} has no default");
             }
+        }
+    }
+
+    /// Whether the schema of a property takes `null`: a type list that holds it, or a branch of it.
+    fn takes_null(property: &Value) -> bool {
+        let listed = |schema: &Value| {
+            schema["type"] == "null"
+                || schema["type"]
+                    .as_array()
+                    .is_some_and(|kinds| kinds.contains(&json!("null")))
+        };
+        listed(property)
+            || ["oneOf", "anyOf"].iter().any(|keyword| {
+                property[*keyword]
+                    .as_array()
+                    .is_some_and(|branches| branches.iter().any(listed))
+            })
+    }
+
+    /// The component that a property refers to, itself or through the items of its array.
+    fn referred<'a>(document: &'a Value, property: &Value) -> Option<&'a Value> {
+        let mut nodes = vec![property, &property["items"]];
+        for keyword in ["oneOf", "anyOf"] {
+            if let Some(branches) = property[keyword].as_array() {
+                for branch in branches {
+                    nodes.extend([branch, &branch["items"]]);
+                }
+            }
+        }
+        let reference = nodes.iter().find_map(|node| node["$ref"].as_str())?;
+        let name = reference.strip_prefix("#/components/schemas/")?;
+        Some(&document["components"]["schemas"][name])
+    }
+
+    /// Each `null` of `example` sits on a property whose schema takes `null`, through the entries
+    /// of its arrays of tables. Answers how many it checked.
+    fn nulls_are_allowed(document: &Value, schema: &Value, example: &Value, at: &str) -> usize {
+        let mut checked = 0;
+        for (key, value) in example.as_object().unwrap() {
+            let property = &schema["properties"][key.as_str()];
+            assert!(!property.is_null(), "{at}.{key} is in no schema");
+            match value {
+                Value::Null => {
+                    assert!(
+                        takes_null(property),
+                        "{at}.{key} is null, and its schema refuses it"
+                    );
+                    checked += 1;
+                }
+                Value::Array(entries) => {
+                    for entry in entries.iter().filter(|entry| entry.is_object()) {
+                        let component = referred(document, property).unwrap();
+                        checked +=
+                            nulls_are_allowed(document, component, entry, &format!("{at}.{key}"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        checked
+    }
+
+    /// The example of `GET /api/blocking` sends `null` for a key with no one value, and the schema
+    /// of each such key says it takes `null`.
+    #[test]
+    fn each_null_of_the_blocking_example_is_one_the_schema_takes() {
+        let document = document();
+        let answer = &document["paths"]["/api/blocking"]["get"]["responses"]["200"]["content"]["application/json"];
+        let schema = referred(&document, &answer["schema"]).unwrap();
+        let checked = nulls_are_allowed(&document, schema, &answer["example"], "Blocking");
+        // The control: the example holds nulls of the file and of a source, so the walk reached both.
+        assert_eq!(checked, 16, "eight of the file and eight of its source");
+        assert!(!takes_null(&json!({"type": "integer"})));
+    }
+
+    /// The `required` list of a component, sorted, from a schema as JSON.
+    fn required_of(schema: &Value) -> Vec<String> {
+        let mut keys: Vec<String> = schema["required"]
+            .as_array()
+            .map(|keys| {
+                keys.iter()
+                    .map(|key| key.as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// The schema that the derive gives the type of `component`, before the modifier.
+    fn derived(component: &str) -> Value {
+        use utoipa::PartialSchema;
+        let schema = match component {
+            "Server" => config::raw::Server::schema(),
+            "ZoneDefaults" => config::raw::ZoneDefaults::schema(),
+            "Forward" => config::raw::Forward::schema(),
+            "NegativeTrustAnchor" => config::raw::NegativeTrustAnchor::schema(),
+            "Node" => config::raw::Node::schema(),
+            "ServerPatch" => crate::routes::ServerPatch::schema(),
+            "NodePatch" => NodePatch::schema(),
+            "Blocking" => config::raw::Blocking::schema(),
+            "BlockingSource" => config::raw::Source::schema(),
+            "BlockingEntry" => config::raw::Entry::schema(),
+            "BlockingRegex" => config::raw::Regex::schema(),
+            _ => panic!("no type for {component}"),
+        };
+        serde_json::to_value(schema).unwrap()
+    }
+
+    /// Each component requires what its derive requires and the keys that its rules mark, and
+    /// nothing else: so a component of `server.toml` or `node.toml` keeps the list it had.
+    #[test]
+    fn a_component_requires_what_its_rules_mark() {
+        let document = document();
+        for (component, rules, _) in components() {
+            let mut wanted = required_of(&derived(component));
+            wanted.extend(
+                rules
+                    .iter()
+                    .filter(|rule| rule.required)
+                    .map(|rule| rule.setting.to_owned()),
+            );
+            wanted.sort_unstable();
+            wanted.dedup();
+            let held = required_of(&document["components"]["schemas"][component]);
+            assert_eq!(held, wanted, "{component}");
+        }
+        let held = |component: &str| required_of(&document["components"]["schemas"][component]);
+        assert_eq!(held("BlockingSource"), ["id"]);
+        assert_eq!(held("BlockingEntry"), ["name"]);
+        assert_eq!(held("BlockingRegex"), ["pattern"]);
+        assert!(held("Blocking").is_empty());
+    }
+
+    /// The required keys of each entry of `blocking.toml` are the ones the check refuses an entry
+    /// without. The smallest entry that the check takes holds the required keys alone, and for a
+    /// source one of `url` and `path`, which the schema says in their descriptions: neither and
+    /// both are refused.
+    #[test]
+    fn the_check_refuses_an_entry_without_a_required_key_alone() {
+        let document = document();
+        let check = |text: &str| {
+            config::Blocking::from_text(text, std::path::Path::new("/etc/tadoru/blocking.toml"))
+        };
+        let url = "url = \"https://lists.example.net/ours.txt\"";
+        let tables: [(&str, &str, Vec<&str>); 4] = [
+            ("BlockingSource", "source", vec!["id = \"ours\"", url]),
+            ("BlockingEntry", "block", vec!["name = \"ads.example.com\""]),
+            ("BlockingEntry", "allow", vec!["name = \"ads.example.com\""]),
+            ("BlockingRegex", "regex", vec!["pattern = \"^ads\""]),
+        ];
+        for (component, table, lines) in tables {
+            let text = |lines: &[&str]| format!("[[{table}]]\n{}\n", lines.join("\n"));
+            assert!(check(&text(&lines)).is_ok(), "{table}: {}", text(&lines));
+            let required = required_of(&document["components"]["schemas"][component]);
+            let key_of = |line: &str| line.split(' ').next().unwrap().to_owned();
+            for line in &lines {
+                let rest: Vec<&str> = lines
+                    .iter()
+                    .copied()
+                    .filter(|other| other != line)
+                    .collect();
+                let refused = check(&text(&rest)).is_err();
+                assert!(refused, "{table} without {line} was taken");
+                if *line != url {
+                    assert!(
+                        required.contains(&key_of(line)),
+                        "{table}: {line} is not required"
+                    );
+                }
+            }
+            let optional: Vec<String> = lines
+                .iter()
+                .map(|line| key_of(line))
+                .filter(|key| !required.contains(key))
+                .collect();
+            let wanted: &[&str] = if table == "source" { &["url"] } else { &[] };
+            assert_eq!(optional, wanted, "{table}");
+        }
+        let both = format!("[[source]]\nid = \"ours\"\n{url}\npath = \"lists/ours.txt\"\n");
+        assert!(check(&both).is_err());
+        for key in ["url", "path"] {
+            let description = node(&document, "BlockingSource", key)["description"]
+                .as_str()
+                .or_else(|| {
+                    document["components"]["schemas"]["BlockingSource"]["properties"][key]
+                        ["description"]
+                        .as_str()
+                })
+                .unwrap();
+            assert!(
+                description.contains("One of `url` or `path`, never both"),
+                "{key}: {description}"
+            );
         }
     }
 

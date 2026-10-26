@@ -877,8 +877,9 @@ parameter carries a value of the shape a real one has, and it names nothing on y
 server. The setup body carries a token of the right shape rather than yours. Yours is
 in the state root, and the block above reads it. Every other example runs as it is.
 
-A field a schema marks as not required is a field the answer leaves out rather than
-sends as null.
+A read of a file of settings, such as `GET /api/server` or `GET /api/blocking`, answers
+every field, with `null` where no one value applies. In every other answer, a field a schema
+marks as not required is a field the answer leaves out rather than sends as null.
 
 The schema of a setting in `/api/openapi.json` also carries the checks of the server:
 `minimum`, `maximum`, `enum`, `minLength`, `maxLength`, `pattern`, `minItems` and `maxItems`.

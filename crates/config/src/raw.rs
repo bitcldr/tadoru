@@ -701,6 +701,8 @@ pub struct Blocking {
 /// One `[[source]]`: a published list, named by an id, at a URL or at a path.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+// Named for its file in the schema, where `Source` alone could be anything.
+#[schema(as = BlockingSource)]
 pub struct Source {
     /// What to call this source. Lower case letters, digits and hyphens, 40 bytes at most,
     /// and unique in the file. It names the files the content is written to and the
@@ -710,8 +712,8 @@ pub struct Source {
     /// the path can edit. One of `url` or `path`, never both. 2048 bytes at most, counted after
     /// the spaces at its ends are trimmed.
     pub url: Option<String>,
-    /// A file to read instead, relative to the config root. No leading `/`, no `..`, and no
-    /// symbolic link anywhere along it. 512 bytes and 8 parts at most.
+    /// A file to read instead, relative to the config root. One of `url` or `path`, never both. No
+    /// leading `/`, no `..`, and no symbolic link anywhere along it. 512 bytes and 8 parts at most.
     pub path: Option<String>,
     /// Whether a plain name in this list covers the names under it. On by default, which is
     /// what both publishers mean by their plain-domain files.
@@ -743,11 +745,12 @@ pub struct Source {
 /// One `[[regex]]`: a rule that matches a name by pattern rather than by name.
 ///
 /// Typed fields rather than the modifiers a common blocker writes inside the pattern string. Three
-/// decisions inside one string cannot be checked one at a time, and a typo in the middle is a
-/// rule that quietly means something else
-/// (`04-blocking-and-first-deploy/07-regex-rules.md`).
+/// decisions inside one string cannot be checked one at a time, and a typo in the middle is a rule
+/// that quietly means something else (`04-blocking-and-first-deploy/07-regex-rules.md`).
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+// Named for its file in the schema, where `Regex` alone could be anything.
+#[schema(as = BlockingRegex)]
 pub struct Regex {
     /// The expression, matched against the name in lower case with no trailing dot. It is
     /// required, and it is matched unanchored, so `ads\.` matches `img.ads.example.com`.
@@ -970,6 +973,8 @@ pub struct UpdateAllow {
 /// One `[[block]]` or `[[allow]]`: a name an operator decided about.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+// Named for its file in the schema, where `Entry` alone could be anything.
+#[schema(as = BlockingEntry)]
 pub struct Entry {
     /// The name. It covers the names under it, the same as a plain name in a source with
     /// `subtree` on.
