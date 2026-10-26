@@ -24,7 +24,9 @@
 //!
 //! - It answers. A change gives a text or `Rewrite::Canonical`, and never a panic.
 //! - `Canonical` comes for a text whose last byte is a backslash that escapes nothing, for every
-//!   change, and for no other text of one file.
+//!   change, and for no other text of one file. The zone of a text warns of such a backslash
+//!   (`ZoneWarning::DanglingEscape`, ADR-173) only where the text ends so. A comment that ends in a
+//!   backslash gives `Canonical` and no warning, so the other way does not hold.
 //! - A change of nothing gives the text back byte for byte.
 //! - The text reads back into a zone, with no refusal of any kind, and the zone holds the records
 //!   and the records turned off of the replayed zone, each by its owner as written, its type, its
@@ -64,7 +66,7 @@ use std::collections::HashMap;
 use dns_proto::{Name, RData, Record, RecordType, Ttl, TxtData};
 use libfuzzer_sys::fuzz_target;
 use zone::journal::Transaction;
-use zone::{Change, Files, Refreshed, Rewrite, Zone, ZoneId, marks_for_fuzzing};
+use zone::{Change, Files, Refreshed, Rewrite, Zone, ZoneId, ZoneWarning, marks_for_fuzzing};
 
 /// The steps of one change at most, so an input of any length costs a bounded change.
 const MAX_STEPS: usize = 16;
@@ -464,6 +466,14 @@ fuzz_target!(|data: &[u8]| {
     else {
         return;
     };
+    let warned = zone
+        .warnings()
+        .iter()
+        .any(|warning| matches!(warning, ZoneWarning::DanglingEscape { .. }));
+    assert!(
+        !warned || ends_in_escape(text),
+        "a warning of a backslash at the end of a text that does not end so"
+    );
     let mut base: Vec<Record<'static>> = zone.holds().cloned().collect();
     base.sort_by_key(|record| identity(record));
     let mut base_off: Vec<Record<'static>> = zone.turned_off().to_vec();
