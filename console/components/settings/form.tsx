@@ -1,6 +1,5 @@
 "use client"
 
-import { RiErrorWarningFill, RiPencilFill, RiQuestionFill, type RemixiconComponentType } from "@remixicon/react"
 import { useRouter } from "next/navigation"
 import { Suspense, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
@@ -10,6 +9,7 @@ import { conflictId } from "@/components/settings/conflict"
 import { Setting, settingId } from "@/components/settings/field"
 import { Review } from "@/components/settings/review"
 import { SaveBar } from "@/components/settings/save-bar"
+import { TabMarkIcon } from "@/components/settings/tab-mark"
 import { Button } from "@/components/ui/button"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
@@ -25,7 +25,7 @@ import type { Changes, Draft } from "@/lib/settings/draft"
 import type { Field as SettingField, SettingsFile } from "@/lib/settings/fields"
 import { historyHref, type OtherSetting, otherSettings } from "@/lib/settings/form"
 import type { Refusal } from "@/lib/settings/outcome"
-import { OTHER_TAB, parseTab, type TabMark, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
+import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
 import { type Input, inputOf } from "@/lib/settings/values"
 
 // The words of the header of each file: settings.dns, settings.node and
@@ -169,12 +169,6 @@ type FormTabsProps = {
   onPick: (key: string, pick: Choice) => void
 }
 
-const MARKS: Record<TabMark, { icon: RemixiconComponentType; color: string }> = {
-  error: { icon: RiErrorWarningFill, color: "text-crimson" },
-  conflict: { icon: RiQuestionFill, color: "text-ochre" },
-  changed: { icon: RiPencilFill, color: "text-primary" },
-}
-
 // The tabs of the file, each with its sections, then "Other settings" for
 // the settings of the answer that the table does not know. The active tab
 // is ?tab= in the address. A field that the server refused, or the first
@@ -223,7 +217,7 @@ function FormTabs(props: FormTabsProps) {
           {tabs.map((tab) => (
             <PageTab key={tab.id} value={tab.id}>
               {t(tab.label)}
-              <Mark mark={marks[tab.id]} />
+              <TabMarkIcon mark={marks[tab.id]} />
             </PageTab>
           ))}
         </TabsList>
@@ -263,15 +257,6 @@ function FormTabs(props: FormTabsProps) {
       ))}
     </Tabs>
   )
-}
-
-// The mark of a tab: an icon in its color, with its words for a screen
-// reader. A color alone fails a reader who cannot see it.
-function Mark({ mark }: { mark: TabMark | undefined }) {
-  const { t } = useTranslation()
-  if (mark === undefined) return null
-  const { icon: Icon, color } = MARKS[mark]
-  return <Icon role="img" aria-label={t(`settings.tabMark.${mark}`)} className={`size-3.5 ${color}`} />
 }
 
 // The settings of the answer that the table does not know, read-only.

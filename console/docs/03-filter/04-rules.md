@@ -142,54 +142,69 @@ the server by hand.
 
 ### Words on the screen
 
-| Key                              | Text                                                                            |
-| -------------------------------- | ------------------------------------------------------------------------------- |
-| `rules.title`                    | Rules                                                                           |
-| `rules.totalBlock`               | {{count, number}} blocked names                                                 |
-| `rules.totalAllow`               | {{count, number}} allowed names                                                 |
-| `rules.totalRegex`               | {{count, number}} patterns                                                      |
-| `rules.tab.block`                | Blocked names                                                                   |
-| `rules.tab.allow`                | Allowed names                                                                   |
-| `rules.tab.regex`                | Patterns                                                                        |
-| `rules.tabs`                     | Lists of rules                                                                  |
-| `rules.find`                     | Find a name                                                                     |
-| `rules.addBlock`                 | Add a blocked name                                                              |
-| `rules.addAllow`                 | Add an allowed name                                                             |
-| `rules.addRegex`                 | Add a pattern                                                                   |
-| `rules.edit`                     | Edit                                                                            |
-| `rules.remove`                   | Remove                                                                          |
-| `rules.askRemove`                | Remove {{entry}}?                                                               |
-| `rules.undo`                     | Undo                                                                            |
-| `rules.emptyBlock`               | No blocked names yet.                                                           |
-| `rules.emptyAllow`               | No allowed names yet.                                                           |
-| `rules.emptyRegex`               | No patterns yet.                                                                |
-| `rules.noMatch`                  | No entry holds {{text}}.                                                        |
-| `rules.dialog.name`              | Name                                                                            |
-| `rules.dialog.note`              | Note                                                                            |
-| `rules.dialog.nameTaken`         | This list holds this name already.                                              |
-| `rules.dialog.allowWins`         | The allowed names hold {{name}} too, and an allowed name wins.                  |
-| `rules.dialog.blockedToo`        | The blocked names hold {{name}} too. This allowed name wins.                    |
-| `rules.dialog.pattern`           | Pattern                                                                         |
-| `rules.dialog.action`            | What a match does                                                               |
-| `rules.dialog.invert`            | Match the names that the pattern does not match                                 |
-| `rules.dialog.answer`            | Answer                                                                          |
-| `rules.dialog.groupAnswer`       | The answer of the group                                                         |
-| `rules.dialog.types`             | Types                                                                           |
-| `rules.dialog.groups`            | Groups                                                                          |
-| `rules.dialog.groupsUnread`      | The groups did not load.                                                        |
-| `rules.summary.block`            | Blocks {{types}} for {{groups}}                                                 |
-| `rules.summary.blockAs`          | Blocks {{types}} for {{groups}}, as {{answer}}                                  |
-| `rules.summary.blockInverted`    | Blocks {{types}} for {{groups}} where the pattern does not match                |
-| `rules.summary.blockInvertedAs`  | Blocks {{types}} for {{groups}} where the pattern does not match, as {{answer}} |
-| `rules.summary.allow`            | Allows {{types}} for {{groups}}                                                 |
-| `rules.summary.allowInverted`    | Allows {{types}} for {{groups}} where the pattern does not match                |
-| `rules.summary.everyType`        | every type                                                                      |
-| `rules.summary.everyGroup`       | every group                                                                     |
-| `rules.summary.mode.zero`        | the zero address                                                                |
-| `rules.summary.mode.nodata`      | no data                                                                         |
-| `rules.summary.mode.nxdomain`    | NXDOMAIN                                                                        |
-| `rules.summary.mode.address`     | {{addresses}}                                                                   |
-| `rules.summary.mode.addressNone` | an address, with none set                                                       |
+| Key                              | Text                                                                                        |
+| -------------------------------- | ------------------------------------------------------------------------------------------- |
+| `rules.title`                    | Rules                                                                                       |
+| `rules.totalBlock`               | {{count, number}} blocked names                                                             |
+| `rules.totalAllow`               | {{count, number}} allowed names                                                             |
+| `rules.totalRegex`               | {{count, number}} patterns                                                                  |
+| `rules.tab.block`                | Blocked names                                                                               |
+| `rules.tab.allow`                | Allowed names                                                                               |
+| `rules.tab.regex`                | Patterns                                                                                    |
+| `rules.tabs`                     | Lists of rules                                                                              |
+| `rules.find`                     | Find a name                                                                                 |
+| `rules.addBlock`                 | Add a blocked name                                                                          |
+| `rules.addAllow`                 | Add an allowed name                                                                         |
+| `rules.addRegex`                 | Add a pattern                                                                               |
+| `rules.edit`                     | Edit                                                                                        |
+| `rules.remove`                   | Remove                                                                                      |
+| `rules.askRemove`                | Remove {{entry}}?                                                                           |
+| `rules.undo`                     | Undo                                                                                        |
+| `rules.emptyBlock`               | No blocked names yet.                                                                       |
+| `rules.emptyAllow`               | No allowed names yet.                                                                       |
+| `rules.emptyRegex`               | No patterns yet.                                                                            |
+| `rules.noMatch`                  | No entry holds {{text}}.                                                                    |
+| `rules.dialog.name`              | Name                                                                                        |
+| `rules.dialog.note`              | Note                                                                                        |
+| `rules.dialog.nameTaken`         | This list holds this name already.                                                          |
+| `rules.dialog.nameRemoved`       | This list holds this name, struck out. Click "Undo" on its row to keep it.                  |
+| `rules.dialog.allowWins`         | The allowed names hold {{name}} too, and an allowed name wins.                              |
+| `rules.dialog.blockedToo`        | The blocked names hold {{name}} too. This allowed name wins.                                |
+| `rules.dialog.pattern`           | Pattern                                                                                     |
+| `rules.dialog.action`            | What a match does                                                                           |
+| `rules.dialog.invert`            | Match the names that the pattern does not match                                             |
+| `rules.dialog.answer`            | Answer                                                                                      |
+| `rules.dialog.groupAnswer`       | The answer of the group                                                                     |
+| `rules.dialog.types`             | Types                                                                                       |
+| `rules.dialog.groups`            | Groups                                                                                      |
+| `rules.dialog.groupsUnread`      | The groups did not load.                                                                    |
+| `rules.rowActions`               | Actions of {{entry}}                                                                        |
+| `rules.mark.new`                 | new                                                                                         |
+| `rules.mark.changed`             | changed                                                                                     |
+| `rules.mark.removed`             | removed                                                                                     |
+| `rules.conflict`                 | Another change of blocking.toml came first, in revision {{revision}}.                       |
+| `rules.keepMine`                 | Keep your list                                                                              |
+| `rules.takeTheirs`               | Take the list of revision {{revision}}                                                      |
+| `rules.pickFirst`                | Pick a list first in each tab that shows a newer revision.                                  |
+| `rules.reviewAbout`              | "Save changes" sends each list that changed to the server.                                  |
+| `rules.patternsLater`            | Patterns cannot be changed on this page yet. Edit blocking.toml on the server.              |
+| `rules.dialog.about`             | Nothing goes to the server before "Save changes".                                           |
+| `rules.dialog.editTitle`         | Change {{name}}                                                                             |
+| `rules.dialog.help.name`         | It covers the names under it too, so ads.example.com also covers img.ads.example.com.       |
+| `rules.dialog.help.note`         | Why you added the name, for whoever reads blocking.toml later. The server does not read it. |
+| `rules.summary.block`            | Blocks {{types}} for {{groups}}                                                             |
+| `rules.summary.blockAs`          | Blocks {{types}} for {{groups}}, as {{answer}}                                              |
+| `rules.summary.blockInverted`    | Blocks {{types}} for {{groups}} where the pattern does not match                            |
+| `rules.summary.blockInvertedAs`  | Blocks {{types}} for {{groups}} where the pattern does not match, as {{answer}}             |
+| `rules.summary.allow`            | Allows {{types}} for {{groups}}                                                             |
+| `rules.summary.allowInverted`    | Allows {{types}} for {{groups}} where the pattern does not match                            |
+| `rules.summary.everyType`        | every type                                                                                  |
+| `rules.summary.everyGroup`       | every group                                                                                 |
+| `rules.summary.mode.zero`        | the zero address                                                                            |
+| `rules.summary.mode.nodata`      | no data                                                                                     |
+| `rules.summary.mode.nxdomain`    | NXDOMAIN                                                                                    |
+| `rules.summary.mode.address`     | {{addresses}}                                                                               |
+| `rules.summary.mode.addressNone` | an address, with none set                                                                   |
 
 A text with a count also has a form for one, in the key that ends in `_one`. In a summary line,
 `{{types}}`, `{{groups}}` and `{{addresses}}` are lists that join in the form of the language, and
@@ -209,7 +224,7 @@ task.
       of `05-page-map.md`, `nav.rules` in `common.json`, and the counts of
       `tests/lib/navigation.test.ts`. Build the three tabs, the virtual list, the filter and the
       empty states. About 350 lines.
-- [ ] Build the dialog of a name, the question of a removal with "Undo", the save bar and the
+- [x] Build the dialog of a name, the question of a removal with "Undo", the save bar and the
       review. Test that an added entry changes the totals. Add the edits of a name to
       `manual/rules.md`. About 350 lines.
 - [ ] Build the dialog of a pattern, with the groups of `GET /api/clients`. Add the words test of

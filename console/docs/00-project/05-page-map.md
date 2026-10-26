@@ -13,7 +13,7 @@ from the query string (ADR-001).
 | Monitor  | Query log  | `/queries/`           | Read, filter by time and device, clear names or addresses    |
 | Monitor  | Cache      | `/cache/`             | Browse and flush                                             |
 | Filter   | Blocklists | `/blocklists/`        | Sources: read, refresh, accept, add, change, move, remove    |
-| Filter   | Rules      | `/rules/`             | Names and patterns: read                                     |
+| Filter   | Rules      | `/rules/`             | Names: read, add, change, remove. Patterns: read             |
 | Filter   | Devices    | `/devices/`           | Read devices, names and groups                               |
 | Serve    | Zones      | `/zones/`             | Zones, their state and their records                         |
 | Settings | DNS        | `/settings/dns/`      | `server.toml`, shared by every node: resolver, cache, DNSSEC |

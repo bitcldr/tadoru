@@ -1650,10 +1650,43 @@
       "regex": "Patterns"
     },
     "find": "Find a name",
+    "addBlock": "Add a blocked name",
+    "addAllow": "Add an allowed name",
+    "addRegex": "Add a pattern",
+    "edit": "Edit",
+    "remove": "Remove",
+    "askRemove": "Remove {{entry}}?",
+    "undo": "Undo",
+    "rowActions": "Actions of {{entry}}",
     "emptyBlock": "No blocked names yet.",
     "emptyAllow": "No allowed names yet.",
     "emptyRegex": "No patterns yet.",
     "noMatch": "No entry holds {{text}}.",
+    "mark": {
+      "new": "new",
+      "changed": "changed",
+      "removed": "removed"
+    },
+    "conflict": "Another change of blocking.toml came first, in revision {{revision}}.",
+    "keepMine": "Keep your list",
+    "takeTheirs": "Take the list of revision {{revision}}",
+    "pickFirst": "Pick a list first in each tab that shows a newer revision.",
+    "reviewAbout": "\"Save changes\" sends each list that changed to the server.",
+    "patternsLater": "Patterns cannot be changed on this page yet. Edit blocking.toml on the server.",
+    "dialog": {
+      "about": "Nothing goes to the server before \"Save changes\".",
+      "editTitle": "Change {{name}}",
+      "name": "Name",
+      "note": "Note",
+      "nameTaken": "This list holds this name already.",
+      "nameRemoved": "This list holds this name, struck out. Click \"Undo\" on its row to keep it.",
+      "allowWins": "The allowed names hold {{name}} too, and an allowed name wins.",
+      "blockedToo": "The blocked names hold {{name}} too. This allowed name wins.",
+      "help": {
+        "name": "It covers the names under it too, so ads.example.com also covers img.ads.example.com.",
+        "note": "Why you added the name, for whoever reads blocking.toml later. The server does not read it."
+      }
+    },
     "summary": {
       "block": "Blocks {{types}} for {{groups}}",
       "blockAs": "Blocks {{types}} for {{groups}}, as {{answer}}",

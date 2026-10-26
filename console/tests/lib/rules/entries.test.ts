@@ -216,3 +216,15 @@ test("the filter keeps the rows whose name, pattern or note holds the text, in a
   const patterns = [{ key: "regex-1", entry: READ }]
   assert.equal(filterRows(patterns, "regex", "ad[sx]").length, 1)
 })
+
+test("a name that its list holds struck out points to Undo", () => {
+  const built = nameEntryOf({ name: "ads.example.com", note: "" }, ["ads.example.com"], undefined, ["ADS.example.com."])
+  assert.ok(!built.ok)
+  assert.equal(built.errors.name?.key, "rules.dialog.nameRemoved")
+})
+
+test("an edit that keeps its name is no taken or removed name", () => {
+  const before = { name: "ads.example.com", note: null }
+  const built = nameEntryOf({ name: "Ads.example.com.", note: "new" }, ["ads.example.com"], before, ["ads.example.com"])
+  assert.ok(built.ok)
+})

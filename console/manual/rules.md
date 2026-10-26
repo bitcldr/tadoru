@@ -9,8 +9,9 @@ this page to see your own rules first. To open the page, click "Rules" in the si
 
 When you open the page, it reads `blocking.toml`. It does not read again by itself.
 
-The page only shows the rules for now. To change a rule, edit `blocking.toml` on the server, then
-open the page again.
+An `operator` and an `admin` can add, change and remove a blocked or allowed name. "Change the
+names" below says how. A `viewer` reads the lists only. The page cannot change a pattern yet. To
+change a pattern, edit `blocking.toml` on the server, then open the page again.
 
 ## The header line
 
@@ -58,6 +59,55 @@ The line of a pattern says:
 
 A list can hold 10,000 names. The page draws only the rows near the view, so a long list scrolls
 without delay.
+
+## Change the names
+
+A change stays in your browser until you save it. One save sends every list that changed.
+
+1. Open the tab "Blocked names" or "Allowed names".
+2. To add a name, click "Add a blocked name" or "Add an allowed name". Type the name in "Name", and
+   why you add it in "Note". Then click "Done".
+3. To change a name, click the button with three dots at the end of its row, then "Edit".
+4. To remove a name, click the button with three dots, then "Remove". The page asks "Remove
+   ads.example.com?" first. Then the row stays, struck out, with "Undo", until the save. A name
+   that you added after the last save goes at once, with no row.
+5. Click "Review and save" in the bar at the bottom of the page. The review lists each change, by
+   list. Click "Save changes".
+
+A changed row has a line at its left edge and a word: "new", "changed" or "removed". A tab with a
+change shows a pencil next to its count.
+
+The dialog refuses a name that its list holds already: "This list holds this name already." It
+does not count a difference of upper and lower case, or a dot at the end. If the name is struck out
+in the list, click "Undo" on its row to keep it. Where the other list
+holds the name, the dialog says which one wins. An allowed name wins over every block.
+
+Did you change your mind? Click "Discard" in the bar. The page asks first, then drops every change
+that you did not save.
+
+### When the server refuses the change
+
+The review checks the change with the server as it opens. When the server refuses the change, its
+words show in red in the review.
+
+- If the words are about one name, they show under the line of that name. Click "Cancel". The page
+  opens the tab of the name and shows its row, with the words under it. The tab shows a red mark.
+- Any other refusal shows above the tabs, such as a name that the server cannot read, or a list
+  over the size that the server accepts.
+
+Change what the words name, then click "Review and save" again.
+
+### When another change came first
+
+Somebody can change `blocking.toml` while you edit the page. Your save then gets the newer
+revision, and your changes stay.
+
+- If the other change did not touch a list that you changed, the review says "Another change came
+  first". Click "Save changes" again.
+- If the other change touched a list that you changed, its tab shows a question mark. The tab says
+  "Another change of blocking.toml came first, in revision 42.". Click "Keep your list" to save
+  your list over the other change. Click "Take the list of revision 42" to drop your changes of
+  that list. Each tab with a question mark waits for its own choice before the save.
 
 ## When there is nothing to show
 

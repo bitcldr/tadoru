@@ -1,0 +1,208 @@
+"use client"
+
+import {
+  RiCheckboxCircleFill,
+  RiErrorWarningFill,
+  RiLoader4Line,
+  RiMoreLine,
+  RiTimeFill,
+  type RemixiconComponentType,
+} from "@remixicon/react"
+import { useState } from "react"
+import { useTranslation } from "react-i18next"
+
+import { ProblemLines } from "@/components/feedback/states"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import type { Problem } from "@/lib/api/problem"
+import { problemText } from "@/lib/feedback/problem-message"
+import { type Check, checkLines, type CheckTone } from "@/lib/settings/check"
+import type { ListChange } from "@/lib/settings/list-changes"
+
+// The parts that the pages share which edit lists of tables, such as the
+// sources of the Blocklists page and the names of the Rules page: the menu
+// of a row, and the review with its save (ADR-040).
+
+export type MenuItem = { label: string; onClick: () => void; destructive?: boolean }
+
+// The menu of one row. `label` names the row for a screen reader, such as
+// "Actions of ads.example.com". The button takes the focus mark "menu", so a
+// page can move the focus back to it.
+export function EntryMenu({ label, items }: { label: string; items: readonly MenuItem[] }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" data-focus="menu" aria-label={label} />}>
+        <RiMoreLine aria-hidden />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto">
+        {items.map((item) => (
+          <DropdownMenuItem
+            key={item.label}
+            variant={item.destructive ? "destructive" : "default"}
+            onClick={item.onClick}
+          >
+            {item.label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+// The changes of one list. A review of more than one list gives each group
+// its title, such as "Blocked names".
+export type ChangeGroup = { title?: string; changes: ListChange[] }
+
+type ReviewProps = {
+  groups: ChangeGroup[]
+  // The line under the title: what "Save changes" sends.
+  about: string
+  // The line that asks for a pick while a read of another list waits.
+  pickFirst: string
+  // The draft holds the tag of a read.
+  ready: boolean
+  // A read of another list waits for a pick, so the save waits too.
+  conflict: boolean
+  // A 409 of the last save: the page read the file again and kept the edits.
+  stale: boolean
+  saving: boolean
+  unknown: boolean
+  refusal: { problem: Problem; key: string | null } | null
+  // The dry run of the review, with the key of the entry that a refusal
+  // names, or null where the server has no dry run (ADR-036.6).
+  check: { check: Check; key: string | null } | null
+  onOpen: () => void
+  onClose: () => void
+  // Where the focus goes when the dialog closes: the menu button of a row that
+  // a refusal of the check names, or the button that opened it.
+  finalFocus: () => HTMLElement | boolean | null
+  // Runs the save, and gives true where the dialog can close.
+  onSave: () => Promise<boolean>
+}
+
+const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> = {
+  busy: { icon: RiLoader4Line, color: "text-muted-foreground animate-spin motion-reduce:animate-none" },
+  pine: { icon: RiCheckboxCircleFill, color: "text-pine" },
+  crimson: { icon: RiErrorWarningFill, color: "text-crimson" },
+  ochre: { icon: RiTimeFill, color: "text-ochre" },
+}
+
+// "Review and save" and its dialog: one line for each change of each list, by
+// entry, and the line about the comments of the file (ADR-040.3). "Save
+// changes" sends the list. A refusal at a place shows the words of the
+// server under the line of its entry, and any other one above the list. As
+// it opens, the dialog sends the dry run and shows its answer above the list,
+// and a refusal of the check marks the line of its entry the same way. The
+// answer never locks "Save changes" (ADR-036). The dialog closes when the
+// save works.
+export function ListsReview(props: ReviewProps) {
+  const { groups, about, pickFirst, ready, conflict, stale, saving, unknown, refusal, check } = props
+  const { onOpen, onClose, onSave, finalFocus } = props
+  const changes = groups.flatMap((group) => group.changes)
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+  const show = (next: boolean) => {
+    if (saving) return
+    setOpen(next)
+    if (next) onOpen()
+    else onClose()
+  }
+  async function save() {
+    if (await onSave()) setOpen(false)
+  }
+  // A new check wins over an older refusal of a save.
+  const refused = check?.check.kind === "refused" ? { problem: check.check.problem, key: check.key } : null
+  const marked = refused ?? refusal
+  const named = marked !== null && changes.some((change) => change.key === marked.key)
+  const above = check?.check.kind === "failed" ? check.check.problem : marked !== null && !named ? marked.problem : null
+  const lines = checkLines(check?.check ?? null, changes.length)
+  return (
+    <>
+      <Button disabled={changes.length === 0 || conflict} onClick={() => show(true)}>
+        {t("settings.review")}
+      </Button>
+      <Dialog open={open} onOpenChange={show}>
+        <DialogContent className="sm:max-w-lg" finalFocus={finalFocus}>
+          <DialogHeader>
+            <DialogTitle>{t("settings.reviewTitle")}</DialogTitle>
+            <DialogDescription>{about}</DialogDescription>
+          </DialogHeader>
+          {lines.length > 0 ? (
+            <div role="status" className="flex flex-col gap-1">
+              {lines.map((item) => {
+                const { icon: Icon, color } = TONES[item.tone]
+                return (
+                  <p key={item.phrase.key} className="flex items-center gap-2 text-sm font-medium">
+                    <Icon aria-hidden className={`size-4 shrink-0 ${color}`} />
+                    {t(item.phrase.key, item.phrase.values)}
+                  </p>
+                )
+              })}
+            </div>
+          ) : null}
+          {above ? <ProblemLines problem={above} /> : null}
+          <div className="flex max-h-[50vh] flex-col gap-3 overflow-auto">
+            {groups.map((group, index) => (
+              <section key={group.title ?? index} className="flex flex-col gap-1.5">
+                {group.title ? <h3 className="text-sm font-medium">{group.title}</h3> : null}
+                <ul className="divide-y rounded-lg border text-sm">
+                  {group.changes.map((change) => (
+                    <li key={`${change.kind}-${change.key}`} className="px-3 py-2">
+                      <span className="break-words">{t(...line(change))}</span>
+                      {marked !== null && marked.key === change.key ? (
+                        <p className="text-crimson mt-1 text-xs font-medium break-words">
+                          {problemText(marked.problem, t)}
+                        </p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </div>
+          <p className="text-muted-foreground text-sm">{t("settings.list.comments")}</p>
+          {unknown ? <p className="text-ochre text-sm font-medium">{t("settings.unknown")}</p> : null}
+          {stale ? <p className="text-ochre text-sm font-medium">{t("settings.check.stale")}</p> : null}
+          {conflict ? (
+            <p role="alert" className="text-ochre text-sm font-medium">
+              {pickFirst}
+            </p>
+          ) : ready ? null : (
+            <p role="alert" className="text-crimson text-sm font-medium">
+              {t("settings.noRevision")}
+            </p>
+          )}
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" disabled={saving} />}>{t("feedback.cancel")}</DialogClose>
+            <Button disabled={saving || !ready || conflict} onClick={() => void save()}>
+              {saving ? t("settings.saving") : t("settings.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+// The key and the values of the line of one change.
+function line(change: ListChange): [string, Record<string, string | number>] {
+  switch (change.kind) {
+    case "add":
+      return ["settings.list.add", { entry: change.name }]
+    case "remove":
+      return ["settings.list.remove", { entry: change.name }]
+    case "move":
+      return ["settings.list.move", { entry: change.name, from: change.from, to: change.to }]
+    case "change":
+      return ["settings.list.change", { entry: change.name, members: change.members.join(", ") }]
+  }
+}
