@@ -6674,7 +6674,7 @@ impl DnsService {
             return (None, state::telemetry::Policy::Applied);
         }
 
-        match hit_of(&question.name, question.qtype, group, blocking, held) {
+        match judged(&question.name, question.qtype, group, blocking, held).blocked() {
             Some(hit) => (
                 Some(self.blocked_answer(question, &hit, group, policy, option)),
                 state::telemetry::Policy::Applied,
@@ -6838,7 +6838,7 @@ impl DnsService {
             // exempts is a target this walks past rather than a chain it clears. A publisher who
             // owns one allowed name would otherwise carry any tracker behind it
             // (`08-cname-cloaking.md`).
-            let Some(hit) = hit_of(target, question.qtype, group, blocking, held) else {
+            let Some(hit) = judged(target, question.qtype, group, blocking, held).blocked() else {
                 continue;
             };
             let mut blocked = self.blocked_answer(question, &hit, group, policy, option);
@@ -10033,7 +10033,7 @@ const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
     }
 }
 
-/// What a group's rules say about one name, or `None` where they say nothing.
+/// What a group's rules say about one name.
 ///
 /// The name-by-name half of the order `06-client-groups.md` fixes, which the two tests of one
 /// request share: the question, before the lookup, and every target of the answer's alias chain
@@ -10044,23 +10044,26 @@ const fn origin_of(origin: blocklist::Origin<'_>) -> state::telemetry::Origin {
 /// a group that tests nothing are about the client rather than the name, so they run once per
 /// request in [`DnsService::blocked`].
 ///
-/// Allowed and unlisted are one answer. A caller that needs to know which of the two it is does
-/// not exist: the question goes on either way, and a target of a chain is walked past either way,
-/// because an allow rule exempts the name it is about and nothing else.
+/// Allowed and unlisted are one answer for the query path, which calls [`Judged::blocked`]: the
+/// question goes on either way, and a target of a chain is walked past either way, because an
+/// allow rule exempts the name it is about and nothing else. [`Judged`] keeps the allow rule
+/// for a caller that wants to show it.
 ///
 /// One read of the compiled sets and one key, whatever the answer. The key is built once and
 /// passed to every set, so a server with five sources reverses the name once
 /// (`01-blocklist-engine.md`).
-fn hit_of<'h>(
+fn judged<'h>(
     name: &Name<'_>,
     qtype: RecordType,
     group: &'h Group,
     blocking: &'h Blocking,
     held: &'h blocklist::Sources,
-) -> Option<Hit<'h>> {
+) -> Judged<'h> {
     // The labels of the name, lower-cased as the key is built. A name this cannot key is a name
     // no rule can be about.
-    let key = blocklist::Key::new(name.labels())?;
+    let Some(key) = blocklist::Key::new(name.labels()) else {
+        return Judged::Unlisted;
+    };
     // The sets this group asked for, in the order it named them, looked up by the key that
     // carries the fingerprint. A set compiled under other settings answers to another key, so
     // this finds nothing rather than the wrong thing (`02-atomic-list-compilation.md`).
@@ -10089,7 +10092,7 @@ fn hit_of<'h>(
     // rather than answered, because the allow half is not finished: an allow pattern is the last
     // chance to cancel it (`07-regex-rules.md`).
     let found = match by_name {
-        blocklist::Decision::Allowed(_) => return None,
+        blocklist::Decision::Allowed(matched) => return Judged::Allowed(Hit::Name(matched)),
         blocklist::Decision::Blocked(matched) => Some(Hit::Name(matched)),
         blocklist::Decision::Unlisted => None,
     };
@@ -10106,21 +10109,20 @@ fn hit_of<'h>(
     let searched = reads_text.then(|| group.patterns.search(&key.escaped_text()));
     // The end of the allow half: after the group's entries, the baseline entries and the global
     // exceptions of the group's sources, which `decide` read above.
-    if searched
-        .as_ref()
-        .and_then(|search| search.allow(qtype))
-        .is_some()
-    {
-        return None;
+    if let Some(rule) = searched.as_ref().and_then(|search| search.allow(qtype)) {
+        return Judged::Allowed(Hit::Pattern(rule));
     }
     // Then the end of the block half. A name a list blocked keeps that rule, because the block
     // patterns cannot beat a block that already answered.
-    found.or_else(|| {
+    match found.or_else(|| {
         searched
             .as_ref()
             .and_then(|search| search.block(qtype))
             .map(Hit::Pattern)
-    })
+    }) {
+        Some(hit) => Judged::Blocked(hit),
+        None => Judged::Unlisted,
+    }
 }
 
 /// Whether this group holds a block rule that can answer a query of this type.
@@ -10166,7 +10168,9 @@ fn without_blocked_additionals<'a>(
         .additionals
         .extend(extra.into_iter().filter(|record| {
             tests_nothing(group, blocking, held, record.record_type())
-                || hit_of(&record.name, record.record_type(), group, blocking, held).is_none()
+                || judged(&record.name, record.record_type(), group, blocking, held)
+                    .blocked()
+                    .is_none()
         }));
     answer
 }
@@ -11205,7 +11209,8 @@ fn chain_json(question: &Question<'_>, chain: &Chain<'_>) -> Option<String> {
         .filter(|text| text.len() <= state::telemetry::MAX_CHAIN_TEXT)
 }
 
-/// Which rule blocked a query: a name in a sorted set, or a pattern.
+/// Which rule decided a name: a name in a sorted set, or a pattern. It is a blocking rule or an
+/// allow rule; the `block_*` column methods below are read for a blocking hit.
 ///
 /// One type for the two kinds, because everything after the decision is the same work: the
 /// counter, the log row, the report string and the answer to send. Two kinds handled apart would
@@ -11220,6 +11225,34 @@ enum Hit<'a> {
     Name(blocklist::Matched<'a>),
     /// A `[[regex]]` rule of this revision.
     Pattern(&'a blocklist::RegexRule),
+}
+
+/// What a group's rules say about one name: the rule that blocks it, the allow rule that lets it
+/// through, or nothing.
+#[derive(Debug, Clone, Copy)]
+enum Judged<'a> {
+    /// A block rule answered, and no allow rule cancelled it.
+    Blocked(Hit<'a>),
+    /// An allow rule answered, so the query is answered normally.
+    ///
+    /// Only the tests read the rule until the search of `05-blocking-and-clients.md` does.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the search reads it in a later task")
+    )]
+    Allowed(Hit<'a>),
+    /// No rule is about this name.
+    Unlisted,
+}
+
+impl<'a> Judged<'a> {
+    /// The blocking rule, which is all the query path reads.
+    const fn blocked(self) -> Option<Hit<'a>> {
+        match self {
+            Self::Blocked(hit) => Some(hit),
+            Self::Allowed(_) | Self::Unlisted => None,
+        }
+    }
 }
 
 impl Hit<'_> {
@@ -16893,6 +16926,51 @@ mod tests {
                 .expect("room for it");
         }
         compiler.finish()
+    }
+
+    /// `judged` keeps the allow rule that wins, and says `Unlisted` where nothing is about the name.
+    ///
+    /// Breaks it: if the allow-pattern arm returned `Judged::Unlisted`, the pattern checks would
+    /// fail. If the `Allowed` arm of `decide` returned `Judged::Unlisted` again (the way
+    /// `hit_of` dropped the hit), the allowed name here would fail. If an unmatched name came back
+    /// as `Allowed` or `Blocked`, the unlisted name would fail.
+    #[test]
+    fn judged_keeps_the_allow_hit_and_says_unlisted_for_the_rest() {
+        let (entries, _) = rules_of(&["ads.test"], &["ok.ads.test"]);
+        let group = Group {
+            entries: Arc::new(entries),
+            ..Group::default()
+        };
+        let blocking = Blocking::default();
+        let held = blocklist::Sources::empty();
+        let judge = |text: &str| judged(&name_of(text), RecordType::A, &group, &blocking, &held);
+
+        assert!(matches!(judge("x.ads.test"), Judged::Blocked(Hit::Name(_))));
+        let allowed = judge("ok.ads.test");
+        assert!(matches!(allowed, Judged::Allowed(Hit::Name(_))));
+        assert!(allowed.blocked().is_none());
+        assert!(matches!(judge("example.org"), Judged::Unlisted));
+        let Judged::Allowed(Hit::Name(matched)) = allowed else {
+            panic!("the allow entry wins");
+        };
+        assert!(matches!(matched.origin, blocklist::Origin::Group));
+
+        // An allow pattern wins over a name the entries block, and over an unlisted name.
+        let kids = tadoru_core::GroupName::new("kids").expect("a name");
+        let group = Group {
+            patterns: patterns_of(&[rule(r"^ok\.", blocklist::Action::Allow)], &kids),
+            ..group
+        };
+        let judge = |text: &str| judged(&name_of(text), RecordType::A, &group, &blocking, &held);
+        assert!(matches!(
+            judge("ok.x.ads.test"),
+            Judged::Allowed(Hit::Pattern(_))
+        ));
+        assert!(matches!(
+            judge("ok.example.org"),
+            Judged::Allowed(Hit::Pattern(_))
+        ));
+        assert!(matches!(judge("x.ads.test"), Judged::Blocked(Hit::Name(_))));
     }
 
     /// A service whose blocklists hold these names, as one source and the operator's own

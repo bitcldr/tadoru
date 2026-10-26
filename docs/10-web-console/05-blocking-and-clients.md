@@ -497,7 +497,7 @@ the route too. Each task compiles and passes the full checks on its own.
       serve, the pass is free, and the timer runs. A test of the 202 after `WRITE_TIMEOUT`, where a
       second request answers 409 until the run ends. A test of `superseded` and `removed` in the
       answer.
-- [ ] `judged` in place of `hit_of`, with no change of behavior: every test of the blocking test
+- [x] `judged` in place of `hit_of`, with no change of behavior: every test of the blocking test
       passes unchanged.
 - [ ] `blocklist::matches` with its effects, and its property test against `decide`: each entry has
       one effect, and the hand-written table of the scoped example holds.
