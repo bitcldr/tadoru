@@ -756,6 +756,52 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/clients/check
+
+Check a change of `clients.toml` as its save would check it, and change nothing.
+
+Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is |
+| header | `idempotency-key` | string | no | The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token |
+| body | `client` | array of [`ClientsClient`](#schema-clientsclient) | no | The clients this server knows about. 256 at most. |
+| body | `group` | array of [`ClientsGroup`](#schema-clientsgroup) | no | The groups a client joins. 64 at most, and `default` is one of them whether the file writes it, so a file that leaves it out holds 63 others. |
+| body | `text/plain` | string | yes | The change, as its save takes it. A JSON object is checked as `PATCH /api/clients` applies it. A `text/plain` body is checked as `PUT /api/clients` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. The file is checked with `blocking.toml`, as the save checks it. Up to 4 MiB |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its save, or its save would make no new revision (`unchanged`) |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 4 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | A content type other than `application/json` and `text/plain` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`, with its file, setting and line, as the save refuses it. A group naming a source that `blocking.toml` does not define names the group, such as `group.kids.sources`. A group gone that a `[[regex]]` rule names names the rule in `blocking.toml`, such as `regex[0].groups`. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `"results_owed": true` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"client":[{"addresses":["192.168.1.20"],"group":"kids","name":"kids-tablet"}]}' \
+  http://localhost/api/clients/check
+```
+
+```json
+{
+  "results_owed": false,
+  "revision": 41,
+  "unchanged": false,
+  "waits_for_restart": []
+}
+```
+
 ### GET /api/node
 
 What this machine does.
