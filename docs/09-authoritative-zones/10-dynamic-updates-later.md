@@ -1,5 +1,7 @@
 # Dynamic Updates, Later Work
 
+Tracked in [#452](https://github.com/TadoruDNS/tadoru/issues/452).
+
 ## What
 
 The open tasks of `05-dynamic-updates.md` that go past the exit criterion of phase 09. Dynamic
