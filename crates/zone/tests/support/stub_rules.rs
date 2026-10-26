@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use dns_proto::Name;
 use zone::{
-    LearnedStub, MAX_TEXT_BYTES, StubServer, StubServers, StubState, StubWarning, Zone, ZoneError,
-    ZoneId,
+    LearnedStub, MAX_TEXT_BYTES, Problem, StubServer, StubServers, StubState, StubWarning, Zone,
+    ZoneError, ZoneId,
 };
 
 /// The lines of the warnings of a backslash at the very end of the file of `stub`, and the file
@@ -31,16 +31,58 @@ fn escapes_crlf(stub: &StubServers) -> bool {
         .any(|warning| matches!(warning, StubWarning::EscapedCrlf { .. }))
 }
 
-/// The line where the check of a new text refuses `text` as `records.zone`, or `None`. Any other
-/// refusal is a defect of the check.
-fn refused_end(text: &str, named: &str) -> Option<usize> {
+/// The first line of the warning of a backslash right before a CRLF line end of `stub`, and the
+/// file that it names.
+fn crlf_of(stub: &StubServers) -> Vec<(String, usize)> {
+    stub.warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            StubWarning::EscapedCrlf { file, line, .. } => Some((file.clone(), *line)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `text` with a space before each LF. No line then ends in a backslash right before its line
+/// end, a CRLF or an LF, which the check of a new text refuses first: the backslash escapes the
+/// space, or the CR that a space now follows. No line, no quote, no comment, no mark `;off `, no
+/// parenthesis and no last line moves, so the check of this text is the check of the end of the
+/// text alone (ADR-173, ADR-174 point 3).
+pub fn blank_before_line_ends(text: &str) -> String {
+    text.replace('\n', " \n")
+}
+
+/// The refusal of the check of a new text of `text` as `records.zone`: the line and the problem,
+/// or `None`. Any refusal that is not of a line is a defect of the check.
+fn refused_of(text: &str, named: &str) -> Option<(usize, Problem)> {
     let id = ZoneId::new("stub").expect("an id this check writes");
     match Zone::check_new_text(&id, "records.zone", text) {
         Ok(()) => None,
-        Err(ZoneError::Line { line, .. }) => Some(line),
+        Err(ZoneError::Line { line, problem, .. }) => Some((line, problem)),
         Err(other) => {
             panic!("{named}: the check of a new text refused for another reason: {other}")
         }
+    }
+}
+
+/// The line where the check of a new text refuses `text` as `records.zone` for a backslash at its
+/// very end, or `None`: the check of the text with a blank before each line end (ADR-173). Any
+/// other refusal is a defect of the check.
+fn refused_end(text: &str, named: &str) -> Option<usize> {
+    match refused_of(&blank_before_line_ends(text), named)? {
+        (line, Problem::DanglingEscape) => Some(line),
+        (line, other) => panic!("{named}: a refusal of the end at line {line}: {other}"),
+    }
+}
+
+/// The line where the check of a new text refuses `text` as `records.zone` for a backslash right
+/// before a line end, or `None` (ADR-174). Such a refusal comes before the end of the text. In a
+/// stub that reads, it is a backslash before a CRLF line end: the reader refuses one before an LF.
+fn refused_crlf(text: &str, named: &str) -> Option<usize> {
+    match refused_of(text, named)? {
+        (line, Problem::EscapedLineEnd) => Some(line),
+        (_, Problem::DanglingEscape) => None,
+        (line, other) => panic!("{named}: a refusal of a new text at line {line}: {other}"),
     }
 }
 
@@ -119,6 +161,12 @@ pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
         dangling_of(stub.servers()),
         Vec::from_iter(dangling.clone()),
         "{named}: the warning of a backslash at the end names stub.zone"
+    );
+    let crlf = refused_crlf(&body, named).map(|line| (String::from("stub.zone"), line));
+    assert_eq!(
+        crlf_of(stub.servers()),
+        Vec::from_iter(crlf),
+        "{named}: the warning of a backslash before a CRLF line end names stub.zone"
     );
     // The bounds of the design, written here rather than taken from the constants, so a change
     // of a bound fails the check.
@@ -287,4 +335,8 @@ pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
     // refuses the same text, and none where it does not (ADR-173, review RBSA-001).
     let dangling = refused_end(text, named).map(|line| (String::from("records.zone"), line));
     assert_eq!(dangling_of(&stub), Vec::from_iter(dangling), "{named}");
+    // One warning of a backslash right before a CRLF line end, at the first line that the check of
+    // a new text refuses for it, and none where it refuses none (ADR-174).
+    let crlf = refused_crlf(text, named).map(|line| (String::from("records.zone"), line));
+    assert_eq!(crlf_of(&stub), Vec::from_iter(crlf), "{named}");
 }

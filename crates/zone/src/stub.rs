@@ -83,7 +83,8 @@ pub enum StubWarning {
     /// The file of the stub has a backslash right before a CRLF line end on `lines` lines, the
     /// first of them `line` (ADR-174): `records.zone` of a static stub, or `stub.zone` of a stub
     /// that learns its servers. The backslash escapes the CR, and the word keeps it, as in every
-    /// build, so the stub keeps loading. A refresh writes `stub.zone` again with `\013` for the CR.
+    /// build, so the stub keeps loading. [`crate::Zone::check_new_text`] refuses a new text of
+    /// `records.zone` that keeps it, and a refresh writes `stub.zone` again with `\013` for the CR.
     #[error(
         "the stub {apex} has a backslash right before a CRLF line end on line {line}{} of its \
          {file}, so the server keeps the CR in the word. {}",
@@ -111,7 +112,10 @@ fn crlf_more(lines: &usize) -> String {
 /// end.
 fn crlf_fix_of(file: &str) -> &'static str {
     match file {
-        Files::START => "Remove the backslash if it was not meant, or write \\013 for a CR",
+        Files::START => {
+            "Remove the backslash if it was not meant, or write \\013 for a CR. A new text of the \
+             file that keeps it is refused"
+        }
         _ => "A refresh of the stub writes the file again without it",
     }
 }
@@ -603,7 +607,7 @@ mod tests {
             read.warnings()[0].to_string(),
             "the stub corp.example. has a backslash right before a CRLF line end on line 2 of its \
              records.zone, so the server keeps the CR in the word. Remove the backslash if it was \
-             not meant, or write \\013 for a CR"
+             not meant, or write \\013 for a CR. A new text of the file that keeps it is refused"
         );
         let mended = StubServers::read(
             &name("corp.example"),

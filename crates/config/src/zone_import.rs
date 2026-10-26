@@ -31,16 +31,19 @@ pub enum ImportRefused {
 }
 
 /// Check `text` as the records of zone `id` at `apex`, as one file that holds them all. The text is
-/// a new text, so a backslash at its very end that escapes nothing is refused, before any answer of
-/// no change (ADR-173).
+/// a new text, so a backslash right before a CRLF line end (ADR-174) and a backslash at its very
+/// end that escapes nothing (ADR-173) are refused, before any answer of no change.
 pub fn checked(
     id: &zone::ZoneId,
     apex: dns_proto::Name<'static>,
     text: &str,
 ) -> Result<(), ImportRefused> {
     use zone::Problem;
-    let read = zone::Zone::read(id.clone(), apex, text)
-        .and_then(|_| zone::Zone::check_new_text(id, crate::zones::RECORDS, text));
+    // The check of a new text comes before the reader, which takes a backslash before a CRLF line
+    // end of an earlier line with a warning and refuses one before an LF of a later line, so the
+    // first such line is the one named (review RECC-001).
+    let read = zone::Zone::check_new_text(id, crate::zones::RECORDS, text)
+        .and_then(|()| zone::Zone::read(id.clone(), apex, text).map(drop));
     match read {
         Ok(()) => Ok(()),
         Err(zone::ZoneError::Line {

@@ -254,8 +254,9 @@ pub fn checked_files() -> [&'static str; 5] {
 /// path, which has both files.
 ///
 /// A `.zone` file of a zone, by its path under `zones/`, meets the one check of its text that the
-/// write path makes alone: a backslash at the very end that escapes nothing (ADR-173). The rest of
-/// a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
+/// write path makes alone, `zone::Zone::check_new_text`: a backslash right before a line end, a
+/// CRLF or an LF, at its first such line (ADR-174), and a backslash at the very end that escapes
+/// nothing (ADR-173). The rest of a zone needs its pair and its other files. `tadoru config apply` runs this before its own test
 /// of no change, so the same text again is refused too.
 pub fn check_file(path: &Path, text: &str) -> Result<(), ConfigError> {
     if let Ok(zones::Placement::Part(id, part)) = zones::placement_of(path) {

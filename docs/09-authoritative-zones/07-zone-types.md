@@ -2405,7 +2405,7 @@ as for the other `zone` commands.
       change of nothing, with three seeds from the writer, and takes no new `Canonical` (ECP-002).
       Tests, of `apply`, of a checkpoint, of a freeze, of a rollback, and of the replay of the
       regressions on a seed. `manual/zones.md` and `manual/cli.md` say it.
-- [ ] `Zone::check_new_text` refuses the first line of a new text that ends in a backslash right
+- [x] `Zone::check_new_text` refuses the first line of a new text that ends in a backslash right
       before its line end, an LF or a CRLF, in the order of the lines, with `EscapedLineEnd`, and
       only then the end of ADR-173 (reviews REC-001 and RECA-002). The check of a file that an edit
       makes the zone read takes the new warning, and a thaw with `--serial-bump` checks the files of

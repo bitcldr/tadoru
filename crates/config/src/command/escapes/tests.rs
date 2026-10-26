@@ -1,5 +1,5 @@
 //! Tests of the check of the escapes of a new text of a zone file: a backslash at the very end
-//! that escapes nothing (ADR-173).
+//! that escapes nothing (ADR-173), and a backslash right before a CRLF line end (ADR-174).
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,10 @@ const META: &str = "name = \"static.test\"\nkind = \"primary\"\n";
 /// The words of the refusal, written by hand.
 const REFUSAL: &str = "the file ends in a backslash that escapes nothing. Remove it if it was not \
                        meant, or write \"\" for an empty word or \\\\ for a backslash";
+
+/// The words of the refusal of a backslash right before a CRLF line end, which a backslash before
+/// an LF line end gets too, written by hand.
+const CRLF_REFUSAL: &str = "a backslash escapes the end of the line";
 
 /// The records of `static-test`, four lines, with `extra` after them.
 fn records(extra: &str) -> String {
@@ -45,12 +49,23 @@ fn refused_at<T: std::fmt::Debug>(
     name: &str,
     line: usize,
 ) {
+    refused_with(manager, refused, (name, line), REFUSAL);
+}
+
+/// Assert that `refused` refuses a new text of the file `name` of `static-test` at line `line`,
+/// with the words `words`.
+fn refused_with<T: std::fmt::Debug>(
+    manager: &ConfigManager,
+    refused: Result<T, CommandError>,
+    (name, line): (&str, usize),
+    words: &str,
+) {
     let Err(CommandError::Invalid(error)) = refused else {
-        panic!("a refusal of the backslash at the end of {name}: {refused:?}");
+        panic!("a refusal of a backslash of {name}: {refused:?}");
     };
     assert_eq!(error.file, manager.roots.config.path.join(zone_file(name)));
     assert_eq!(error.line, Some(line));
-    assert_eq!(error.problem, REFUSAL);
+    assert_eq!(error.problem, words);
 }
 
 /// A first boot of a config root that holds `zone.toml` and the files `files` of `static-test`, as
@@ -84,6 +99,26 @@ fn warned(manager: &ConfigManager, revision: u64) -> Vec<(String, usize)> {
         .iter()
         .filter_map(|warning| match warning {
             zone::ZoneWarning::DanglingEscape { file, line, .. } => Some((file.clone(), *line)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The warnings of a backslash right before a CRLF line end of a file of `static-test` in
+/// revision `revision`, by file, first line and count (ADR-174).
+fn warned_crlf(manager: &ConfigManager, revision: u64) -> Vec<(String, usize, usize)> {
+    let unserved = manager.snapshot_of(revision).unwrap();
+    let zone = unserved
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "static-test")
+        .expect("the zone");
+    zone.warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            zone::ZoneWarning::EscapedCrlf {
+                file, line, lines, ..
+            } => Some((file.clone(), *line, *lines)),
             _ => None,
         })
         .collect()
@@ -589,4 +624,112 @@ fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
     assert_eq!((error.line, error.problem.as_str()), (Some(5), REFUSAL));
     std::fs::write(&path, at("note IN TXT a\n")).unwrap();
     thaw("thaw-2").expect("the thaw moves the serial of a text with a line end");
+}
+
+/// A file with such a backslash that the zone already reads and that the command does not write
+/// keeps its warning, and blocks no edit of another file. A new text of it that keeps the
+/// backslash is refused. A file with one that a new `$INCLUDE` line makes the zone read is a new
+/// text, and is refused, by the save and by the dry run; the same edit with the file mended in one
+/// batch passes (ADR-174 point 4, BSP-003).
+#[test]
+fn a_file_with_a_backslash_before_a_crlf_line_end_is_old_where_it_runs_and_new_where_it_is_included()
+ {
+    let escaped = "plug IN A 192.0.2.7\r\nnote IN TXT a\\\r\n";
+    let (_dir, manager) = adopted(&[
+        ("records.zone", &records("$INCLUDE a.zone\n")),
+        ("a.zone", escaped),
+        ("b.zone", "spare IN TXT b\\\r\n"),
+    ]);
+    let edit = replace(
+        &zone_file("records.zone"),
+        &records("$INCLUDE a.zone\nwww IN A 192.0.2.9\n"),
+    );
+    let edited = manager
+        .submit(command("edit", edit), 200)
+        .expect("an edit of another file of the zone");
+    assert_eq!(
+        warned_crlf(&manager, edited.revision),
+        [(String::from("a.zone"), 2, 1)]
+    );
+    let kept = format!("www2 IN A 192.0.2.10\r\n{escaped}");
+    let refused = manager.submit(command("kept", replace(&zone_file("a.zone"), &kept)), 210);
+    refused_with(&manager, refused, ("a.zone", 3), CRLF_REFUSAL);
+
+    let included = || {
+        replace(
+            &zone_file("records.zone"),
+            &records("$INCLUDE a.zone\n$INCLUDE b.zone\n"),
+        )
+    };
+    let refused = manager.submit(command("include", included()), 220);
+    refused_with(&manager, refused, ("b.zone", 1), CRLF_REFUSAL);
+    let dry = manager
+        .check(&command("include-dry", included()), true, 220)
+        .outcome;
+    refused_with(&manager, dry, ("b.zone", 1), CRLF_REFUSAL);
+    let mended = Payload::Batch(vec![
+        included(),
+        replace(&zone_file("b.zone"), "spare IN TXT b\\013\r\n"),
+    ]);
+    manager
+        .submit(command("mended", mended), 230)
+        .expect("the include with the file mended");
+}
+
+/// A thaw that writes such a backslash into `records.zone` is refused at its line, without the bump
+/// and with it: the bump writes such a backslash as `\013`, so the thaw checks the files of the
+/// operator before it (ECR-007). The same thaw with `\013` moves the serial with the bump, and the
+/// file keeps its comment and its CR (ADR-174 points 4 and 5).
+#[test]
+fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() {
+    let (dir, manager, _live) = crate::command::updates::tests::serving();
+    let zone = zone::ZoneId::new("example-test").unwrap();
+    let origin = || tadoru_core::ChangeOrigin::Api {
+        user: "operator".into(),
+    };
+    let frozen = match manager
+        .freeze(&zone, super::super::tests::id("freeze"), origin(), 300)
+        .unwrap()
+    {
+        super::super::Freeze::Made(frozen) => frozen,
+        other => panic!("a freeze is made: {other:?}"),
+    };
+    let at = |serial: u32, extra: &str| {
+        format!(
+            "$TTL 300\n\
+             @  IN SOA ns.example.test. admin.example.test. ( {serial} 3600 600 604800 300 )\n\
+             @  IN NS  ns.example.test.\n\
+             ns IN A   192.0.2.1\n; kept by hand\r\n{extra}"
+        )
+    };
+    let path = dir.path().join("config/zones/example-test/records.zone");
+    let thaw = |name: &str, serial| {
+        manager.thaw(&zone, super::super::tests::id(name), origin(), 400, serial)
+    };
+    for (name, serial, how) in [
+        ("thaw-1", frozen.serial, crate::ThawSerial::Bump),
+        ("thaw-2", frozen.serial + 1, crate::ThawSerial::AsWritten),
+    ] {
+        std::fs::write(&path, at(serial, "note IN TXT a\\\r\n")).unwrap();
+        let Err(CommandError::Invalid(error)) = thaw(name, how) else {
+            panic!("a refusal of the thaw {name}");
+        };
+        assert_eq!(error.file, path);
+        assert_eq!(
+            (error.line, error.problem.as_str()),
+            (Some(6), CRLF_REFUSAL),
+            "{name}"
+        );
+    }
+    std::fs::write(&path, at(frozen.serial, "note IN TXT a\\013\r\n")).unwrap();
+    thaw("thaw-3", crate::ThawSerial::Bump).expect("the thaw moves the serial");
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("; kept by hand\r\nnote IN TXT a\\013\r\n"),
+        "{written:?}"
+    );
+    assert!(
+        !written.contains(&format!("( {} 3600", frozen.serial)),
+        "{written:?}"
+    );
 }
