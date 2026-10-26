@@ -33,3 +33,10 @@ path = "fuzz_targets/blocking_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "clients_read"
+path = "fuzz_targets/clients_read.rs"
+test = false
+doc = false
+bench = false
