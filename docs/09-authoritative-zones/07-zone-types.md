@@ -2357,7 +2357,7 @@ as for the other `zone` commands.
       backslash with no word, and the reader of a line of the record route refuses it already
       (task 10a1). Tests. `manual/zones.md` and `manual/troubleshooting.md` name the warning. From
       the review of task 10, R10AA-003.
-- [ ] The `zone_read` target holds the reader to that mark. `Zone::check_new_text` refuses a file
+- [x] The `zone_read` target holds the reader to that mark. `Zone::check_new_text` refuses a file
       of the input only where it ends in an odd run of backslashes, at its last line. A zone that
       reads warns exactly where that check refuses a file that it reaches, and an oracle of the
       target's own finds each such end of a bare word. Without a backslash at the end of a word,
