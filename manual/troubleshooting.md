@@ -572,7 +572,9 @@ zone thaw` refuses the same zones, with the reason after `takes no thaw:`, and a
 frozen. It refuses an edit whose records changed at the serial of the freeze, and names both
 serials: raise the serial in the SOA record, then thaw again, or thaw with `--serial-bump`, which
 raises it for you. `--serial-bump` refuses a `records.zone` whose text cannot take the new serial,
-such as one that an `$INCLUDE` line splits, and the zone stays frozen: raise that serial by hand. A thaw whose generation is active and
+such as one that an `$INCLUDE` line splits, and the zone stays frozen: raise that serial by hand.
+A `records.zone` that ends in a backslash that escapes nothing gets the refusal of
+[A backslash at the end of a zone file](#a-backslash-at-the-end-of-a-zone-file) instead. A thaw whose generation is active and
 whose transaction could not be written stops the zone with `the thaw could not be appended, and the
 next start appends it`, and the server takes no other change of the configuration until it is
 restarted.
@@ -870,14 +872,18 @@ Write the records of that file in place of the line. For a zone from BIND,
 
 A backslash escapes the character after it. At the very end of a `.zone` file, with no line end
 after it, it escapes nothing. A new text of a `.zone` file that ends so is refused. That is an edit,
-a thaw, and a file that a new `$INCLUDE` line reads for the first time. The refusal names the file
-and the line, and the last good configuration keeps serving:
+a thaw, an import, and a file that a new `$INCLUDE` line reads for the first time. The refusal names
+the file and the line, and the last good configuration keeps serving:
 
 ```
 tadoru config: ./data/config/zones/home/records.zone, line 12: the file ends in a backslash that escapes nothing. Remove it if it was not meant, or write "" for an empty word or \\ for a backslash
 ```
 
-The same text again is refused too, where it goes to the server as a change.
+The same text again is refused too, and so is an import of the text that the zone already holds.
+`tadoru zone import` and the import route say `line 12:` and the same words.
+`tadoru config validate` of the zone's directory gives the same refusal, for each `.zone` file in
+it. `tadoru config edit` of such a file that you save untouched says that it is unchanged and sends
+nothing.
 
 A file that the server already runs keeps loading, because earlier builds took such a file: a
 start, a rollback and a restore read it as before. The server drops the backslash, and logs a

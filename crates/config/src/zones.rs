@@ -1534,7 +1534,22 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         .parent()
         .and_then(Path::parent)
         .unwrap_or(Path::new(""));
-    let Entry::Zone(read) = read_entry(root, &id, &parts, false, Logging::Warn)? else {
+    let entry = read_entry(root, &id, &parts, false, Logging::Warn)?;
+    // Each `.zone` file of the directory is a text that the operator asks about before a command
+    // brings it, read by the zone or not yet, so it meets the check of a new text (ADR-173). A
+    // stub holds `records.zone` alone.
+    let directory_of = root.join(DIR).join(id.as_str());
+    let texts = parts.records.iter().map(|text| (RECORDS, text)).chain(
+        parts
+            .included
+            .iter()
+            .map(|(name, text)| (name.as_str(), text)),
+    );
+    for (file, text) in texts {
+        Zone::check_new_text(&id, file, text)
+            .map_err(|error| refused(&directory_of.join(file), &error))?;
+    }
+    let Entry::Zone(read) = entry else {
         // A stub zone, read and checked with its servers. It holds no records to check.
         return Ok(());
     };
@@ -2467,6 +2482,44 @@ pub(crate) mod tests {
         .unwrap();
         let refused = check_one(&directory).expect_err("a zone at localhost");
         assert_eq!(refused.setting.as_deref(), Some("name"), "{refused}");
+    }
+
+    /// `tadoru config validate` of a zone directory refuses a backslash at the very end of any
+    /// `.zone` file in it, read by the zone or not yet, with the file and the line, though the zone
+    /// loads it (ADR-173). Two backslashes pass.
+    #[test]
+    fn check_one_refuses_a_backslash_at_the_end_of_a_zone_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let directory = dir.path().join(DIR).join("home");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join(META), META_TEXT).unwrap();
+        let ended = format!("{RECORDS_TEXT}note IN TXT a\\");
+        std::fs::write(directory.join(RECORDS), &ended).unwrap();
+        let refused = check_one(&directory).expect_err("a backslash at the end");
+        assert_eq!(refused.file, directory.join(RECORDS));
+        assert_eq!(refused.line, Some(6));
+        assert!(
+            refused
+                .problem
+                .starts_with("the file ends in a backslash that escapes nothing"),
+            "{refused}"
+        );
+        std::fs::write(directory.join(RECORDS), format!("{ended}\\")).unwrap();
+        check_one(&directory).expect("an escaped backslash");
+        std::fs::write(directory.join("spare.zone"), "spare IN A 192.0.2.8\\").unwrap();
+        let refused = check_one(&directory).expect_err("a file that no line reads");
+        assert_eq!(
+            (refused.file, refused.line),
+            (directory.join("spare.zone"), Some(1))
+        );
+        // An error before the end hides nothing (review RBS-001).
+        let earlier = "bad IN TXT \"open\nspare IN A 192.0.2.8\\";
+        std::fs::write(directory.join("spare.zone"), earlier).unwrap();
+        let refused = check_one(&directory).expect_err("an earlier error");
+        assert_eq!(
+            (refused.file, refused.line),
+            (directory.join("spare.zone"), Some(2))
+        );
     }
 
     #[test]

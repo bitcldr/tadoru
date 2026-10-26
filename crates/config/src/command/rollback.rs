@@ -5,9 +5,11 @@
 //! sees is not ahead of its own (RFC 1982). So the rollback moves the serial of each zone that it
 //! puts back behind a serial that the zone serves now: by the scheme of the zone in the revision
 //! put back, to the serial after the served one that is ahead of the others. Only the SOA line of
-//! `records.zone` changes, as for `thaw --serial-bump`. Where an `$INCLUDE` line splits that text,
-//! the file is the export of the zone, with a warning: the canonical fallback of
-//! `05-dynamic-updates.md`.
+//! `records.zone` changes, as for `thaw --serial-bump`. Where that text cannot take the serial in
+//! place, the file is the export of the zone, with a warning: the canonical fallback of
+//! `05-dynamic-updates.md`. That is a text that an `$INCLUDE` line splits, and a text that ends in
+//! a backslash that escapes nothing, which the export writes without it, with the same records
+//! (ADR-173).
 //!
 //! The served serials are those that a secondary can hold now: the serial of the zone in the live
 //! snapshot, whatever revision it serves, a stopped zone with the SOA of its files; the serial of
@@ -33,8 +35,9 @@ use crate::zones::Rewritten;
 /// What a rollback logs of the serial of one zone, once its generation is active.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SerialNote {
-    /// The serial moved to `serial`, and `records.zone` is the export of the zone, because an
-    /// `$INCLUDE` line splits its text: the layout of the file is not kept.
+    /// The serial moved to `serial`, and `records.zone` is the export of the zone, because its
+    /// text cannot take the serial in place: an `$INCLUDE` line splits it, or it ends in a
+    /// backslash that escapes nothing. The layout of the file is not kept.
     Whole { zone: zone::ZoneId, serial: u32 },
     /// The apex of the zone changed under its id since the revision put back, so nothing holds the
     /// serial that the apex put back served. The serial `serial` stays.
@@ -63,7 +66,9 @@ impl SerialNote {
                 zone = %zone,
                 serial,
                 "the rollback moved the serial of the zone and wrote its records.zone whole, \
-                 because an $INCLUDE line splits the text, so the layout of the file was not kept"
+                 because its text cannot take the new serial in place, as where an $INCLUDE line \
+                 splits it or where it ends in a backslash that escapes nothing, so the layout of \
+                 the file was not kept"
             ),
             Self::OtherApex { zone, serial } => tracing::warn!(
                 zone = %zone,
@@ -430,8 +435,8 @@ fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
 /// The `records.zone` of zone `id`, whose files are `parts`, with its serial moved to `serial`:
 /// the text with only the serial changed ([`super::thaw::serial_moved`]), and else the export of
 /// the zone with the serial moved, where it reads back as the zone. The second is the canonical
-/// fallback of `05-dynamic-updates.md`, for a text that an `$INCLUDE` line splits. `None` where
-/// neither is.
+/// fallback of `05-dynamic-updates.md`, for a text that an `$INCLUDE` line splits or that ends in a
+/// backslash that escapes nothing. `None` where neither is.
 fn moved_text(
     root: &Path,
     id: &zone::ZoneId,
@@ -672,6 +677,56 @@ mod tests {
         let (made, _) = two_revisions(&same, META, (7, OLD), (7, comment));
         assert_eq!(notes_of(&same, made, 300), []);
         assert_eq!(rolled_back(&same, made), records_at(7, OLD));
+    }
+
+    /// A rollback to a `records.zone` that ends in a backslash that escapes nothing, which a first
+    /// boot adopted, is taken (ADR-173). Where its serial moves, the text cannot take the serial in
+    /// place, so the rollback writes the export of the zone: the backslash goes, the records stay,
+    /// and the note of the rollback says why without naming `$INCLUDE` alone (BSP-006).
+    #[test]
+    fn a_rollback_writes_a_text_that_ends_in_a_lone_backslash_whole() {
+        let (_dir, manager) = manager();
+        let root = manager.roots.config.path.join("zones/static-test");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("zone.toml"), META).unwrap();
+        let ended = records_at(7, "note IN TXT a\\");
+        std::fs::write(root.join("records.zone"), &ended).unwrap();
+        assert_eq!(
+            manager.adopt(100).unwrap(),
+            Some(1),
+            "a first boot takes it"
+        );
+        let edited = Payload::ReplaceFile {
+            path: zone_file("records.zone"),
+            content: records_at(500, "note IN TXT a\n"),
+        };
+        submit(&manager, "edited", edited, 210);
+        let zone = zone::ZoneId::new("static-test").unwrap();
+        assert_eq!(
+            notes_of(&manager, 1, 300),
+            [SerialNote::Whole {
+                zone: zone.clone(),
+                serial: 501
+            }]
+        );
+        let back = submit(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        let written = file_of(&manager, back, "records.zone");
+        assert_eq!(
+            zone::Zone::check_new_text(&zone, "records.zone", &written),
+            Ok(())
+        );
+        let (restored, before) = (
+            manager.snapshot_of(back).unwrap(),
+            manager.snapshot_of(1).unwrap(),
+        );
+        let (restored, before) = (
+            restored.zones.iter().next().unwrap(),
+            before.zones.iter().next().unwrap(),
+        );
+        assert_eq!(restored.soa().serial, 501);
+        assert_eq!(restored.records(), before.records());
+        assert!(restored.warnings().is_empty(), "{:?}", restored.warnings());
+        assert!(!before.warnings().is_empty(), "the revision put back warns");
     }
 
     /// A zone whose `records.zone` an `$INCLUDE` line splits takes the export of the zone with the
