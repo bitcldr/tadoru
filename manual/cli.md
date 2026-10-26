@@ -255,7 +255,8 @@ these:
 A serial that is the same as the served one moves too, where the records differ. The rest of the
 file stays as the old revision wrote it. Where an `$INCLUDE` line splits the file, the rollback
 writes the whole zone into `records.zone`, and the log has a warning. The file that the line named
-stays, and nothing reads it.
+stays, and nothing reads it. A `records.zone` that ends in a backslash that escapes nothing is
+written whole too, with the same records and without the backslash.
 
 The serial stays as the old revision wrote it for a zone that the running revision does not hold,
 such as one deleted since. It also stays, with a warning in the log, in three cases: the name of
@@ -820,7 +821,8 @@ record must be ahead of the serial of the freeze, so a secondary takes the chang
 refuses a change at the serial of the freeze, and names both serials. With `--serial-bump`, it moves
 the serial for you instead: the SOA line of `records.zone` takes the next serial by the `serial`
 scheme of the zone, and the rest of the file stays as you wrote it. A `records.zone` with an
-`$INCLUDE` line takes no bump, so raise its serial by hand. It refuses a file that does not read,
+`$INCLUDE` line takes no bump, so raise its serial by hand. A `records.zone` that ends in a
+backslash that escapes nothing takes no bump either, and the command names its line. It refuses a file that does not read,
 and names the line. It refuses a zone that is not frozen, an edit that turns the zone off, and a
 directory without a `zone.toml` or a `records.zone`. It refuses what the freeze refuses too. A
 refused thaw leaves the zone frozen and its edit in the configuration root, so you can correct the

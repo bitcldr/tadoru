@@ -30,15 +30,19 @@ pub enum ImportRefused {
     Zone(String),
 }
 
-/// Check `text` as the records of zone `id` at `apex`, as one file that holds them all.
+/// Check `text` as the records of zone `id` at `apex`, as one file that holds them all. The text is
+/// a new text, so a backslash at its very end that escapes nothing is refused, before any answer of
+/// no change (ADR-173).
 pub fn checked(
     id: &zone::ZoneId,
     apex: dns_proto::Name<'static>,
     text: &str,
 ) -> Result<(), ImportRefused> {
     use zone::Problem;
-    match zone::Zone::read(id.clone(), apex, text) {
-        Ok(_) => Ok(()),
+    let read = zone::Zone::read(id.clone(), apex, text)
+        .and_then(|_| zone::Zone::check_new_text(id, crate::zones::RECORDS, text));
+    match read {
+        Ok(()) => Ok(()),
         Err(zone::ZoneError::Line {
             line,
             problem:
@@ -173,6 +177,34 @@ mod tests {
             checked(&id(), apex(), "$TTL 300\n@ IN NS ns\n"),
             Err(ImportRefused::Zone(_))
         ));
+    }
+
+    /// The text of an import is a new text, so a backslash at its very end that escapes nothing is
+    /// refused with its line, though the zone would load it (ADR-173). The command line and the
+    /// route check the text before their answer of no change, so the same text again meets it too.
+    /// Two backslashes, and a backslash in a comment at the end, pass.
+    #[test]
+    fn an_import_that_ends_in_a_lone_backslash_is_refused() {
+        let ended = format!("{TEXT}note IN TXT a\\");
+        assert!(zone::Zone::read(id(), apex(), &ended).is_ok(), "it loads");
+        assert_eq!(
+            checked(&id(), apex(), &ended),
+            Err(ImportRefused::Line {
+                line: 5,
+                problem: String::from(
+                    "the file ends in a backslash that escapes nothing. Remove it if it was not \
+                     meant, or write \"\" for an empty word or \\\\ for a backslash"
+                ),
+            })
+        );
+        assert_eq!(
+            checked(&id(), apex(), &format!("{TEXT}note IN TXT a\\\\")),
+            Ok(())
+        );
+        assert_eq!(
+            checked(&id(), apex(), &format!("{TEXT}note IN TXT a ; \\")),
+            Ok(())
+        );
     }
 
     /// A make creates both files. A replace replaces `records.zone` and deletes the other master

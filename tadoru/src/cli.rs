@@ -11449,6 +11449,89 @@ mod tests {
         path.to_str().unwrap().to_string()
     }
 
+    /// [`adopted`] of a config root that holds the zone `home-arpa` at `home.arpa`, with no update
+    /// rule and with `records` as its `records.zone`, as a first boot takes it.
+    fn adopted_with_zone(records: &str) -> (tempfile::TempDir, Roots) {
+        let dir = tempfile::tempdir().unwrap();
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).unwrap();
+        let zone = roots.config.path.join("zones/home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(
+            zone.join("zone.toml"),
+            "name = \"home.arpa\"\nkind = \"primary\"\n",
+        )
+        .unwrap();
+        std::fs::write(zone.join("records.zone"), records).unwrap();
+        let adopted = ConfigManager::open(&roots).unwrap().adopt(100).unwrap();
+        assert_eq!(adopted, Some(1), "a first boot takes such a file");
+        (dir, roots)
+    }
+
+    /// The words of the refusal of a new text that ends in a backslash that escapes nothing.
+    const DANGLING: &str = "the file ends in a backslash that escapes nothing. Remove it if it was \
+                            not meant, or write \"\" for an empty word or \\\\ for a backslash";
+
+    /// `config apply` of a `.zone` file checks the text before its own test of no change, so the
+    /// text that runs, which ends in a backslash that escapes nothing, is refused and is not
+    /// "unchanged" (review RBSA-003, ADR-173 point 4). The same text with that backslash escaped is
+    /// a change, and goes through.
+    #[test]
+    fn apply_of_the_running_text_that_ends_so_is_refused() {
+        let ended = format!("{ZONE}note IN TXT a\\");
+        let (dir, roots) = adopted_with_zone(&ended);
+        let file = zone_file(&dir, "records.zone", &ended);
+        let as_file = Some("zones/home-arpa/records.zone");
+        let refused = apply(&roots, &file, as_file).expect_err("the text that runs ends so");
+        assert_eq!(
+            refused,
+            format!("zones/home-arpa/records.zone, line 7: {DANGLING}")
+        );
+        std::fs::write(&file, format!("{ZONE}note IN TXT a\\\\")).unwrap();
+        apply(&roots, &file, as_file).expect("an escaped backslash");
+        let manager = open(&roots).unwrap();
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
+    }
+
+    /// `zone import --replace` with the server stopped checks the text before its answer of no
+    /// change, so the text that runs, which ends in such a backslash, is refused (review RBSA-003,
+    /// ADR-173 point 6).
+    #[test]
+    fn an_offline_import_of_the_running_text_that_ends_so_is_refused() {
+        let ended = format!("{ZONE}note IN TXT a\\");
+        let (dir, roots) = adopted_with_zone(&ended);
+        let file = zone_file(&dir, "home.zone", &ended);
+        let refused =
+            import_zone(&roots, "home-arpa", None, &file).expect_err("the text that runs ends so");
+        assert_eq!(refused, format!("{file}, line 7: {DANGLING}"));
+        let manager = open(&roots).unwrap();
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// A restore of an archive whose running zone ends in such a backslash goes through: the check
+    /// of a restore holds a file of a zone to the rules of a start, which take it (review RBSA-003,
+    /// ADR-173 point 5).
+    #[test]
+    fn a_restore_of_an_archive_with_such_a_file_goes_through() {
+        let ended = format!("{ZONE}note IN TXT a\\");
+        let (dir, roots) = adopted_with_zone(&ended);
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+        std::fs::remove_dir_all(&roots.config.path).unwrap();
+        std::fs::remove_dir_all(&roots.state.path).unwrap();
+        restore(&roots, &archive, None, true, "0.1.0").expect("a restore takes such a file");
+        let records = roots.config.path.join("zones/home-arpa/records.zone");
+        assert_eq!(std::fs::read_to_string(records).unwrap(), ended);
+    }
+
     /// What the active revision holds at `path`, as text.
     fn held(roots: &Roots, path: &str) -> Option<String> {
         let manager = open(roots).unwrap();
