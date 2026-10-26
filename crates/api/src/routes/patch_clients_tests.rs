@@ -11,15 +11,18 @@ use tadoru_core::Role;
 
 use super::patch_blocking_tests::{Answer, actors, call, running, session, submit};
 
+// `put_clients_tests.rs` uses the helpers marked `pub(super)`. They take the method, the headers
+// and the body from their caller, so keep them free of anything that only a `PATCH` means.
+
 /// The sources the groups below name. No group names `extra`, so a change of
 /// `blocking.toml` can take it out.
-const BLOCKING: &str = "[[source]]\nid = \"strict\"\nurl = \"https://lists.example.com/a\"\n\
+pub(super) const BLOCKING: &str = "[[source]]\nid = \"strict\"\nurl = \"https://lists.example.com/a\"\n\
 \n\
 [[source]]\nid = \"extra\"\nurl = \"https://lists.example.com/b\"\n";
 
 /// The file the tests start from: a comment above the first block of each list, a group on a
 /// list of sources and one on `all`, and a client with keys left out.
-const FILE: &str = "# the groups of the house\n\
+pub(super) const FILE: &str = "# the groups of the house\n\
 [[group]]\n\
 name = \"kids\"\n\
 sources = [\"strict\"]\n\
@@ -40,10 +43,10 @@ group = \"kids\"\n\
 name = \"desk\"\n\
 subnets = [\"198.51.100.0/24\"]\n";
 
-const JSON: (&str, &str) = ("content-type", "application/json");
+pub(super) const JSON: (&str, &str) = ("content-type", "application/json");
 
 /// A request of `uri`, from the socket's own uid where `local` is set.
-fn ask(
+pub(super) fn ask(
     method: &str,
     uri: &str,
     headers: &[(&str, &str)],
@@ -72,28 +75,28 @@ fn patch(headers: &[(&str, &str)], body: &str, local: bool) -> Request<Body> {
 }
 
 /// A `PATCH /api/blocking` from the socket.
-fn patch_blocking(body: &str) -> Request<Body> {
+pub(super) fn patch_blocking(body: &str) -> Request<Body> {
     ask("PATCH", "/api/blocking", &[JSON], body, true)
 }
 
 /// A `GET /api/clients` from the socket.
-fn read() -> Request<Body> {
+pub(super) fn read() -> Request<Body> {
     ask("GET", "/api/clients", &[], "", true)
 }
 
 /// The text of `name` in the running generation, or `None` where it holds none.
-fn text_of(manager: &config::ConfigManager, name: &str) -> Option<String> {
+pub(super) fn text_of(manager: &config::ConfigManager, name: &str) -> Option<String> {
     manager
         .file_of(running(manager), &PathBuf::from(name))
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap())
 }
 
-fn text(manager: &config::ConfigManager) -> Option<String> {
+pub(super) fn text(manager: &config::ConfigManager) -> Option<String> {
     text_of(manager, "clients.toml")
 }
 
-fn replaced(manager: &config::ConfigManager, name: &str, content: &str) {
+pub(super) fn replaced(manager: &config::ConfigManager, name: &str, content: &str) {
     let payload = config::Payload::ReplaceFile {
         path: PathBuf::from(name),
         content: content.to_owned(),
@@ -102,19 +105,19 @@ fn replaced(manager: &config::ConfigManager, name: &str, content: &str) {
 }
 
 /// The two files of the house.
-fn house(manager: &config::ConfigManager) {
+pub(super) fn house(manager: &config::ConfigManager) {
     replaced(manager, "blocking.toml", BLOCKING);
     replaced(manager, "clients.toml", FILE);
 }
 
 /// How many generations the store holds. A refused change can take a revision number and adds no
 /// generation, so a count of generations says how many changes applied.
-fn generations(manager: &config::ConfigManager) -> usize {
+pub(super) fn generations(manager: &config::ConfigManager) -> usize {
     manager.generations().revisions().len()
 }
 
 /// What a test holds still across a refusal: the text of the file, the revision, and the ledger.
-fn still(manager: &config::ConfigManager) -> (Option<String>, u64, usize, Vec<String>) {
+pub(super) fn still(manager: &config::ConfigManager) -> (Option<String>, u64, usize, Vec<String>) {
     (
         text(manager),
         running(manager),
@@ -708,7 +711,7 @@ async fn an_empty_list_or_null_takes_every_client_out() {
 
 /// A server whose write path the test holds: the two files of the house when `house` is set, else
 /// `blocking.toml` alone and no `clients.toml`.
-fn held(house_too: bool) -> Held {
+pub(super) fn held(house_too: bool) -> Held {
     let hold = std::sync::Arc::new(crate::testing::Hold::default());
     let (dir, state, manager, _, writer) =
         crate::testing::served_holding(Role::Admin, std::sync::Arc::clone(&hold));
@@ -735,33 +738,77 @@ fn held(house_too: bool) -> Held {
     }
 }
 
-struct Held {
+pub(super) struct Held {
     _dir: tempfile::TempDir,
-    state: crate::ApiState,
-    manager: std::sync::Arc<config::ConfigManager>,
+    pub(super) state: crate::ApiState,
+    pub(super) manager: std::sync::Arc<config::ConfigManager>,
     hold: std::sync::Arc<crate::testing::Hold>,
     router: axum::Router,
 }
 
+/// Clears the hold of a held write path when it goes, on a failure too, so a change held in the
+/// check of the applier is let go rather than left waiting.
+struct Release(std::sync::Arc<crate::testing::Hold>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        self.0
+            .held
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Wait until `ready`, about five seconds at most, and fail with `what` after that.
+async fn until(what: &str, ready: impl Fn() -> bool) {
+    for _ in 0..5000 {
+        if ready() {
+            return;
+        }
+        tokio::task::yield_now().await;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(ready(), "{what}");
+}
+
 impl Held {
     /// `first` and `second` at once, in that order for certain: `first` holds the lock of the
-    /// applier in its check while `second` is sent, and is let go after.
-    async fn in_order(&self, first: Request<Body>, second: Request<Body>) -> (Answer, Answer) {
+    /// applier in its check while `second` is sent, and is let go once `second` has taken its
+    /// place in the queue of the write path, which it takes just before it waits on that lock.
+    /// Each wait is bounded, and a failure lets the held change go.
+    pub(super) async fn in_order(
+        &self,
+        first: Request<Body>,
+        second: Request<Body>,
+    ) -> (Answer, Answer) {
         use std::sync::atomic::Ordering;
         let entered = self.hold.entered.load(Ordering::SeqCst);
+        let free = self.state.writing.available_permits();
         self.hold.held.store(true, Ordering::SeqCst);
+        let release = Release(std::sync::Arc::clone(&self.hold));
         let router = self.router.clone();
         let one = tokio::spawn(async move { call(&router, first).await });
-        while self.hold.entered.load(Ordering::SeqCst) == entered {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        until("the first change never reached the applier", || {
+            self.hold.entered.load(Ordering::SeqCst) > entered
+        })
+        .await;
         let router = self.router.clone();
         let two = tokio::spawn(async move { call(&router, second).await });
-        // Time for the second to reach the applier and wait on its lock.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        self.hold.held.store(false, Ordering::SeqCst);
+        until("the second change never reached the write path", || {
+            self.state.writing.available_permits() + 2 <= free
+        })
+        .await;
+        drop(release);
         (one.await.unwrap(), two.await.unwrap())
     }
+}
+
+/// A first request that never reaches the applier fails the helper within its bound, rather than
+/// waiting for ever.
+#[tokio::test]
+#[should_panic(expected = "the first change never reached the applier")]
+async fn a_held_pair_whose_first_never_applies_fails_in_time() {
+    let held = held(true);
+    held.in_order(read(), read()).await;
 }
 
 /// On a generation without the file, a change adds it. Two changes held to overlap, with no
@@ -830,7 +877,7 @@ async fn an_empty_change_of_an_absent_file_adds_nothing() {
 
 /// Whether the running revision passes both checks across the two files: each source that a
 /// group names is defined, and each group that a pattern names is declared.
-fn consistent(state: &crate::ApiState) -> bool {
+pub(super) fn consistent(state: &crate::ApiState) -> bool {
     let snapshot = state.live.snapshot();
     let defined: Vec<&str> = snapshot
         .blocking

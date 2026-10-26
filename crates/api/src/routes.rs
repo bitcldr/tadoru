@@ -70,7 +70,10 @@ pub fn router() -> Router<ApiState> {
         .route("/session", get(read_session).post(log_in).delete(log_out))
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{token}", axum::routing::delete(revoke_token))
-        .route("/clients", get(clients).patch(patch_clients))
+        .route(
+            "/clients",
+            get(clients).patch(patch_clients).put(replace_clients),
+        )
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
         .route("/blocking/sources", get(blocking_sources))
@@ -4164,6 +4167,53 @@ async fn patch_clients(
     .await
 }
 
+/// Replace `clients.toml` with the text in the body.
+///
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+#[utoipa::path(
+    put,
+    path = "/api/clients",
+    tag = "configuration",
+    params(
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    request_body(
+        content = String,
+        content_type = "text/plain",
+        description = "The whole file, as its own text. Not JSON: this replaces the file, comments and all, byte for byte. Any content type is taken. The file is checked whole and with `blocking.toml`. A server that has no `clients.toml` gets one, and an empty body writes an empty file, so no client and no group but `default` is left",
+        example = "# the devices of the house\n[[group]]\nname = \"kids\"\nsources = \"all\"\n\n[[client]]\nname = \"kids-tablet\"\naddresses = [\"192.168.1.20\"]\ngroup = \"kids\"\n",
+    ),
+    responses(
+        (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:4b8e1f06c27d93a5e0c1b7d2"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`: a group naming a source it does not define, or a group gone that one of its `[[regex]]` rules names"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+async fn replace_clients(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    // The credential first, then the body, as for `/api/blocking`. The applier checks the file
+    // whole and with `blocking.toml` under its lock, so a change of that file that races this one
+    // sees its result.
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    replace_file(&state, &headers, SettingsFile::Clients, &body, &caller).await
+}
+
 /// What a range query asks for.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 pub struct Range {
@@ -6403,6 +6453,7 @@ pub(crate) fn now_seconds() -> i64 {
         patch_blocking,
         replace_blocking,
         patch_clients,
+        replace_clients,
         crate::dry_run::check_server,
         crate::dry_run::check_node,
         crate::dry_run::check_blocking,
@@ -6657,6 +6708,11 @@ mod read_clients_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/patch_clients_tests.rs"]
 mod patch_clients_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/put_clients_tests.rs"]
+mod put_clients_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

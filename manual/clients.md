@@ -259,6 +259,42 @@ To rename a group that a rule names, take three steps in this order:
 2. In `blocking.toml`, change the old name in the rule's `groups` to the new one.
 3. In `clients.toml`, move the clients to the new group and delete the old group, in one body.
 
+To replace the whole file, send its text with `PUT`:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock -H 'accept: text/plain' -D headers.txt \
+  http://localhost/api/clients > clients.toml
+TAG=$(grep -i '^etag:' headers.txt | cut -d' ' -f2 | tr -d '\r')
+KEY=$(uuidgen)
+# Edit clients.toml, then send it back with the ETag of that read.
+curl -s --unix-socket ./data/run/api.sock -X PUT -H "if-match: $TAG" \
+  -H "idempotency-key: $KEY" --data-binary @clients.toml http://localhost/api/clients
+```
+
+The server keeps the text as you sent it, byte for byte, with its comments and its line ends. Any
+content type is taken, so `--data-binary` alone does. The body can be up to 4 MiB, and a larger one
+is refused with 413 before it is read. A server that has no `clients.toml` gets one. An empty body
+writes an empty file: no client is left, and no group but the built-in `default`. A `PATCH` that
+leaves the file empty adds no file. A `PUT` is different, because it says what the file is.
+
+The text is checked as a whole, and against `blocking.toml`, before anything changes. The server
+refuses these with 422:
+
+- a file that does not read as TOML, or a key that the file does not take
+- a client or a group that the server cannot use
+- a group that names a source that `blocking.toml` does not define
+- a file without a group that a `[[regex]]` rule names
+
+The answer names the line or the setting, and the file stays as it was.
+
+`$TAG` is the `ETag` of the read. If any file of the configuration changed since that read, the
+answer is 409 and nothing is written. Then read the file again, make your edit on it, and send it
+with the new tag. Where the answer did not arrive, or was a 503 `still-writing`, you do not know
+whether the change landed. Send the same request with the same `$KEY`. It answers with the outcome
+of the first, and does not apply it twice. A request with a new key or with none is a new change.
+Without a key, the same text sent again against the same revision is the same change. So a refused
+text sent again answers 409 `already-refused` until something changes.
+
 On the machine this needs no token, as for the read. From anywhere else it needs an operator's or
 an administrator's credentials, and a viewer is refused with 403.
 
