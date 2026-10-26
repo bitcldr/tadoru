@@ -48,6 +48,9 @@ truth.
 - `\X` is the character `X`, and `\DDD` is the octet with that decimal value.
 - A backslash at the very end of a file, with no line end after it, escapes nothing. A new text
   is refused for it, and a file that runs reads as before, with a warning (below, ADR-173).
+- A backslash right before a CRLF line end escapes the CR (carriage return) of the line end. A new
+  text is refused for it, as for a backslash before an LF (line feed), and a file that runs reads as
+  before, with the CR in the word and a warning (below, ADR-174).
 - `\# <length> <hex>` is the data of any type in the generic form
   ([RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 5).
 
@@ -113,6 +116,48 @@ from a text that runs.
 - The refusal names the file and the line: "the file ends in a backslash that escapes nothing.
   Remove it if it was not meant, or write "" for an empty word or \\ for a backslash". `""` keeps an
   empty word, and `\\` keeps one backslash.
+
+### A backslash before a CRLF line end
+
+The reader takes an LF as the line end and a CR as a blank, so a file with CRLF line ends reads as a
+file with LF line ends. A backslash right before an LF is refused (`EscapedLineEnd`). Right before a
+CRLF line end, the backslash escapes the CR instead: `x IN TXT a\` with a CRLF line end reads the
+string `a` and a CR. Every build before ADR-174 read it so, with no word. So a file that runs can
+hold one, and the rule of ADR-173 splits a new text from a text that runs. RFC 1035 section 5.1 does
+not settle the case. This is the stricter reading of this server.
+
+- The case is a backslash that escapes a CR with an LF right after it, in a bare word: an odd run of
+  backslashes, outside a quoted string and a comment, on any line, inside parentheses too, and in
+  the record of an `;off` line. A backslash before a CR with no LF right after it escapes a blank,
+  as `\ ` does, and stays as it is: mid-word, before another CR, and at the very end of a file. In
+  a quoted string, the LF ends the line inside the string, which the reader refuses already.
+- The reader reads such a file as before, and the word keeps the CR. The cut marks the case where
+  `bare` meets it, and keeps the first line of each file and the count, with no list of lines. The
+  zone warns with `ZoneWarning::EscapedCrlf`, and a stub with `StubWarning::EscapedCrlf`, once for
+  each file, with the file, the first line and the count. An update keeps the warning.
+- `Zone::check_new_text` reads every line of a text in a lexical pass of its own, by the rules of
+  `bare`. It refuses the first line that ends in a backslash right before its line end, an LF or a
+  CRLF, in the order of the lines, with `Problem::EscapedLineEnd`, before the check of the end of
+  the file. So a file with both line ends names its first such line (reviews REC-001 and
+  RECA-002), and a file that no `$INCLUDE` reads is held to a backslash before an LF too. Only the parentheses that the lines above leave open carry from line to line, as
+  in the check of the end. Where the cut reads the whole text, the first line and the count of the
+  pass are those of its mark.
+- The write path, the shortcuts and the old texts are those of the backslash at the end of a file
+  (above). A thaw with `--serial-bump` checks the files that the operator wrote before it moves the
+  serial, because the move rewrites `records.zone`.
+- `Document::apply` runs the same pass over the text that it builds, and writes the backslash of
+  each such escape as `\013`, in place: `a\` and a CRLF become `a\013` and the CRLF. The word keeps
+  byte 13, and every other byte of the file stays. So a checkpoint, a freeze that checkpoints the
+  zone, the serial move of a rollback and the bump of a thaw keep the comments and the layout, and
+  the warning goes. A freeze with no update past the base of its journal writes no file, and the
+  warning stays (review RECA-004). Plan 1
+  wrote the zone whole there, and review ECP-001 found that it dropped every comment and refused a
+  thaw with `--serial-bump`.
+- The refusal names the file and the line: "a backslash escapes the end of the line", the words of
+  the refusal before an LF line end. The warning says "the file records.zone has a backslash right
+  before a CRLF line end on line 12, and on 2 more lines, so the server keeps the CR in the word.
+  Remove the backslash if it was not meant, or write \013 for a CR. A new text of the file that
+  keeps it is refused".
 
 ### The mark `;refreshed=`
 
@@ -260,12 +305,13 @@ enum Held {
 }
 
 impl Document {
-    /// Apply a change and return the new text. Untouched lines come back byte for byte.
+    /// Apply a change and return the new text. Untouched lines come back byte for byte, but for
+    /// rule 10.
     pub fn apply(&self, change: &Change) -> Result<String, Rewrite>;
 }
 ```
 
-`apply` follows nine rules:
+`apply` follows ten rules:
 
 1. A removed record loses its entry: the lines of its span go. A comment on a line of its own above
    the entry stays, because it can describe the next entry as well.
@@ -338,9 +384,14 @@ impl Document {
    holds does not map. After a checkpoint, the order of a set and of the records turned off is the
    order of the file. It can differ from the order that the replay served, which puts a record
    turned on at the end of its set and a record turned off at the end of the list.
+10. Each backslash right before a CRLF line end, which escapes the CR, is written as `\013` in the
+    text that `apply` gives, on a line that the change touches or not (ADR-174 point 5). The word
+    keeps byte 13, so the text reads as the same records. Every other byte stays.
 
-A change that `apply` cannot map returns `Rewrite::Canonical`: a removed record with no entry, a
-zone that `$INCLUDE` splits, and a text whose last byte is a lone backslash with no line end. That
+A backslash right before a CRLF line end is no reason for `Canonical`: `apply` writes it as `\013` in
+place (above). A change that `apply` cannot map returns `Rewrite::Canonical`: a removed record with
+no entry, a zone that `$INCLUDE` splits, and a text whose last byte is a lone backslash with no line
+end. That
 is a backslash that escapes nothing, which the reader drops with a warning, and also a comment that
 ends in a backslash, which gives no warning and loses nothing. An added line takes the line end of the first line of the text, so a CRLF file
 stays CRLF. The caller then writes the zone with the export writer and logs a warning that the
