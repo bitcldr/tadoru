@@ -3,6 +3,7 @@
 import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { EditTitle } from "@/components/rules/edit-title"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -88,15 +89,18 @@ export function NameDialog({ list, entry, taken, removed, other, onClose, onDone
     )
   }
 
-  const title = entry
-    ? t("rules.dialog.editTitle", { name: String(entry.name ?? "") })
-    : t(list === "block" ? "rules.addBlock" : "rules.addAllow")
+  const title = entry ? (
+    <EditTitle text={String(entry.name ?? "")} />
+  ) : (
+    t(list === "block" ? "rules.addBlock" : "rules.addAllow")
+  )
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent className="sm:max-w-lg">
         <form ref={form} onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
           <DialogHeader>
-            <DialogTitle>{title}</DialogTitle>
+            {/* A long name breaks anywhere, so the title fits a phone. */}
+            <DialogTitle className="pr-6 leading-snug break-all">{title}</DialogTitle>
             <DialogDescription>{t("rules.dialog.about")}</DialogDescription>
           </DialogHeader>
           {field("name", true)}

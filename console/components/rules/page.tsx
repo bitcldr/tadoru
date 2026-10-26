@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next"
 import { Ask } from "@/components/feedback/ask"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { NameDialog } from "@/components/rules/name-dialog"
+import { PatternDialog } from "@/components/rules/pattern-dialog"
 import { RuleRows, type RowTarget, type TargetOutcome } from "@/components/rules/rule-list"
 import { EntryMenu, ListsReview } from "@/components/settings/list-parts"
 import { SaveBar } from "@/components/settings/save-bar"
@@ -28,9 +29,8 @@ import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/settings/form"
 import { draftOf, type ListsState, type Row, rowsOf, waitingLists } from "@/lib/settings/lists-draft"
 
-// The adds and edits of the page. A pattern has no dialog yet, so its tab
-// has none.
-const ADD: Record<"block" | "allow", string> = { block: "rules.addBlock", allow: "rules.addAllow" }
+// The add button of each tab.
+const ADD: Record<RuleList, string> = { block: "rules.addBlock", allow: "rules.addAllow", regex: "rules.addRegex" }
 
 type Place = { list: RuleList; key: string }
 
@@ -95,7 +95,6 @@ export function Rules() {
         </Button>
       )
     }
-    if (list === "regex") return null
     const entry = entryText(list)(row.entry)
     return (
       <EntryMenu
@@ -207,6 +206,18 @@ export function Rules() {
           }
         />
       ) : null}
+      {dialog !== null && dialog.list === "regex" && (dialog.key === "new" || editing !== null) ? (
+        <PatternDialog
+          entry={editing?.entry}
+          added={editing !== null && draftOf(state, "regex").added.includes(editing.key)}
+          onClose={() => setDialog(null)}
+          onDone={(entry) => {
+            if (editing === null) edit.add("regex", entry)
+            else edit.edit("regex", editing.key, entry)
+            setDialog(null)
+          }}
+        />
+      ) : null}
       {dialog !== null && dialog.list !== "regex" && (dialog.key === "new" || editing !== null) ? (
         <NameDialog
           list={dialog.list}
@@ -248,7 +259,7 @@ type TabsProps = {
   target: RowTarget | null
   onTargetDone: () => void
   actions?: (list: RuleList, row: Row) => React.ReactNode
-  onAdd: (list: "block" | "allow") => void
+  onAdd: (list: RuleList) => void
   onPick: (list: string, pick: "mine" | "theirs") => void
 }
 
@@ -264,11 +275,13 @@ function RuleTabs(props: TabsProps) {
   // On a phone the tabs scroll sideways, so the active tab comes into view
   // when the page opens and when the tab changes.
   const strip = useRef<HTMLDivElement>(null)
+  // A new mark makes the tab wider, so it comes into view again then.
+  const activeMark = marks[active]
   useEffect(() => {
     strip.current
       ?.querySelector<HTMLElement>("[role=tab][aria-selected=true]")
       ?.scrollIntoView({ block: "nearest", inline: "nearest" })
-  }, [active])
+  }, [active, activeMark])
   return (
     <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-4">
       {/* On a phone the list scrolls sideways in its own box. */}
@@ -309,15 +322,12 @@ function RuleTabs(props: TabsProps) {
                 aria-label={t("rules.find")}
                 className="max-w-sm"
               />
-              {writer && tab.id !== "regex" ? (
-                <Button size="sm" onClick={() => onAdd(tab.id === "block" ? "block" : "allow")}>
+              {writer ? (
+                <Button size="sm" onClick={() => onAdd(tab.id)}>
                   {t(ADD[tab.id])}
                 </Button>
               ) : null}
             </div>
-            {writer && tab.id === "regex" ? (
-              <p className="text-muted-foreground text-sm">{t("rules.patternsLater")}</p>
-            ) : null}
             <ListOf
               list={tab.id}
               label={t(tab.label)}

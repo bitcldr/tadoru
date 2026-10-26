@@ -110,17 +110,17 @@ export function patternInputs(entry: Entry = {}): PatternInputs {
   }
 }
 
-// A change to "Allow" clears the mode and the addresses, because the server
-// refuses them on an allow rule.
+// A change of the action. The inputs keep the mode and the addresses, so a
+// switch to "Allow" and back loses nothing. patternOf leaves them out of an
+// allow rule, because the server refuses them there.
 export function withAction(inputs: PatternInputs, action: string): PatternInputs {
-  if (action !== "allow") return { ...inputs, action }
-  return { ...inputs, action, mode: "", block_v4: "", block_v6: "" }
+  return { ...inputs, action }
 }
 
-// A change to a mode other than `address` clears the addresses.
+// A change of the mode. The inputs keep the addresses, and patternOf leaves
+// them out of the entry for a mode other than `address`.
 export function withMode(inputs: PatternInputs, mode: string): PatternInputs {
-  if (mode === "address") return { ...inputs, mode }
-  return { ...inputs, mode, block_v4: "", block_v6: "" }
+  return { ...inputs, mode }
 }
 
 // The entry of a pattern. It starts from the entry that the dialog opened,
@@ -160,6 +160,24 @@ export function patternOf(inputs: PatternInputs, before?: Entry, added = false):
     put(entry, member.key, values[member.key], member.fallback, before?.[member.key], added)
   }
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, entry }
+}
+
+// The groups that the dialog of a pattern offers: those of GET /api/clients,
+// in their order, then each group that the entry names and the read does not
+// hold, so it stays checked. Where the read failed (`read` null), only the
+// groups that the entry names.
+export function groupChoices(read: readonly string[] | null, named: readonly string[]): string[] {
+  const known = read ?? []
+  return [...known, ...named.filter((name) => !known.includes(name))]
+}
+
+// The groups after a check box changed. They follow the order of `choices`,
+// so a group checked off and on again goes back to its place.
+export function toggleGroup(choices: readonly string[], named: readonly string[], name: string, on: boolean): string[] {
+  const next = new Set(named)
+  if (on) next.add(name)
+  else next.delete(name)
+  return [...choices.filter((group) => next.has(group)), ...[...next].filter((group) => !choices.includes(group))]
 }
 
 // The query types of the text, one on each line. A type named twice stays,
