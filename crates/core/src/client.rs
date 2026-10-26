@@ -507,6 +507,20 @@ impl Clients {
         self.names.iter().zip(self.groups.iter().copied())
     }
 
+    /// Every client with its id and the group it is in, `default` first, in the order of
+    /// [`pairs`](Self::pairs).
+    ///
+    /// For a caller that asks the table about each client, such as
+    /// [`selectors`](Self::selectors). The id comes from the table, so it names the client
+    /// beside it, and [`ClientId::at`] stays private to this crate. A place past what an id
+    /// can count is never there, because [`add`](Self::add) refuses the client that would
+    /// take it.
+    pub fn rows(&self) -> impl Iterator<Item = (ClientId, &ClientName, GroupId)> {
+        self.pairs()
+            .enumerate()
+            .filter_map(|(index, (name, group))| Some((ClientId::at(index)?, name, group)))
+    }
+
     /// How many clients were added, which is every name but `default`.
     pub fn declared(&self) -> usize {
         self.names.len().saturating_sub(1)
@@ -1098,6 +1112,51 @@ mod tests {
         let only = add(&mut table, "iot");
         assert_eq!(table.name(only).map(ClientName::as_str), Some("iot"));
         assert_eq!(table.name(ClientId::at(2).expect("in range")), None);
+    }
+
+    /// Each row carries the id that the table gave its client, so a caller outside this crate
+    /// can ask about the client. The names and the groups are those of `pairs`.
+    #[test]
+    fn the_rows_carry_the_id_of_each_client() {
+        let mut table = Clients::default();
+        let laptop = add(&mut table, "laptop");
+        let kids = table
+            .add(
+                ClientName::new("tablet").expect("a name"),
+                GroupId::at(1).expect("in range"),
+            )
+            .expect("a client this table can hold");
+        table.claim_address(address("192.168.1.20"), kids).unwrap();
+
+        let rows: Vec<(ClientId, String, GroupId)> = table
+            .rows()
+            .map(|(id, name, group)| (id, name.to_string(), group))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    ClientId::FALLBACK,
+                    String::from("default"),
+                    GroupId::DEFAULT
+                ),
+                (laptop, String::from("laptop"), GroupId::DEFAULT),
+                (
+                    kids,
+                    String::from("tablet"),
+                    GroupId::at(1).expect("in range")
+                ),
+            ]
+        );
+        for (id, name, group) in table.rows() {
+            assert_eq!(table.name(id), Some(name));
+            assert_eq!(table.group_of(id), Some(group));
+        }
+        assert_eq!(table.rows().count(), table.pairs().count());
+        assert_eq!(
+            table.selectors(rows[2].0).addresses(),
+            &[address("192.168.1.20")]
+        );
     }
 
     /// One client's selectors, in a fixed order, and none of another client's. The
