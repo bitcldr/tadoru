@@ -1,0 +1,77 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { fieldOfProblem } from "../../../lib/settings/draft.ts"
+import type { Keyed } from "../../../lib/settings/list-changes.ts"
+import { entryOfProblem } from "../../../lib/settings/problems.ts"
+
+const FILE = "/srv/tadoru/config/blocking.toml"
+
+const SENT: Record<string, readonly Keyed[]> = {
+  source: [
+    { key: "s-1", entry: { id: "a" } },
+    { key: "s-2", entry: { id: "b" } },
+    { key: "s-3", entry: { id: "c" } },
+  ],
+  regex: [
+    { key: "r-1", entry: { pattern: "ads" } },
+    { key: "r-2", entry: { pattern: "track" } },
+  ],
+}
+
+test("entryOfProblem finds the entry at the place of a refusal, with its member", () => {
+  assert.deepEqual(entryOfProblem({ setting: "source[2].url", file: FILE }, SENT), {
+    list: "source",
+    key: "s-3",
+    member: "url",
+  })
+  assert.deepEqual(entryOfProblem({ setting: "regex[0].pattern", file: FILE }, SENT), {
+    list: "regex",
+    key: "r-1",
+    member: "pattern",
+  })
+  assert.deepEqual(entryOfProblem({ setting: "source[1]" }, SENT), { list: "source", key: "s-2", member: null })
+})
+
+test("a refusal of the check at regex[1].pattern gives the key of the second sent pattern", () => {
+  assert.equal(entryOfProblem({ setting: "regex[1].pattern", file: FILE }, SENT)?.key, "r-2")
+})
+
+test("entryOfProblem counts the place in the sent list, so a removed row before it does not count", () => {
+  // The draft held a, a removed row, then b and c. The save sent b and c alone.
+  const sent = { source: [SENT.source?.[1], SENT.source?.[2]] as Keyed[] }
+  assert.equal(entryOfProblem({ setting: "source[1].url", file: FILE }, sent)?.key, "s-3")
+})
+
+test("entryOfProblem gives null for a member alone, a list alone, and a place past the end", () => {
+  assert.equal(entryOfProblem({ setting: "url", file: FILE }, SENT), null)
+  assert.equal(entryOfProblem({ setting: "source", file: FILE }, SENT), null)
+  assert.equal(entryOfProblem({ setting: "source[3].url", file: FILE }, SENT), null)
+  assert.equal(entryOfProblem({}, SENT), null)
+})
+
+test("entryOfProblem gives null for a list that the screen did not send", () => {
+  assert.equal(entryOfProblem({ setting: "block[0].name", file: FILE }, SENT), null)
+})
+
+test("entryOfProblem gives null for group.kids.sources and for a place of clients.toml", () => {
+  const problem = { setting: "group.kids.sources", file: "/srv/tadoru/config/clients.toml" }
+  assert.equal(entryOfProblem(problem, SENT), null)
+  assert.equal(entryOfProblem({ setting: "source[0].id", file: "/srv/tadoru/config/clients.toml" }, SENT), null)
+})
+
+test("fieldOfProblem gives null for group.kids.sources of clients.toml (waits for 05-blocking-settings.md, which gives blocking.toml its fields)", () => {
+  const problem = { setting: "group.kids.sources", file: "/srv/tadoru/config/clients.toml" }
+  assert.equal(fieldOfProblem("blocking", problem, ["source"]), null)
+})
+
+test("fieldOfProblem with a scope gives only a field of the scope", () => {
+  assert.equal(fieldOfProblem("server", { setting: "max_retries" }, ["max_retries"])?.key, "max_retries")
+  assert.equal(fieldOfProblem("server", { setting: "max_retries" }, ["forward"]), null)
+  assert.equal(fieldOfProblem("server", { setting: "forward[0].to" }, ["forward"])?.key, "forward")
+})
+
+test("fieldOfProblem with the scope source gives null for refresh_hours, and with regex for mode (waits for 05-blocking-settings.md, which gives blocking.toml its fields)", () => {
+  assert.equal(fieldOfProblem("blocking", { setting: "refresh_hours", file: FILE }, ["source"]), null)
+  assert.equal(fieldOfProblem("blocking", { setting: "mode", file: FILE }, ["regex"]), null)
+})
