@@ -1,4 +1,4 @@
-//! The tests of `scripts/fetch-console.sh`. They live here, beside the reader of the pin, because
+//! The tests of `scripts/fetch-console.sh` and `scripts/pin-local-console.sh`. They live here, beside the reader of the pin, because
 //! a pin that `--pin` writes must be one that `Pin::read` takes, and `check` is a module of the
 //! tests alone. Each test copies the script into a temporary tree of the repository, so it never
 //! touches the real `console.toml` or `unpacked/`. It serves a release at the path of a release on
@@ -191,6 +191,9 @@ impl Release {
         }
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-console.sh");
         fs::copy(script, at("repo/scripts/fetch-console.sh")).expect("the script");
+        let local =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/pin-local-console.sh");
+        fs::copy(local, at("repo/scripts/pin-local-console.sh")).expect("the local script");
 
         let key = rcgen::KeyPair::generate().expect("a key");
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("a CA");
@@ -308,9 +311,13 @@ impl Release {
 
     /// The script with the CA, the releases of the test and the shims.
     fn script(&self, args: &[&str]) -> Command {
+        self.named("fetch-console.sh", args)
+    }
+
+    fn named(&self, script: &str, args: &[&str]) -> Command {
         let mut command = Command::new("bash");
         command
-            .arg(self.path("repo/scripts/fetch-console.sh"))
+            .arg(self.path(&format!("repo/scripts/{script}")))
             .args(args)
             .env("TADORU_CONSOLE_CA", self.path("ca.pem"))
             .env(
@@ -873,5 +880,155 @@ fn a_run_that_stops_puts_the_old_console_and_pin_back() {
             "{case}"
         );
         fs::remove_file(release.path("bin/mv")).expect("the shim goes");
+    }
+}
+
+/// A checkout of the console for `pin-local-console.sh`, with a `pnpm` that builds nothing but
+/// copies the zip of the release into `dist/`, and a `mise` that runs what follows `--`.
+fn checkout(release: &Release) -> Option<PathBuf> {
+    if which("node").is_none() {
+        skip("needs node");
+        return None;
+    }
+    let dir = release.path("console");
+    fs::create_dir_all(&dir).expect("the checkout");
+    fs::write(
+        dir.join("package.json"),
+        format!("{{\"version\": \"{VERSION}\"}}\n"),
+    )
+    .expect("package.json");
+    let zip = release.path(&format!("www/{RELEASE}/{ZIP}"));
+    release.shim(
+        "pnpm",
+        &format!(
+            "case \"$1\" in release) mkdir -p dist && cp '{}' dist/ ;; esac",
+            zip.display()
+        ),
+    );
+    release.shim("mise", "shift 4\nexec \"$@\"");
+    Some(dir)
+}
+
+fn local(release: &Release, dir: &Path, extra: &[&str]) -> Output {
+    let dir = dir.to_str().expect("a path");
+    let mut args = extra.to_vec();
+    args.push(dir);
+    release.finish(release.named("pin-local-console.sh", &args))
+}
+
+#[test]
+fn a_local_pin_reads_checks_and_a_second_run_needs_no_force() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let Some(dir) = checkout(&release) else {
+        return;
+    };
+    let output = local(&release, &dir, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("cargo build -p tadoru --features console"));
+    let text = release.pinned().expect("the pin");
+    assert!(text.starts_with("# A LOCAL PIN"), "{text}");
+    let pin = Pin::read(&text).expect("the reader takes the pin");
+    assert_eq!(pin.version(), VERSION);
+    let paths: Vec<Vec<u8>> = console()
+        .iter()
+        .map(|(p, _, _)| p.clone().into_bytes())
+        .collect();
+    let bodies: Vec<Vec<u8>> = console()
+        .iter()
+        .map(|(p, _, _)| fs::read(release.unpacked(p)).expect("an unpacked file"))
+        .collect();
+    let files: Vec<(&[u8], &[u8])> = paths
+        .iter()
+        .zip(&bodies)
+        .map(|(p, b)| (p.as_slice(), b.as_slice()))
+        .collect();
+    assert!(
+        crate::check::check(&pin, &files).is_ok(),
+        "the unpacked console passes"
+    );
+
+    let output = local(&release, &dir, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(release.pinned().as_deref(), Some(text.as_str()));
+    assert_eq!(release.crate_entries(), ["console.toml", "unpacked"]);
+}
+
+#[test]
+fn a_pin_that_is_not_local_is_refused_and_left_alone() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let Some(dir) = checkout(&release) else {
+        return;
+    };
+    release.pin(&release.zip_digest());
+    let before = release.pinned().expect("the pin");
+    let output = local(&release, &dir, &[]);
+    fails_with(&output, "is not a local pin");
+    assert_eq!(release.pinned().as_deref(), Some(before.as_str()));
+    assert!(!release.unpacked("").exists());
+    // fetch-console.sh refuses it too, where the wrapper did not see it.
+    let output = release.run(&[
+        "--local",
+        VERSION,
+        &release
+            .path(&format!("www/{RELEASE}/{ZIP}"))
+            .to_string_lossy(),
+    ]);
+    fails_with(&output, "is not a local pin");
+    assert_eq!(release.pinned().as_deref(), Some(before.as_str()));
+
+    let output = local(&release, &dir, &["--force"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        release
+            .pinned()
+            .expect("the pin")
+            .starts_with("# A LOCAL PIN")
+    );
+}
+
+#[test]
+fn a_local_run_that_stops_leaves_the_pin_and_the_console_as_they_were() {
+    if sh("id -u").as_deref() == Some("0") {
+        skip("cannot make a file that root cannot read");
+        return;
+    }
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let Some(dir) = checkout(&release) else {
+        return;
+    };
+    let output = local(&release, &dir, &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let pinned = release.pinned().expect("the pin");
+    let home = fs::read(release.unpacked("index.html")).expect("index.html");
+    for (entries, message) in [
+        (
+            with(("locked.js".to_owned(), b"x".to_vec(), 0o100_000)),
+            "could not read",
+        ),
+        (with(file("README", b"x")), "no extension"),
+    ] {
+        release.publish(&entries);
+        fails_with(&local(&release, &dir, &[]), message);
+        assert_eq!(
+            release.pinned().as_deref(),
+            Some(pinned.as_str()),
+            "{message}"
+        );
+        assert_eq!(
+            fs::read(release.unpacked("index.html")).expect("index.html"),
+            home
+        );
+        assert!(!release.unpacked("locked.js").exists());
+        assert_eq!(
+            release.crate_entries(),
+            ["console.toml", "unpacked"],
+            "{message}"
+        );
     }
 }
