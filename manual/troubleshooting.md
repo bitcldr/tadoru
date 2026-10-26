@@ -1216,11 +1216,12 @@ is true too of a name this server answers itself, such as `home.arpa`. A `[[forw
 before those names. So where a forward with `dnssec = "validate"` takes the name, the entry is
 accepted. Delete an entry that is refused.
 
-## A list of forwards that a `PATCH` does not write
+## A list of tables that a `PATCH` does not write
 
-A `PATCH` that sends `forward` or `negative_trust_anchor` as a list writes one block per entry in
-the place of the blocks of the file. Two layouts of the file have no blocks to write in place of,
-and the change is refused with 422, naming the setting:
+A `PATCH` that sends a list of tables writes one block per entry in the place of the blocks of the
+file. These lists are `forward` and `negative_trust_anchor` in `server.toml`, and `source`,
+`block`, `allow` and `regex` in `blocking.toml`. Two layouts of the file have no blocks to write in
+place of, and the change is refused with 422, naming the setting:
 
 ```
 setting forward: is written in this file as something other than [[forward]] blocks, so it is not replaced here. Send the whole file
@@ -1231,10 +1232,27 @@ The first is a list written on one line, such as `forward = [{ suffix = "home.la
 second is a block with a table under it, such as a `[forward.x]` header or a dotted key such as
 `x.y = 1`, which no forward takes. Rewrite the entries in the file as `[[forward]]` blocks, with
 `tadoru config edit` or a `PUT` of the whole file, and send the `PATCH` again. An empty list on a
-file that holds `forward = []` is no change, and is not refused.
+file that holds `forward = []` is no change, and is not refused. The same holds for each list of
+`blocking.toml`, with its own name in the message.
 
-A key that a block does not take is refused by its place, such as `forward[0].nosuch`, and the
-message lists the keys that the block takes.
+A key that a block does not take is refused by its place, such as `forward[0].nosuch` or
+`source[0].nosuch`, and the message lists the keys that the block takes.
+
+A `PATCH /api/blocking` with an object, or with a list of objects for a setting that is not a
+list of tables, is refused with 400:
+
+```
+source was sent as a value this body cannot carry. blocking.toml holds no table of settings, and its lists of tables, source, block, allow or regex, go as lists of objects
+bypass was sent as a list of objects, and it takes no tables. Only a list of tables of blocking.toml, source, block, allow or regex, takes objects
+```
+
+Send a list of tables as a list of objects, such as `"source": [{"id": "ours", "url": "..."}]`,
+and every other setting as a value, such as `"bypass": ["192.0.2.7"]`. A key that
+`blocking.toml` does not take is refused with 422, also when it is sent as `null`.
+
+A number above what TOML holds is refused with 400 on every file, such as
+`max_source_bytes was sent as a number past what TOML holds`. A whole number goes up to
+9223372036854775807.
 
 ## A certificate file the server will not take
 

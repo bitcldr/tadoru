@@ -41,7 +41,7 @@ pub fn router() -> Router<ApiState> {
             get(read_server).patch(patch_server).put(replace_server),
         )
         .route("/node", get(read_node).patch(patch_node).put(replace_node))
-        .route("/blocking", get(read_blocking))
+        .route("/blocking", get(read_blocking).patch(patch_blocking))
         .route("/server/check", post(crate::dry_run::check_server))
         .route("/node/check", post(crate::dry_run::check_node))
         .route("/revisions", get(revisions))
@@ -2036,6 +2036,66 @@ async fn read_blocking(
         &state,
         snapshot.revision,
         Json(config::raw::Blocking::from(&snapshot.blocking)),
+    )
+    .await
+}
+
+/// Change the settings and the lists of `blocking.toml` that this names, and leave the rest of the
+/// file alone.
+///
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+#[utoipa::path(
+    patch,
+    path = "/api/blocking",
+    tag = "configuration",
+    params(
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    request_body(
+        content = crate::setting_rules::BlockingPatch,
+        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A file that has no `blocking.toml` gets one. A whole read sent back writes every setting it holds into the file, so send the settings that change alone",
+        example = json!({"mode": "nxdomain", "block": [{"name": "ads.example.com", "note": "the banner of the news site"}]}),
+    ),
+    responses(
+        (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:3e5a91c07bd24f68a1c9e0d2"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting or a list the server cannot use, or a key that `blocking.toml` does not take"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+async fn patch_blocking(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    // The credential first, then the body, as for `/api/node`.
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let body = match crate::problem::text_of(&body) {
+        Ok(body) => body,
+        Err(problem) => return problem.into_response(),
+    };
+    // The payload comes from the body and the file alone, and reads no state. Whether the
+    // generation holds the file is the applier's to decide, under its lock.
+    patch_file(
+        &state,
+        &headers,
+        SettingsFile::Blocking,
+        &body,
+        &caller,
+        Vec::new(),
     )
     .await
 }
@@ -5415,14 +5475,28 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
             continue;
         }
         let Some(toml) = json_as_toml(value) else {
+            // With no object in it, what the value cannot carry is a number past what TOML holds,
+            // and the hint about tables would send the caller the wrong way. Review found it.
+            if !holds_object(value) {
+                return Err(Problem::bad_request(format!(
+                    "{setting} was sent as a number past what TOML holds. A whole number goes \
+                     from -9223372036854775808 to 9223372036854775807"
+                )));
+            }
             // The file can hold a table. This body cannot carry one, because it changes one
             // setting at a time and a table is a group of them. Review found the earlier wording
             // blaming the file for that.
-            return Err(Problem::bad_request(format!(
-                "{setting} was sent as a value this body cannot carry. A list of tables, such \
-                 as forward, goes as a list of objects. One key of a table such as [zones] goes \
-                 by its dotted name, such as zones.default_ttl"
-            )));
+            return Err(Problem::bad_request(match own_lists(file) {
+                Some(lists) => format!(
+                    "{setting} was sent as a value this body cannot carry. {file} holds no \
+                     table of settings, and its lists of tables, {lists}, go as lists of objects"
+                ),
+                None => format!(
+                    "{setting} was sent as a value this body cannot carry. A list of tables, \
+                     such as forward, goes as a list of objects. One key of a table such as \
+                     [zones] goes by its dotted name, such as zones.default_ttl"
+                ),
+            }));
         };
         members.push(Payload::Set {
             path: PathBuf::from(file),
@@ -5451,10 +5525,16 @@ fn tables_as_toml(
         .iter()
         .any(|array| array.setting == setting);
     if !takes_tables {
-        return Err(Problem::bad_request(format!(
-            "{setting} was sent as a list of objects, and it takes no tables. Only a list of \
-             tables of the file, such as forward, takes objects"
-        )));
+        return Err(Problem::bad_request(match own_lists(file) {
+            Some(lists) => format!(
+                "{setting} was sent as a list of objects, and it takes no tables. Only a list of \
+                 tables of {file}, {lists}, takes objects"
+            ),
+            None => format!(
+                "{setting} was sent as a list of objects, and it takes no tables. Only a list of \
+                 tables of the file, such as forward, takes objects"
+            ),
+        }));
     }
     let mut array = toml_edit::Array::new();
     for (at, item) in items.iter().enumerate() {
@@ -5490,6 +5570,33 @@ fn tables_as_toml(
         array.push(entry);
     }
     Ok(array.to_string())
+}
+
+/// The lists of tables of `file` in words, such as `source, block, allow or regex`, where the
+/// refusals of a body name the lists of the file itself: `blocking.toml` and `clients.toml`, which
+/// hold no table of settings. `None` for every other file, whose refusals keep the words that name
+/// `forward` and `[zones]`, byte for byte.
+fn own_lists(file: &str) -> Option<String> {
+    if file != config::blocking::FILE && file != config::clients::FILE {
+        return None;
+    }
+    let names: Vec<&str> = config::rules::arrays_of(std::path::Path::new(file))
+        .iter()
+        .map(|array| array.setting)
+        .collect();
+    match names.split_last()? {
+        (last, []) => Some((*last).to_string()),
+        (last, rest) => Some(format!("{} or {last}", rest.join(", "))),
+    }
+}
+
+/// Whether `value` is an object, or a list that holds one at any depth.
+fn holds_object(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(_) => true,
+        serde_json::Value::Array(items) => items.iter().any(holds_object),
+        _ => false,
+    }
 }
 
 /// Whether a list in `value`, at any depth, holds `null`.
@@ -6065,6 +6172,7 @@ pub(crate) fn now_seconds() -> i64 {
         patch_node,
         replace_node,
         read_blocking,
+        patch_blocking,
         crate::dry_run::check_server,
         crate::dry_run::check_node,
         read_accounts,
@@ -6112,6 +6220,7 @@ pub(crate) fn now_seconds() -> i64 {
         config::raw::Node,
         crate::setting_rules::NodePatch,
         config::raw::Blocking,
+        crate::setting_rules::BlockingPatch,
         Health,
         Liveness,
         Failure,
@@ -6290,6 +6399,11 @@ pub const CONTRACT_VERSION: &str = "2";
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/read_blocking_tests.rs"]
 mod read_blocking_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/patch_blocking_tests.rs"]
+mod patch_blocking_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

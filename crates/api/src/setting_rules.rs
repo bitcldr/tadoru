@@ -11,8 +11,9 @@ use serde_json::{Map, Value};
 /// Fills each property of the components of the files from its rule.
 ///
 /// The reads, `Server`, `ZoneDefaults`, `Node`, `Forward`, `NegativeTrustAnchor`, `Blocking`,
-/// `BlockingSource`, `BlockingEntry` and `BlockingRegex`, get the limits and `default`. The bodies, `ServerPatch` and `NodePatch`, get the limits alone: in a body, a key
-/// that is left out means "leave it alone", not "the default".
+/// `BlockingSource`, `BlockingEntry` and `BlockingRegex`, get the limits and `default`. The bodies,
+/// `ServerPatch`, `NodePatch` and `BlockingPatch`, get the limits alone: in a body, a key that is
+/// left out means "leave it alone", not "the default".
 pub struct SettingRules;
 
 /// Where the default of each key of a component comes from.
@@ -56,7 +57,7 @@ impl utoipa::Modify for SettingRules {
         );
         let zones = server.get("zones").cloned().unwrap_or_default();
         let zone_rules = config::zone_defaults::RULES;
-        let tables: [(&str, &[&[Rule]], Defaults); 11] = [
+        let tables: [(&str, &[&[Rule]], Defaults); 12] = [
             ("Server", &[config::Server::RULES], Defaults::Code(server)),
             ("ZoneDefaults", &[zone_rules], Defaults::Code(zones)),
             ("Forward", &[config::raw::Forward::RULES], Defaults::Rules),
@@ -72,6 +73,7 @@ impl utoipa::Modify for SettingRules {
                 Defaults::None,
             ),
             ("NodePatch", &[config::Node::RULES], Defaults::None),
+            ("BlockingPatch", &[config::Blocking::RULES], Defaults::None),
             (
                 "Blocking",
                 &[config::Blocking::RULES],
@@ -282,6 +284,43 @@ impl utoipa::ToSchema for NodePatch {
     }
 }
 
+/// The body of `PATCH /api/blocking`: the settings of `blocking.toml`, as `Blocking` lists them.
+///
+/// Its own component, as `NodePatch` is, so the limits of the settings reach the body and their
+/// defaults do not. The entries of the four lists keep their components, with the `default` of
+/// each key: a list replaces the whole array, so a key that an entry leaves out does take it.
+pub(crate) struct BlockingPatch;
+
+impl utoipa::PartialSchema for BlockingPatch {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::RefOr;
+        use utoipa::openapi::schema::Schema;
+        let mut file = <config::raw::Blocking as utoipa::PartialSchema>::schema();
+        if let RefOr::T(Schema::Object(object)) = &mut file {
+            object.description = Some(String::from(
+                "The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A \
+                 key that the body leaves out stays as it is, and a key sent as `null` goes back \
+                 to its default. `source`, `block`, `allow` and `regex` take the whole list and \
+                 replace every block of it: the comment lines above each block stay by place, \
+                 and those inside a block are lost. A list equal to the one that runs changes \
+                 nothing, and an empty list or `null` takes every block out.",
+            ));
+        }
+        file
+    }
+}
+
+impl utoipa::ToSchema for BlockingPatch {
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        <config::raw::Blocking as utoipa::ToSchema>::schemas(schemas);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -318,6 +357,13 @@ mod tests {
         assert_eq!(at("Server", "max_retries", "default"), Some(json!(2)));
         assert_eq!(at("ServerPatch", "max_retries", "maximum"), Some(json!(10)));
         assert_eq!(at("ServerPatch", "max_retries", "default"), None);
+        assert_eq!(
+            at("BlockingPatch", "refresh_hours", "minimum"),
+            at("Blocking", "refresh_hours", "minimum")
+        );
+        assert!(at("BlockingPatch", "refresh_hours", "minimum").is_some());
+        assert_eq!(at("BlockingPatch", "refresh_hours", "default"), None);
+        assert!(at("Blocking", "refresh_hours", "default").is_some());
         assert_eq!(
             at("Server", "lame_interval_minutes", "minimum"),
             Some(json!(30))

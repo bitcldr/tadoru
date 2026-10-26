@@ -328,6 +328,13 @@ pub const ROUTES: &[Route] = &[
         SETTINGS_BODY,
     ),
     change(
+        Method::PATCH,
+        "/api/blocking",
+        Needs::Operator,
+        true,
+        SETTINGS_BODY,
+    ),
+    change(
         Method::POST,
         "/api/server/check",
         Needs::Operator,
