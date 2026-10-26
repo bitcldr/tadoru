@@ -1,0 +1,25 @@
+# the lists
+mode = "address"
+block_v4 = "0.0.0.0"
+refresh_hours = 12
+bypass = ["192.168.1.0/24"]
+
+[[source]]
+id = "ads"
+url = "https://lists.example/ads.txt"
+format = "abp"
+
+[[block]]
+name = "ads.example.com"
+note = "the banner"
+
+[[allow]]
+name = "cdn.example"
+
+[[regex]]
+pattern = "^ads[0-9]+\\."
+qtype = ["A", "AAAA"]
+
+[[regex]]
+pattern = "good"
+action = "allow"
