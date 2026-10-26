@@ -213,7 +213,7 @@ and the line. A new text of a `.zone` file that ends so is refused.
 A backslash right before an LF (line feed) line end is refused in every file. In a file with CRLF
 line ends, as Windows writes them, a backslash right before the line end escapes the CR (carriage
 return) instead, and the word keeps the CR. The server reads such a file as before, and logs a
-warning that names the file and the line.
+warning that names the file and the line. A new text of a `.zone` file that holds one is refused.
 
 Each of these types can also be written in the generic form of RFC 3597: `\#`, the length of the
 data in bytes, and the data in hex, in one word or several. `nas IN A \# 4 C0A8010A` is the address

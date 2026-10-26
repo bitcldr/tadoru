@@ -824,7 +824,9 @@ refuses a change at the serial of the freeze, and names both serials. With `--se
 the serial for you instead: the SOA line of `records.zone` takes the next serial by the `serial`
 scheme of the zone, and the rest of the file stays as you wrote it. A `records.zone` with an
 `$INCLUDE` line takes no bump, so raise its serial by hand. A `records.zone` that ends in a
-backslash that escapes nothing takes no bump either, and the command names its line. It refuses a file that does not read,
+backslash that escapes nothing takes no bump either, and the command names its line. A thaw refuses
+a `.zone` file of the zone that you changed and that holds a backslash right before a CRLF line end,
+with the bump and without it, and names its line. It refuses a file that does not read,
 and names the line. It refuses a zone that is not frozen, an edit that turns the zone off, and a
 directory without a `zone.toml` or a `records.zone`. It refuses what the freeze refuses too. A
 refused thaw leaves the zone frozen and its edit in the configuration root, so you can correct the

@@ -735,11 +735,12 @@ pub enum ZoneWarning {
     },
     /// A master file of the zone with a backslash right before a CRLF line end on `lines` lines, the
     /// first of them `line` (ADR-174). The backslash escapes the CR, and the word keeps it, as in
-    /// every build, so the file keeps loading.
+    /// every build, so the file keeps loading. A new text of the file that keeps it is refused
+    /// ([`Zone::check_new_text`]).
     #[error(
         "zone {id}: the file {file} has a backslash right before a CRLF line end on line {line}{}, \
          so the server keeps the CR in the word. Remove the backslash if it was not meant, or write \
-         \\013 for a CR",
+         \\013 for a CR. A new text of the file that keeps it is refused",
         more_lines(.lines)
     )]
     EscapedCrlf {
@@ -1594,25 +1595,33 @@ impl Zone {
         Ok(zone)
     }
 
-    /// Refuse `text`, a new text of the master file `file` of zone `id`, where it ends in a
-    /// backslash that escapes nothing (ADR-173). The reader of a zone takes such a file with
-    /// [`ZoneWarning::DanglingEscape`], so a file that runs keeps loading. A caller that takes a
+    /// Refuse `text`, a new text of the master file `file` of zone `id`, where a backslash stands
+    /// right before a line end, a CRLF (ADR-174) or an LF, or where the text ends in a backslash
+    /// that escapes nothing (ADR-173). The reader of a zone takes such a file with [`ZoneWarning::EscapedCrlf`]
+    /// or [`ZoneWarning::DanglingEscape`], so a file that runs keeps loading. A caller that takes a
     /// new text of the file holds it to this check instead.
     ///
-    /// It reads the last line of the text by the rules of a bare word, in a lexical pass of its own.
-    /// A comment or a quoted string at the end passes. An error of the text before its end hides
-    /// nothing, so a file that the zone does not read yet, and a file with an earlier mistake, are
-    /// held to it too (review RBS-001). Where the reader reads the whole text, the check agrees with
-    /// its warning. The refusal is [`ZoneError::Line`] with [`Problem::DanglingEscape`], at the line
-    /// of the backslash.
+    /// It reads the text by the rules of a bare word, in lexical passes of its own: every line for
+    /// a line end, and the last line for the end. A comment or a quoted string passes. An error of
+    /// the text elsewhere hides nothing, so a file that the zone does not read yet, and a file with
+    /// a mistake, are held to it too (review RBS-001). Where the reader reads the whole text, the
+    /// check agrees with its warnings. The refusal is [`ZoneError::Line`], at the line of the first
+    /// such backslash: [`Problem::EscapedLineEnd`], the refusal of the reader for a backslash
+    /// before an LF, for the first line that ends in one before its CRLF or its LF, in the order of
+    /// the lines (reviews REC-001 and RECA-002), and [`Problem::DanglingEscape`] for the end. Each
+    /// line end comes before the last line, so a line end comes first.
     pub fn check_new_text(id: &ZoneId, file: &str, text: &str) -> Result<(), ZoneError> {
-        match master::dangling_line(text) {
+        let refused = match master::line_end_escapes(text).next() {
+            Some(escape) => Some((escape.line, master::Problem::EscapedLineEnd)),
+            None => master::dangling_line(text).map(|line| (line, master::Problem::DanglingEscape)),
+        };
+        match refused {
             None => Ok(()),
-            Some(line) => Err(ZoneError::Line {
+            Some((line, problem)) => Err(ZoneError::Line {
                 id: id.clone(),
                 file: file.to_owned(),
                 line,
-                problem: master::Problem::DanglingEscape,
+                problem,
             }),
         }
     }
@@ -8946,7 +8955,7 @@ ns.iot     IN A  192.168.6.2
             zone.warnings()[0].to_string(),
             "zone home-arpa: the file records.zone has a backslash right before a CRLF line end on \
              line 9, so the server keeps the CR in the word. Remove the backslash if it was not \
-             meant, or write \\013 for a CR"
+             meant, or write \\013 for a CR. A new text of the file that keeps it is refused"
         );
         let Found::Data([record]) = zone.look_up(&name("note.home.arpa"), RecordType::TXT) else {
             panic!("the TXT record");
@@ -8963,18 +8972,20 @@ ns.iot     IN A  192.168.6.2
         assert_eq!(
             said(&two),
             [
-                "zone home-arpa: the file records.zone has a backslash right before a CRLF line end \
-              on line 9, and on 1 more line, so the server keeps the CR in the word. Remove the \
-              backslash if it was not meant, or write \\013 for a CR"
+                "zone home-arpa: the file records.zone has a backslash right before a CRLF line \
+                 end on line 9, and on 1 more line, so the server keeps the CR in the word. Remove \
+                 the backslash if it was not meant, or write \\013 for a CR. A new text of the file \
+                 that keeps it is refused"
             ]
         );
         let three = read("note IN TXT a\\\r\nmore IN TXT b\\\r\nlast IN TXT c\\\r\n");
         assert_eq!(
             said(&three),
             [
-                "zone home-arpa: the file records.zone has a backslash right before a CRLF line end \
-              on line 9, and on 2 more lines, so the server keeps the CR in the word. Remove the \
-              backslash if it was not meant, or write \\013 for a CR"
+                "zone home-arpa: the file records.zone has a backslash right before a CRLF line \
+                 end on line 9, and on 2 more lines, so the server keeps the CR in the word. Remove \
+                 the backslash if it was not meant, or write \\013 for a CR. A new text of the file \
+                 that keeps it is refused"
             ]
         );
         let both = read("note IN TXT a\\\r\nend IN TXT b\\");
@@ -8996,6 +9007,82 @@ ns.iot     IN A  192.168.6.2
         );
         // The control: a CRLF line end with no backslash before it.
         assert!(read("note IN TXT a\r\n").warnings().is_empty());
+    }
+
+    /// The check of a new text refuses the first backslash right before a CRLF line end, with the
+    /// refusal of a backslash before an LF line end, before a backslash at the end of the text and
+    /// whatever error comes before it (ADR-174). The controls pass: an escaped backslash, a CR
+    /// before a second CR, a comment and a quoted string.
+    #[test]
+    fn a_new_text_with_a_backslash_before_a_crlf_line_end_is_refused() {
+        let check = |text: &str| Zone::check_new_text(&id("home-arpa"), "records.zone", text);
+        let refused = check(&format!("{HOME}note IN TXT a\\\r\n")).expect_err("such a text");
+        assert_eq!(
+            refused,
+            ZoneError::Line {
+                id: id("home-arpa"),
+                file: String::from("records.zone"),
+                line: 9,
+                problem: Problem::EscapedLineEnd,
+            }
+        );
+        assert_eq!(
+            refused.to_string(),
+            "zone home-arpa records.zone line 9: a backslash escapes the end of the line"
+        );
+        let both = check(&format!("{HOME}note IN TXT a\\\r\nend IN TXT b\\"));
+        assert!(
+            matches!(
+                both,
+                Err(ZoneError::Line {
+                    line: 9,
+                    problem: Problem::EscapedLineEnd,
+                    ..
+                })
+            ),
+            "{both:?}"
+        );
+        // The line ends come in order: a backslash before an LF on line 9 comes before one before a
+        // CRLF on line 10, and the other way round (review REC-001).
+        for (text, line) in [
+            ("a IN TXT b\\\nc IN TXT d\\\r\n", 9),
+            ("a IN TXT b\\\r\nc IN TXT d\\\n", 9),
+            ("a IN TXT b\nc IN TXT d\\\n", 10),
+        ] {
+            let refused = check(&format!("{HOME}{text}"));
+            assert_eq!(
+                refused,
+                Err(ZoneError::Line {
+                    id: id("home-arpa"),
+                    file: String::from("records.zone"),
+                    line,
+                    problem: Problem::EscapedLineEnd,
+                }),
+                "{text:?}"
+            );
+        }
+        let earlier = check("bad IN TXT \"open\r\nnote IN TXT ( a\r\n b\\\r\n");
+        assert!(
+            matches!(
+                earlier,
+                Err(ZoneError::Line {
+                    line: 3,
+                    problem: Problem::EscapedLineEnd,
+                    ..
+                })
+            ),
+            "{earlier:?}"
+        );
+        for text in [
+            "note IN TXT a\\\\\r\n",
+            "note IN TXT a\\\r\r\n",
+            "note IN TXT a ; c\\\r\n",
+            "note IN TXT \"a\\\r\"\r\n",
+            "note IN TXT a\r\n",
+            "note IN TXT a\\\\\n",
+        ] {
+            assert_eq!(check(&format!("{HOME}{text}")), Ok(()), "{text:?}");
+        }
     }
 
     /// A backslash at the very end of a file reads as every build read it, and the zone warns

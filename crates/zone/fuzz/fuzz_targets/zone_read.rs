@@ -330,11 +330,14 @@ fn with_part(text: &str, name: &str, part: &str) -> String {
     parts.join("\0")
 }
 
-/// The line that `Zone::check_new_text` refuses the file `name` of the input `part` at, or `None`.
-/// A refusal is of a backslash at the end alone, and names the file and its last line.
+/// The line that `Zone::check_new_text` refuses the file `name` of the input `part` at for a
+/// backslash at its very end, or `None`. It checks the text with a blank before each line end, so
+/// no backslash right before a line end, which it refuses first, is left (ADR-174 point 3). A
+/// refusal is of a backslash at the end alone, and names the file and its last line.
 fn refused_end(name: &str, part: &str) -> Option<usize> {
     let id = ZoneId::new("fuzzed").expect("an id this target writes");
-    let refused = Zone::check_new_text(&id, name, part).err()?;
+    let blank = stub_rules::blank_before_line_ends(part);
+    let refused = Zone::check_new_text(&id, name, &blank).err()?;
     let ZoneError::Line {
         file,
         line,

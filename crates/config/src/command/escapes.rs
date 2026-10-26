@@ -1,15 +1,15 @@
-//! The check of the escapes of a new text of a zone file: the refusal of a backslash at the very
-//! end that escapes nothing (ADR-173, `09-authoritative-zones/04-zone-files.md`). The names of this
-//! module say "escapes", not "dangling", so that a later rule of an escape fits them (review
-//! ECP-005 of the plan of ADR-174).
+//! The check of the escapes of a new text of a zone file: the refusal of a backslash right before
+//! a CRLF line end (ADR-174), and of a backslash at the very end that escapes nothing (ADR-173,
+//! `09-authoritative-zones/04-zone-files.md`). The names of this module say "escapes", not
+//! "dangling", so that both rules fit them (review ECP-005 of the plan of ADR-174).
 //!
-//! Every build before this one dropped such a backslash with no word, so a file that runs can hold
+//! Every build before these rules read such a backslash with no word, so a file that runs can hold
 //! one. The reader of a zone takes it with a warning, and the start, a rollback, a restore and the
 //! recovery of a staged generation read through that reader. A command that brings a new text
 //! meets the checks here instead:
 //!
-//! - each `.zone` file that it writes, read by its zone or not yet, by a lexical pass over its last
-//!   line that an earlier error does not stop ([`refuse_escapes`]);
+//! - each `.zone` file that it writes, read by its zone or not yet, by lexical passes over its
+//!   lines that an earlier error does not stop ([`refuse_escapes`]);
 //! - each `.zone` file that a written file makes its zone read for the first time
 //!   ([`ConfigManager::check_newly_read`]).
 //!
@@ -88,9 +88,10 @@ fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, Str
     }
 }
 
-/// Refuse `payload` where a `.zone` file that it writes ends in a backslash that escapes nothing
-/// (ADR-173 point 3). The file need not be read by its zone: a file that no `$INCLUDE` reads yet is
-/// a new text too. The refusal names the file and the line, under the config root `root`.
+/// Refuse `payload` where a `.zone` file that it writes has a backslash right before a CRLF line
+/// end, or ends in a backslash that escapes nothing (ADR-173 point 3, ADR-174 point 4). The file
+/// need not be read by its zone: a file that no `$INCLUDE` reads yet is a new text too. The
+/// refusal names the file and the line, under the config root `root`.
 pub(super) fn refuse_escapes(payload: &Payload, root: &Path) -> Result<(), CommandError> {
     #[cfg(test)]
     if ESCAPES_UNCHECKED.with(std::cell::Cell::get) {
@@ -107,16 +108,25 @@ pub(super) fn refuse_escapes(payload: &Payload, root: &Path) -> Result<(), Comma
     Ok(())
 }
 
+/// [`refuse_escapes`] of each payload of `files`: the files that the operator wrote for a thaw,
+/// before its bump rewrites `records.zone` (ADR-174 point 4, review ECR-007).
+pub(super) fn refuse_escapes_of(files: &[Payload], root: &Path) -> Result<(), CommandError> {
+    files
+        .iter()
+        .try_for_each(|payload| refuse_escapes(payload, root))
+}
+
 impl ConfigManager {
-    /// Refuse a backslash at the very end of a `.zone` file that `payload` makes its zone read for
-    /// the first time, such as through a new `$INCLUDE` line (ADR-173 point 3). `checked` is the
+    /// Refuse a backslash right before a CRLF line end, or at the very end, of a `.zone` file that
+    /// `payload` makes its zone read for the first time, such as through a new `$INCLUDE` line
+    /// (ADR-173 point 3, ADR-174 point 4). `checked` is the
     /// set that the command makes, and `parent` the record of the running generation.
     ///
     /// Only a zone whose `.zone` files the payload writes can read a new file, and the files that
     /// the payload writes passed [`refuse_escapes`]. A file that it does not write has the
-    /// bytes of the running generation, and the backslash at its end comes from those bytes alone.
-    /// So the file is old where the reading of the zone in the running generation warns for it, and
-    /// new otherwise: where that zone is not there, does not read, or no record of the running
+    /// bytes of the running generation, and its escapes come from those bytes alone. So the file
+    /// is old where the reading of the zone in the running generation warns of an escape for it,
+    /// and new otherwise: where that zone is not there, does not read, or no record of the running
     /// generation does. That reading is made once for each zone, the first time a warning needs
     /// it, and logs nothing: a zone of 64 files that end so would read and log 63 times otherwise
     /// (review RBS-002).
@@ -146,8 +156,14 @@ impl ConfigManager {
             }
             let mut before: Option<BTreeSet<String>> = None;
             for warning in zone.warnings() {
-                let zone::ZoneWarning::DanglingEscape { file, line, .. } = warning else {
-                    continue;
+                let (file, line, problem) = match warning {
+                    zone::ZoneWarning::EscapedCrlf { file, line, .. } => {
+                        (file, line, zone::Problem::EscapedLineEnd)
+                    }
+                    zone::ZoneWarning::DanglingEscape { file, line, .. } => {
+                        (file, line, zone::Problem::DanglingEscape)
+                    }
+                    _ => continue,
                 };
                 if written.contains(&(id.clone(), file.clone())) {
                     continue;
@@ -160,7 +176,7 @@ impl ConfigManager {
                     id: id.clone(),
                     file: file.clone(),
                     line: *line,
-                    problem: zone::Problem::DanglingEscape,
+                    problem,
                 };
                 let path = root.join(crate::zones::DIR).join(id.as_str()).join(file);
                 return Err(CommandError::Invalid(crate::zones::refused(&path, &error)));
@@ -169,8 +185,9 @@ impl ConfigManager {
         Ok(())
     }
 
-    /// The files of zone `id` that the reading of the running generation `parent` warns of a
-    /// backslash at their very end for, so that the generation read them. None where the zone is
+    /// The files of zone `id` that the reading of the running generation `parent` warns of an
+    /// escape for, a backslash right before a CRLF line end or at the very end, so that the
+    /// generation read them. None where the zone is
     /// not there, does not read, or no record of the generation does.
     fn escapes_before(
         &self,
@@ -193,7 +210,8 @@ impl ConfigManager {
             .warnings()
             .iter()
             .filter_map(|warning| match warning {
-                zone::ZoneWarning::DanglingEscape { file, .. } => Some(file.clone()),
+                zone::ZoneWarning::EscapedCrlf { file, .. }
+                | zone::ZoneWarning::DanglingEscape { file, .. } => Some(file.clone()),
                 _ => None,
             })
             .collect()

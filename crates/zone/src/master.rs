@@ -217,7 +217,9 @@ pub enum Problem {
     /// items by a space or a tab (RFC 1035 section 5.1), so this is a missing space.
     JoinedWords,
     /// A backslash before the end of a line. A word does not carry the line end, so escaping it
-    /// would let one word run into the next line and leave the line count behind.
+    /// would let one word run into the next line and leave the line count behind. Before a CRLF
+    /// line end, the reader takes the backslash as the escape of the CR, as every build did, and
+    /// [`crate::Zone::check_new_text`] refuses a new text with it (ADR-174).
     EscapedLineEnd,
     /// A backslash at the very end of a file, with no line end after it, which escapes nothing.
     /// The reader of a zone never refuses with it: it reads such a file as every build did, with
@@ -694,10 +696,10 @@ pub(crate) fn dangling_line(text: &str) -> Option<usize> {
     lex_line(record, &mut open).then_some(line)
 }
 
-/// One backslash right before a CRLF line end, which escapes the CR (ADR-174): the line of it, and
-/// the byte of the backslash in the text.
+/// One backslash right before a line end, which escapes the CR of a CRLF line end (ADR-174) or the
+/// LF of a line end alone: the line of it, and the byte of the backslash in the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CrlfEscape {
+pub(crate) struct LineEndEscape {
     pub(crate) line: usize,
     pub(crate) at: usize,
 }
@@ -714,12 +716,25 @@ pub(crate) struct CrlfEscape {
 /// close on its line, and is a comment inside parentheses (`Cut::off_entry`). The last line has no
 /// LF after it, so it never counts. Where the cut reads the whole text, the first line and the
 /// count of the pass are those of its mark.
-pub(crate) fn crlf_escapes(text: &str) -> CrlfScan<'_> {
-    CrlfScan {
+pub(crate) fn crlf_escapes(text: &str) -> LineEndScan<'_> {
+    LineEndScan {
         text: text.as_bytes(),
         at: 0,
         line: 1,
         open: 0,
+        lf: false,
+    }
+}
+
+/// Each backslash of `text` right before its line end, a CRLF or an LF alone, in the order of the
+/// text: the escapes of [`crlf_escapes`], and each backslash right before an LF, which the reader
+/// refuses with [`Problem::EscapedLineEnd`]. The same pass, so the lines come in order whatever
+/// their line ends. The check of a new text refuses the first of them (ADR-174 point 3, reviews
+/// REC-001 and RECA-002).
+pub(crate) fn line_end_escapes(text: &str) -> LineEndScan<'_> {
+    LineEndScan {
+        lf: true,
+        ..crlf_escapes(text)
     }
 }
 
@@ -733,8 +748,9 @@ pub fn crlf_escapes_for_fuzzing(text: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The iterator of [`crlf_escapes`], one line at a time, which holds no list.
-pub(crate) struct CrlfScan<'t> {
+/// The iterator of [`crlf_escapes`] and [`line_end_escapes`], one line at a time, which holds no
+/// list.
+pub(crate) struct LineEndScan<'t> {
     text: &'t [u8],
     /// The byte where the next line starts.
     at: usize,
@@ -742,12 +758,14 @@ pub(crate) struct CrlfScan<'t> {
     line: usize,
     /// The parentheses that the lines above leave open.
     open: usize,
+    /// Whether a backslash right before an LF alone counts too.
+    lf: bool,
 }
 
-impl Iterator for CrlfScan<'_> {
-    type Item = CrlfEscape;
+impl Iterator for LineEndScan<'_> {
+    type Item = LineEndEscape;
 
-    fn next(&mut self) -> Option<CrlfEscape> {
+    fn next(&mut self) -> Option<LineEndEscape> {
         loop {
             let start = self.at;
             let rest = self.text.get(start..)?;
@@ -757,22 +775,25 @@ impl Iterator for CrlfScan<'_> {
             self.at = start + end + 1;
             self.line += 1;
             let body = bytes.strip_suffix(b"\r");
+            let counts = body.is_some() || self.lf;
             let escaped = match (self.open, off_record(bytes)) {
                 // A record turned off is one line, whose parentheses close on it or are refused
                 // there, so it leaves none open.
                 (0, Some(record)) => {
-                    body.is_some() && {
+                    counts && {
                         let record = record.strip_suffix(b"\r").unwrap_or(record);
                         lex_line(record, &mut 0)
                     }
                 }
-                _ => lex_line(body.unwrap_or(bytes), &mut self.open) && body.is_some(),
+                _ => lex_line(body.unwrap_or(bytes), &mut self.open) && counts,
             };
             if escaped {
-                // The backslash is the byte before the CR, the last of the line.
-                return Some(CrlfEscape {
+                // The backslash is the last byte before the line end: before the CR of a CRLF, or
+                // before the LF.
+                let length = body.unwrap_or(bytes).len();
+                return Some(LineEndEscape {
                     line,
-                    at: (start + end).saturating_sub(2),
+                    at: (start + length).saturating_sub(1),
                 });
             }
         }
@@ -4221,6 +4242,40 @@ mod tests {
             assert!(refused, "the cut refuses {text:?}");
             assert_eq!(scan(text), lines, "{text:?}");
         }
+    }
+
+    /// The scan of every line end takes a backslash right before an LF alone too, by the same rules,
+    /// in the order of the lines whatever their line ends (ADR-174 point 3, review REC-001): an
+    /// odd run counts and an even run does not, a quoted string and a comment give none, and the
+    /// record of an `;off` line counts.
+    #[test]
+    fn the_scan_of_every_line_end_takes_a_backslash_before_an_lf_too() {
+        for (text, lines) in [
+            ("a IN TXT b\\\nc IN TXT d\\\r\n", vec![1, 2]),
+            ("a IN TXT b\\\r\nc IN TXT d\\\n", vec![1, 2]),
+            ("a IN TXT b\\\\\\\n", vec![1]),
+            ("a IN TXT b\\\\\n", vec![]),
+            ("a IN TXT \"b\\\n", vec![]),
+            ("a IN TXT b ; c\\\n", vec![]),
+            (";off a IN TXT b\\\n", vec![1]),
+            ("a IN TXT ( b\n;off c IN TXT d\\\n)\n", vec![]),
+            ("a IN TXT b\\", vec![]),
+        ] {
+            let found: Vec<usize> = line_end_escapes(text).map(|escape| escape.line).collect();
+            assert_eq!(found, lines, "{text:?}");
+            for escape in line_end_escapes(text) {
+                let after = text.as_bytes().get(escape.at..).unwrap_or_default();
+                assert!(
+                    after.starts_with(b"\\\n") || after.starts_with(b"\\\r\n"),
+                    "{text:?}"
+                );
+            }
+        }
+        // The CRLF scan alone leaves a backslash before an LF out.
+        let crlf: Vec<usize> = crlf_escapes("a IN TXT b\\\nc IN TXT d\\\r\n")
+            .map(|escape| escape.line)
+            .collect();
+        assert_eq!(crlf, [2]);
     }
 
     #[test]

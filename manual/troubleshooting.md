@@ -574,7 +574,9 @@ serials: raise the serial in the SOA record, then thaw again, or thaw with `--se
 raises it for you. `--serial-bump` refuses a `records.zone` whose text cannot take the new serial,
 such as one that an `$INCLUDE` line splits, and the zone stays frozen: raise that serial by hand.
 A `records.zone` that ends in a backslash that escapes nothing gets the refusal of
-[A backslash at the end of a zone file](#a-backslash-at-the-end-of-a-zone-file) instead. A thaw whose generation is active and
+[A backslash at the end of a zone file](#a-backslash-at-the-end-of-a-zone-file) instead, and so does a
+`.zone` file of the zone that you changed and that holds a backslash right before a CRLF line end,
+with `--serial-bump` and without it. A thaw whose generation is active and
 whose transaction could not be written stops the zone with `the thaw could not be appended, and the
 next start appends it`, and the server takes no other change of the configuration until it is
 restarted.
@@ -898,19 +900,23 @@ Delete the backslash where it is a typing mistake. A backslash that stands alone
 `)` is an empty word, and a TXT record keeps it as an empty string: write `""` to keep that string.
 Write `\\` to keep one backslash. A static stub gives the same warning about its `records.zone`.
 
-A backslash right before an LF (line feed) line end is refused in every file:
+A backslash right before a line end is refused in a new text of a `.zone` file, before an LF
+(line feed) line end and before a CRLF line end, the line end that Windows writes, alike. The
+refusal names the first such line:
 
 ```
 tadoru config: ./data/config/zones/home/records.zone, line 12: a backslash escapes the end of the line
 ```
 
-Before a CRLF line end, the line end that Windows writes, the backslash escapes the CR (carriage
-return) instead, and the word keeps the CR. The server reads such a file as earlier builds did. It
-logs a warning that names the file, the first such line and how many more there are, each time it
-reads the zone:
+Before an LF line end, every build refused it, in every file. Before a CRLF line end, earlier builds
+took it: the backslash escapes the CR (carriage return), and the word keeps the CR. So a file with
+CRLF line ends that the server already runs keeps loading, with the CR in the word, as the other
+backslash above does. The same text again, an import of it, `tadoru config validate`, a thaw and a
+file that a new `$INCLUDE` line reads are refused as above. The server logs a warning that names the
+file, the first such line and how many more there are, each time it reads the zone:
 
 ```
-zone home: the file records.zone has a backslash right before a CRLF line end on line 12, and on 2 more lines, so the server keeps the CR in the word. Remove the backslash if it was not meant, or write \013 for a CR
+zone home: the file records.zone has a backslash right before a CRLF line end on line 12, and on 2 more lines, so the server keeps the CR in the word. Remove the backslash if it was not meant, or write \013 for a CR. A new text of the file that keeps it is refused
 ```
 
 Delete the backslash where it is a typing mistake. Write `\013` where the word must keep the CR. A

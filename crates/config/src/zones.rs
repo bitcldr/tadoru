@@ -1534,10 +1534,12 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         .parent()
         .and_then(Path::parent)
         .unwrap_or(Path::new(""));
-    let entry = read_entry(root, &id, &parts, false, Logging::Warn)?;
     // Each `.zone` file of the directory is a text that the operator asks about before a command
-    // brings it, read by the zone or not yet, so it meets the check of a new text (ADR-173). A
-    // stub holds `records.zone` alone.
+    // brings it, read by the zone or not yet, so it meets the check of a new text: a backslash
+    // before a line end, a CRLF or an LF, and one at the very end (ADR-173, ADR-174). A stub holds
+    // `records.zone` alone. The check comes before the reader, which takes a CRLF case of an
+    // earlier line with a warning and refuses an LF case of a later one, so the first such line is
+    // the one named (review RECC-001).
     let directory_of = root.join(DIR).join(id.as_str());
     let texts = parts.records.iter().map(|text| (RECORDS, text)).chain(
         parts
@@ -1549,6 +1551,7 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
         Zone::check_new_text(&id, file, text)
             .map_err(|error| refused(&directory_of.join(file), &error))?;
     }
+    let entry = read_entry(root, &id, &parts, false, Logging::Warn)?;
     let Entry::Zone(read) = entry else {
         // A stub zone, read and checked with its servers. It holds no records to check.
         return Ok(());
