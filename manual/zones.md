@@ -205,8 +205,9 @@ value. Quotes hold a string with a space, a `;`, a `(` or a `)` in it, and an em
 them too. A backslash in front of one of those characters does the same work as quotes. Inside
 quotes, write `\"` for a quotation mark. A word with none of those characters needs nothing.
 
-A backslash at the very end of a file, with no line end after it, escapes nothing. The server
-drops it and logs a warning that names the file and the line.
+A backslash at the very end of a file, with no line end after it, escapes nothing. A file that the
+server runs keeps loading: the server drops the backslash and logs a warning that names the file
+and the line. A new text of a `.zone` file that ends so is refused.
 [When something is refused](troubleshooting.md) says what to change.
 
 Each of these types can also be written in the generic form of RFC 3597: `\#`, the length of the
