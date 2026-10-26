@@ -97,6 +97,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/blocking": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What this server blocks: `blocking.toml`.
+         * @description Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file
+         *     runs every default, so the JSON is the defaults and the text is empty.
+         *
+         *     Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093).
+         */
+        get: operations["read_blocking"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the settings and the lists of `blocking.toml` that this names, and leave the rest of the
+         *     file alone.
+         * @description Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+         */
+        patch: operations["patch_blocking"];
+        trace?: never;
+    };
     "/api/blocking/sources": {
         parameters: {
             query?: never;
@@ -1124,6 +1152,152 @@ export interface components {
             names: number;
         };
         /**
+         * @description `blocking.toml`: the lists this server blocks from, and the names an operator decided
+         *     about.
+         *
+         *     Mostly entries rather than settings. Each list is a TOML array of tables: `[[source]]`,
+         *     `[[block]]` and `[[allow]]`. The two scalars decide how often a source is read.
+         */
+        Blocking: {
+            /**
+             * @description Names this operator allows whatever the lists say.
+             * @default []
+             */
+            allow: components["schemas"]["BlockingEntry"][] | null;
+            /**
+             * Format: int32
+             * @description How long a blocked answer lives, in seconds. Two by default: an operator who allows a
+             *     name waits that long rather than five minutes.
+             * @default 2
+             */
+            answer_ttl_seconds: number | null;
+            /**
+             * @description Names this operator blocks whatever the lists say.
+             * @default []
+             */
+            block: components["schemas"]["BlockingEntry"][] | null;
+            /**
+             * @description Whether a TXT question about a blocked name answers with the list and the rule. On by
+             *     default.
+             * @default true
+             */
+            block_report: boolean | null;
+            /**
+             * @description The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses
+             *     an address.
+             */
+            block_v4?: string | null;
+            /**
+             * @description The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses
+             *     an address.
+             */
+            block_v6?: string | null;
+            /**
+             * @description A client address or subnet a rule never blocks. Empty by default.
+             * @default []
+             */
+            bypass: string[] | null;
+            /**
+             * @description Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this
+             *     network filters DNS. On by default. Turn it off on a server that filters nothing.
+             * @default true
+             */
+            canary: boolean | null;
+            /**
+             * @description Whether the names inside an answer are tested as well as the name asked for. On by
+             *     default. It catches a tracker reached through an alias of the site that asked for it.
+             * @default true
+             */
+            cname_blocking: boolean | null;
+            /**
+             * Format: int64
+             * @description The most bytes one source's compiled set may take. 256 mebibytes by default.
+             */
+            max_compiled_bytes?: number | null;
+            /**
+             * Format: int32
+             * @description How far below the count its own header declares a body may read, as a percentage. 5 by
+             *     default: a download a proxy cut short passes every other check.
+             */
+            max_count_drift_percent?: number | null;
+            /**
+             * Format: int32
+             * @description How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
+             *     error page from a proxy reads as thousands of unreadable lines.
+             */
+            max_invalid_percent?: number | null;
+            /**
+             * Format: int64
+             * @description The most decoded bytes one source's body may hold. 64 mebibytes by default.
+             */
+            max_source_bytes?: number | null;
+            /**
+             * Format: int32
+             * @description The shortest interval this server will use, in minutes, whatever a publisher declares.
+             *     An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher
+             *     decides their cadence and this machine decides what it can afford.
+             * @default 60
+             */
+            min_refresh_minutes: number | null;
+            /**
+             * Format: int32
+             * @description The fewest block rules a published list may compile to. 100 by default. A source with a
+             *     `path` keeps its own floor of 1, because a file in the config root is what you typed.
+             */
+            min_rules?: number | null;
+            /**
+             * Format: int32
+             * @description How much of what a source held before a new body must still hold, as a percentage. 50 by
+             *     default: a list that lost half its names is a broken publisher rather than an edit.
+             */
+            min_share_percent?: number | null;
+            /**
+             * @description What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an
+             *     empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is
+             *     what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`.
+             * @default zero
+             * @enum {string|null}
+             */
+            mode: "zero" | "nodata" | "nxdomain" | "address" | null;
+            /**
+             * @description What to do about the names Apple Private Relay starts up through: `allow`, which is the
+             *     default, or `block`, which turns Private Relay off for this network.
+             * @default allow
+             * @enum {string|null}
+             */
+            private_relay: "allow" | "block" | null;
+            /**
+             * Format: int32
+             * @description How many hours between reads of a source, where the source names no number of its own.
+             *     A day by default, which is what both publishers' lists change in.
+             * @default 24
+             */
+            refresh_hours: number | null;
+            /**
+             * @description Rules that match a name by its shape rather than by the name.
+             * @default []
+             */
+            regex: components["schemas"]["BlockingRegex"][] | null;
+            /**
+             * @description The lists to block from, in the order they are tried.
+             * @default []
+             */
+            source: components["schemas"]["BlockingSource"][] | null;
+        };
+        /** @description One `[[block]]` or `[[allow]]`: a name an operator decided about. */
+        BlockingEntry: {
+            /**
+             * @description The name. It covers the names under it, the same as a plain name in a source with
+             *     `subtree` on.
+             */
+            name: string | null;
+            /**
+             * @description Why, for the person reading the file in a year. Nothing reads it, and it goes in the
+             *     audit row of the change that added it.
+             */
+            note?: string | null;
+        };
+        /**
          * @description Whether every list this server was told to block from is blocking.
          *
          *     A dashboard showing green while nothing is blocked is a dashboard hiding this feature failing, so
@@ -1143,6 +1317,245 @@ export interface components {
             serving: number;
             /** @description How many sources the running configuration names. */
             sources: number;
+        };
+        /** @description The body of `PATCH /api/blocking`: the settings of `blocking.toml` to change. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `source`, `block`, `allow` and `regex` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. */
+        BlockingPatch: {
+            /** @description Names this operator allows whatever the lists say. */
+            allow?: components["schemas"]["BlockingEntry"][] | null;
+            /**
+             * Format: int32
+             * @description How long a blocked answer lives, in seconds. Two by default: an operator who allows a
+             *     name waits that long rather than five minutes.
+             */
+            answer_ttl_seconds?: number | null;
+            /** @description Names this operator blocks whatever the lists say. */
+            block?: components["schemas"]["BlockingEntry"][] | null;
+            /**
+             * @description Whether a TXT question about a blocked name answers with the list and the rule. On by
+             *     default.
+             */
+            block_report?: boolean | null;
+            /**
+             * @description The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses
+             *     an address.
+             */
+            block_v4?: string | null;
+            /**
+             * @description The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses
+             *     an address.
+             */
+            block_v6?: string | null;
+            /** @description A client address or subnet a rule never blocks. Empty by default. */
+            bypass?: string[] | null;
+            /**
+             * @description Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this
+             *     network filters DNS. On by default. Turn it off on a server that filters nothing.
+             */
+            canary?: boolean | null;
+            /**
+             * @description Whether the names inside an answer are tested as well as the name asked for. On by
+             *     default. It catches a tracker reached through an alias of the site that asked for it.
+             */
+            cname_blocking?: boolean | null;
+            /**
+             * Format: int64
+             * @description The most bytes one source's compiled set may take. 256 mebibytes by default.
+             */
+            max_compiled_bytes?: number | null;
+            /**
+             * Format: int32
+             * @description How far below the count its own header declares a body may read, as a percentage. 5 by
+             *     default: a download a proxy cut short passes every other check.
+             */
+            max_count_drift_percent?: number | null;
+            /**
+             * Format: int32
+             * @description How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an
+             *     error page from a proxy reads as thousands of unreadable lines.
+             */
+            max_invalid_percent?: number | null;
+            /**
+             * Format: int64
+             * @description The most decoded bytes one source's body may hold. 64 mebibytes by default.
+             */
+            max_source_bytes?: number | null;
+            /**
+             * Format: int32
+             * @description The shortest interval this server will use, in minutes, whatever a publisher declares.
+             *     An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher
+             *     decides their cadence and this machine decides what it can afford.
+             */
+            min_refresh_minutes?: number | null;
+            /**
+             * Format: int32
+             * @description The fewest block rules a published list may compile to. 100 by default. A source with a
+             *     `path` keeps its own floor of 1, because a file in the config root is what you typed.
+             */
+            min_rules?: number | null;
+            /**
+             * Format: int32
+             * @description How much of what a source held before a new body must still hold, as a percentage. 50 by
+             *     default: a list that lost half its names is a broken publisher rather than an edit.
+             */
+            min_share_percent?: number | null;
+            /**
+             * @description What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an
+             *     empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is
+             *     what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`.
+             * @enum {string|null}
+             */
+            mode?: "zero" | "nodata" | "nxdomain" | "address" | null;
+            /**
+             * @description What to do about the names Apple Private Relay starts up through: `allow`, which is the
+             *     default, or `block`, which turns Private Relay off for this network.
+             * @enum {string|null}
+             */
+            private_relay?: "allow" | "block" | null;
+            /**
+             * Format: int32
+             * @description How many hours between reads of a source, where the source names no number of its own.
+             *     A day by default, which is what both publishers' lists change in.
+             */
+            refresh_hours?: number | null;
+            /** @description Rules that match a name by its shape rather than by the name. */
+            regex?: components["schemas"]["BlockingRegex"][] | null;
+            /** @description The lists to block from, in the order they are tried. */
+            source?: components["schemas"]["BlockingSource"][] | null;
+        };
+        /**
+         * @description One `[[regex]]`: a rule that matches a name by pattern rather than by name.
+         *
+         *     Typed fields rather than the modifiers a common blocker writes inside the pattern string. Three
+         *     decisions inside one string cannot be checked one at a time, and a typo in the middle is a rule
+         *     that quietly means something else (`04-blocking-and-first-deploy/07-regex-rules.md`).
+         */
+        BlockingRegex: {
+            /**
+             * @description What a match does: `block`, which is the default, or `allow`. An allow rule wins over
+             *     every block, the same as an `[[allow]]` entry. An allow rule answers nothing, so it takes
+             *     no `mode`, `block_v4` or `block_v6`.
+             * @default block
+             * @enum {string|null}
+             */
+            action: "block" | "allow" | null;
+            /**
+             * @description The IPv4 address to answer with. Only where this rule's mode is `address`, which an
+             *     address needs written.
+             */
+            block_v4?: string | null;
+            /**
+             * @description The IPv6 address to answer with. Only where this rule's mode is `address`, which an
+             *     address needs written.
+             */
+            block_v6?: string | null;
+            /**
+             * @description The groups this rule applies to, by name. Every group where the key is absent, and an
+             *     empty list is refused: a rule for nobody is a rule nothing reads.
+             */
+            groups?: string[] | null;
+            /**
+             * @description Whether the rule fires for the names the pattern does **not** match. Off by default. An
+             *     inverted block rule blocks everything apart from what the pattern matches.
+             * @default false
+             */
+            invert: boolean | null;
+            /**
+             * @description What a blocked answer is for this rule: `zero`, `nodata`, `nxdomain` or `address`. The
+             *     group's answer where this rule names none. `address` needs `block_v4` or `block_v6`, and
+             *     an allow rule takes no mode.
+             * @enum {string|null}
+             */
+            mode?: "zero" | "nodata" | "nxdomain" | "address" | null;
+            /** @description Why, for the person reading the file in a year. Nothing reads it. */
+            note?: string | null;
+            /**
+             * @description The expression, matched against the name in lower case with no trailing dot. It is
+             *     required, and it is matched unanchored, so `ads\.` matches `img.ads.example.com`.
+             */
+            pattern: string | null;
+            /**
+             * @description The query types this rule applies to, such as `["A", "AAAA"]`. Every type where the key
+             *     is absent, and 16 distinct types at most: a type named twice counts once. An empty list
+             *     is refused.
+             */
+            qtype?: string[] | null;
+        };
+        /** @description One `[[source]]`: a published list, named by an id, at a URL or at a path. */
+        BlockingSource: {
+            /**
+             * @description Whose blocks this source's own allow rules cancel: `source` for its own, which is the
+             *     default, or `global` for every source.
+             * @default source
+             * @enum {string|null}
+             */
+            exceptions: "source" | "global" | null;
+            /**
+             * @description Which dialect to read this list as: `auto`, which classifies each line on its own, or
+             *     `abp` for Adblock Plus, which counts everything that is not one of its forms. `auto` by
+             *     default, and it reads an Adblock list without being told.
+             * @default auto
+             * @enum {string|null}
+             */
+            format: "auto" | "abp" | null;
+            /**
+             * @description What to call this source. Lower case letters, digits and hyphens, 40 bytes at most,
+             *     and unique in the file. It names the files the content is written to and the
+             *     `block_list` column of a blocked query's row, so it is checked like a name.
+             */
+            id: string | null;
+            /**
+             * Format: int64
+             * @description The most bytes this one source's compiled set may take.
+             */
+            max_compiled_bytes?: number | null;
+            /**
+             * Format: int32
+             * @description How far below its own declared count this one source's body may read, as a percentage.
+             */
+            max_count_drift_percent?: number | null;
+            /**
+             * Format: int32
+             * @description How much of this one source's rule lines may be unreadable, as a percentage.
+             */
+            max_invalid_percent?: number | null;
+            /**
+             * Format: int64
+             * @description The most decoded bytes this one source's body may hold.
+             */
+            max_source_bytes?: number | null;
+            /**
+             * Format: int32
+             * @description The fewest block rules this one source may compile to.
+             */
+            min_rules?: number | null;
+            /**
+             * Format: int32
+             * @description How much of what this one source held before a new body must still hold, as a percentage.
+             */
+            min_share_percent?: number | null;
+            /**
+             * @description A file to read instead, relative to the config root. One of `url` or `path`, never both. No
+             *     leading `/`, no `..`, and no symbolic link anywhere along it. 512 bytes and 8 parts at most.
+             */
+            path?: string | null;
+            /**
+             * Format: int32
+             * @description How many hours between reads of this one source. It wins over the file's own number and
+             *     over the expiry the publisher declares.
+             */
+            refresh_hours?: number | null;
+            /**
+             * @description Whether a plain name in this list covers the names under it. On by default, which is
+             *     what both publishers mean by their plain-domain files.
+             * @default true
+             */
+            subtree: boolean | null;
+            /**
+             * @description Where to fetch it. `https` only: a blocklist over plain HTTP is a list anybody on
+             *     the path can edit. One of `url` or `path`, never both. 2048 bytes at most, counted after
+             *     the spaces at its ends are trimmed.
+             */
+            url?: string | null;
         };
         /**
          * @description Whether blocking is on, and until when it is not.
@@ -5340,6 +5753,261 @@ export interface operations {
                 };
             };
             /** @description Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_blocking: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description `text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the settings as JSON */
+                accept?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The blocking settings and lists that are running. Every setting is present in an answer, with `null` where no one value applies: the addresses of the `address` mode, and the numbers that each source takes from the gate. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `blocking.toml` */
+            200: {
+                headers: {
+                    /** @description The revision this answer is from, with its record. Send it back as If-Match to write against it */
+                    etag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "allow": [],
+                     *       "answer_ttl_seconds": 2,
+                     *       "block": [
+                     *         {
+                     *           "name": "ads.example.com",
+                     *           "note": "the banner of the news site"
+                     *         }
+                     *       ],
+                     *       "block_report": true,
+                     *       "block_v4": null,
+                     *       "block_v6": null,
+                     *       "bypass": [],
+                     *       "canary": true,
+                     *       "cname_blocking": true,
+                     *       "max_compiled_bytes": null,
+                     *       "max_count_drift_percent": null,
+                     *       "max_invalid_percent": null,
+                     *       "max_source_bytes": null,
+                     *       "min_refresh_minutes": 60,
+                     *       "min_rules": null,
+                     *       "min_share_percent": null,
+                     *       "mode": "zero",
+                     *       "private_relay": "allow",
+                     *       "refresh_hours": 24,
+                     *       "regex": [],
+                     *       "source": [
+                     *         {
+                     *           "exceptions": "source",
+                     *           "format": "auto",
+                     *           "id": "hagezi-pro",
+                     *           "max_compiled_bytes": null,
+                     *           "max_count_drift_percent": null,
+                     *           "max_invalid_percent": null,
+                     *           "max_source_bytes": null,
+                     *           "min_rules": null,
+                     *           "min_share_percent": null,
+                     *           "path": null,
+                     *           "refresh_hours": null,
+                     *           "subtree": true,
+                     *           "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt"
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Blocking"];
+                };
+            };
+            /** @description On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Asked for the text, and reading the generation failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_blocking: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
+                "if-match"?: string | null;
+                /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A file that has no `blocking.toml` gets one. A whole read sent back writes every setting it holds into the file, so send the settings that change alone */
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "block": [
+                 *         {
+                 *           "name": "ads.example.com",
+                 *           "note": "the banner of the news site"
+                 *         }
+                 *       ],
+                 *       "mode": "nxdomain"
+                 *     }
+                 */
+                "application/json": components["schemas"]["BlockingPatch"];
+            };
+        };
+        responses: {
+            /** @description Applied, with the revision it became */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:3e5a91c07bd24f68a1c9e0d2",
+                     *       "revision": 2
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Applied"];
+                };
+            };
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 1 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A setting or a list the server cannot use, or a key that `blocking.toml` does not take */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the change failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
