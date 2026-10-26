@@ -606,6 +606,71 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/blocking/check
+
+Check a change of `blocking.toml` as its save would check it, and change nothing.
+
+Role: `operator` or `admin`. On the socket, the server's own uid or root needs none.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is |
+| header | `idempotency-key` | string | no | The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token |
+| body | `allow` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator allows whatever the lists say. |
+| body | `answer_ttl_seconds` | integer | no | How long a blocked answer lives, in seconds. Two by default: an operator who allows a name waits that long rather than five minutes. |
+| body | `block` | array of [`BlockingEntry`](#schema-blockingentry) | no | Names this operator blocks whatever the lists say. |
+| body | `block_report` | boolean | no | Whether a TXT question about a blocked name answers with the list and the rule. On by default. |
+| body | `block_v4` | string | no | The IPv4 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| body | `block_v6` | string | no | The IPv6 address to answer with. Only where the mode is `address`: any other mode refuses an address. |
+| body | `bypass` | array of string | no | A client address or subnet a rule never blocks. Empty by default. |
+| body | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN, which tells Firefox that this network filters DNS. On by default. Turn it off on a server that filters nothing. |
+| body | `cname_blocking` | boolean | no | Whether the names inside an answer are tested as well as the name asked for. On by default. It catches a tracker reached through an alias of the site that asked for it. |
+| body | `max_compiled_bytes` | integer | no | The most bytes one source's compiled set may take. 256 mebibytes by default. |
+| body | `max_count_drift_percent` | integer | no | How far below the count its own header declares a body may read, as a percentage. 5 by default: a download a proxy cut short passes every other check. |
+| body | `max_invalid_percent` | integer | no | How much of a body's rule lines may be unreadable, as a percentage. 20 by default: an error page from a proxy reads as thousands of unreadable lines. |
+| body | `max_source_bytes` | integer | no | The most decoded bytes one source's body may hold. 64 mebibytes by default. |
+| body | `min_refresh_minutes` | integer | no | The shortest interval this server will use, in minutes, whatever a publisher declares. An hour by default, at least 1, and at most the hours of `refresh_hours`. The publisher decides their cadence and this machine decides what it can afford. |
+| body | `min_rules` | integer | no | The fewest block rules a published list may compile to. 100 by default. A source with a `path` keeps its own floor of 1, because a file in the config root is what you typed. |
+| body | `min_share_percent` | integer | no | How much of what a source held before a new body must still hold, as a percentage. 50 by default: a list that lost half its names is a broken publisher rather than an edit. |
+| body | `mode` | string | no | What to answer for a name a rule blocks: `zero` for the null address, `nodata` for an empty answer, `nxdomain`, or `address` for one of your own. `zero` by default, which is what keeps a client talking to this server. `address` needs `block_v4` or `block_v6`. |
+| body | `private_relay` | string | no | What to do about the names Apple Private Relay starts up through: `allow`, which is the default, or `block`, which turns Private Relay off for this network. |
+| body | `refresh_hours` | integer | no | How many hours between reads of a source, where the source names no number of its own. A day by default, which is what both publishers' lists change in. |
+| body | `regex` | array of [`BlockingRegex`](#schema-blockingregex) | no | Rules that match a name by its shape rather than by the name. |
+| body | `source` | array of [`BlockingSource`](#schema-blockingsource) | no | The lists to block from, in the order they are tried. |
+| body | `text/plain` | string | yes | The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its save, or its save would make no new revision (`unchanged`). Whether a source answers is not checked: the refresh after the save reads it |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 4 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | A content type other than `application/json` and `text/plain` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` is named by its place, such as `regex[1].pattern`, and an entry of `source`, `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `"results_owed": true` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"regex":[{"pattern":"^ads\\."}]}' \
+  http://localhost/api/blocking/check
+```
+
+```json
+{
+  "results_owed": false,
+  "revision": 41,
+  "unchanged": false,
+  "waits_for_restart": []
+}
+```
+
 ### GET /api/node
 
 What this machine does.
@@ -849,7 +914,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -1145,7 +1210,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `"results_owed": true`, because the save can answer otherwise |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \

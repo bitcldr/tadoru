@@ -452,7 +452,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] `PATCH /api/blocking` (needs the arrays of tables of `03-settings-forms.md`).
       `manual/blocking.md` and `manual/troubleshooting.md`.
 - [x] `PUT /api/blocking`. `manual/blocking.md`.
-- [ ] `POST /api/blocking/check` (needs the dry run of `03-settings-forms.md`).
+- [x] `POST /api/blocking/check` (needs the dry run of `03-settings-forms.md`).
       `manual/blocking.md`.
 - [ ] `tadoru_core::Clients::selectors`, with the property test of the selectors below.
 - [ ] `GET /api/clients` gains `addresses`, `subnets`, `arrived_on` and `file`, the text answer, the

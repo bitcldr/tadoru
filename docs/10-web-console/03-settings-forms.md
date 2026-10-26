@@ -716,6 +716,17 @@ nothing. The answer and the manual say so.
   which it reads and does not allocate, and then the hook of `with_check`. It records no row, takes
   no revision number, binds no listener, stages nothing and writes no file. The route takes a place
   in `ApiState::writing` first, as a save does, and the 503 `too-many-changes` follows.
+  A check takes a place of `ApiState::checking` first, one of `CHECKING_AT_ONCE`, half of
+  `WRITING_AT_ONCE`. Then it takes its place among the changes, and it holds both until it ends.
+  A check that finds either taken answers the 503 `too-many-changes` at once, and it never takes a
+  place among the changes and gives it back. So at most four checks wait at once, and a save keeps
+  at least four of the eight places. Before, eight checks that waited for a held lock took every
+  place, and a save that came next answered `too-many-changes` though no change waited. The plan
+  pass of `POST /api/blocking/check` found it (PLAN-K01). Its review found the first fix, which
+  took the place and then counted the free ones, holding the last place for a moment, and two
+  checks refusing each other with places free (CK-A01, CK-A02). The rule is
+  `dry_run::admit`, so it holds for every check route, and the checks and the saves still share
+  the one bound of tasks that wait for the lock.
 - **Answer 200:** `CheckedChange`. The name `Checked` is taken by a private enum of
   `routes.rs`.
 

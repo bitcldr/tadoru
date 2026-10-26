@@ -3879,6 +3879,7 @@ pub(crate) mod tests {
             auth: Arc::new(auth),
             attempts: Arc::default(),
             writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
+            checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
             comparing: Arc::new(tokio::sync::Semaphore::new(
                 api::difference::COMPARING_AT_ONCE,
