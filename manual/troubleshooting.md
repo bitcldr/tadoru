@@ -869,12 +869,22 @@ Write the records of that file in place of the line. For a zone from BIND,
 ## A backslash at the end of a zone file
 
 A backslash escapes the character after it. At the very end of a `.zone` file, with no line end
-after it, it escapes nothing. The server drops it, as earlier builds did, so the zone keeps
-loading. It logs a warning that names the file and the line, at each start and at each check of a
-change:
+after it, it escapes nothing. A new text of a `.zone` file that ends so is refused, in an edit and in
+a thaw. The refusal names the file and the line, and the last good configuration keeps serving:
 
 ```
-zone home: the file records.zone ends on line 12 in a backslash that escapes nothing, so the server drops it. Remove it if it was not meant, or write "" for an empty word or \\ for a backslash
+tadoru config: ./data/config/zones/home/records.zone, line 12: the file ends in a backslash that escapes nothing. Remove it if it was not meant, or write "" for an empty word or \\ for a backslash
+```
+
+The same text again is refused too, where it goes to the server as a change.
+
+A file that the server already runs keeps loading, because earlier builds took such a file: a
+start, a rollback and a restore read it as before. The server drops the backslash, and logs a
+warning that names the file and the line each time it reads the zone, as at each start and at each
+check of a change. An edit of another file of the zone is taken, and the warning stays:
+
+```
+zone home: the file records.zone ends on line 12 in a backslash that escapes nothing, so the server drops it. Remove it if it was not meant, or write "" for an empty word or \\ for a backslash. A new text of the file that keeps it is refused
 ```
 
 Delete the backslash where it is a typing mistake. A backslash that stands alone after a space or a

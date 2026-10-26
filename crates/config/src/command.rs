@@ -383,6 +383,7 @@ mod audit_prune;
 mod blocks;
 mod checkpoint;
 mod cut;
+mod dangling;
 pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
@@ -1527,6 +1528,12 @@ impl ConfigManager {
     /// comparison of the whole set gives. The whole set was read and copied once, which held two
     /// sets of up to `MAX_TOTAL_BYTES` for every command. Review found it.
     fn already_running(&self, command: &Command) -> Result<Option<Applied>, CommandError> {
+        // A new text of a `.zone` file that ends in a backslash that escapes nothing is a change,
+        // whatever runs, so the ordinary path refuses it and records why (ADR-173 point 4). The
+        // same text again is no answer of no change: the operator wrote it again.
+        if dangling::refuse_dangling_text(&command.payload, &self.roots.config.path).is_err() {
+            return Ok(None);
+        }
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(None);
         };
@@ -2010,6 +2017,9 @@ impl ConfigManager {
         };
         // A hand edit of a dynamic zone is refused (`09-authoritative-zones/06-freeze-thaw.md`).
         self.check_hand_edit(&command.payload, parent.as_ref(), files)?;
+        // A backslash at the very end of a new text of a `.zone` file (ADR-173). A file that runs
+        // keeps loading.
+        dangling::refuse_dangling_text(&command.payload, &self.roots.config.path)?;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
         // journal with history be marked, the parent's lists still hold, and a zone whose journal

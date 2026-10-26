@@ -89,7 +89,7 @@ fn fix_of(file: &str) -> &'static str {
     match file {
         Files::START => {
             "Remove it if it was not meant, or write \"\" for an empty word or \\\\ for a \
-             backslash"
+             backslash. A new text of the file that keeps it is refused"
         }
         _ => "A refresh of the stub writes the file again without it",
     }
@@ -558,7 +558,7 @@ mod tests {
             read.warnings()[0].to_string(),
             "the stub corp.example. ends its records.zone on line 2 in a backslash that escapes \
              nothing, so the server drops it. Remove it if it was not meant, or write \"\" for an \
-             empty word or \\\\ for a backslash"
+             empty word or \\\\ for a backslash. A new text of the file that keeps it is refused"
         );
         assert_eq!(read.servers()[0].name(), &name("ns.elsewhere.example"));
         let read = stub("@ IN NS ns.elsewhere.example.").expect("it loads");

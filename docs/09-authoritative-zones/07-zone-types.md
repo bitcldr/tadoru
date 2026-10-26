@@ -2366,7 +2366,7 @@ as for the other `zone` commands.
       share count the unreachable servers apart from that warning, hold the warning to the check,
       and let a learned stub read back without it (review RBSA-001). Seven seeds of `zone_read`,
       written by hand, two of them stubs (ADR-173 point 2).
-- [ ] The write path refuses such a backslash in each `.zone` file that a command writes, read by
+- [x] The write path refuses such a backslash in each `.zone` file that a command writes, read by
       the zone or not yet: a file change, a batch, and the files of a thaw. It refuses before
       every answer of no change and in every dry run, so the same text again is refused too
       (ADR-173 points 3 and 4). Tests of each, and of a file that no `$INCLUDE` reads.
