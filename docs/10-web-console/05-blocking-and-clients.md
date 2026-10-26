@@ -515,7 +515,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] The answer of the blocking search in `api`: `SearchControl`, `SearchAsk`, `Searched` and the
       schema types `Search`, `SearchRule`, `SearchMatch`, `SearchBypass` and `SearchDecision`, with
       `Effect::word`. Tests of the JSON of each answer. No route yet.
-- [ ] `GET /api/blocking/search`: its parameters, its row of the guard and `ApiState::search`,
+- [x] `GET /api/blocking/search`: its parameters, its row of the guard and `ApiState::search`,
       tested on a task of the tests. The binary holds `None`, so the route answers 503
       `search-unavailable` until the next task. `manual/api.md`.
 - [ ] The task of the binary that answers `SearchControl` from `DnsService::search`: the

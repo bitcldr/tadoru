@@ -96,6 +96,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/stats/hourly", get(hourly))
         .route("/stats/top", get(top))
+        .route("/blocking/search", get(crate::search::search))
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
         .route(
@@ -164,6 +165,7 @@ pub const PATHS: &[&str] = &[
     "/api/blocking/sources/{id}/accept",
     "/api/blocking/refresh",
     "/api/blocking/state",
+    "/api/blocking/search",
     "/api/cache",
     "/api/cache/flush",
     "/api/zones",
@@ -6495,6 +6497,7 @@ pub(crate) fn now_seconds() -> i64 {
         hourly,
         top,
         crate::info::read,
+        crate::search::search,
         crate::cache::browse,
         crate::cache::flush,
         crate::zones::list,
@@ -6555,6 +6558,11 @@ pub(crate) fn now_seconds() -> i64 {
         NewPassword,
         TopKind,
         crate::info::Info,
+        crate::search::Search,
+        crate::search::SearchRule,
+        crate::search::SearchMatch,
+        crate::search::SearchBypass,
+        crate::search::SearchDecision,
         crate::cache::CacheView,
         crate::cache::CacheEntry,
         crate::cache::EntryKind,

@@ -599,7 +599,7 @@ fn flush_of(asked: FlushCache) -> Result<Flush, String> {
 
 /// A name in ASCII text, or `None`. An internationalized name comes as its A-label, so text that is
 /// not ASCII is refused rather than guessed at.
-fn name_of(text: &str) -> Option<Name<'static>> {
+pub(crate) fn name_of(text: &str) -> Option<Name<'static>> {
     if !text.is_ascii() || text.is_empty() {
         return None;
     }

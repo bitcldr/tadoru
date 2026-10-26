@@ -121,6 +121,10 @@ pub struct ApiState {
     /// it: the tests here, and any caller that mounts the router on its own. Both routes then
     /// answer 503, the same as a report about blocking with no refresh task behind it.
     pub cache: Option<cache::CacheControl>,
+    /// The channel to the task that answers the blocking search
+    /// (`10-web-console/05-blocking-and-clients.md`). `None` where nothing answers it, and the
+    /// route then answers 503 `search-unavailable`.
+    pub search: Option<search::SearchControl>,
     /// Which routes answer without the DNSSEC signatures, from the probe of the last reload
     /// (`07-dnssec-validation/01-chain-of-trust.md`). `None` where nothing probes at all, which is
     /// every test that builds this state by hand.
@@ -917,6 +921,7 @@ pub(crate) mod testing {
             blocking: None,
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
+            search: None,
             signatures: None,
             clock: None,
             lifted: Arc::default(),
@@ -1142,6 +1147,7 @@ pub(crate) mod testing {
             queries: Some(Arc::new(telemetry.store)),
             switch: Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
+            search: None,
             signatures: None,
             clock: None,
             lifted: Arc::default(),

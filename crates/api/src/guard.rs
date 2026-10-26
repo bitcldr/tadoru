@@ -291,6 +291,8 @@ pub const ROUTES: &[Route] = &[
     read("/api/revisions/{revision}/difference", Needs::Viewer, true),
     read("/api/blocking/sources", Needs::Viewer, true),
     read("/api/blocking/state", Needs::Viewer, true),
+    // No socket: no command of the command line searches (ADR-093 point 2).
+    read("/api/blocking/search", Needs::Viewer, false),
     read("/api/cache", Needs::Viewer, true),
     read("/api/zones", Needs::Viewer, true),
     read("/api/zones/{id}", Needs::Viewer, true),
@@ -1452,6 +1454,19 @@ mod tests {
         );
     }
 
+    /// The two routes of ADR-093 that refuse the socket's word have the flag false. Break: set
+    /// `socket` to true on the row of `POST /api/blocking/refresh` or `GET /api/blocking/search`.
+    #[test]
+    fn the_adr_093_routes_refuse_the_socket() {
+        for (method, path) in [
+            (Method::POST, "/api/blocking/refresh"),
+            (Method::GET, "/api/blocking/search"),
+        ] {
+            let route = row(&method, path).unwrap_or_else(|| panic!("no row for {method} {path}"));
+            assert!(!route.socket, "{method} {path} takes the socket's word");
+        }
+    }
+
     /// A credential that arrives wins over the socket's word, so a bad one is refused there too.
     #[tokio::test]
     async fn a_credential_wins_over_the_socket() {
@@ -1596,6 +1611,7 @@ mod tests {
                 &["401", "403", "429"],
             ),
             ("post", "/api/blocking/refresh", &["401", "403", "429"]),
+            ("get", "/api/blocking/search", &["401", "429"]),
             (
                 "put",
                 "/api/accounts/{account}/password",

@@ -3890,6 +3890,7 @@ pub(crate) mod tests {
             blocking: None,
             switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
             cache: None,
+            search: None,
             signatures: None,
             clock: None,
             lifted: Arc::default(),
