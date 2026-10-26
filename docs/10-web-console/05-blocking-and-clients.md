@@ -492,7 +492,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] `POST /api/blocking/refresh`, `RefreshAll`, `SourceRun` and `SourceRunOutcome`, with no
       socket (ADR-093). Every answer but the panic and the 202 is tested on a real `Refresher`.
       `manual/blocking.md` and `manual/troubleshooting.md`. (#338)
-- [ ] A `test-support` feature of `blocklist-sources` that makes a pass panic or wait. With it, a
+- [x] A `test-support` feature of `blocklist-sources` that makes a pass panic or wait. With it, a
       test of the 500 `pass-failed` of `POST /api/blocking/refresh`: the sources before the panic
       serve, the pass is free, and the timer runs. A test of the 202 after `WRITE_TIMEOUT`, where a
       second request answers 409 until the run ends. A test of `superseded` and `removed` in the

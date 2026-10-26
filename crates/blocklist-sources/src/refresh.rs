@@ -389,9 +389,21 @@ pub struct Refresher {
     /// One pass at a time.
     passing: Arc<Passing>,
     /// The source whose pass panics, which is how a test reaches the answer a panic gives.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     panic_at: std::sync::OnceLock<blocklist::SourceId>,
+    /// The source whose pass waits, with what it adds a permit to as it starts to wait and what it
+    /// waits for. How a test holds a run in the middle.
+    #[cfg(any(test, feature = "test-support"))]
+    wait_at: std::sync::OnceLock<Waiting>,
 }
+
+/// The source of `Refresher::wait_at`, the permit it adds as it waits, and the permit it waits for.
+#[cfg(any(test, feature = "test-support"))]
+type Waiting = (
+    blocklist::SourceId,
+    Arc<tokio::sync::Semaphore>,
+    Arc<tokio::sync::Semaphore>,
+);
 
 /// What a refresh somebody asked for did.
 #[derive(Debug)]
@@ -516,8 +528,34 @@ impl Refresher {
             held,
             reported,
             passing,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             panic_at: std::sync::OnceLock::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            wait_at: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Make every pass over `id` in a refresh somebody asked for panic, and no pass of the sweep.
+    /// It is armed once: a second call panics, and the first one holds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn panic_at(&self, id: blocklist::SourceId) {
+        if self.panic_at.set(id).is_err() {
+            panic!("armed once");
+        }
+    }
+
+    /// Make every pass over `id` in a refresh somebody asked for add a permit to `entered`, then
+    /// wait for a permit of `gate` and give it back. No pass of the sweep waits. It is armed once: a
+    /// second call panics, and the first one holds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn wait_at(
+        &self,
+        id: blocklist::SourceId,
+        entered: Arc<tokio::sync::Semaphore>,
+        gate: Arc<tokio::sync::Semaphore>,
+    ) {
+        if self.wait_at.set((id, entered, gate)).is_err() {
+            panic!("armed once");
         }
     }
 
@@ -699,9 +737,16 @@ impl Refresher {
         accepting: Option<blocklist::Checksum>,
         bodies: Option<&mut Bodies>,
     ) -> Passed {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.panic_at.get() == Some(source.id()) {
             panic!("a test asked the pass over this source to panic");
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some((id, entered, gate)) = self.wait_at.get()
+            && id == source.id()
+        {
+            entered.add_permits(1);
+            drop(gate.acquire().await);
         }
         let id = source.id();
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
@@ -828,8 +873,10 @@ pub async fn keep_current(
         held,
         reported,
         passing,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
             panic_at: _,
+        #[cfg(any(test, feature = "test-support"))]
+            wait_at: _,
     } = refresher.as_ref();
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here
     // would be a window: this task starts after the listeners, so the first queries of every

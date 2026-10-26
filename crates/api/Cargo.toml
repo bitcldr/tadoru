@@ -68,6 +68,8 @@ config = { workspace = true, features = ["test-support"] }
 metrics-exporter-prometheus.workspace = true
 # A broken table under a running store, for the tests of the 500s of setup.
 state = { workspace = true, features = ["test-support"] }
+# A pass that panics or waits, for the tests of the refresh of every source.
+blocklist-sources = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
