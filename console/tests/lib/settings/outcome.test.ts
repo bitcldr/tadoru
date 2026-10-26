@@ -290,3 +290,61 @@ test("afterSave of a null takes the default of the rules into base, so the read 
   assert.deepEqual(read.conflicts, [])
   assert.deepEqual(read.draft.edits, { max_retries: "5" })
 })
+
+// "Use the default" puts null in the draft. After the save, the base takes the
+// default, and the null that the body sent is no change any more.
+test("afterSave of a saved null leaves no change: minimum_ttl of the DNS page", () => {
+  const rules = rulesOf(readFixture(), "server")
+  const draft = editDraft(newDraft({ ...BASE, minimum_ttl: 53 }, serverTag(41)), "minimum_ttl", null)
+  const request = saveRequest(draft, [])
+  assert.ok(request)
+  assert.deepEqual(request.pending.body, { minimum_ttl: null })
+  const after = afterSave(
+    "server",
+    state(request.draft),
+    request.pending,
+    { kind: "saved", revision: 42, stillStored: [] },
+    rules,
+  )
+  assert.deepEqual(after.draft.edits, {})
+  assert.deepEqual(changesOf(after.draft, rules).changes, [])
+})
+
+test("afterSave of a saved null leaves no change: the mode and the addresses of blocking.toml", () => {
+  const rules = rulesOf(readFixture(), "blocking")
+  let draft = newDraft({ mode: "address", block_v4: "192.0.2.10", block_v6: "2001:db8::10" }, serverTag(41))
+  for (const key of ["mode", "block_v4", "block_v6"]) draft = editDraft(draft, key, null)
+  const request = saveRequest(draft, [])
+  assert.ok(request)
+  assert.deepEqual(request.pending.body, { mode: null, block_v4: null, block_v6: null })
+  const after = afterSave(
+    "blocking",
+    state(request.draft),
+    request.pending,
+    { kind: "saved", revision: 42, stillStored: [] },
+    rules,
+  )
+  assert.deepEqual(after.draft.edits, {})
+  assert.deepEqual(changesOf(after.draft, rules).changes, [])
+})
+
+test("afterSave keeps a null picked during the save of another value", () => {
+  const rules = rulesOf(readFixture(), "server")
+  const request = saveRequest(edited({ max_retries: "4" }), [])
+  assert.ok(request)
+  assert.deepEqual(request.pending.body, { max_retries: 4 })
+  // The user picks "Use the default" while the save runs.
+  const during = editDraft(request.draft, "max_retries", null)
+  const after = afterSave(
+    "server",
+    state(during),
+    request.pending,
+    { kind: "saved", revision: 42, stillStored: [] },
+    rules,
+  )
+  assert.deepEqual(after.draft.edits, { max_retries: null })
+  const changes = changesOf(after.draft, rules).changes
+  assert.equal(changes.length, 1)
+  assert.equal(changes[0]?.old, 4)
+  assert.equal(changes[0]?.new, null)
+})
