@@ -161,6 +161,9 @@ The check binds no listener, so a port in use, or a port that the server may not
 - "This answer is provisional" means that a zone owes the result of a change of its records. The
   server settles that first when you apply, and that can change the answer either way.
 - The check never binds a listener, so a port in use passes here and `config apply` refuses it.
+- At most four checks wait for the server at once. Past that, the server answers that it is busy,
+  and `validate` says that the running server did not check the file. A save keeps at least four
+  places, so `config apply` still goes through. Run `validate` again in a moment.
 
 A refusal of the server is a failure, with the file, the setting and the line. Where the server
 names its own copy of the file, the message names the file that you passed instead. A server that

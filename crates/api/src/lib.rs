@@ -74,6 +74,12 @@ pub struct ApiState {
     /// fill the blocking pool and hold up the watcher and the shutdown with it. Found
     /// by review.
     pub writing: Arc<tokio::sync::Semaphore>,
+    /// How many checks may hold a place of [`ApiState::writing`] at once: [`CHECKING_AT_ONCE`].
+    ///
+    /// A check takes one of these first, then its place among the changes that wait, and holds
+    /// both until it ends. So the checks never hold more than half of the places, and the saves
+    /// keep the rest (`10-web-console/03-settings-forms.md`, "A dry run").
+    pub checking: Arc<tokio::sync::Semaphore>,
     /// How many passwords may be hashed at once.
     ///
     /// argon2id asks for 19 MiB and about 100 milliseconds each time, on purpose.
@@ -433,6 +439,13 @@ pub const SOCKET_MODE: u32 = 0o660;
 /// server has. Past this a caller is refused at once rather than joining a queue
 /// nobody is emptying.
 pub const WRITING_AT_ONCE: usize = 8;
+
+/// How many checks may wait for the write path at once: half of [`WRITING_AT_ONCE`], so a save
+/// always finds four places that no check can take. A check waits for the lock of the write path
+/// as a save does. Before, eight checks that waited for a held lock took every place, and a save
+/// answered `too-many-changes`. The plan pass and the review of `POST /api/blocking/check` found
+/// it.
+pub const CHECKING_AT_ONCE: usize = WRITING_AT_ONCE / 2;
 
 /// How many passwords this server hashes at once.
 ///
@@ -893,6 +906,7 @@ pub(crate) mod testing {
             auth: store,
             attempts: Arc::new(auth::Attempts::default()),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
+            checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
             bodies: Arc::default(),
@@ -1117,6 +1131,7 @@ pub(crate) mod testing {
             auth: Arc::new(store),
             attempts: Arc::new(auth::Attempts::default()),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
+            checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
             bodies: Arc::default(),

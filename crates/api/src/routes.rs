@@ -49,6 +49,7 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/server/check", post(crate::dry_run::check_server))
         .route("/node/check", post(crate::dry_run::check_node))
+        .route("/blocking/check", post(crate::dry_run::check_blocking))
         .route("/revisions", get(revisions))
         .route("/revisions/{revision}/rollback", post(rollback))
         .route(
@@ -132,6 +133,7 @@ pub const PATHS: &[&str] = &[
     "/api/server/check",
     "/api/node/check",
     "/api/blocking",
+    "/api/blocking/check",
     "/api/accounts",
     "/api/accounts/{account}",
     "/api/accounts/{account}/password",
@@ -6227,6 +6229,7 @@ pub(crate) fn now_seconds() -> i64 {
         replace_blocking,
         crate::dry_run::check_server,
         crate::dry_run::check_node,
+        crate::dry_run::check_blocking,
         read_accounts,
         create_account,
         patch_account,
@@ -6461,6 +6464,11 @@ mod patch_blocking_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/put_blocking_tests.rs"]
 mod put_blocking_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/check_blocking_tests.rs"]
+mod check_blocking_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

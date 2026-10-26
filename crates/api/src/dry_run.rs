@@ -1,5 +1,6 @@
-//! The dry run of a change of `server.toml` or `node.toml` (`10-web-console/03-settings-forms.md`,
-//! "A dry run"): `POST /api/server/check` and `POST /api/node/check`.
+//! The dry run of a change of `server.toml`, `node.toml` or `blocking.toml`
+//! (`10-web-console/03-settings-forms.md`, "A dry run"): `POST /api/server/check`,
+//! `POST /api/node/check` and `POST /api/blocking/check` (`05-blocking-and-clients.md`).
 //!
 //! A dry run checks a change the way the save of the same request checks it, and records nothing
 //! ([`config::ConfigManager::check`]). The body is the body of the `PATCH` as JSON, or the whole
@@ -13,6 +14,10 @@
 //! that writes what runs is `unchanged`, and a repeat of a change that a save refused, the same
 //! body against the same revision, gets that refusal again, as its save does. The dry run records
 //! nothing, so the key stays free for the save.
+//!
+//! A check waits for the lock of the write path as a save does, so it takes a place among the
+//! changes that wait. It takes a place of the checks first ([`admit`]), so the checks hold half of
+//! the places at most, and the saves keep the rest.
 
 use axum::Json;
 use axum::extract::State;
@@ -54,6 +59,50 @@ pub struct CheckedChange {
     pub results_owed: bool,
 }
 
+/// The places that one check holds until it ends: one of the checks, and one among the changes
+/// that wait.
+pub(crate) struct Admitted {
+    _checking: tokio::sync::OwnedSemaphorePermit,
+    _writing: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// The places of a check: a place of the checks first, then a place among the changes that wait.
+/// None of either is 503 `too-many-changes` at once. A check never takes a place among the changes
+/// and gives it back, so it holds one of the [`crate::CHECKING_AT_ONCE`] places or none, and the
+/// saves keep the others. Review found the earlier rule, which took the place and then counted
+/// what stayed free, holding the last place for a moment.
+pub(crate) fn admit(state: &ApiState) -> Result<Admitted, Problem> {
+    let checking = state
+        .checking
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| too_many_checks())?;
+    let writing = state
+        .writing
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| too_many_checks())?;
+    Ok(Admitted {
+        _checking: checking,
+        _writing: writing,
+    })
+}
+
+/// The 503 of a check that is not admitted: the `too-many-changes` of a save, in the words of a
+/// check.
+fn too_many_checks() -> Problem {
+    Problem {
+        detail: format!(
+            "too many checks or changes wait for the write path. At most {} checks wait at once, \
+             so a save keeps {} of the {} places. A check writes nothing. Send it again in a moment",
+            crate::CHECKING_AT_ONCE,
+            crate::WRITING_AT_ONCE - crate::CHECKING_AT_ONCE,
+            crate::WRITING_AT_ONCE
+        ),
+        ..too_many_changes()
+    }
+}
+
 /// The 503 of a dry run that did not finish in time.
 fn still_checking() -> Problem {
     Problem::new(
@@ -83,24 +132,28 @@ fn says_text(headers: &HeaderMap) -> bool {
 ///
 /// From the body and the file alone, as the save makes it: the applier decides, under its lock,
 /// whether the generation holds the file.
+///
+/// The type comes first, so a body of another type is 415 before it is decoded, a body that is not
+/// UTF-8 too. Review found it answering 400 there, against the words of the route.
 fn payload_of(headers: &HeaderMap, file: SettingsFile, body: &[u8]) -> Result<Payload, Problem> {
     if says_text(headers) {
         return replace_payload(file, body);
     }
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(crate::problem::says_json);
+    if !json {
+        return Err(Problem::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "wrong-content-type",
+            "This route takes application/json or text/plain",
+            "send the settings to change as `content-type: application/json`, or the whole file \
+             as `content-type: text/plain`",
+        ));
+    }
     let text = crate::problem::text_of(body)?;
-    settings_payload(headers, file.path(), &text).map_err(|problem| {
-        if problem.status == StatusCode::UNSUPPORTED_MEDIA_TYPE.as_u16() {
-            Problem::new(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "wrong-content-type",
-                "This route takes application/json or text/plain",
-                "send the settings to change as `content-type: application/json`, or the whole \
-                 file as `content-type: text/plain`",
-            )
-        } else {
-            problem
-        }
-    })
+    settings_payload(headers, file.path(), &text)
 }
 
 /// Check the change of `file` in `body` as its save would check it.
@@ -138,8 +191,10 @@ pub(crate) async fn check_file(
         payload,
     };
     // A place among the changes that wait, as a save takes one: a check waits for the same lock.
-    let Ok(place) = state.writing.clone().try_acquire_owned() else {
-        return too_many_changes().into_response();
+    // Both places go back when the check ends on its blocking thread.
+    let place = match admit(state) {
+        Ok(place) => place,
+        Err(problem) => return problem.into_response(),
     };
     let config = std::sync::Arc::clone(&state.config);
     let now = now_seconds();
@@ -250,7 +305,7 @@ fn owing(problem: Problem) -> axum::response::Response {
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -296,7 +351,7 @@ pub(crate) async fn check_server(
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`)"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -313,6 +368,52 @@ pub(crate) async fn check_node(
         Err(problem) => return problem.into_response(),
     };
     check_file(&state, &headers, &caller, SettingsFile::Node, &body).await
+}
+
+/// Check a change of `blocking.toml` as its save would check it, and change nothing.
+///
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+#[utoipa::path(
+    post,
+    path = "/api/blocking/check",
+    tag = "configuration",
+    params(
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
+    ),
+    request_body(
+        description = "The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB",
+        content(
+            (crate::setting_rules::BlockingPatch = "application/json", example = json!({"regex": [{"pattern": "^ads\\."}]})),
+            (String = "text/plain", example = "mode = \"nxdomain\"\n\n[[block]]\nname = \"ads.example.com\"\n"),
+        ),
+    ),
+    responses(
+        (status = 200, body = CheckedChange, description = "The change passed every check of its save, or its save would make no new revision (`unchanged`). Whether a source answers is not checked: the refresh after the save reads it", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` is named by its place, such as `regex[1].pattern`, and an entry of `source`, `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+pub(crate) async fn check_blocking(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    check_file(&state, &headers, &caller, SettingsFile::Blocking, &body).await
 }
 
 #[cfg(test)]
@@ -981,12 +1082,216 @@ mod tests {
         assert!(manager.audit(0, 10_000).unwrap().len() <= rows + 1);
     }
 
-    /// The document gives both routes both bodies and the answer of a dry run.
+    /// The admission of a check (CK-A01): four checks are admitted, each with a place of the
+    /// checks and a place among the changes that wait. A fifth is refused with 503
+    /// `too-many-changes`, and the free places among the changes stay as they were, so the saves
+    /// keep four. Where the saves hold all but two places, two checks are admitted, and the third
+    /// gives its place of the checks back. A check that ends gives both places back.
+    #[test]
+    fn four_checks_are_admitted_and_the_saves_keep_four_places() {
+        let (_dir, state, _router, _manager, _hold) = refusing();
+        let admitted: Vec<_> = (0..crate::CHECKING_AT_ONCE)
+            .map(|_| super::admit(&state).expect("a place"))
+            .collect();
+        let free = state.writing.available_permits();
+        assert_eq!(free, crate::WRITING_AT_ONCE - crate::CHECKING_AT_ONCE);
+        let refused = super::admit(&state).err().expect("a refusal");
+        assert_eq!(refused.status, 503);
+        assert!(refused.kind.ends_with("too-many-changes"), "{refused:?}");
+        assert_eq!(state.writing.available_permits(), free);
+        drop(admitted);
+        assert_eq!(state.writing.available_permits(), crate::WRITING_AT_ONCE);
+        assert_eq!(state.checking.available_permits(), crate::CHECKING_AT_ONCE);
+
+        let saves = state
+            .writing
+            .clone()
+            .try_acquire_many_owned(u32::try_from(crate::WRITING_AT_ONCE - 2).unwrap())
+            .unwrap();
+        let two = [super::admit(&state).unwrap(), super::admit(&state).unwrap()];
+        assert!(super::admit(&state).is_err());
+        assert_eq!(
+            state.checking.available_permits(),
+            crate::CHECKING_AT_ONCE - 2
+        );
+        drop((two, saves));
+        assert_eq!(state.writing.available_permits(), crate::WRITING_AT_ONCE);
+    }
+
+    /// Checks and saves that arrive together, on many threads, while a save holds the write path:
+    /// no save answers `too-many-changes`, because the checks never hold more than
+    /// `CHECKING_AT_ONCE` places, not even for a moment (CK-A01). And exactly `CHECKING_AT_ONCE`
+    /// checks are admitted, so no check refuses another while places are free (CK-A02). Each round
+    /// sends more checks than are admitted and as many saves as the places that stay free. Every
+    /// place goes back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn checks_and_saves_at_once_leave_the_saves_their_places() {
+        let (_dir, state, router, _manager, hold) = refusing();
+        let _release = Release(Arc::clone(&hold));
+        let saves = crate::WRITING_AT_ONCE - 1 - crate::CHECKING_AT_ONCE;
+        for round in 0..10u32 {
+            let entered = hold.entered.load(SeqCst);
+            hold.held.store(true, SeqCst);
+            let send = |method: &'static str, uri: &'static str, body: String| {
+                let router = router.clone();
+                tokio::spawn(
+                    async move { call(&router, request(method, uri, &[JSON], &body)).await },
+                )
+            };
+            // Another value each round, so the save is no repeat of what runs and meets the hold.
+            let retries = format!(r#"{{"max_retries": {}}}"#, 2 + round % 2);
+            let first = send("PATCH", "/api/server", retries);
+            for _ in 0..5000 {
+                if hold.entered.load(SeqCst) > entered {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            assert!(hold.entered.load(SeqCst) > entered, "the save never held");
+            let mut checks = Vec::new();
+            let mut changes = Vec::new();
+            for at in 0..16u32 {
+                checks.push(send(
+                    "POST",
+                    "/api/blocking/check",
+                    String::from(r#"{"mode": "nodata"}"#),
+                ));
+                if (at as usize) < saves {
+                    let body = format!(r#"{{"refresh_hours": {}}}"#, 2 + round * 4 + at);
+                    changes.push(send("PATCH", "/api/blocking", body));
+                }
+            }
+            for _ in 0..5000 {
+                if state.writing.available_permits() == 0
+                    && checks.iter().filter(|check| check.is_finished()).count()
+                        == checks.len() - crate::CHECKING_AT_ONCE
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            // Exactly `CHECKING_AT_ONCE` checks were admitted while places stayed free: none
+            // refused another (CK-A02), and the saves took the rest.
+            let refused = checks.iter().filter(|check| check.is_finished()).count();
+            assert_eq!(
+                refused,
+                checks.len() - crate::CHECKING_AT_ONCE,
+                "round {round}"
+            );
+            assert_eq!(state.writing.available_permits(), 0, "round {round}");
+            hold.held.store(false, SeqCst);
+            assert_eq!(first.await.unwrap().0, StatusCode::OK);
+            for change in changes {
+                let (status, body) = change.await.unwrap();
+                assert_eq!(status, StatusCode::OK, "round {round}: {body}");
+            }
+            for check in checks {
+                let (status, body) = check.await.unwrap();
+                assert!(
+                    status == StatusCode::OK
+                        || (status == StatusCode::SERVICE_UNAVAILABLE
+                            && body.contains("too-many-changes")),
+                    "round {round}: {body}"
+                );
+            }
+            assert_eq!(state.writing.available_permits(), crate::WRITING_AT_ONCE);
+            assert_eq!(state.checking.available_permits(), crate::CHECKING_AT_ONCE);
+        }
+    }
+
+    /// Checks that wait for a held write path leave places for the saves (PLAN-K01). A save holds
+    /// the write path, and as many checks as there are places arrive. `CHECKING_AT_ONCE` of them
+    /// are admitted, and the others answer 503 `too-many-changes` at once. A save that comes next
+    /// gets a place, waits, and applies. Before, the checks took every place, and the save was
+    /// refused with nothing written.
+    #[tokio::test]
+    async fn waiting_checks_leave_places_for_the_saves() {
+        let (_dir, state, router, manager, hold) = refusing();
+        let _release = Release(Arc::clone(&hold));
+        let entered = hold.entered.load(SeqCst);
+        hold.held.store(true, SeqCst);
+        let spawn = |method: &'static str, uri: &'static str, body: &'static str| {
+            let router = router.clone();
+            tokio::spawn(async move { call(&router, request(method, uri, &[JSON], body)).await })
+        };
+        let first = spawn("PATCH", "/api/server", r#"{"max_retries": 4}"#);
+        for _ in 0..5000 {
+            if hold.entered.load(SeqCst) > entered {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert!(hold.entered.load(SeqCst) > entered, "the save never held");
+
+        let reserved = crate::WRITING_AT_ONCE - 1 - crate::CHECKING_AT_ONCE;
+        let mut checks = Vec::new();
+        for _ in 0..crate::WRITING_AT_ONCE {
+            let free = state.writing.available_permits();
+            let check = spawn("POST", "/api/blocking/check", r#"{"mode": "nodata"}"#);
+            // The check either holds its place or has its answer.
+            for _ in 0..5000 {
+                if check.is_finished() || state.writing.available_permits() < free {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            checks.push(check);
+        }
+        let kept = crate::CHECKING_AT_ONCE;
+        for _ in 0..5000 {
+            let done = checks.iter().filter(|check| check.is_finished()).count();
+            if done == checks.len() - kept && state.writing.available_permits() == reserved {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert_eq!(state.writing.available_permits(), reserved);
+        let save = spawn("PATCH", "/api/blocking", r#"{"mode": "nodata"}"#);
+        for _ in 0..5000 {
+            if save.is_finished() || state.writing.available_permits() < reserved {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert!(!save.is_finished(), "the save did not wait for its place");
+
+        hold.held.store(false, SeqCst);
+        assert_eq!(first.await.unwrap().0, StatusCode::OK);
+        let mut refused = 0;
+        for check in checks {
+            let (status, body) = check.await.unwrap();
+            if status == StatusCode::SERVICE_UNAVAILABLE {
+                assert!(body.contains("too-many-changes"), "{body}");
+                refused += 1;
+            } else {
+                assert_eq!(status, StatusCode::OK, "{body}");
+            }
+        }
+        assert_eq!(refused, crate::WRITING_AT_ONCE - kept);
+        let (status, body) = save.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            manager
+                .file_of(
+                    manager.generations().current().unwrap().unwrap(),
+                    std::path::Path::new("blocking.toml")
+                )
+                .unwrap()
+                .is_some_and(|text| String::from_utf8_lossy(&text).contains("nodata"))
+        );
+        assert_eq!(state.writing.available_permits(), crate::WRITING_AT_ONCE);
+    }
+
+    /// The document gives each check route both bodies and the answer of a dry run.
     #[test]
     fn the_document_gives_both_bodies_and_the_answer() {
         let document =
             serde_json::to_value(<crate::routes::ApiDoc as utoipa::OpenApi>::openapi()).unwrap();
-        for path in ["/api/server/check", "/api/node/check"] {
+        for path in [
+            "/api/server/check",
+            "/api/node/check",
+            "/api/blocking/check",
+        ] {
             let post = &document["paths"][path]["post"];
             let content = &post["requestBody"]["content"];
             assert!(
