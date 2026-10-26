@@ -19,6 +19,7 @@ mod gate;
 mod identity;
 pub mod rate;
 pub mod scoped;
+mod search;
 pub mod telemetry;
 mod update;
 
@@ -58,6 +59,9 @@ use dns_proto::{
 pub use tadoru_core::Transport;
 
 pub use gate::ConnectionGate;
+pub use search::{
+    Bypass, Decision, Search, SearchAsk, SearchClient, SearchMatch, SearchRule, Searched,
+};
 
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone)]
@@ -11233,13 +11237,8 @@ enum Hit<'a> {
 enum Judged<'a> {
     /// A block rule answered, and no allow rule cancelled it.
     Blocked(Hit<'a>),
-    /// An allow rule answered, so the query is answered normally.
-    ///
-    /// Only the tests read the rule until the search of `05-blocking-and-clients.md` does.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the search reads it in a later task")
-    )]
+    /// An allow rule answered, so the query is answered normally. The search reads the rule
+    /// (`10-web-console/05-blocking-and-clients.md`).
     Allowed(Hit<'a>),
     /// No rule is about this name.
     Unlisted,
@@ -42123,6 +42122,136 @@ mod tests {
             assert_eq!(message.rcode(), Rcode::SERVFAIL);
             assert_eq!(codes(&message), [22]);
             assert_eq!(asked.load(Ordering::SeqCst), 0, "the forwarders were asked");
+        }
+    }
+
+    /// The blocking search, which asks the functions of the query path
+    /// (`10-web-console/05-blocking-and-clients.md`).
+    mod searching {
+        use super::*;
+
+        /// What the search answers for this name and this client.
+        fn search_of(service: &DnsService, text: &str, client: SearchClient) -> Search {
+            let ask = SearchAsk {
+                name: name_of(text),
+                qtype: RecordType::A,
+                client,
+            };
+            match service.search(&ask) {
+                Searched::Found(search) => search,
+                Searched::NoClient => panic!("no client for {text}"),
+            }
+        }
+
+        fn kids_at() -> SearchClient {
+            SearchClient::Address("192.0.2.10".parse().expect("an address"))
+        }
+
+        fn rule_of(
+            origin: state::telemetry::Origin,
+            list: Option<&str>,
+            text: Option<&str>,
+        ) -> SearchRule {
+            SearchRule {
+                origin,
+                list: list.map(str::to_owned),
+                text: text.map(str::to_owned),
+            }
+        }
+
+        /// For every origin, a query from the address and a search for the same name and
+        /// client agree on `block_origin`, `block_list` and `block_rule`, and the one entry that
+        /// decides is `by`.
+        ///
+        /// Breaks it: drop the built-in step of `tested`, and the canary and Private Relay
+        /// names read their lists instead. Answer the `default` client for every address, and
+        /// the group, source and pattern names fail.
+        #[tokio::test]
+        async fn by_agrees_with_the_query_path_for_every_origin() {
+            use state::telemetry::Origin;
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = query_log(dir.path());
+            let kids = group("kids");
+            let service = grouped(&["ads.example.com"], &["tracker.example.net"], |key| {
+                vec![Group {
+                    name: kids.clone(),
+                    sources: vec![key],
+                    entries: Arc::new(rules_of(&["own.example.org"], &[]).0),
+                    patterns: patterns_of(&[rule(r"^pattern\.", blocklist::Action::Block)], &kids),
+                    private_relay_blocked: true,
+                    ..Group::default()
+                }]
+            })
+            .with_query_log(telemetry.log.clone());
+
+            let cases = [
+                (
+                    "ads.example.com",
+                    Origin::Source,
+                    Some("strict"),
+                    Some("*.ads.example.com"),
+                ),
+                (
+                    "tracker.example.net",
+                    Origin::Baseline,
+                    None,
+                    Some("*.tracker.example.net"),
+                ),
+                (
+                    "own.example.org",
+                    Origin::Group,
+                    None,
+                    Some("*.own.example.org"),
+                ),
+                (
+                    "pattern.example.org",
+                    Origin::Regex,
+                    None,
+                    Some(r"^pattern\."),
+                ),
+                ("use-application-dns.net", Origin::Canary, None, None),
+                ("mask.icloud.com", Origin::PrivateRelay, None, None),
+            ];
+            for (text, ..) in cases {
+                answer_as(
+                    &service,
+                    &query_for(&wire_of(text), RecordType::A),
+                    "192.0.2.10",
+                )
+                .await;
+            }
+            let rows = wait_for_rows(&telemetry.store, cases.len());
+
+            for (text, origin, list, rule) in cases {
+                let row = rows
+                    .iter()
+                    .find(|row| row.name.as_deref() == Some(&format!("{text}.")))
+                    .unwrap_or_else(|| panic!("no row for {text}"));
+                let want = rule_of(origin, list, rule);
+                assert_eq!(
+                    rule_of(
+                        row.block_origin.expect("a blocked row"),
+                        row.block_list.as_deref(),
+                        row.block_rule.as_deref()
+                    ),
+                    want,
+                    "the query path, {text}"
+                );
+
+                let search = search_of(&service, text, kids_at());
+                assert_eq!(search.client.as_str(), "kids", "{text}");
+                assert_eq!(search.group, kids, "{text}");
+                assert_eq!(search.bypass, Bypass::NotListed, "{text}");
+                assert_eq!(search.policy, row.policy, "{text}");
+                assert_eq!(search.decision, Decision::Blocked(want.clone()), "{text}");
+                let decides: Vec<&SearchRule> = search
+                    .matches
+                    .iter()
+                    .filter(|entry| entry.effect == blocklist::Effect::Decides)
+                    .map(|entry| &entry.rule)
+                    .collect();
+                assert_eq!(decides, [&want], "one entry decides, and it is by: {text}");
+            }
         }
     }
 }

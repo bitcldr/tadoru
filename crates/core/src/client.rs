@@ -425,7 +425,10 @@ impl Clients {
 
     /// The client that `address` selects by itself: an exact address, then the longest matching
     /// subnet. `None` where neither holds it.
-    fn of_address(&self, address: IpAddr) -> Option<ClientId> {
+    ///
+    /// Public for the blocking search, which has an address and no listener, so it reads no
+    /// `arrived_on` selector (`10-web-console/05-blocking-and-clients.md`).
+    pub fn of_address(&self, address: IpAddr) -> Option<ClientId> {
         if let Some(id) = self.exact.get(&address) {
             return Some(*id);
         }
