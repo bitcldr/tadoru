@@ -3250,6 +3250,12 @@ fn apply_payload(
                 ))
             })?;
             let changed = edit_text(&roots.config.path.join(path), text, payload)?;
+            // An absent file that the change leaves empty, such as `client = []`, stays absent, as
+            // for an `Unset`: the empty file is what it already means, and a revision of an empty
+            // file joining the set changes nothing. A replace with the empty text still adds one.
+            if changed.is_empty() && !files.contains_key(path) {
+                return Ok(());
+            }
             files.insert(path.clone(), (changed.into_bytes(), scope));
         }
         Payload::Unset { path, .. } => {

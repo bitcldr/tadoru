@@ -261,7 +261,9 @@ together, so a batch that would leave the set disagreeing is refused whole.
 means every default (`00-project/05-storage-layout.md`). So the applier reads such a file as the
 empty file:
 
-- A `Set` starts from empty text. The file joins the generation with the scope of its name.
+- A `Set` starts from empty text. The file joins the generation with the scope of its name, but
+  only where the edit writes something: a `Set` of an empty list leaves the text empty, adds no file
+  and spends no revision.
 - A `ReplaceFile` adds the file.
 - An `Unset` is no change. Every setting is at its default already, and no file joins. It gets the
   refusals of the present file: a key that `blocking.toml` or `clients.toml` does not take is

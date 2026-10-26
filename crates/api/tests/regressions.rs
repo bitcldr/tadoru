@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 26] = [
+const SEEDS: [Seed; 28] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
@@ -180,6 +180,18 @@ const SEEDS: [Seed; 26] = [
         "clients-tables",
         CLIENTS,
         r#"{"client": [{"name": "tv", "addresses": ["192.168.1.20"]}]}"#,
+        None,
+    ),
+    seed(
+        "clients-group-word",
+        CLIENTS,
+        r#"{"group": [{"name": "guests", "sources": "all", "blocking": false}]}"#,
+        None,
+    ),
+    seed(
+        "clients-rename",
+        CLIENTS,
+        r#"{"group": [{"name": "kids", "sources": ["strict"], "mode": null}], "client": [{"name": "tv", "addresses": ["192.168.1.20"], "subnets": null, "group": "kids"}]}"#,
         None,
     ),
 ];

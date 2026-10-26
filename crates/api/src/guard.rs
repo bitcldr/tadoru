@@ -231,12 +231,12 @@ pub struct Route {
 /// The most body of a change of the configuration: a file of text, or an object of settings.
 const SETTINGS_BODY: usize = 1024 * 1024;
 
-/// The most body of a change of `blocking.toml` and of its check: the bound of one file of the
-/// configuration, which a valid `blocking.toml` can fill with its entries. `server.toml` and `node.toml` keep
-/// [`SETTINGS_BODY`]. The cast is exact: the bound is 4 MiB, and a `usize` holds it on every target
-/// that the server builds for.
+/// The most body of a change of `blocking.toml` or `clients.toml`, and of the check of
+/// `blocking.toml`: the bound of one file of the configuration, which a valid file of lists can
+/// fill with its entries. `server.toml` and `node.toml` keep [`SETTINGS_BODY`]. The cast is exact:
+/// the bound is 4 MiB, and a `usize` holds it on every target that the server builds for.
 #[allow(clippy::cast_possible_truncation)]
-const BLOCKING_BODY: usize = config::MAX_FILE_BYTES as usize;
+const LISTS_BODY: usize = config::MAX_FILE_BYTES as usize;
 
 /// The most body of a small change, such as a login or a refresh.
 pub(crate) const SMALL_BODY: usize = 16 * 1024;
@@ -339,14 +339,21 @@ pub const ROUTES: &[Route] = &[
         "/api/blocking",
         Needs::Operator,
         true,
-        BLOCKING_BODY,
+        LISTS_BODY,
     ),
     change(
         Method::PUT,
         "/api/blocking",
         Needs::Operator,
         true,
-        BLOCKING_BODY,
+        LISTS_BODY,
+    ),
+    change(
+        Method::PATCH,
+        "/api/clients",
+        Needs::Operator,
+        true,
+        LISTS_BODY,
     ),
     change(
         Method::POST,
@@ -367,7 +374,7 @@ pub const ROUTES: &[Route] = &[
         "/api/blocking/check",
         Needs::Operator,
         true,
-        BLOCKING_BODY,
+        LISTS_BODY,
     ),
     change(
         Method::POST,
@@ -1771,6 +1778,7 @@ mod tests {
         let router = crate::testing::router(state.clone(), crate::Door::Api);
         for (method, path, limit) in [
             ("PATCH", "/api/server", SETTINGS_BODY),
+            ("PATCH", "/api/clients", LISTS_BODY),
             ("POST", "/api/zones", SMALL_BODY),
         ] {
             let request = Request::builder()

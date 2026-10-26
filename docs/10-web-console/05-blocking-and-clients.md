@@ -199,8 +199,10 @@ Where the generation does not hold `blocking.toml` or `clients.toml`, `apply_pay
 file as present and empty:
 
 - `Set` of such a file starts from empty text and goes through `edit_text`. It writes a setting of
-  one value as a line with `set_in_text`, and an array of tables as blocks (ADR-092). The file
-  joins the generation with the scope that its name gives (`scope_of`).
+  one value as a line with `set_in_text`, and an array of tables as blocks (ADR-092). Where the
+  edit writes something, the file joins the generation with the scope that its name gives
+  (`scope_of`). A `Set` of an empty list leaves the text empty, so no file joins and no revision
+  is spent.
 - `ReplaceFile` of such a file adds it.
 - `Unset` of such a file is no change: every setting is at its default already, and no file joins
   the generation. It gets the refusals of the present file: a key that `blocking.toml` does not
@@ -458,7 +460,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] `GET /api/clients` gains `addresses`, `subnets`, `arrived_on` and `file`, the text answer, the
       500 for a damaged file, and the socket. The comment above `clients` in
       `crates/api/src/routes.rs` changes with it. `manual/clients.md`. (#339)
-- [ ] `PATCH /api/clients`. `manual/clients.md` and `manual/troubleshooting.md`.
+- [x] `PATCH /api/clients`. `manual/clients.md` and `manual/troubleshooting.md`.
 - [ ] `PUT /api/clients`. `manual/clients.md`.
 - [ ] `POST /api/clients/check`. `manual/clients.md`. (#337)
 - [ ] `tadoru config apply`, `config edit` and `config show` for the two files on a running

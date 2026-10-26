@@ -100,13 +100,14 @@ const NAME: Limit = Limit::Length {
 
 impl raw::Client {
     /// The rule of each key of one `[[client]]`, in the order that a `PATCH` writes them. `name`
-    /// and one selector are required, and none has a default.
+    /// is required, and so is one selector, which any of the three lists gives, so no list is
+    /// required alone. None has a default.
     ///
     /// The bound of the selectors is across the three lists, so each list has it alone, and the
     /// description says the rest. `group` names a `[[group]]` of the file, which its name
     /// holds to the alphabet, so the rule of `group` has no limit of its own.
     pub const RULES: &'static [Rule] = &[
-        Rule::of("name", &[NAME, Limit::Pattern(ID_PATTERN)]),
+        Rule::of("name", &[NAME, Limit::Pattern(ID_PATTERN)]).required(),
         Rule::of("addresses", &[Limit::MostItems(MAX_SELECTORS)]),
         Rule::of("subnets", &[Limit::MostItems(MAX_SELECTORS)]),
         Rule::of("arrived_on", &[Limit::MostItems(MAX_SELECTORS)]),
@@ -117,11 +118,11 @@ impl raw::Client {
 impl raw::Group {
     /// The rule of each key of one `[[group]]`, with the default that the check gives a key the
     /// entry leaves out. `name` and `sources` are required. `sources` is the word `all` or a list
-    /// of 64 ids at most, a value of two shapes that no limit says. A key of the answer left out takes the one of
-    /// `blocking.toml`, so it has no default here.
+    /// of 64 ids at most, a value of two shapes that no limit says. A key of the answer left out
+    /// takes the one of `blocking.toml`, so it has no default here.
     pub const RULES: &'static [Rule] = &[
-        Rule::of("name", &[NAME, Limit::Pattern(ID_PATTERN)]),
-        Rule::of("sources", &[]),
+        Rule::of("name", &[NAME, Limit::Pattern(ID_PATTERN)]).required(),
+        Rule::of("sources", &[]).required(),
         Rule::of("blocking", &[]).with_default("true"),
         Rule::of("allow", &[Limit::MostItems(MAX_GROUP_ENTRIES)]),
         Rule::of("block", &[Limit::MostItems(MAX_GROUP_ENTRIES)]),

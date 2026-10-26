@@ -50,6 +50,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "toml",
  "toml_edit",
  "tower",
  "tower-http",
