@@ -778,22 +778,25 @@ fn too_large(bytes: u64, limit: u64) -> Problem {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A canned answer for one request.
-    struct Canned {
+    pub(crate) struct Canned {
         status: u16,
         headers: Vec<(String, String)>,
         body: Vec<u8>,
+        /// A permit the answer waits for, so a test can hold a fetch in the middle.
+        held: Option<Arc<tokio::sync::Semaphore>>,
     }
 
     impl Canned {
-        fn ok(body: &[u8]) -> Self {
+        pub(crate) fn ok(body: &[u8]) -> Self {
             Self {
                 status: 200,
                 headers: Vec::new(),
                 body: body.to_vec(),
+                held: None,
             }
         }
 
@@ -802,7 +805,14 @@ mod tests {
                 status,
                 headers: Vec::new(),
                 body: Vec::new(),
+                held: None,
             }
+        }
+
+        /// The answer waits for a permit of `gate` before it goes.
+        pub(crate) fn after(mut self, gate: &Arc<tokio::sync::Semaphore>) -> Self {
+            self.held = Some(Arc::clone(gate));
+            self
         }
 
         fn with(mut self, name: &str, value: &str) -> Self {
@@ -813,9 +823,9 @@ mod tests {
 
     /// What one request carried, so a test can assert the headers that were sent.
     #[derive(Debug, Clone, Default)]
-    struct Seen {
+    pub(crate) struct Seen {
         headers: Vec<(String, String)>,
-        target: String,
+        pub(crate) target: String,
     }
 
     /// A TLS server on the loopback address, answering from a list of canned answers.
@@ -823,14 +833,16 @@ mod tests {
     /// The certificate is generated for this run and trusted by the fetcher the test builds,
     /// so the handshake is a real one. Mocking the transport instead would test everything
     /// except the part that matters.
-    struct Origin {
+    pub(crate) struct Origin {
         port: u16,
         certificate: Vec<u8>,
         seen: Arc<std::sync::Mutex<Vec<Seen>>>,
+        /// How many requests arrived, so a test can wait for one rather than guess.
+        arrived: tokio::sync::watch::Sender<usize>,
     }
 
     impl Origin {
-        async fn start(answers: Vec<Canned>) -> Self {
+        pub(crate) async fn start(answers: Vec<Canned>) -> Self {
             let key = rcgen::KeyPair::generate().unwrap();
             let mut params =
                 rcgen::CertificateParams::new(vec![String::from("localhost")]).unwrap();
@@ -860,6 +872,8 @@ mod tests {
                 answers.into_iter().collect::<Vec<_>>(),
             ));
             let recorded = Arc::clone(&seen);
+            let arrived = tokio::sync::watch::Sender::new(0);
+            let arriving = arrived.clone();
             tokio::spawn(async move {
                 loop {
                     let Ok((stream, _)) = listener.accept().await else {
@@ -868,6 +882,7 @@ mod tests {
                     let acceptor = acceptor.clone();
                     let answers = Arc::clone(&answers);
                     let recorded = Arc::clone(&recorded);
+                    let arriving = arriving.clone();
                     tokio::spawn(async move {
                         let Ok(stream) = acceptor.accept(stream).await else {
                             return;
@@ -878,6 +893,7 @@ mod tests {
                                 hyper::service::service_fn(move |request| {
                                     let answers = Arc::clone(&answers);
                                     let recorded = Arc::clone(&recorded);
+                                    let arriving = arriving.clone();
                                     async move {
                                         let mut headers = Vec::new();
                                         for (name, value) in request.headers() {
@@ -901,6 +917,12 @@ mod tests {
                                             }
                                         });
                                         let canned = canned.unwrap_or_else(|| Canned::status(500));
+                                        arriving.send_modify(|count| *count += 1);
+                                        if let Some(gate) = &canned.held
+                                            && let Ok(permit) = gate.acquire().await
+                                        {
+                                            permit.forget();
+                                        }
                                         let mut answer =
                                             hyper::Response::builder().status(canned.status);
                                         for (name, value) in &canned.headers {
@@ -922,7 +944,14 @@ mod tests {
                 port,
                 certificate: der,
                 seen,
+                arrived,
             }
+        }
+
+        /// Wait until `count` requests have arrived.
+        pub(crate) async fn arrivals(&self, count: usize) {
+            let mut arrived = self.arrived.subscribe();
+            let _ = arrived.wait_for(|seen| *seen >= count).await;
         }
 
         /// A fetcher that trusts this origin and nothing else.
@@ -930,7 +959,7 @@ mod tests {
         /// It follows a redirect to any address, because this origin is on loopback and the
         /// rule a real fetcher follows would refuse every redirect in these tests.
         /// `a_redirect_into_this_network_is_refused` is the test of that rule.
-        fn fetcher(&self) -> Fetcher {
+        pub(crate) fn fetcher(&self) -> Fetcher {
             Fetcher::to_anywhere(self.roots(), "test")
         }
 
@@ -950,7 +979,7 @@ mod tests {
             roots
         }
 
-        fn url(&self, path: &str) -> String {
+        pub(crate) fn url(&self, path: &str) -> String {
             format!("https://localhost:{}{path}", self.port)
         }
 
@@ -964,7 +993,7 @@ mod tests {
             }
         }
 
-        fn requests(&self) -> Vec<Seen> {
+        pub(crate) fn requests(&self) -> Vec<Seen> {
             self.seen
                 .lock()
                 .map(|seen| seen.clone())
