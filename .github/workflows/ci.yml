@@ -122,6 +122,7 @@ jobs:
           - { crate: acme, target: order_step }
           - { crate: config, target: setting_write }
           - { crate: config, target: blocking_read }
+          - { crate: config, target: clients_read }
           - { crate: api, target: settings_body }
     steps:
       - uses: actions/checkout@v4
