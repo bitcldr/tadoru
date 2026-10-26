@@ -294,6 +294,10 @@ pub struct Passing {
     /// Behind its own pointer, so a permit can be owned by the task that holds the pass rather than
     /// borrowed from this value.
     one: Arc<tokio::sync::Semaphore>,
+    /// How many times `hold` began to wait, so a test knows the timer is in the queue rather than
+    /// guessing it from a yield.
+    #[cfg(test)]
+    queued: tokio::sync::watch::Sender<usize>,
 }
 
 impl Default for Passing {
@@ -308,14 +312,42 @@ impl Passing {
     pub fn new() -> Self {
         Self {
             one: Arc::new(tokio::sync::Semaphore::new(1)),
+            #[cfg(test)]
+            queued: tokio::sync::watch::Sender::new(0),
         }
     }
 
     /// Wait for the pass to be ours, which is what the refresh task does.
     ///
     /// `None` where the guard was closed, which nothing does today.
+    ///
+    /// A waiter in the queue of the semaphore gets the permit as it is released, before a later
+    /// `try_hold` can take it: tokio hands a released permit to the queue first, and adds it back
+    /// to the count only when the queue is empty. So a timer that waits for a refresh of every
+    /// source runs next, and a second refresh that arrives as the first ends is refused.
     pub async fn hold(&self) -> Option<tokio::sync::SemaphorePermit<'_>> {
-        self.one.acquire().await.ok()
+        #[cfg(not(test))]
+        let held = self.one.acquire().await;
+        #[cfg(test)]
+        let held = self.counted().await;
+        held.ok()
+    }
+
+    /// The same wait, counted in `queued` at the moment it joins the queue.
+    #[cfg(test)]
+    async fn counted(&self) -> Result<tokio::sync::SemaphorePermit<'_>, tokio::sync::AcquireError> {
+        let mut acquire = std::pin::pin!(self.one.acquire());
+        // One poll first. Where it does not finish, this waiter is in the queue from here on.
+        let first = std::future::poll_fn(|cx| match acquire.as_mut().poll(cx) {
+            std::task::Poll::Ready(held) => std::task::Poll::Ready(Some(held)),
+            std::task::Poll::Pending => std::task::Poll::Ready(None),
+        })
+        .await;
+        if let Some(held) = first {
+            return held;
+        }
+        self.queued.send_modify(|count| *count += 1);
+        acquire.await
     }
 
     /// Take the pass where nobody else has it, and answer `None` where somebody has.
@@ -393,6 +425,38 @@ pub enum Refreshed {
     Superseded,
 }
 
+/// What one pass over a source that the revision names did.
+///
+/// Narrower than `Refreshed`, because a pass that runs cannot be busy or have nothing to accept.
+enum Passed {
+    /// The pass ran, and this is the record of it.
+    Ran(Box<record::Attempt>),
+    /// The configuration moved while the pass ran, so nothing was kept for it.
+    Superseded,
+}
+
+/// The bodies a run has met so far, by checksum, and the first source that held each.
+type Bodies = std::collections::BTreeMap<blocklist::Checksum, blocklist::SourceId>;
+
+/// Run `work` in a task of its own that owns the pass, and answer what it returned.
+///
+/// A request that goes away cancels its handler, and a pass that went with it would leave a set
+/// published with no record of it. So the task owns the permit and finishes either way, and the
+/// permit goes when it ends, before the answer. `None` where the task ended without an answer, which
+/// is a panic inside it.
+async fn owning<T: Send + 'static>(
+    pass: tokio::sync::OwnedSemaphorePermit,
+    work: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    let (answer, wait) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let done = work.await;
+        drop(pass);
+        let _ = answer.send(done);
+    });
+    wait.await.ok()
+}
+
 impl Refresher {
     /// A handle over the state one pass needs.
     #[must_use]
@@ -422,9 +486,8 @@ impl Refresher {
     ///
     /// It does not move the source's own due time. A refresh somebody asked for is extra rather than
     /// a reschedule, so the sweep still reads the source when it was going to.
-    /// It runs in a task of its own, and the answer comes back through a channel. A request that
-    /// goes away cancels its handler, and a pass that went with it would leave a set published with
-    /// no record of it. So the pass owns its permit and finishes either way. Found by review.
+    /// It runs in a task of its own that owns the pass (`owning`), so a caller that goes away does
+    /// not stop it in the middle of a publish. Found by review.
     pub async fn one(
         self: &Arc<Self>,
         id: &blocklist::SourceId,
@@ -433,21 +496,25 @@ impl Refresher {
         let Some(pass) = self.passing.try_hold() else {
             return Refreshed::Busy;
         };
-        let (answer, wait) = tokio::sync::oneshot::channel();
         let refresher = Arc::clone(self);
         let id = id.clone();
-        tokio::spawn(async move {
-            let outcome = refresher.pass_once(&id, accept).await;
-            // The permit goes when this task ends, which is after the record is written rather than
-            // when the caller stopped waiting.
-            drop(pass);
-            let _ = answer.send(outcome);
-        });
-        match wait.await {
-            Ok(outcome) => outcome,
-            // The task ended without answering, which is a panic inside it. The log carries it.
-            Err(_) => Refreshed::Failed,
-        }
+        owning(pass, async move { refresher.pass_once(&id, accept).await })
+            .await
+            .unwrap_or(Refreshed::Failed)
+    }
+
+    /// The source as the running revision names it, and the numbers it is held to, from one
+    /// snapshot.
+    fn named(&self, id: &blocklist::SourceId) -> Option<(Source, gate::Limits)> {
+        let snapshot = self.live.snapshot();
+        let source = snapshot
+            .blocking
+            .sources()
+            .iter()
+            .find(|source| source.id() == id)?
+            .clone();
+        let limits = snapshot.blocking.limits_for(&source);
+        Some((source, limits))
     }
 
     /// What every source last did, from the file with anything newer in memory kept.
@@ -480,21 +547,10 @@ impl Refresher {
         id: &blocklist::SourceId,
         accept: Option<blocklist::Checksum>,
     ) -> Refreshed {
-        // The source as this revision names it, and the numbers it is held to, from one snapshot.
-        let snapshot = self.live.snapshot();
-        let Some(source) = snapshot
-            .blocking
-            .sources()
-            .iter()
-            .find(|source| source.id() == id)
-            .cloned()
-        else {
+        let Some((source, limits)) = self.named(id) else {
             return Refreshed::Unknown;
         };
-        let limits = snapshot.blocking.limits_for(&source);
-        drop(snapshot);
-
-        let mut records = self.records().await;
+        let records = self.records().await;
 
         // The body an operator accepted, which they name rather than this server guessing. The body
         // the record holds has to be that one: a sweep between them reading the number and asking for
@@ -519,13 +575,35 @@ impl Refresher {
                 Some(_) => {}
             }
         }
-        let accepting = accept;
+        match self
+            .pass_named(&source, limits, records, accept, None)
+            .await
+        {
+            Passed::Ran(attempt) => Refreshed::Ran(attempt),
+            Passed::Superseded => Refreshed::Superseded,
+        }
+    }
 
+    /// The pass over one source the revision names, and its publish and its record.
+    ///
+    /// `bodies` is the run's list of bodies, where the caller is a refresh of every source. A
+    /// refresh of one source passes none and writes no duplicate: that comparison is over the
+    /// sources of one run, which is when every checksum is fresh, and carrying an older answer
+    /// forward would keep saying "the same body as X" about a body that just changed. Found by review.
+    async fn pass_named(
+        &self,
+        source: &Source,
+        limits: gate::Limits,
+        mut records: record::Records,
+        accepting: Option<blocklist::Checksum>,
+        bodies: Option<&mut Bodies>,
+    ) -> Passed {
+        let id = source.id();
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let serving = self.held.load().get(&key).map(|set| set.rules.clone());
         let (outcome, mut compiled) = pass_over(
             self.fetcher.as_ref(),
-            &source,
+            source,
             &self.roots,
             serving.as_ref(),
             limits,
@@ -554,7 +632,7 @@ impl Refresher {
             (wanted, replaced)
         });
         drop(replaced);
-        say(&source, &outcome);
+        say(source, &outcome);
 
         // The interval the sweep is using, which this pass does not change: a refresh somebody asks
         // for is extra rather than a reschedule. Recording a freshly computed number would put one in
@@ -565,17 +643,14 @@ impl Refresher {
             .map_or_else(
                 || {
                     interval_for(
-                        &source,
+                        source,
                         &self.live.snapshot().blocking,
                         declared_expiry(&outcome),
                     )
                 },
                 |minutes| Duration::from_secs(u64::from(minutes) * 60),
             );
-        // And nothing about duplicates. That comparison is over the sources of one sweep, which is
-        // when every checksum is fresh, and carrying the last sweep's answer forward would keep
-        // saying "the same body as X" about a body that just changed. Found by review.
-        let attempt = attempt_of(&source, &outcome, records.get(id), every, None);
+        let mut attempt = attempt_of(source, &outcome, records.get(id), every, None);
         metrics::counter!(
             blocklist::telemetry::PASSES,
             "source" => String::from(id.as_str()),
@@ -589,8 +664,9 @@ impl Refresher {
             );
             // And the caller is told, rather than handed a row that shows the old content. What they
             // asked for did not happen. Found by review.
-            return Refreshed::Superseded;
+            return Passed::Superseded;
         }
+        attempt.duplicate_of = bodies.and_then(|bodies| same_body(bodies, source, &outcome));
 
         records.insert(id.clone(), attempt.clone());
         self.reported.store(Arc::new(records.clone()));
@@ -603,7 +679,7 @@ impl Refresher {
                 "the record of blocklist attempts was not written"
             );
         }
-        Refreshed::Ran(Box::new(attempt))
+        Passed::Ran(Box::new(attempt))
     }
 }
 
@@ -667,6 +743,17 @@ pub async fn keep_current(
     // another run of this server.
     let mut first_sweep = true;
     loop {
+        // One pass at a time. Held for the whole sweep, so a refresh somebody asks for while this
+        // runs is refused rather than run beside it (`02-atomic-list-compilation.md`).
+        //
+        // Taken before the revision and the sources are read. A sweep that waited through a refresh
+        // of every source read them first, then swept a list from minutes before: it fetched a
+        // source the revision had dropped, and narrowed the records to a list without the source
+        // the revision had added. Found by review.
+        let Some(sweeping) = passing.hold().await else {
+            tracing::warn!("nothing will pass over the blocklist sources again");
+            return;
+        };
         // The revision this pass is for, read before the pass rather than after it. Reading it
         // afterwards marked a revision that landed while the pass ran as one this had already
         // done, and its change then waited a day. Found by review.
@@ -679,12 +766,6 @@ pub async fn keep_current(
         if sources.is_empty() {
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
         }
-        // One pass at a time. Held for the whole sweep, so a refresh somebody asks for while this
-        // runs is refused rather than run beside it (`02-atomic-list-compilation.md`).
-        let Some(sweeping) = passing.hold().await else {
-            tracing::warn!("nothing will pass over the blocklist sources again");
-            return;
-        };
 
         // What the last pass over each source did, so a pass that fails keeps the time an earlier
         // one worked. Staleness is measured from that, and one failure would otherwise make every
@@ -732,8 +813,7 @@ pub async fn keep_current(
         // a mistake rather than a hazard, so it is a warning and the pass carries on
         // (`02-atomic-list-compilation.md`). The comparison is over the sources of one pass,
         // because that is when every checksum is fresh.
-        let mut bodies: std::collections::BTreeMap<blocklist::Checksum, blocklist::SourceId> =
-            std::collections::BTreeMap::new();
+        let mut bodies = Bodies::new();
         for source in &sources {
             // A source that is not due yet is left alone. The comparison is against the clock now
             // rather than against the time this sweep started: an earlier source's fetch can take
@@ -847,32 +927,7 @@ pub async fn keep_current(
                 say(source, &outcome);
                 continue;
             }
-            // Every pass that knows what body this source holds, whether it read one or was told
-            // the one on disk is current. Only a pass that read something counted before, and a
-            // pair of stable duplicates never reads anything. Found by review.
-            let checksum = match &outcome {
-                Outcome::Read { body, .. } => Some(*body),
-                Outcome::Unchanged { body, .. } => *body,
-                Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => None,
-            };
-            let mut duplicate_of = None;
-            if let Some(body) = &checksum {
-                match bodies.get(body) {
-                    Some(first) => {
-                        tracing::warn!(
-                            source = source.id().as_str(),
-                            same_as = first.as_str(),
-                            checksum = %body,
-                            "two blocklist sources hold the same body, so their names are counted \
-                             twice"
-                        );
-                        duplicate_of = Some(first.clone());
-                    }
-                    None => {
-                        bodies.insert(*body, source.id().clone());
-                    }
-                }
-            }
+            let duplicate_of = same_body(&mut bodies, source, &outcome);
 
             // One record per source per pass, whatever happened. It is what an operator reads when
             // a list stops working: when this server last asked, what happened, and which body it
@@ -1045,6 +1100,38 @@ pub async fn keep_current(
             if live.revision() > ran_for {
                 break;
             }
+        }
+    }
+}
+
+/// The source that held this body earlier in the run, where one did, with a warning about it.
+///
+/// Every pass that knows what body this source holds counts, whether it read one or was told the one
+/// on disk is current. Only a pass that read something counted before, and a pair of stable
+/// duplicates never reads anything. Found by review.
+fn same_body(
+    bodies: &mut Bodies,
+    source: &Source,
+    outcome: &Outcome,
+) -> Option<blocklist::SourceId> {
+    let body = match outcome {
+        Outcome::Read { body, .. } => *body,
+        Outcome::Unchanged { body, .. } => (*body)?,
+        Outcome::Refused { .. } | Outcome::Unreachable(_) | Outcome::Failed(_) => return None,
+    };
+    match bodies.get(&body) {
+        Some(first) => {
+            tracing::warn!(
+                source = source.id().as_str(),
+                same_as = first.as_str(),
+                checksum = %body,
+                "two blocklist sources hold the same body, so their names are counted twice"
+            );
+            Some(first.clone())
+        }
+        None => {
+            bodies.insert(body, source.id().clone());
+            None
         }
     }
 }
@@ -2680,5 +2767,169 @@ mod tests {
             assert!(waited >= waiting, "{waited:?}");
             assert!(waited <= waiting + waiting / JITTER, "{waited:?}");
         }
+    }
+
+    /// A config root, a state root and a refresher over them, for the tests of a run of every source.
+    struct Bench {
+        _dir: tempfile::TempDir,
+        root: std::path::PathBuf,
+        live: Arc<Live>,
+        held: Arc<ArcSwap<Sources>>,
+        reported: Arc<ArcSwap<record::Records>>,
+        passing: Arc<Passing>,
+        refresher: Arc<Refresher>,
+    }
+
+    /// A body of `count` names that start with `prefix`, enough for every gate of a new source.
+    fn names(prefix: &str, count: usize) -> Vec<u8> {
+        (0..count)
+            .flat_map(|at| format!("{prefix}{at}.example.com\n").into_bytes())
+            .collect()
+    }
+
+    /// The text of a source that reads `blocklists/<id>.txt`.
+    fn path_source(id: &str) -> String {
+        format!("[[source]]\nid = \"{id}\"\npath = \"blocklists/{id}.txt\"\n")
+    }
+
+    /// The text of a source that reads `path` of `origin`.
+    fn url_source(id: &str, origin: &crate::fetch::tests::Origin, path: &str) -> String {
+        format!(
+            "[[source]]\nid = \"{id}\"\nurl = \"{}\"\n",
+            origin.url(path)
+        )
+    }
+
+    fn snapshot_of(root: &std::path::Path, revision: u64, text: &str) -> config::Snapshot {
+        std::fs::write(root.join("blocking.toml"), text).unwrap();
+        let blocking =
+            config::blocking::Blocking::read(&root.join("blocking.toml")).expect("a checked file");
+        config::Snapshot::new(
+            revision,
+            config::Node::default(),
+            config::Server::default(),
+            blocking,
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+    }
+
+    impl Bench {
+        fn new(text: &str, fetcher: Option<Fetcher>) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("config");
+            std::fs::create_dir_all(root.join("blocklists")).unwrap();
+            let decided = |at: std::path::PathBuf| config::Decided {
+                path: at,
+                source: config::Source::Flag,
+            };
+            let roots = Roots {
+                config: decided(root.clone()),
+                state: decided(dir.path().join("state")),
+                runtime: decided(dir.path().join("run")),
+            };
+            std::fs::create_dir_all(&roots.state.path).unwrap();
+            let live = Arc::new(Live::new(snapshot_of(&root, 1, text)));
+            let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
+            let reported = Arc::new(ArcSwap::from_pointee(record::Records::new()));
+            let passing = Arc::new(Passing::new());
+            let refresher = Arc::new(Refresher::new(
+                Arc::clone(&live),
+                roots,
+                fetcher,
+                Arc::clone(&held),
+                Arc::clone(&reported),
+                Arc::clone(&passing),
+            ));
+            Self {
+                _dir: dir,
+                root,
+                live,
+                held,
+                reported,
+                passing,
+                refresher,
+            }
+        }
+
+        fn list(&self, id: &str, body: &[u8]) {
+            std::fs::write(self.root.join(format!("blocklists/{id}.txt")), body).unwrap();
+        }
+
+        fn publish(&self, revision: u64, text: &str) {
+            self.live.publish(snapshot_of(&self.root, revision, text));
+        }
+
+        fn id(id: &str) -> blocklist::SourceId {
+            blocklist::SourceId::new(id).unwrap()
+        }
+
+        /// Wait until the timer waits in the queue of the pass `count` times in all.
+        async fn queued(&self, count: usize) {
+            let mut queued = self.passing.queued.subscribe();
+            let _ = queued.wait_for(|seen| *seen >= count).await;
+        }
+    }
+
+    /// A timer that waits for a refresh gets the pass when it ends, and sweeps the revision after it.
+    ///
+    /// The timer is in the queue before the refresh ends, so a refresh asked for right after is
+    /// refused: the permit goes to the queue rather than to whoever asks next. And the sweep reads
+    /// the sources once it has the pass: it does not read `x`, which a revision dropped while it
+    /// waited, and it reads `y`, which that revision added.
+    #[tokio::test]
+    async fn a_timer_that_waits_for_a_run_sweeps_the_revision_after_it() {
+        let first = Arc::new(tokio::sync::Semaphore::new(0));
+        let timer = Arc::new(tokio::sync::Semaphore::new(0));
+        let origin = crate::fetch::tests::Origin::start(vec![
+            crate::fetch::tests::Canned::ok(&names("a", 200)).after(&first),
+            crate::fetch::tests::Canned::ok(&names("a", 200)).after(&timer),
+        ])
+        .await;
+        let before = format!(
+            "{}{}",
+            url_source("a", &origin, "/a"),
+            url_source("x", &origin, "/x")
+        );
+        let bench = Bench::new(&before, Some(origin.fetcher()));
+        bench.list("y", &names("y", 200));
+
+        let refresher = Arc::clone(&bench.refresher);
+        let run = tokio::spawn(async move { refresher.one(&Bench::id("a"), None).await });
+        origin.arrivals(1).await;
+        let sweeping = tokio::spawn(keep_current(
+            Arc::clone(&bench.refresher),
+            std::collections::BTreeMap::new(),
+        ));
+        bench.queued(1).await;
+        let after = format!("{}{}", url_source("a", &origin, "/a"), path_source("y"));
+        bench.publish(2, &after);
+        first.add_permits(1);
+        let ran = run.await.unwrap();
+        assert!(matches!(ran, Refreshed::Ran(_)), "{ran:?}");
+        assert!(matches!(
+            bench.refresher.one(&Bench::id("a"), None).await,
+            Refreshed::Busy
+        ));
+
+        origin.arrivals(2).await;
+        timer.add_permits(1);
+        drop(bench.passing.hold().await);
+        let targets: Vec<String> = origin
+            .requests()
+            .into_iter()
+            .map(|seen| seen.target)
+            .collect();
+        assert_eq!(targets, ["/a", "/a"], "the timer read x");
+        let records = bench.reported.load();
+        assert!(
+            records.get(&Bench::id("y")).is_some(),
+            "the timer did not read y"
+        );
+        assert!(records.get(&Bench::id("x")).is_none());
+        drop(records);
+        assert_eq!(bench.held.load().len(), 2, "a and y serve");
+        sweeping.abort();
     }
 }
