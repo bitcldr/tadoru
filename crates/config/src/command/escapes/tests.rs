@@ -626,6 +626,86 @@ fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
     thaw("thaw-2").expect("the thaw moves the serial of a text with a line end");
 }
 
+/// A command that writes a `.zone` file with a backslash right before a CRLF line end is refused at
+/// the first such line, with the words of a backslash before an LF line end, in a batch, in a file
+/// that no `$INCLUDE` reads, and where an error comes before it (ADR-174 point 4). An escaped
+/// backslash and `\013` pass.
+#[test]
+fn a_written_zone_file_with_a_backslash_before_a_crlf_line_end_is_refused() {
+    let (_dir, manager) = manager();
+    let made = |text: &str| {
+        Payload::Batch(vec![
+            create("zone.toml", META),
+            create("records.zone", text),
+        ])
+    };
+    let text = records("note IN TXT a\\\r\nmore IN TXT b\\\r\n");
+    let refused = manager.submit(command("made", made(&text)), 100);
+    refused_with(&manager, refused, ("records.zone", 5), CRLF_REFUSAL);
+    // A file that the zone reads, with the CRLF case on line 5 and an LF case on line 6. The
+    // reader takes line 5 with a warning and refuses line 6, so the check comes first and names
+    // line 5 (review RECC-001).
+    let both = records("note IN TXT a\\\r\nmore IN TXT b\\\n");
+    let refused = manager.submit(command("made-both", made(&both)), 105);
+    refused_with(&manager, refused, ("records.zone", 5), CRLF_REFUSAL);
+    assert_eq!(manager.generations.current().unwrap(), None);
+    manager
+        .submit(
+            command("made-2", made(&records("note IN TXT a\\\\\r\n"))),
+            110,
+        )
+        .expect("an escaped backslash");
+
+    let spare = |name: &str, text: &str| command(name, create("spare.zone", text));
+    for (name, text, line) in [
+        ("spare", "spare IN TXT a\\\r\nmore IN A 192.0.2.8\n", 1),
+        (
+            "spare-quote",
+            "bad IN TXT \"open\r\nspare IN TXT a\\\r\n",
+            2,
+        ),
+        // A file that no line reads is held to a backslash before an LF too, and the first line
+        // of either line end is named (review REC-001).
+        ("spare-lf", "spare IN TXT a\\\nmore IN A 192.0.2.8\n", 1),
+        (
+            "spare-both",
+            "ok IN A 192.0.2.8\nspare IN TXT a\\\nmore IN TXT b\\\r\n",
+            2,
+        ),
+        ("spare-both-2", "spare IN TXT a\\\r\nmore IN TXT b\\\n", 1),
+    ] {
+        let refused = manager.submit(spare(name, text), 120);
+        refused_with(&manager, refused, ("spare.zone", line), CRLF_REFUSAL);
+    }
+    manager
+        .submit(spare("spare-2", "spare IN TXT a\\013\r\n"), 130)
+        .expect("the CR written as a decimal escape");
+}
+
+/// The same text with such a backslash again is refused, and is no answer of no change, by each
+/// shortcut: a save without a key, a save against a base, and the dry run with the test of no
+/// change and without it (ADR-174 point 4, BSP-002).
+#[test]
+fn the_same_text_with_a_backslash_before_a_crlf_line_end_is_refused_again() {
+    let escaped = records("note IN TXT a\\\r\n");
+    let (_dir, manager) = adopted(&[("records.zone", &escaped)]);
+    assert_eq!(
+        warned_crlf(&manager, 1),
+        [(String::from("records.zone"), 5, 1)]
+    );
+    let same = |name: &str| command(name, replace(&zone_file("records.zone"), &escaped));
+    let at = ("records.zone", 5);
+    let saved = manager.submit_if_changed(same("same-1"), 200);
+    refused_with(&manager, saved, at, CRLF_REFUSAL);
+    let based = manager.submit_on(same("same-2"), 1, true, 200);
+    refused_with(&manager, based, at, CRLF_REFUSAL);
+    let dry = manager.check(&same("same-3"), true, 200).outcome;
+    refused_with(&manager, dry, at, CRLF_REFUSAL);
+    let keyed = manager.check(&same("same-4"), false, 200).outcome;
+    refused_with(&manager, keyed, at, CRLF_REFUSAL);
+    assert_eq!(manager.generations.current().unwrap(), Some(1));
+}
+
 /// A file with such a backslash that the zone already reads and that the command does not write
 /// keeps its warning, and blocks no edit of another file. A new text of it that keeps the
 /// backslash is refused. A file with one that a new `$INCLUDE` line makes the zone read is a new
@@ -674,6 +754,104 @@ fn a_file_with_a_backslash_before_a_crlf_line_end_is_old_where_it_runs_and_new_w
     manager
         .submit(command("mended", mended), 230)
         .expect("the include with the file mended");
+}
+
+/// A generation that a build before this check staged with such a backslash activates at the
+/// recovery of a start, with the warning; the check of a restore takes the files of an archive
+/// with one; and a rollback to it is taken, with the warning (ADR-174 point 4, BSP-004).
+#[test]
+fn a_file_with_a_backslash_before_a_crlf_line_end_loads_where_it_runs() {
+    let escaped = records("note IN TXT a\\\r\n");
+    let (dir, manager) = adopted(&[("records.zone", &records(""))]);
+    uncheck_escapes();
+    CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Flip)));
+    let older = replace(&zone_file("records.zone"), &escaped);
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        manager.submit(command("older", older), 200)
+    }));
+    CRASH_BEFORE.with(|crash| crash.set(None));
+    check_escapes_again();
+    assert!(crashed.is_err(), "the crash came");
+    drop(manager);
+    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+    manager.recover(300).unwrap();
+    let active = manager.generations.current().unwrap().expect("a revision");
+    assert_ne!(active, 1, "the recovery activated the staged revision");
+    assert_eq!(
+        warned_crlf(&manager, active),
+        [(String::from("records.zone"), 5, 1)]
+    );
+    let mend = replace(
+        &zone_file("records.zone"),
+        &records("note IN TXT a\\013\r\n"),
+    );
+    manager
+        .submit(command("mend", mend), 400)
+        .expect("the mended file");
+    let back = manager
+        .submit(command("back", Payload::Rollback { to: active }), 410)
+        .expect("a rollback to such a file");
+    assert_eq!(
+        warned_crlf(&manager, back.revision),
+        [(String::from("records.zone"), 5, 1)]
+    );
+
+    let meta = zone_file("zone.toml");
+    let records_path = zone_file("records.zone");
+    let pairs = [
+        ("node.toml", crate::ConfigFile::Node.default_text()),
+        ("server.toml", crate::ConfigFile::Server.default_text()),
+        (meta.as_str(), META),
+        (records_path.as_str(), escaped.as_str()),
+    ];
+    let root = Path::new("/restored");
+    crate::check_set(root, &pairs).expect("the active generation of an archive");
+    crate::check_set_of_history(root, &pairs).expect("a generation of its history");
+}
+
+/// `check_file`, which `tadoru config apply` runs before its test of no change, refuses such a
+/// text of a `.zone` file of a zone, and the import refuses it as a line that does not read
+/// (ADR-174 point 4).
+#[test]
+fn check_file_and_the_import_refuse_a_backslash_before_a_crlf_line_end() {
+    for name in ["records.zone", "a.zone"] {
+        let path = PathBuf::from(zone_file(name));
+        let error = crate::check_file(&path, "note IN TXT a\\\r\n").expect_err("such a text");
+        assert_eq!((&error.file, error.line), (&path, Some(1)));
+        assert_eq!(error.problem, CRLF_REFUSAL);
+        crate::check_file(&path, "note IN TXT a\\013\r\n").expect("a decimal escape");
+        // The first line of either line end, in order (review REC-001).
+        let both = "a IN TXT b\\\nc IN TXT d\\\r\n";
+        let error = crate::check_file(&path, both).expect_err("both line ends");
+        assert_eq!(
+            (error.line, error.problem.as_str()),
+            (Some(1), CRLF_REFUSAL)
+        );
+    }
+    let id = zone::ZoneId::new("static-test").unwrap();
+    let apex = dns_proto::Name::from_text("static.test").unwrap();
+    let escaped = records("note IN TXT a\\\r\n");
+    assert!(
+        zone::Zone::read(id.clone(), apex.clone(), &escaped).is_ok(),
+        "it loads"
+    );
+    assert_eq!(
+        crate::zone_import::checked(&id, apex.clone(), &escaped),
+        Err(crate::zone_import::ImportRefused::Line {
+            line: 5,
+            problem: String::from(CRLF_REFUSAL),
+        })
+    );
+    // The CRLF case on line 5 and an LF case on line 6: the import names line 5, before the reader
+    // refuses line 6 (review RECC-001).
+    let both = records("note IN TXT a\\\r\nmore IN TXT b\\\n");
+    assert_eq!(
+        crate::zone_import::checked(&id, apex, &both),
+        Err(crate::zone_import::ImportRefused::Line {
+            line: 5,
+            problem: String::from(CRLF_REFUSAL),
+        })
+    );
 }
 
 /// A thaw that writes such a backslash into `records.zone` is refused at its line, without the bump
