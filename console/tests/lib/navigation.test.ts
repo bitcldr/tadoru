@@ -57,7 +57,7 @@ function flatten(groups: readonly NavigationGroup[]): Row[] {
 
 test("navigation holds the groups, pages and paths of the page map, in order", () => {
   const rows = pageMapRows()
-  assert.equal(rows.length, 10)
+  assert.equal(rows.length, 11)
   assert.deepEqual(flatten(navigation), rows)
 })
 
@@ -84,7 +84,7 @@ test("visibleNavigation shows Accounts to an administrator only", () => {
   )
   for (const role of ROLES.filter((r) => r !== "admin")) {
     assert.ok(!paths(role).includes("/settings/accounts/"), role)
-    assert.equal(paths(role).length, 9, role)
+    assert.equal(paths(role).length, 10, role)
   }
 })
 

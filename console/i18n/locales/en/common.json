@@ -59,6 +59,7 @@
     "queries": "Query log",
     "cache": "Cache",
     "blocklists": "Blocklists",
+    "rules": "Rules",
     "devices": "Devices",
     "zones": "Zones",
     "dns": "DNS",
@@ -1631,6 +1632,43 @@
       "probe": {
         "label": "Ask again",
         "help": "A later release asks the suffix again and ends the entry early once its answers validate. This release does nothing with it."
+      }
+    }
+  },
+  "rules": {
+    "title": "Rules",
+    "totalBlock": "{{count, number}} blocked names",
+    "totalBlock_one": "{{count, number}} blocked name",
+    "totalAllow": "{{count, number}} allowed names",
+    "totalAllow_one": "{{count, number}} allowed name",
+    "totalRegex": "{{count, number}} patterns",
+    "totalRegex_one": "{{count, number}} pattern",
+    "tabs": "Lists of rules",
+    "tab": {
+      "block": "Blocked names",
+      "allow": "Allowed names",
+      "regex": "Patterns"
+    },
+    "find": "Find a name",
+    "emptyBlock": "No blocked names yet.",
+    "emptyAllow": "No allowed names yet.",
+    "emptyRegex": "No patterns yet.",
+    "noMatch": "No entry holds {{text}}.",
+    "summary": {
+      "block": "Blocks {{types}} for {{groups}}",
+      "blockAs": "Blocks {{types}} for {{groups}}, as {{answer}}",
+      "blockInverted": "Blocks {{types}} for {{groups}} where the pattern does not match",
+      "blockInvertedAs": "Blocks {{types}} for {{groups}} where the pattern does not match, as {{answer}}",
+      "allow": "Allows {{types}} for {{groups}}",
+      "allowInverted": "Allows {{types}} for {{groups}} where the pattern does not match",
+      "everyType": "every type",
+      "everyGroup": "every group",
+      "mode": {
+        "zero": "the zero address",
+        "nodata": "no data",
+        "nxdomain": "NXDOMAIN",
+        "address": "{{addresses}}",
+        "addressNone": "an address, with none set"
       }
     }
   }

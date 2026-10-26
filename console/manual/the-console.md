@@ -14,7 +14,7 @@ The pages are in four groups:
 | Group    | Pages                             |
 | -------- | --------------------------------- |
 | Monitor  | Overview, Query log, Cache        |
-| Filter   | Blocklists, Devices               |
+| Filter   | Blocklists, Rules, Devices        |
 | Serve    | Zones                             |
 | Settings | DNS, This node, Accounts, History |
 

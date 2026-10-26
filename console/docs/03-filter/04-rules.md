@@ -151,6 +151,7 @@ the server by hand.
 | `rules.tab.block`                | Blocked names                                                                   |
 | `rules.tab.allow`                | Allowed names                                                                   |
 | `rules.tab.regex`                | Patterns                                                                        |
+| `rules.tabs`                     | Lists of rules                                                                  |
 | `rules.find`                     | Find a name                                                                     |
 | `rules.addBlock`                 | Add a blocked name                                                              |
 | `rules.addAllow`                 | Add an allowed name                                                             |
@@ -162,6 +163,7 @@ the server by hand.
 | `rules.emptyBlock`               | No blocked names yet.                                                           |
 | `rules.emptyAllow`               | No allowed names yet.                                                           |
 | `rules.emptyRegex`               | No patterns yet.                                                                |
+| `rules.noMatch`                  | No entry holds {{text}}.                                                        |
 | `rules.dialog.name`              | Name                                                                            |
 | `rules.dialog.note`              | Note                                                                            |
 | `rules.dialog.nameTaken`         | This list holds this name already.                                              |
@@ -203,14 +205,15 @@ task.
       with its hook `hooks/use-lists-edit.ts`. Each list has its own base, conflict and pick, under
       one tag, one save and one review (ADR-043). The sources are the case of one list. The tests of the
       draft move to `tests/lib/settings/lists-draft.test.ts`, with tests of two lists at once.
-- [ ] Build the page with the names, read-only: the route, the row of Rules in the sidebar table
+- [x] Build the page with the names, read-only: the route, the row of Rules in the sidebar table
       of `05-page-map.md`, `nav.rules` in `common.json`, and the counts of
       `tests/lib/navigation.test.ts`. Build the three tabs, the virtual list, the filter and the
       empty states. About 350 lines.
 - [ ] Build the dialog of a name, the question of a removal with "Undo", the save bar and the
-      review. About 350 lines.
+      review. Test that an added entry changes the totals. Add the edits of a name to
+      `manual/rules.md`. About 350 lines.
 - [ ] Build the dialog of a pattern, with the groups of `GET /api/clients`. Add the words test of
-      the page. Write `manual/rules.md` and add it to `manual/README.md`. About 350 lines.
+      the page. Extend `manual/rules.md` with the edits of a pattern. About 350 lines.
 
 ## Testing
 

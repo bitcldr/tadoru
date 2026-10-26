@@ -14,6 +14,7 @@ and what an error means. It assumes that you have a Tadoru server with its conso
 | [The Query Log](query-log.md)                                   | The queries that the server answered, and their filters                   |
 | [The Cache](cache.md)                                           | What the server keeps in its cache for one name (first draft)             |
 | [The Blocklists](blocklists.md)                                 | Each blocklist, its state, its rules and its last read (first draft)      |
+| [The Rules](rules.md)                                           | The names that you block or allow, and the patterns (first draft)         |
 | [The Devices](devices.md)                                       | Each device, its group, and what each group blocks (first draft)          |
 | [The Zones](zones.md)                                           | The local zones of the server, with their state and records (first draft) |
 | [The Settings](settings.md)                                     | The settings forms of `server.toml` and `node.toml`, and a save           |
