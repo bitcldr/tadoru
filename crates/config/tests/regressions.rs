@@ -1,5 +1,5 @@
-//! Every input that ever failed the `setting_write` fuzz target, replayed under `cargo test`, and
-//! the seeds of the target, written and replayed here.
+//! Every input that ever failed the `setting_write` and `blocking_read` fuzz targets, replayed
+//! under `cargo test`, and the seeds of the targets, written and replayed here.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
 //! input stating what it must do, and a replay of every file so a new crash file joins by being
@@ -17,11 +17,19 @@ use config::ConfigFile;
 #[path = "support/setting_write.rs"]
 mod setting_write;
 
+/// The input of the target `blocking_read` and what it holds the read to.
+#[path = "support/blocking_read.rs"]
+mod blocking_read;
+
 fn fuzz_dir(kind: &str) -> PathBuf {
+    target_dir(kind, "setting_write")
+}
+
+fn target_dir(kind: &str, target: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("fuzz")
         .join(kind)
-        .join("setting_write")
+        .join(target)
 }
 
 /// Every input file of `dir`, in a stable order. The README is not an input.
@@ -188,4 +196,108 @@ fn every_regression_holds() {
             let _ = setting_write::check(&input);
         }
     }
+}
+
+/// The seeds of `blocking_read`, each with whether the check passes it: the file as it ships, a
+/// file of every list, and the refusals of a parse, of a key the file does not take, and of the
+/// combinations that only the check of the whole file sees.
+fn blocking_seeds() -> Vec<(&'static str, String, bool)> {
+    let every = "# the lists\nmode = \"address\"\nblock_v4 = \"0.0.0.0\"\nrefresh_hours = 12\n\
+        bypass = [\"192.168.1.0/24\"]\n\n[[source]]\nid = \"ads\"\n\
+        url = \"https://lists.example/ads.txt\"\nformat = \"abp\"\n\n[[block]]\n\
+        name = \"ads.example.com\"\nnote = \"the banner\"\n\n[[allow]]\nname = \"cdn.example\"\n\n\
+        [[regex]]\npattern = \"^ads[0-9]+\\\\.\"\nqtype = [\"A\", \"AAAA\"]\n\n\
+        [[regex]]\npattern = \"good\"\naction = \"allow\"\n";
+    let text = |text: &str| text.to_owned();
+    vec![
+        ("shipped", text(ConfigFile::Blocking.default_text()), true),
+        ("empty", String::new(), true),
+        ("every-list", text(every), true),
+        ("crlf", text("# x\r\nmode = \"nodata\"\r\n"), true),
+        ("unparsable", text("mode = \n"), false),
+        (
+            "unknown-key",
+            text("[[block]]\nname = \"a.example\"\nnosuch = 1\n"),
+            false,
+        ),
+        (
+            "address-without-address",
+            text("mode = \"address\"\n"),
+            false,
+        ),
+        (
+            "url-and-path",
+            text("[[source]]\nid = \"a\"\nurl = \"https://a.example/\"\npath = \"a.txt\"\n"),
+            false,
+        ),
+        (
+            "allow-with-mode",
+            text("[[regex]]\npattern = \"a\"\naction = \"allow\"\nmode = \"nodata\"\n"),
+            false,
+        ),
+        ("bad-pattern", text("[[regex]]\npattern = \"(\"\n"), false),
+        (
+            "regex-of-a-group",
+            text("[[regex]]\npattern = \"^ads\"\ngroups = [\"default\"]\n"),
+            true,
+        ),
+        (
+            "regex-of-an-unknown-group",
+            text("[[regex]]\npattern = \"^ads\"\ngroups = [\"kids\"]\n"),
+            true,
+        ),
+    ]
+}
+
+/// The seeds of `blocking_read`: written where `TADORU_WRITE_FUZZ_SEEDS` is set, and else held to
+/// the files, which the target reads alike.
+#[test]
+fn blocking_seeds_are_written_and_hold() {
+    let dir = target_dir("seeds", "blocking_read");
+    for (name, text, passes) in blocking_seeds() {
+        let read = blocking_read::decode(text.as_bytes()).expect("a seed is text");
+        assert_eq!(blocking_read::check(read), passes, "{name}");
+        let path = dir.join(name);
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).expect("the seed directory");
+            std::fs::write(&path, &text).expect("a seed written");
+        }
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            Some(text.into_bytes()),
+            "{name} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds"
+        );
+    }
+}
+
+/// Every file under `regressions/blocking_read/` holds the rules of the target. The target has
+/// found no crash, so the directory holds no input, and this says so rather than passing on
+/// nothing.
+#[test]
+fn every_blocking_regression_holds() {
+    let dir = target_dir("regressions", "blocking_read");
+    assert!(
+        inputs(&dir).is_empty(),
+        "flip this assertion with the first crash file"
+    );
+    for (name, bytes) in inputs(&dir) {
+        if let Some(text) = blocking_read::decode(&bytes) {
+            eprintln!("replaying {name}");
+            let _ = blocking_read::check(text);
+        }
+    }
+}
+
+/// The one case where the file passes and the set refuses: a pattern rule of a group that the
+/// default `clients.toml` lacks. The group `default` is always there.
+#[test]
+fn only_an_unknown_group_parts_the_file_from_the_set() {
+    let root = std::path::Path::new(blocking_read::ROOT);
+    let set = |group: &str| {
+        let text = format!("[[regex]]\npattern = \"^ads\"\ngroups = [\"{group}\"]\n");
+        config::check_set(root, &[("blocking.toml", text.as_str())])
+    };
+    assert!(set("default").is_ok());
+    let refused = set("kids").expect_err("no group kids");
+    assert_eq!(refused.setting.as_deref(), Some("regex[0].groups"));
 }
