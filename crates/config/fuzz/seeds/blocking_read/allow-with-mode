@@ -1,0 +1,4 @@
+[[regex]]
+pattern = "a"
+action = "allow"
+mode = "nodata"

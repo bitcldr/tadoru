@@ -26,3 +26,10 @@ path = "fuzz_targets/setting_write.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "blocking_read"
+path = "fuzz_targets/blocking_read.rs"
+test = false
+doc = false
+bench = false
