@@ -512,8 +512,15 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] Tests of `DnsService::search`: a timed disable that ended stays as it was, a search by name
       does not test `bypass`, an allow pattern that decides leaves the block `unused`, and a client
       that an `arrived_on` selector picks is not the client of a search by address.
-- [ ] `SearchControl`, the task of the binary, and `GET /api/blocking/search`.
-      `manual/blocking.md`. (#343)
+- [x] The answer of the blocking search in `api`: `SearchControl`, `SearchAsk`, `Searched` and the
+      schema types `Search`, `SearchRule`, `SearchMatch`, `SearchBypass` and `SearchDecision`, with
+      `Effect::word`. Tests of the JSON of each answer. No route yet.
+- [ ] `GET /api/blocking/search`: its parameters, its row of the guard and `ApiState::search`,
+      tested on a task of the tests. The binary holds `None`, so the route answers 503
+      `search-unavailable` until the next task. `manual/api.md`.
+- [ ] The task of the binary that answers `SearchControl` from `DnsService::search`: the
+      conversion, a search that panics, the end of the task, and the wiring.
+      `manual/blocking.md` and `manual/troubleshooting.md`. (#343)
 - [ ] The console uses the routes: the edit controls of the blocklists page and of the devices page,
       "Refresh all" on the new route with a console ADR that supersedes console ADR-021, and the
       search page. The pin of `01-console-listener.md` moves to a console release that has them

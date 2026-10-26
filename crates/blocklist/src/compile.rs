@@ -274,6 +274,22 @@ pub enum Effect {
     Unused,
 }
 
+impl Effect {
+    /// The word of the blocking search for this effect: `decides`, `cancelled`, `cancels` or
+    /// `unused` (`10-web-console/05-blocking-and-clients.md`).
+    ///
+    /// Here, as [`crate::Action::word`] is, so that every reader spells an effect the same way.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Decides => "decides",
+            Self::Cancelled => "cancelled",
+            Self::Cancels => "cancels",
+            Self::Unused => "unused",
+        }
+    }
+}
+
 /// Four sets of names, and nothing about where they came from.
 ///
 /// A source has one of these, and so does an operator's own list of entries. Keeping the
@@ -1303,5 +1319,18 @@ not a rule at all
         assert_eq!(rules.len(), 2);
         assert!(rules.bytes() > 0);
         assert!(Rules::empty().is_empty());
+    }
+
+    /// The four words of the effect table of the search, one each. Break: swap two words.
+    #[test]
+    fn each_effect_has_its_word() {
+        let words = [
+            Effect::Decides,
+            Effect::Cancelled,
+            Effect::Cancels,
+            Effect::Unused,
+        ]
+        .map(Effect::word);
+        assert_eq!(words, ["decides", "cancelled", "cancels", "unused"]);
     }
 }
