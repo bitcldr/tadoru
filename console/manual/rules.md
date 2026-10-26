@@ -9,9 +9,9 @@ this page to see your own rules first. To open the page, click "Rules" in the si
 
 When you open the page, it reads `blocking.toml`. It does not read again by itself.
 
-An `operator` and an `admin` can add, change and remove a blocked or allowed name. "Change the
-names" below says how. A `viewer` reads the lists only. The page cannot change a pattern yet. To
-change a pattern, edit `blocking.toml` on the server, then open the page again.
+An `operator` and an `admin` can add, change and remove a blocked name, an allowed name and a
+pattern. "Change the names" and "Change the patterns" below say how. A `viewer` reads the lists
+only.
 
 ## The header line
 
@@ -108,6 +108,43 @@ revision, and your changes stay.
   "Another change of blocking.toml came first, in revision 42.". Click "Keep your list" to save
   your list over the other change. Click "Take the list of revision 42" to drop your changes of
   that list. Each tab with a question mark waits for its own choice before the save.
+
+## Change the patterns
+
+A pattern goes into the same draft as the names, with the same review, save, refusals and choices
+after another change.
+
+1. Open the tab "Patterns".
+2. To add a pattern, click "Add a pattern". To change one, click the button with three dots at the
+   end of its row, then "Edit".
+3. Fill in the dialog, then click "Done":
+   - "Pattern": the expression. It matches anywhere in the name, in lower case and with no dot at
+     the end. So `ads\.` matches `img.ads.example.com`.
+   - "What a match does": "Block" or "Allow". An allow pattern wins over every block, the same as
+     an allowed name.
+   - "Match the names that the pattern does not match": the pattern applies to every other name. An
+     inverted block blocks every name that the pattern does not match.
+   - "Answer", for a block only: "The answer of the group", "The zero address", "No data",
+     "NXDOMAIN", or "The addresses below". With the last one, give an "IPv4 address", an "IPv6
+     address", or both.
+   - "Types": the query types, one on each line, such as `A` or `AAAA`. Leave it empty for every
+     type.
+   - "Groups": a check box for each group of devices of `clients.toml`. Leave all of them empty for
+     every group.
+   - "Note": why you add the pattern.
+4. To remove a pattern, click the button with three dots, then "Remove". The page asks first. Then
+   the row stays, struck out, with "Undo", until the save.
+5. Click "Review and save", then "Save changes".
+
+An allow pattern gives no answer, so "Allow" leaves the answer and the addresses out of the pattern.
+An answer other than "The addresses below" leaves the addresses out. The dialog keeps what you
+typed, so a switch back loses nothing. When you save, the server checks the pattern and the types.
+If it refuses them, its words show as "When the server refuses the change" above says.
+
+A group that the pattern names stays in the list, checked, even where `clients.toml` no longer
+holds it. The server refuses a save while a pattern names such a group. Check it off, or add the
+group to `clients.toml` first. If the page cannot read the groups, the dialog says "The groups did not load.", with the
+words of the server. It then shows only the groups that the pattern names.
 
 ## When there is nothing to show
 

@@ -4,6 +4,8 @@ import { test } from "node:test"
 import {
   entryText,
   filterRows,
+  groupChoices,
+  toggleGroup,
   type MemberKind,
   NAME_MEMBERS,
   nameEntryOf,
@@ -142,10 +144,9 @@ test("an empty pattern is refused", () => {
   assert.equal(built.errors.pattern?.key, "settings.table.required")
 })
 
-test("a change of the mode away from address clears the addresses", () => {
+test("a mode other than address leaves the addresses out of the entry, and the inputs keep them", () => {
   const inputs = withMode(patternInputs(READ), "nxdomain")
-  assert.equal(inputs.block_v4, "")
-  assert.equal(inputs.block_v6, "")
+  assert.equal(inputs.block_v4, "0.0.0.0")
   const built = patternOf(inputs, READ)
   assert.ok(built.ok)
   assert.equal(built.entry.mode, "nxdomain")
@@ -158,10 +159,10 @@ test("a change of the mode away from address clears the addresses", () => {
   assert.equal(stale.entry.block_v4, undefined)
 })
 
-test("a change of the action to allow takes out the mode and both addresses", () => {
+test("allow leaves the mode and both addresses out of the entry, and the inputs keep them", () => {
   const inputs = withAction(patternInputs(READ), "allow")
-  assert.equal(inputs.mode, "")
-  assert.equal(inputs.block_v4, "")
+  assert.equal(inputs.mode, "address")
+  assert.equal(inputs.block_v4, "0.0.0.0")
   const built = patternOf(inputs, READ)
   assert.ok(built.ok)
   assert.equal(built.entry.action, "allow")
@@ -227,4 +228,29 @@ test("an edit that keeps its name is no taken or removed name", () => {
   const before = { name: "ads.example.com", note: null }
   const built = nameEntryOf({ name: "Ads.example.com.", note: "new" }, ["ads.example.com"], before, ["ads.example.com"])
   assert.ok(built.ok)
+})
+
+test("the groups of the dialog are those of the read, then those that only the entry names", () => {
+  assert.deepEqual(groupChoices(["default", "kids"], ["kids", "old"]), ["default", "kids", "old"])
+  assert.deepEqual(groupChoices(["default"], []), ["default"])
+  assert.deepEqual(groupChoices(null, ["kids"]), ["kids"])
+  assert.deepEqual(groupChoices(null, []), [])
+})
+
+test("a switch to allow and back, or to another mode and back, gives the read", () => {
+  const allow = withAction(withAction(patternInputs(READ), "allow"), "block")
+  assert.deepEqual(patternOf(allow, READ), { ok: true, entry: READ })
+  const mode = withMode(withMode(patternInputs(READ), "zero"), "address")
+  assert.deepEqual(patternOf(mode, READ), { ok: true, entry: READ })
+})
+
+test("a group checked off and on again goes back to its place, and the entry equals the read", () => {
+  const read = { ...READ, groups: ["default", "kids"] }
+  const choices = ["default", "kids", "guests"]
+  const off = toggleGroup(choices, ["default", "kids"], "default", false)
+  assert.deepEqual(off, ["kids"])
+  const on = toggleGroup(choices, off, "default", true)
+  assert.deepEqual(on, ["default", "kids"])
+  assert.deepEqual(patternOf({ ...patternInputs(read), groups: on }, read), { ok: true, entry: read })
+  assert.deepEqual(toggleGroup(choices, ["kids"], "guests", true), ["kids", "guests"])
 })
