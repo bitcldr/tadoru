@@ -70,7 +70,7 @@ pub fn router() -> Router<ApiState> {
         .route("/session", get(read_session).post(log_in).delete(log_out))
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{token}", axum::routing::delete(revoke_token))
-        .route("/clients", get(clients))
+        .route("/clients", get(clients).patch(patch_clients))
         .route("/queries", get(queries))
         .route("/queries/redact", post(redact))
         .route("/blocking/sources", get(blocking_sources))
@@ -2123,7 +2123,7 @@ async fn read_blocking(
     ),
     request_body(
         content = crate::setting_rules::BlockingPatch,
-        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A file that has no `blocking.toml` gets one. A whole read sent back writes every setting it holds into the file, so send the settings that change alone",
+        description = "The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A server that has no `blocking.toml` gets one with the first change that writes into it, and a change that leaves it empty adds none and spends no revision. A whole read sent back writes every setting it holds into the file, so send the settings that change alone",
         example = json!({"mode": "nxdomain", "block": [{"name": "ads.example.com", "note": "the banner of the news site"}]}),
     ),
     responses(
@@ -4100,6 +4100,66 @@ async fn clients(
             groups,
             file,
         }),
+    )
+    .await
+}
+
+/// Change the clients or the groups of `clients.toml` that this names, and leave the rest of the
+/// file alone.
+///
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+#[utoipa::path(
+    patch,
+    path = "/api/clients",
+    tag = "configuration",
+    params(
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    request_body(
+        content = crate::setting_rules::ClientsPatch,
+        description = "The lists to change, `client`, `group` or both, as `file` of `GET /api/clients` gives them. A list left out is left alone. A list goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. A key of an entry sent as `null` is left out of the entry. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, so `file` of a read sent back spends no revision. An empty list or `null` takes every block out. The two lists are checked together and with `blocking.toml`, so a group renamed goes in one body with the clients that name it. A server that has no `clients.toml` gets one with the first change that writes an entry, and a change that leaves it empty adds none and spends no revision",
+        example = json!({"group": [{"name": "kids", "sources": ["hagezi-pro"], "block": ["games.example.net"]}], "client": [{"name": "kids-tablet", "addresses": ["192.168.1.20"], "group": "kids"}]}),
+    ),
+    responses(
+        (status = 200, body = Applied, description = "Applied, with the revision it became", example = json!({"revision": 2, "command": "api:5c7e02a9d14b3f68e1a0b7c4"})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`: a group naming a source it does not define, or a group gone that one of its `[[regex]]` rules names"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+async fn patch_clients(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    // The credential first, then the body, as for `/api/blocking`.
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let body = match crate::problem::text_of(&body) {
+        Ok(body) => body,
+        Err(problem) => return problem.into_response(),
+    };
+    // The payload comes from the body and the file alone. The applier checks the two files
+    // together under its lock, so a change of `blocking.toml` that races this one sees its result.
+    patch_file(
+        &state,
+        &headers,
+        SettingsFile::Clients,
+        &body,
+        &caller,
+        Vec::new(),
     )
     .await
 }
@@ -6342,6 +6402,7 @@ pub(crate) fn now_seconds() -> i64 {
         read_blocking,
         patch_blocking,
         replace_blocking,
+        patch_clients,
         crate::dry_run::check_server,
         crate::dry_run::check_node,
         crate::dry_run::check_blocking,
@@ -6407,6 +6468,7 @@ pub(crate) fn now_seconds() -> i64 {
         ClientRow,
         ClientGroup,
         config::raw::Clients,
+        crate::setting_rules::ClientsPatch,
         Revision,
         crate::difference::Difference,
         crate::difference::FileDifference,
@@ -6590,6 +6652,11 @@ mod check_blocking_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/read_clients_tests.rs"]
 mod read_clients_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/patch_clients_tests.rs"]
+mod patch_clients_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

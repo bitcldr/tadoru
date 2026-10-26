@@ -216,6 +216,52 @@ any role. Any role sees the addresses, the subnets and the listening addresses t
 client, in the lists and in `file`. It holds no query and no address that asked.
 [API Reference](api.md) has the answer field by field.
 
+## Changing the file on a running server
+
+To change the clients or the groups on a running server, send the lists that change as JSON. Take
+them from `file` of a read, change them, and send them back with the `ETag` of that read:
+
+```bash
+curl -s --unix-socket ./data/run/api.sock -D headers.txt http://localhost/api/clients > policy.json
+TAG=$(grep -i '^etag:' headers.txt | cut -d' ' -f2 | tr -d '\r')
+jq '.file | {client: ((.client // []) + [{"name": "phone", "addresses": ["192.168.1.30"]}])}' policy.json |
+  curl -s --unix-socket ./data/run/api.sock -X PATCH \
+    -H 'content-type: application/json' -H "if-match: $TAG" --data-binary @- \
+    http://localhost/api/clients
+```
+
+If the configuration changed since that read, in this file or in any other, the answer is 409, and
+nothing is written. A list you leave out stays as it is. A list goes whole: `client` replaces every
+`[[client]]` block, and `group` every `[[group]]` block, in place. The comment lines above each
+block stay at their place in the list, and do not follow their entry. The comment lines inside a
+block are lost. A key of an entry sent as `null`, as a read gives it, is left out of the entry. An
+empty list or `null` takes every block out. A list that is the same as the one that runs changes
+nothing, so `file` sent back as it came spends no revision. A file with no client and no group
+reads as `file: {}`, and `{}` sent back is refused with 400, because it names nothing to change. A
+server that has no `clients.toml` gets one with the first change that writes an entry. A change
+that leaves it empty, such as `{"client": [], "group": []}`, adds no file and spends no revision.
+Each other change is one revision, with every check of the file. The body can be up to 4 MiB, the bound of one configuration file, and a larger one is refused with 413.
+
+The two lists are checked together. So to rename a group, send `group` and `client` in one body,
+with the new name in both. A body with the group alone is refused while a client names the old name.
+
+The checks that read `blocking.toml` too run on each change, and a refusal is 422. A group can only
+name a source that `blocking.toml` defines. A group that a `[[regex]]` rule names in `groups` cannot
+go or change its name. Change `blocking.toml` first, then this file. Add the new source before a
+group names it. Before a group goes, delete the rule, or narrow its `groups` to the other groups. A
+rule with no `groups` key applies to every group, so taking the key out widens the rule rather than
+removing it, and an empty `groups` list is refused.
+
+To rename a group that a rule names, take three steps in this order:
+
+1. In `clients.toml`, add a group with the new name, a copy of the old one. The clients stay where
+   they are.
+2. In `blocking.toml`, change the old name in the rule's `groups` to the new one.
+3. In `clients.toml`, move the clients to the new group and delete the old group, in one body.
+
+On the machine this needs no token, as for the read. From anywhere else it needs an operator's or
+an administrator's credentials, and a viewer is refused with 403.
+
 ## Reading the name back
 
 The name goes in the query log, in a column beside the address.
