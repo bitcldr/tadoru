@@ -15,16 +15,19 @@ import { Button } from "@/components/ui/button"
 import { useLeaveGuard } from "@/contexts/unsaved"
 import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
-import { useSourcesEdit } from "@/hooks/use-sources-edit"
+import { useListsEdit } from "@/hooks/use-lists-edit"
 import { type PassAnswer, readBlocklists, type SourceReport } from "@/lib/api/blocklists"
 import type { Result } from "@/lib/api/client"
 import type { Problem } from "@/lib/api/problem"
-import { aboutDevices, joinRows, type JoinedRow, rowsOf, sourceChanges, takenIds } from "@/lib/blocklists/edits"
+import { aboutDevices, joinRows, type JoinedRow, SOURCE, takenIds } from "@/lib/blocklists/edits"
 import { afterPass, isNotRunning, totalsOf } from "@/lib/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
 import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/settings/form"
+import { draftOf, entryChanges, rowsOf } from "@/lib/settings/lists-draft"
+
+const SOURCES = [SOURCE]
 
 // The blocklists page: the header line with the totals, "Read again", and
 // the table of the sources of blocking.toml, each with its state. The design
@@ -40,7 +43,7 @@ export function Blocklists() {
   const session = useSession()
   // A failed read keeps the sources that the page had, with its problem.
   const { panel, setPanel, reading, readAgain } = useRead(readBlocklists)
-  const edit = useSourcesEdit(readAgain)
+  const edit = useListsEdit(SOURCES, "source", readAgain)
   // The dialog of a source: the key of the row, or "new".
   const [dialog, setDialog] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
@@ -84,12 +87,13 @@ export function Blocklists() {
 
   const writer = session !== null && canWrite(session.identity.role)
   const { state } = edit
-  const rows = joinRows(rowsOf(state), panel.data)
-  const changes = sourceChanges(state)
+  const draft = draftOf(state, "source")
+  const rows = joinRows(rowsOf(state, "source"), panel.data)
+  const changes = entryChanges(state, "source")
   const sources = panel.data
   // The dialog: "new", the source that it edits, or null. A source that went
   // away, such as by a pick of the other list, closes its dialog.
-  const editing = dialog === null || dialog === "new" ? null : (state.list.find((item) => item.key === dialog) ?? null)
+  const editing = dialog === null || dialog === "new" ? null : (draft.list.find((item) => item.key === dialog) ?? null)
   const open = dialog === "new" ? "new" : editing
   if (dialog !== null && dialog !== "new" && editing === null) setDialog(null)
 
@@ -102,7 +106,7 @@ export function Blocklists() {
             size="sm"
             data-focus="undo"
             onClick={() => {
-              edit.undo(row.key)
+              edit.undo("source", row.key)
               focusLater(row.key, "menu")
             }}
           >
@@ -111,7 +115,7 @@ export function Blocklists() {
         </div>
       )
     }
-    const place = state.list.findIndex((item) => item.key === row.key)
+    const place = draft.list.findIndex((item) => item.key === row.key)
     const report = row.mark === "new" ? null : row.report
     return (
       <div data-row={row.key} className="flex flex-wrap items-start gap-2 md:justify-end">
@@ -126,9 +130,9 @@ export function Blocklists() {
         <SourceMenu
           id={String(row.entry.id)}
           up={place > 0}
-          down={place < state.list.length - 1}
+          down={place < draft.list.length - 1}
           onEdit={() => setDialog(row.key)}
-          onMove={(step) => edit.move(row.key, step)}
+          onMove={(step) => edit.move("source", row.key, step)}
           onRemove={() => {
             asked.current = row.key
             setRemoving(row.key)
@@ -139,7 +143,7 @@ export function Blocklists() {
   }
 
   let body: React.ReactNode
-  if (state.base === null) {
+  if (!state.loaded) {
     body =
       edit.panel.problem && !edit.reading ? (
         <Failure problem={edit.panel.problem} onRetry={edit.readAgain} />
@@ -179,25 +183,25 @@ export function Blocklists() {
               onDone={readAgain}
             />
           ) : null}
-          {writer && state.base !== null ? (
+          {writer && state.loaded ? (
             <Button size="sm" onClick={() => setDialog("new")}>
               {t("blocklists.add")}
             </Button>
           ) : null}
         </div>
       </div>
-      {panel.problem && state.base !== null ? <StateProblem problem={panel.problem} /> : null}
-      {edit.panel.problem && state.base !== null ? <ProblemLines problem={edit.panel.problem} /> : null}
-      {state.theirs !== null ? (
+      {panel.problem && state.loaded ? <StateProblem problem={panel.problem} /> : null}
+      {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
+      {draft.theirs !== null ? (
         <div role="status" className="flex flex-wrap items-center gap-3 text-sm">
           <p className="text-ochre font-medium">
-            {t("blocklists.conflict", { revision: state.theirs.revision ?? "" })}
+            {t("blocklists.conflict", { revision: draft.theirs.revision ?? "" })}
           </p>
-          <Button variant="outline" size="sm" onClick={() => edit.pick("mine")}>
+          <Button variant="outline" size="sm" onClick={() => edit.pick("source", "mine")}>
             {t("blocklists.keepMine")}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => edit.pick("theirs")}>
-            {t("blocklists.takeTheirs", { revision: state.theirs.revision ?? "" })}
+          <Button variant="outline" size="sm" onClick={() => edit.pick("source", "theirs")}>
+            {t("blocklists.takeTheirs", { revision: draft.theirs.revision ?? "" })}
           </Button>
         </div>
       ) : null}
@@ -217,12 +221,12 @@ export function Blocklists() {
           count={edit.count}
           waiting={0}
           onDiscard={edit.discard}
-          line={state.theirs !== null ? { text: t("blocklists.pickFirst"), tone: "ochre" } : undefined}
+          line={draft.theirs !== null ? { text: t("blocklists.pickFirst"), tone: "ochre" } : undefined}
           review={
             <SourcesReview
               changes={changes}
               ready={state.etag !== undefined}
-              conflict={state.theirs !== null}
+              conflict={draft.theirs !== null}
               stale={state.stale}
               saving={edit.saving}
               unknown={state.unknown}
@@ -251,12 +255,12 @@ export function Blocklists() {
       {open !== null ? (
         <SourceDialog
           entry={open === "new" ? undefined : open.entry}
-          added={open !== "new" && state.added.includes(open.key)}
+          added={open !== "new" && draft.added.includes(open.key)}
           taken={takenIds(state, open === "new" ? null : open.key)}
           onClose={() => setDialog(null)}
           onDone={(entry) => {
-            if (open === "new") edit.add(entry)
-            else edit.edit(open.key, entry)
+            if (open === "new") edit.add("source", entry)
+            else edit.edit("source", open.key, entry)
             setDialog(null)
           }}
         />
@@ -271,7 +275,7 @@ export function Blocklists() {
         }}
         onRemove={() => {
           if (removing === null) return
-          edit.remove(removing)
+          edit.remove("source", removing)
         }}
       />
     </div>
