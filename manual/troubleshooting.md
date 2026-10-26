@@ -165,7 +165,8 @@ To rename a source, take these three steps in this order:
 3. Delete the old id from `blocking.toml`.
 
 Delete the old id first and you get a revision where a group names an id that is gone. That
-revision is refused. `tadoru config validate` reads one file, so it cannot see this refusal.
+revision is refused. A `PATCH` of either file, or a `PUT /api/blocking`, gets the same refusal,
+with 422. `tadoru config validate` reads one file, so it cannot see this refusal.
 The server and the API see it, and the last good configuration keeps serving. A restore sees it
 in the archive it staged, and it replaces nothing.
 
@@ -180,6 +181,16 @@ The rest of the group refusals read `clients.toml` alone:
 | A `group` key naming no `[[group]]` in the file           | A client runs the policy of a group that exists            |
 | `block_v4` or `block_v6` with no `mode = "address"`       | Those addresses only mean something in that mode           |
 | More than 64 groups, or more than 64 sources in one group | The counts are bounded, and the message names both numbers |
+
+A group renamed in a `PATCH /api/clients` while a client still names the old name gets the refusal
+of that last row:
+
+```
+setting group: puts the client tablet in the group kids, and no [[group]] in this file declares it
+```
+
+Send the `group` list and the `client` list in one body, with the new name in both. The two are
+checked together and land as one revision.
 
 ## A zone whose kind or keys this build refuses
 
@@ -1219,8 +1230,8 @@ accepted. Delete an entry that is refused.
 ## A list of tables that a `PATCH` does not write
 
 A `PATCH` that sends a list of tables writes one block per entry in the place of the blocks of the
-file. These lists are `forward` and `negative_trust_anchor` in `server.toml`, and `source`,
-`block`, `allow` and `regex` in `blocking.toml`. Two layouts of the file have no blocks to write in
+file. These lists are `forward` and `negative_trust_anchor` in `server.toml`, `source`,
+`block`, `allow` and `regex` in `blocking.toml`, and `client` and `group` in `clients.toml`. Two layouts of the file have no blocks to write in
 place of, and the change is refused with 422, naming the setting:
 
 ```
@@ -1233,7 +1244,7 @@ second is a block with a table under it, such as a `[forward.x]` header or a dot
 `x.y = 1`, which no forward takes. Rewrite the entries in the file as `[[forward]]` blocks, with
 `tadoru config edit` or a `PUT` of the whole file, and send the `PATCH` again. An empty list on a
 file that holds `forward = []` is no change, and is not refused. The same holds for each list of
-`blocking.toml`, with its own name in the message.
+`blocking.toml` and of `clients.toml`, with its own name in the message.
 
 A key that a block does not take is refused by its place, such as `forward[0].nosuch` or
 `source[0].nosuch`, and the message lists the keys that the block takes.
@@ -1249,6 +1260,17 @@ bypass was sent as a list of objects, and it takes no tables. Only a list of tab
 Send a list of tables as a list of objects, such as `"source": [{"id": "ours", "url": "..."}]`,
 and every other setting as a value, such as `"bypass": ["192.0.2.7"]`. A key that
 `blocking.toml` does not take is refused with 422, also when it is sent as `null`.
+
+A `PATCH /api/clients` gets the same two answers, with the lists of `clients.toml`:
+
+```
+client was sent as a value this body cannot carry. clients.toml holds no table of settings, and its lists of tables, client or group, go as lists of objects
+clients was sent as a list of objects, and it takes no tables. Only a list of tables of clients.toml, client or group, takes objects
+```
+
+`clients.toml` holds two lists and nothing else. Send `client` and `group` from `file` of
+`GET /api/clients`. The lists `clients` and `groups` of that read are what the server runs, and a
+body with them is refused.
 
 A number above what TOML holds is refused with 400 on every file, such as
 `max_source_bytes was sent as a number past what TOML holds`. A whole number goes up to

@@ -11,9 +11,11 @@ use serde_json::{Map, Value};
 /// Fills each property of the components of the files from its rule.
 ///
 /// The reads, `Server`, `ZoneDefaults`, `Node`, `Forward`, `NegativeTrustAnchor`, `Blocking`,
-/// `BlockingSource`, `BlockingEntry` and `BlockingRegex`, get the limits and `default`. The bodies,
-/// `ServerPatch`, `NodePatch` and `BlockingPatch`, get the limits alone: in a body, a key that is
-/// left out means "leave it alone", not "the default".
+/// `BlockingSource`, `BlockingEntry`, `BlockingRegex`, `Clients`, `ClientsClient` and
+/// `ClientsGroup`, get the limits and `default`. The bodies, `ServerPatch`, `NodePatch`,
+/// `BlockingPatch` and `ClientsPatch`, get the limits alone: in a body, a key that is left out
+/// means "leave it alone", not "the default". The entries of a list keep their defaults in a body
+/// too, because a list replaces every block, so a key that an entry leaves out takes its default.
 pub struct SettingRules;
 
 /// Where the default of each key of a component comes from.
@@ -22,7 +24,7 @@ enum Defaults {
     Code(Value),
     /// The `default` of each rule, for a key of one entry of an array of tables.
     Rules,
-    /// A body, which takes no `default`.
+    /// A body, which takes no `default`, or a read whose keys have none.
     None,
 }
 
@@ -57,7 +59,9 @@ impl utoipa::Modify for SettingRules {
         );
         let zones = server.get("zones").cloned().unwrap_or_default();
         let zone_rules = config::zone_defaults::RULES;
-        let tables: [(&str, &[&[Rule]], Defaults); 12] = [
+        let client = config::raw::Client::RULES;
+        let group = config::raw::Group::RULES;
+        let tables: [(&str, &[&[Rule]], Defaults); 16] = [
             ("Server", &[config::Server::RULES], Defaults::Code(server)),
             ("ZoneDefaults", &[zone_rules], Defaults::Code(zones)),
             ("Forward", &[config::raw::Forward::RULES], Defaults::Rules),
@@ -94,6 +98,10 @@ impl utoipa::Modify for SettingRules {
                 &[config::raw::Regex::RULES],
                 Defaults::Rules,
             ),
+            ("Clients", &[config::clients::RULES], Defaults::None),
+            ("ClientsClient", &[client], Defaults::Rules),
+            ("ClientsGroup", &[group], Defaults::Rules),
+            ("ClientsPatch", &[config::clients::RULES], Defaults::None),
         ];
         for (name, rules, defaults) in tables {
             let filled = fill_component(components, name, rules, &defaults);
@@ -321,6 +329,47 @@ impl utoipa::ToSchema for BlockingPatch {
     }
 }
 
+/// The body of `PATCH /api/clients`: the two lists of `clients.toml`, as `file` of
+/// `GET /api/clients` gives them.
+///
+/// Its own component, as `BlockingPatch` is, so a list left out of the body has no `default`: it
+/// stays as it is. The entries keep their components, `ClientsClient` and `ClientsGroup`, with the
+/// `default` of each key: a list replaces the whole array, so a key that an entry leaves out does
+/// take it.
+pub(crate) struct ClientsPatch;
+
+impl utoipa::PartialSchema for ClientsPatch {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::RefOr;
+        use utoipa::openapi::schema::Schema;
+        let mut file = <config::raw::Clients as utoipa::PartialSchema>::schema();
+        if let RefOr::T(Schema::Object(object)) = &mut file {
+            object.description = Some(String::from(
+                "The body of `PATCH /api/clients`: the lists of `clients.toml` to change, as `file` \
+                 of `GET /api/clients` gives them. A list that the body leaves out stays as it is. \
+                 `client` and `group` take the whole list and replace every block of it, so a key \
+                 that an entry leaves out takes its default: the comment lines above each block \
+                 stay by place, and those inside a block are lost. A list equal to the one that \
+                 runs changes nothing, and an empty list or `null` takes every block out. The two \
+                 lists are checked together, so a group renamed goes in one body with the clients \
+                 that name it.",
+            ));
+        }
+        file
+    }
+}
+
+impl utoipa::ToSchema for ClientsPatch {
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        <config::raw::Clients as utoipa::ToSchema>::schemas(schemas);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -520,7 +569,7 @@ mod tests {
     }
 
     /// The components that take rules, with their tables, and whether they are reads.
-    fn components() -> [(&'static str, Vec<Rule>, bool); 11] {
+    fn components() -> [(&'static str, Vec<Rule>, bool); 15] {
         let zones = config::zone_defaults::RULES;
         let patch = [config::Server::RULES, zones].concat();
         [
@@ -539,6 +588,10 @@ mod tests {
             ("BlockingSource", config::raw::Source::RULES.to_vec(), true),
             ("BlockingEntry", config::raw::Entry::RULES.to_vec(), true),
             ("BlockingRegex", config::raw::Regex::RULES.to_vec(), true),
+            ("Clients", config::clients::RULES.to_vec(), true),
+            ("ClientsClient", config::raw::Client::RULES.to_vec(), true),
+            ("ClientsGroup", config::raw::Group::RULES.to_vec(), true),
+            ("ClientsPatch", config::clients::RULES.to_vec(), false),
         ]
     }
 
@@ -665,8 +718,8 @@ mod tests {
                 }
             }
             // A block or allow entry is a read with no default: its name is required, and its note
-            // is free text.
-            if read && component != "BlockingEntry" {
+            // is free text. So is a client, and the two lists of `clients.toml`.
+            if read && !["BlockingEntry", "Clients", "ClientsClient"].contains(&component) {
                 let defaults = properties
                     .keys()
                     .filter(|key| node(&document, component, key).get("default").is_some())
@@ -777,6 +830,10 @@ mod tests {
             "BlockingSource" => config::raw::Source::schema(),
             "BlockingEntry" => config::raw::Entry::schema(),
             "BlockingRegex" => config::raw::Regex::schema(),
+            "Clients" => config::raw::Clients::schema(),
+            "ClientsClient" => config::raw::Client::schema(),
+            "ClientsGroup" => config::raw::Group::schema(),
+            "ClientsPatch" => ClientsPatch::schema(),
             _ => panic!("no type for {component}"),
         };
         serde_json::to_value(schema).unwrap()
@@ -805,6 +862,58 @@ mod tests {
         assert_eq!(held("BlockingEntry"), ["name"]);
         assert_eq!(held("BlockingRegex"), ["pattern"]);
         assert!(held("Blocking").is_empty());
+        assert_eq!(held("ClientsClient"), ["name"]);
+        assert_eq!(held("ClientsGroup"), ["name", "sources"]);
+        assert!(held("Clients").is_empty());
+    }
+
+    /// The required keys of each entry of `clients.toml` are the ones the check refuses an entry
+    /// without. The smallest client holds its name and one selector, which is any of the three
+    /// lists, so no list is required alone. The smallest group holds its name and its sources.
+    #[test]
+    fn the_check_refuses_a_client_or_a_group_without_a_required_key() {
+        let document = document();
+        let check = |text: &str| {
+            config::clients::from_text(text, std::path::Path::new("/etc/tadoru/clients.toml"))
+        };
+        let selector = "addresses = [\"192.0.2.10\"]";
+        let tables: [(&str, &str, Vec<&str>); 2] = [
+            ("ClientsClient", "client", vec!["name = \"tv\"", selector]),
+            (
+                "ClientsGroup",
+                "group",
+                vec!["name = \"kids\"", "sources = \"all\""],
+            ),
+        ];
+        for (component, table, lines) in tables {
+            let text = |lines: &[&str]| format!("[[{table}]]\n{}\n", lines.join("\n"));
+            assert!(check(&text(&lines)).is_ok(), "{table}: {}", text(&lines));
+            let required = required_of(&document["components"]["schemas"][component]);
+            let key_of = |line: &str| line.split(' ').next().unwrap().to_owned();
+            for line in &lines {
+                let rest: Vec<&str> = lines
+                    .iter()
+                    .copied()
+                    .filter(|other| other != line)
+                    .collect();
+                assert!(
+                    check(&text(&rest)).is_err(),
+                    "{table} without {line} was taken"
+                );
+                assert_eq!(
+                    required.contains(&key_of(line)),
+                    *line != selector,
+                    "{table}: {line}"
+                );
+            }
+        }
+        // Any one of the three lists is a selector.
+        for other in [
+            "subnets = [\"198.51.100.0/24\"]",
+            "arrived_on = [\"10.9.9.1\"]",
+        ] {
+            assert!(check(&format!("[[client]]\nname = \"tv\"\n{other}\n")).is_ok());
+        }
     }
 
     /// The required keys of each entry of `blocking.toml` are the ones the check refuses an entry
@@ -917,5 +1026,71 @@ mod tests {
         assert_eq!(default("NegativeTrustAnchor", "probe"), Some(json!(true)));
         assert_eq!(default("NegativeTrustAnchor", "until"), None);
         assert_eq!(default("Forward", "rebind_protection"), Some(json!(true)));
+    }
+
+    /// One rule for the two bodies of the files of lists. A key at the top of the body has no
+    /// `default`, because a key left out stays as it is. Each list refers to the component of its
+    /// entry, which the read shares and which carries the `default` of each rule, because a list
+    /// replaces every block, so a key that an entry leaves out takes it.
+    #[test]
+    fn a_body_of_lists_has_no_default_at_the_top_and_its_entries_do() {
+        let document = document();
+        let schemas = &document["components"]["schemas"];
+        // The path, the component of the body, and each list with the component of its entry.
+        type Body<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+        let bodies: [Body; 2] = [
+            (
+                "/api/blocking",
+                "BlockingPatch",
+                &[
+                    ("source", "BlockingSource"),
+                    ("block", "BlockingEntry"),
+                    ("allow", "BlockingEntry"),
+                    ("regex", "BlockingRegex"),
+                ],
+            ),
+            (
+                "/api/clients",
+                "ClientsPatch",
+                &[("client", "ClientsClient"), ("group", "ClientsGroup")],
+            ),
+        ];
+        for (path, body, lists) in bodies {
+            let named = &document["paths"][path]["patch"]["requestBody"]["content"]["application/json"]
+                ["schema"]["$ref"];
+            assert_eq!(*named, format!("#/components/schemas/{body}"));
+            let properties = schemas[body]["properties"].as_object().unwrap();
+            for (key, property) in properties {
+                let held = property.to_string();
+                assert!(!held.contains("\"default\""), "{body}.{key}: {held}");
+            }
+            for (list, entry) in lists {
+                let held = properties[*list].to_string();
+                assert!(
+                    held.contains(&format!("\"#/components/schemas/{entry}\"")),
+                    "{body}.{list}: {held}"
+                );
+            }
+        }
+        let at = |component: &str, key: &str, keyword: &str| {
+            node(&document, component, key).get(keyword).cloned()
+        };
+        assert_eq!(at("ClientsGroup", "blocking", "default"), Some(json!(true)));
+        assert_eq!(at("BlockingRegex", "invert", "default"), Some(json!(false)));
+        assert_eq!(
+            at("BlockingPatch", "refresh_hours", "minimum"),
+            Some(json!(1))
+        );
+        assert_eq!(at("ClientsPatch", "group", "maxItems"), Some(json!(64)));
+        assert_eq!(at("ClientsPatch", "client", "maxItems"), Some(json!(256)));
+        assert_eq!(at("Clients", "group", "maxItems"), Some(json!(64)));
+        assert_eq!(at("ClientsClient", "name", "maxLength"), Some(json!(40)));
+        assert_eq!(at("ClientsClient", "subnets", "maxItems"), Some(json!(64)));
+        assert_eq!(
+            at("ClientsGroup", "private_relay", "enum"),
+            Some(json!(["allow", "block", null]))
+        );
+        assert_eq!(required_of(&schemas["ClientsClient"]), ["name"]);
+        assert_eq!(required_of(&schemas["ClientsGroup"]), ["name", "sources"]);
     }
 }

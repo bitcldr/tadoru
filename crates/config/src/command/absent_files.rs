@@ -120,6 +120,32 @@ fn an_unset_of_an_absent_file_is_no_change() {
     }
 }
 
+/// A `Set` of an absent file that leaves it empty, an empty list of tables, is no change as an
+/// `Unset` is: no file joins the set, and a save without a key answers that the content runs
+/// already. A `Set` that writes text is the control, in the first test.
+#[test]
+fn a_set_that_leaves_an_absent_file_empty_is_no_change() {
+    for (name, setting) in [
+        (crate::blocking::FILE, "block"),
+        (crate::clients::FILE, "client"),
+        (crate::clients::FILE, "group"),
+    ] {
+        let (_dir, manager, before) = without(name);
+        let set = Payload::Set {
+            path: PathBuf::from(name),
+            setting: setting.into(),
+            value: "[]".into(),
+        };
+        match manager.submit_if_changed(command("empty-list", set.clone()), 200) {
+            Err(CommandError::AlreadyApplied(applied)) => assert_eq!(applied.revision, before),
+            other => panic!("{name}: {other:?}"),
+        }
+        let applied = manager.submit(command("empty-key", set), 200).unwrap();
+        assert!(!holds(&manager, applied.revision, name), "{name}");
+        assert!(!manager.roots.config.path.join(name).exists(), "{name}");
+    }
+}
+
 /// An `Unset` of an absent file is refused where it is refused on the present file: a key that the
 /// file does not take, and a name of more parts than any setting. A save with a key, one without,
 /// and a dry run all refuse it, and the present file is the control. Both files: `clients.toml`

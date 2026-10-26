@@ -437,7 +437,8 @@ list, and do not follow their entry: the comment above the first block stays abo
 whatever entry is first now. So a comment moves to another entry when you take an entry out or
 change the order. The comment lines inside a block are lost. An empty list or `null` takes every block out. So to add one name, read the list,
 add the name, and send the whole list back. A list that is the same as the one that runs changes
-nothing. A server that has no `blocking.toml` gets one with the first change. Each change is one
+nothing. A server that has no `blocking.toml` gets one with the first change that writes into it,
+and a change that leaves it empty, such as `{"block": []}`, adds no file and spends no revision. Each change is one
 revision, with every check of a change of the file, and `GET /api/revisions` shows who made it.
 
 Send only the settings that change. If you send a whole read back, each setting in it is written
