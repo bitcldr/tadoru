@@ -546,6 +546,42 @@ Both of these change what the server serves, so they need an operator's credenti
 itself the server takes the operating system's word for who connected on its own socket, for the
 account it runs as and for root. Every other local user needs credentials like anybody else.
 
+You can also read every list at once, one after the other:
+
+```bash
+curl -s -X POST --unix-socket ./data/run/api.sock -H "authorization: Bearer $TOK" \
+  http://localhost/api/blocking/refresh
+```
+
+This needs the token or the session of an operator or an admin, and a session also sends
+`x-csrf-token`. Here the server does not take the operating system's word for who connected, so
+the call sends a token on the socket too. No command of the command line uses this route.
+
+The answer has one entry for each list, in the order of `blocking.toml`. `outcome` is `ran`,
+`superseded` or `removed`:
+
+- `ran`: the list was read, and `attempt` is what this read recorded. A list that could not be read
+  is `ran` too, and `attempt` says why.
+- `superseded`: the address or the settings of the list changed while it was read, so nothing was
+  kept for it.
+- `removed`: the configuration no longer names the list.
+
+`report` is the row of the list as it is when the answer is made. A read on the server's own
+schedule that ran after this one can already show in it.
+
+The server reads one list at a time for the whole run. While it runs, a refresh of one list is
+refused with `pass-running`, and the server's own schedule waits. A second refresh of every list
+straight after the first can be refused too, because the scheduled read goes first. A list that
+the configuration adds or changes during the run is read by the scheduled read straight after the
+run. The run moves no list's schedule.
+
+After 20 seconds the answer is `202`, and the run carries on: read
+`GET /api/blocking/sources` to see what it did. A `500` with `pass-failed` is a fault inside the
+server, a panic, and not a list that could not be read: that one is `ran`, and `attempt` says why.
+The lists before the fault keep what they read, and the rest were not read in this run. The log
+says what happened. If the next request answers `blocking-not-running`, nothing reads the lists any
+more, so restart the server.
+
 Five metrics carry the same thing over time, at the endpoint [Install and run](install.md) names:
 
 | Metric                            | Is                                                             |

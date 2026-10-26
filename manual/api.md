@@ -2847,6 +2847,72 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ## Blocking
 
+### POST /api/blocking/refresh
+
+Read every source now, one after the other, whatever their intervals say.
+
+One pass at a time, so a refresh asked for while any other pass runs is refused rather than
+queued. It takes no credential from the socket's own uid, because no command of the
+command line asks for it.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`RefreshAll`](#schema-refreshall) as `application/json` | The run went over every source, and this is what each pass did |
+| 202 | [`Problem`](#schema-problem) as `application/problem+json` | The run is taking longer than this request waits (`pass-running`). This request started it, and it carries on |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A pass is already running, so this request started nothing (`pass-running`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/blocking/refresh
+```
+
+```json
+{
+  "sources": [
+    {
+      "attempt": {
+        "at": 1789137416,
+        "declared_expiry": 480,
+        "state": "read",
+        "stored": true,
+        "succeeded_at": 1789137416
+      },
+      "id": "hagezi-pro",
+      "outcome": "ran",
+      "report": {
+        "id": "hagezi-pro",
+        "interval_minutes": 480,
+        "last_attempt": {
+          "at": 1789137416,
+          "declared_expiry": 480,
+          "state": "read",
+          "stored": true,
+          "succeeded_at": 1789137416
+        },
+        "origin": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
+        "state": "ok"
+      }
+    },
+    {
+      "id": "old-list",
+      "outcome": "removed"
+    }
+  ]
+}
+```
+
 ### GET /api/blocking/sources
 
 What every blocklist source is doing.
@@ -4413,6 +4479,16 @@ What a redaction did.
 | `rows` | integer | yes | How many rows changed. |
 | `still_carried` | integer | yes | What is left that carries the value, which is zero unless something was written while this ran. |
 
+<a id="schema-refreshall"></a>
+
+### RefreshAll
+
+What a refresh of every source did, source by source, in the order of `blocking.toml`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `sources` | array of [`SourceRun`](#schema-sourcerun) | yes | One entry for each source that the running configuration named when the run started. A source that the configuration gained during the run is not here: the pass on the timer reads it after the run. |
+
 <a id="schema-revision"></a>
 
 ### Revision
@@ -4671,6 +4747,27 @@ them said "224,572 rules" beside "the publisher declares 480 minutes" for two di
 | `origin` | string | yes | Where it reads from now: the URL, or the path inside the config root. |
 | `serving` | [`Serving`](#schema-serving) | no | What is answering queries for this source, where anything is. |
 | `state` | string | yes | What this source is serving: `ok`, `refused` or `empty`. `ok` means a set of its rules is answering queries. `refused` means it is serving nothing and a gate refused the body it read, which is the case an operator can decide about. `empty` is every other way of serving nothing: a source nothing has read yet, one whose host did not answer, and one whose body this build could not read. `last_attempt` says which. |
+
+<a id="schema-sourcerun"></a>
+
+### SourceRun
+
+What the run did with one source.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `attempt` | [`LastAttempt`](#schema-lastattempt) | no | The record that this run's pass over the source wrote, for `ran` alone. A source that could not be read is `ran` too, and this says why. |
+| `id` | string | yes | The id, as the configuration named it when the run started. |
+| `outcome` | [`SourceRunOutcome`](#schema-sourcerunoutcome) | yes | What its pass did. |
+| `report` | [`SourceReport`](#schema-sourcereport) | no | The row of `GET /api/blocking/sources` when the answer was built, where the running configuration still names the source. A pass on the timer that ran after the run can already show in it. Absent for `removed`. |
+
+<a id="schema-sourcerunoutcome"></a>
+
+### SourceRunOutcome
+
+What the pass of one source did, inside a refresh of every source.
+
+One of `ran`, `superseded`, `removed`.
 
 <a id="schema-spantotals"></a>
 
