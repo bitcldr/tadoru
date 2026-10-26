@@ -1240,7 +1240,7 @@ fn types_of(written: &[String], meta: &Path) -> Result<UpdateTypes, ConfigError>
 /// file. A master file gets the same treatment rather than the number buried in a sentence. The
 /// line is in the master file the refusal names, so `file` is `records.zone` and the refusal
 /// names its neighbor where an `$INCLUDE` reached one.
-fn refused(file: &Path, error: &ZoneError) -> ConfigError {
+pub(crate) fn refused(file: &Path, error: &ZoneError) -> ConfigError {
     match error {
         ZoneError::Line {
             file: name,

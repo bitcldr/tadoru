@@ -719,12 +719,12 @@ pub enum ZoneWarning {
     #[error("zone {id} holds the file {file}, and no $INCLUDE line reads it")]
     Unread { id: ZoneId, file: String },
     /// A master file of the zone that ends in a backslash that escapes nothing, on line `line`
-    /// (ADR-173). The reader drops it, as every build did, so the file keeps loading.
-    /// [`Zone::check_new_text`] refuses a new text that ends so.
+    /// (ADR-173). The reader drops it, as every build did, so the file keeps loading. A new text of
+    /// the file that keeps it is refused ([`Zone::check_new_text`]).
     #[error(
         "zone {id}: the file {file} ends on line {line} in a backslash that escapes nothing, so \
          the server drops it. Remove it if it was not meant, or write \"\" for an empty word or \
-         \\\\ for a backslash"
+         \\\\ for a backslash. A new text of the file that keeps it is refused"
     )]
     DanglingEscape {
         id: ZoneId,
@@ -8903,7 +8903,7 @@ ns.iot     IN A  192.168.6.2
             zone.warnings()[0].to_string(),
             "zone home-arpa: the file records.zone ends on line 9 in a backslash that escapes \
              nothing, so the server drops it. Remove it if it was not meant, or write \"\" for an \
-             empty word or \\\\ for a backslash"
+             empty word or \\\\ for a backslash. A new text of the file that keeps it is refused"
         );
         let refused = Zone::check_new_text(&id("home-arpa"), "records.zone", &text)
             .expect_err("a new text that ends so");
