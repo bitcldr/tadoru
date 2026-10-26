@@ -5,6 +5,7 @@
 #
 #   scripts/fetch-console.sh                  # the release that console.toml pins
 #   scripts/fetch-console.sh --pin 0.2.0      # a new release, and a new console.toml for it
+#   scripts/fetch-console.sh --local 0.2.0 console.zip [--force]   # a zip that you built (below)
 #
 # With no argument it reads crates/console-files/console.toml, downloads the zip, checks it against
 # the digest of the pin, and unpacks it into crates/console-files/unpacked/. With --pin it downloads
@@ -12,6 +13,12 @@
 # zip, and writes console.toml with the digest of each file. Read the change of the pin, and commit
 # it. The build checks every unpacked file against the pin, whatever the zip held. The checks here
 # are a first filter, and the reader of the build is the full one.
+#
+# With --local it takes the zip of a console that you built, as scripts/pin-local-console.sh does,
+# and downloads nothing. It checks, unpacks and pins the zip with the same code as --pin, and the
+# url of the pin is where that version would be released. The first line of that pin is
+# `# A LOCAL PIN`, and a pin with it must never be committed. --local replaces a pin with that
+# line. It refuses to replace a pin without it, which may be a real one, unless it gets --force.
 #
 # The zip is unpacked into a fresh directory beside the target, and that directory is renamed onto
 # it. So a second run replaces the directory whole, and an unpack cut short never leaves half a
@@ -42,6 +49,8 @@ armed=""
 finished=""
 had_console=""
 had_pin=""
+# Set by --local: the pin written is a local one.
+is_local=""
 
 die() {
 	echo "fetch-console.sh: $*" >&2
@@ -50,10 +59,13 @@ die() {
 
 usage() {
 	cat <<'EOF'
-Usage: fetch-console.sh [--pin VERSION]
+Usage: fetch-console.sh [--pin VERSION | --local VERSION ZIP [--force]]
 
   (no argument)    Fetch, check and unpack the release that console.toml pins
   --pin VERSION    Fetch, check and unpack that release, and write console.toml for it
+  --local VERSION ZIP [--force]
+                   Check and unpack a zip that you built, and write a local console.toml for it.
+                   Never commit that pin. --force replaces a pin that is not a local one
 EOF
 }
 
@@ -205,8 +217,13 @@ write_pin() {
 	(cd "$work/unpacked" && find . -type f -print0) >"$work/list" || die "could not list the zip"
 	LC_ALL=C sort -z "$work/list" >"$work/sorted" || die "could not sort the list of the zip"
 	{
-		echo "# The one release of tadoru-console that this server embeds. scripts/fetch-console.sh --pin"
-		echo "# writes this file. A new console is a commit that changes it."
+		if [ -n "$is_local" ]; then
+			echo "# A LOCAL PIN, written by scripts/fetch-console.sh --local for a console built on one machine."
+			echo "# It is not a release. Never commit this file."
+		else
+			echo "# The one release of tadoru-console that this server embeds. scripts/fetch-console.sh --pin"
+			echo "# writes this file. A new console is a commit that changes it."
+		fi
 		printf 'version = "%s"\nurl = "%s"\nsha256 = "%s"\n' "$1" "$2" "$3"
 	} >"$work/console.toml"
 	count=$(tr -cd '\0' <"$work/sorted" | wc -c) || die "could not count the files of the zip"
@@ -249,6 +266,7 @@ published() {
 	fi
 }
 
+force=""
 case $# in
 0) mode=fetch ;;
 2)
@@ -259,6 +277,17 @@ case $# in
 	mode=pin
 	version=$2
 	;;
+3 | 4)
+	[ "$1" = "--local" ] && { [ $# = 3 ] || [ "$4" = "--force" ]; } || {
+		usage >&2
+		exit 2
+	}
+	mode=pin
+	is_local=1
+	version=$2
+	zip=$3
+	[ $# = 3 ] || force=1
+	;;
 *)
 	usage >&2
 	exit 2
@@ -268,6 +297,14 @@ esac
 for stale in "$files"/unpacked.work.*; do
 	[ ! -e "$stale" ] || echo "fetch-console.sh: $stale is left from a run that stopped. It may hold the old console in old/ and the old pin in old.toml" >&2
 done
+if [ -n "$is_local" ] && [ -e "$pin" ] && [ -z "$force" ]; then
+	first=""
+	IFS= read -r first <"$pin" || true
+	case $first in
+	"# A LOCAL PIN"*) ;;
+	*) die "$pin is not a local pin, so it may be a real one. Look at it with git diff, then run again with --force to replace it" ;;
+	esac
+fi
 work=$(mktemp -d "$files/unpacked.work.XXXXXX")
 
 if [ "$mode" = fetch ]; then
@@ -285,13 +322,23 @@ else
 	version_ok "$version" || die "the version $version is not up to 64 letters, digits, . and - from a digit, with no .."
 	url="$releases/releases/download/v$version/tadoru-console-$version.zip"
 	url_ok "$url" || die "TADORU_CONSOLE_RELEASES is not https://<host>/<owner>/<repo>: $releases"
-	fetch "$url" "$work/console.zip"
-	fetch "$url.sha256" "$work/console.zip.sha256" 4096
-	sha256=$(published "$version")
+	if [ -n "$is_local" ]; then
+		[ -f "$zip" ] || die "$zip is not a file"
+		cp "$zip" "$work/console.zip" || die "could not copy $zip"
+		sha256=$(digest "$work/console.zip")
+	else
+		fetch "$url" "$work/console.zip"
+		fetch "$url.sha256" "$work/console.zip.sha256" 4096
+		sha256=$(published "$version")
+	fi
 	unpack "$sha256"
 	write_pin "$version" "$url" "$sha256"
 	replace
 	mv "$work/console.toml" "$pin" || die "could not write $pin"
 	finished=1
-	echo "fetch-console.sh: unpacked $url into $target and wrote $pin. Read the change, and commit it" >&2
+	if [ -n "$is_local" ]; then
+		echo "fetch-console.sh: unpacked $zip into $target and wrote the LOCAL pin $pin. It is not a release. Never commit it" >&2
+	else
+		echo "fetch-console.sh: unpacked $url into $target and wrote $pin. Read the change, and commit it" >&2
+	fi
 fi

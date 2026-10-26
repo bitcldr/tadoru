@@ -70,6 +70,28 @@ refuses such a header. [Console and remote API](console.md) says what to set.
 `cargo test -p tadoru --features console` adds the test that holds the policy to the pages. Each script inside a page
 must have its hash in the policy.
 
+### Build with a console you built yourself
+
+To try the server with a console from source, use `scripts/pin-local-console.sh` with a checkout of the console. It
+needs `node` and `pnpm` at the versions of `mise.toml` in the console repository (run `mise install` there; the
+script uses `mise exec` where mise is on `PATH`). It also needs what `fetch-console.sh` needs: `unzip`, a UTF-8
+locale, and `sha256sum` or `shasum`.
+
+```bash
+git clone https://github.com/TadoruDNS/tadoru-console ../tadoru-console   # or name a checkout you have
+LANG=C.UTF-8 scripts/pin-local-console.sh ../tadoru-console
+cargo build -p tadoru --features console
+```
+
+The script builds the console, creates or rewrites `crates/console-files/console.toml` for that build, and unpacks the
+pages into `crates/console-files/unpacked/`.
+
+**Warning.** `console.toml` belongs to a release. The pin the script writes is for your machine, and its first line is
+`# A LOCAL PIN`. Its url names the release that the version of your checkout would have, but your build is not that
+release, even where a release of that version exists. Never commit it. Put the old file back with
+`git checkout crates/console-files/console.toml`, or delete it where the repository has none. The script replaces a
+pin with that first line. It refuses to replace any other `console.toml`, and `--force` replaces that too.
+
 ## Test
 
 ```bash

@@ -1063,6 +1063,28 @@ commit then hold two consoles. Rejected: a zip reader in Rust, our own or the `z
 script and `unzip` do that work outside the build, and the list of digests checks what they wrote.
 ADR-090 records the choice.
 
+### A console built from source
+
+`scripts/pin-local-console.sh <console checkout>` serves a developer who wants to try the server
+with a console that is not a release. It runs `pnpm install --frozen-lockfile`, `pnpm build` and
+`pnpm release` in the checkout, through `mise exec -C <checkout>` where mise is on `PATH`. It then
+gives the zip of `pnpm release` to `scripts/fetch-console.sh --local <version> <zip>`, and the
+version comes from the `package.json` of the checkout. It has no pin writer of its own: the
+`--local` mode of the fetch script skips the download and then runs the code of `--pin`. That is
+the screen of the names in the zip, the table of types, the three required files, the bounds, the
+`url_ok` shape, and the swap with its rollback. So the pin is made from the zip, and the files
+that the build checks are the files of that zip.
+
+The pin it writes is not a release, and the first line of `console.toml` says so: `# A LOCAL PIN`.
+The script creates or rewrites that file. It replaces a pin with that line without a question,
+so a second run needs no `--force`. It refuses to replace a pin without it, which may be the real
+one, unless it gets `--force`. A test in `crates/console-files` fails when git tracks a
+`console.toml` that carries the line. The `url` names the release that the version would have,
+but the build is not that release, even where a release of that version exists. The build of
+the console runs first, so a failed build changes nothing here. The script does not set
+`TADORU_CONSOLE_DIR`, because a directory named there is checked against the pin too. The tests
+of `fetch.rs` run it with a `pnpm` and a `mise` of their own.
+
 ### Serving a console file
 
 A console path is the path of the request target, with no query. The lookup decodes each `%`
@@ -1526,6 +1548,9 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       `console_listen`, with the message of "The console files in the binary". A build with the
       feature keeps the message of the first task, which says that the release does not serve the
       console yet, until the task that serves it. Exit criteria 1 and 2 need it.
+- [x] `scripts/pin-local-console.sh <console checkout>`, so a developer can build the server with a
+      console built from source. See "A console built from source" under "The console files in the
+      binary". `manual/building.md` says how to use it.
 - [ ] The first pin of a compatible console, the first `console.toml`, which
       `scripts/fetch-console.sh --pin` writes (needs a release of `tadoru-console`). The console
       release reads `api_listen` as a string or as a list, and its `scripts/serve-csp.ts` sends the
