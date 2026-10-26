@@ -304,17 +304,22 @@ impl Running {
 /// The dry run of a file takes the text of the file too, as its `PUT` does.
 fn content_type(route: &str) -> &'static str {
     let path = route.split('?').next().unwrap_or(route);
-    if path == "/api/server" || path == "/api/node" || path.ends_with("/import") || checks(path) {
+    if FILES.contains(&path) || path.ends_with("/import") || checks(path) {
         "text/plain"
     } else {
         "application/json"
     }
 }
 
+/// The routes that take the whole text of a configuration file, each with its dry run below it at
+/// `/check`.
+const FILES: [&str; 4] = ["/api/server", "/api/node", "/api/blocking", "/api/clients"];
+
 /// Whether `route` is the dry run of a file, which reads and changes nothing.
 fn checks(route: &str) -> bool {
     let path = route.split('?').next().unwrap_or(route);
-    path == "/api/server/check" || path == "/api/node/check"
+    path.strip_suffix("/check")
+        .is_some_and(|file| FILES.contains(&file))
 }
 
 #[cfg(test)]
@@ -430,6 +435,21 @@ mod tests {
         assert_eq!(content_type("/api/server/check"), "text/plain");
         assert_eq!(content_type("/api/node/check"), "text/plain");
         assert_eq!(content_type("/api/server"), "text/plain");
+        // The two files that a generation can lack, and their dry runs (10.05). The text read as
+        // JSON was refused with 400 before.
+        for route in [
+            "/api/blocking",
+            "/api/clients",
+            "/api/blocking/check",
+            "/api/clients/check",
+        ] {
+            assert_eq!(content_type(route), "text/plain", "{route}");
+        }
+        assert!(checks("/api/blocking/check") && checks("/api/clients/check"));
+        assert!(!checks("/api/blocking") && !checks("/api/blocking/sources/check"));
+        // The routes beside them take JSON.
+        assert_eq!(content_type("/api/blocking/state"), "application/json");
+        assert_eq!(content_type("/api/blocking/sources"), "application/json");
         assert_eq!(content_type("/api/zones/lab/check"), "application/json");
         assert_eq!(content_type("/api/cache/flush"), "application/json");
     }
