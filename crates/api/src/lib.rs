@@ -21,6 +21,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod auth;
+pub mod blocking_refresh;
 pub mod cache;
 #[cfg(any(feature = "console", test))]
 pub mod console;

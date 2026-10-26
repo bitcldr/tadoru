@@ -298,18 +298,29 @@ stop a run in the middle of a publish. A panic inside the run ends that task, an
 `GET /api/blocking/sources` shows them.
 
 - **Request:** no body. `x-csrf-token` with a session cookie. No `If-Match`: the run reads the
-  sources of the revision that runs.
-- **200, `application/json`:** `RefreshAll { sources: Vec<SourceRun> }`, with the `ETag` of the
-  revision after the run. `SourceRun` holds `id`, `outcome` and `report`. `outcome` is a schema
-  enum of `ran`, `superseded` and `removed`. `report: Option<SourceReport>` is the row of
-  `GET /api/blocking/sources`, for a source that the revision still names.
-- **202, `application/problem+json`:** `pass-running`. The run outlasted `WRITE_TIMEOUT` and goes
-  on.
-  `GET /api/blocking/sources` says what it did.
-- **409, `application/problem+json`:** `pass-running`. A pass runs already.
-- **500, `application/problem+json`:** `pass-failed`. The run ended without an answer.
-- **503, `application/problem+json`:** `blocking-not-running`. No task keeps the lists current.
-- **401, 403, 429:** as on every change.
+  sources of the revision that runs. A body past the 16 KiB of the guard is 413, and a smaller one
+  is ignored.
+- **200, `application/json`:** `RefreshAll { sources: Vec<SourceRun> }`, with no entity tag, as for
+  the list of the sources (ADR-099 point 2). The plan named the `ETag` of the revision after the
+  run, which that ADR rules out. `SourceRun` holds `id`, `outcome`, `attempt` and `report`.
+  `outcome` is `SourceRunOutcome`, a schema enum of `ran`, `superseded` and `removed`.
+  `attempt: Option<LastAttempt>` is the record that this run's pass wrote, for `ran` alone. It comes
+  from the run and not from a store, so it is the run's own whatever a later pass writes. The
+  maintainer chose it, after the plan pass found nothing else that ties the answer to the run.
+  `report: Option<SourceReport>` is the row of `GET /api/blocking/sources` when the answer is built,
+  for a source that the revision still names, and never for `removed`. The run frees the pass
+  before it answers and the timer goes first, so a later pass can already show in it.
+- **202, `application/problem+json`:** `pass-running`. The run outlasted `WRITE_TIMEOUT`. This
+  request started it, and it goes on. `GET /api/blocking/sources` says what it did. With several
+  sources behind URLs this is a common answer, and the console reads the list again.
+- **409, `application/problem+json`:** `pass-running`. A pass runs already, so this request started
+  nothing.
+- **500, `application/problem+json`:** `pass-failed`. A pass inside the run panicked. The sources
+  before it keep what their passes did. The timer is a task of its own, so it goes on. Where the
+  same fault reaches the timer's sweep, that task ends, and the routes answer 503 until a restart.
+- **503, `application/problem+json`:** `blocking-not-running`. No task keeps the lists current. It
+  is checked before the pass guard, so a stopped task is never a 409.
+- **401, 403, 429:** as on every change. The socket's word counts for nothing here (ADR-093).
 
 The log line names the caller, as for a refresh of one source (ADR-031). It is not a command of the
 write path, so it writes no audit row. ADR-031 bounds the refresh routes by the pass guard and not
@@ -478,7 +489,14 @@ the route too. Each task compiles and passes the full checks on its own.
       away or a pass that panics frees it, and the timer takes the permit before it reads the
       revision. A refresh of one source keeps its behavior.
 - [x] `Refresher::all`, with the timer held off for the whole run and each of the three outcomes.
-- [ ] `POST /api/blocking/refresh`, `RefreshAll` and `SourceRun`. `manual/blocking.md`. (#338)
+- [x] `POST /api/blocking/refresh`, `RefreshAll`, `SourceRun` and `SourceRunOutcome`, with no
+      socket (ADR-093). Every answer but the panic and the 202 is tested on a real `Refresher`.
+      `manual/blocking.md` and `manual/troubleshooting.md`. (#338)
+- [ ] A `test-support` feature of `blocklist-sources` that makes a pass panic or wait. With it, a
+      test of the 500 `pass-failed` of `POST /api/blocking/refresh`: the sources before the panic
+      serve, the pass is free, and the timer runs. A test of the 202 after `WRITE_TIMEOUT`, where a
+      second request answers 409 until the run ends. A test of `superseded` and `removed` in the
+      answer.
 - [ ] `judged` in place of `hit_of`, with no change of behavior: every test of the blocking test
       passes unchanged.
 - [ ] `blocklist::matches` with its effects, and its property test against `decide`: each entry has
