@@ -232,6 +232,13 @@ impl ConfigManager {
                 _ => {}
             }
         }
+        // The bump rewrites `records.zone` through `zone::Document::apply`, which writes each
+        // backslash right before a CRLF line end as `\013` (ADR-174 point 5). So the files that
+        // the operator wrote meet the check of a new text first, as in a thaw without the bump,
+        // and the bump never hides a new such backslash (review ECR-007).
+        if serial == ThawSerial::Bump {
+            super::escapes::refuse_escapes_of(&changes, &self.roots.config.path)?;
+        }
         let mut bumped_from = None;
         if serial == ThawSerial::Bump
             && let Some(bumped) =

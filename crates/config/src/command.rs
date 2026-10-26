@@ -1528,9 +1528,10 @@ impl ConfigManager {
     /// comparison of the whole set gives. The whole set was read and copied once, which held two
     /// sets of up to `MAX_TOTAL_BYTES` for every command. Review found it.
     fn already_running(&self, command: &Command) -> Result<Option<Applied>, CommandError> {
-        // A new text of a `.zone` file that ends in a backslash that escapes nothing is a change,
-        // whatever runs, so the ordinary path refuses it and records why (ADR-173 point 4). The
-        // same text again is no answer of no change: the operator wrote it again.
+        // A new text of a `.zone` file with a backslash right before a CRLF line end, or that ends
+        // in a backslash that escapes nothing, is a change, whatever runs, so the ordinary path
+        // refuses it and records why (ADR-173 point 4, ADR-174 point 4). The same text again is no
+        // answer of no change: the operator wrote it again.
         if escapes::refuse_escapes(&command.payload, &self.roots.config.path).is_err() {
             return Ok(None);
         }
@@ -1964,6 +1965,11 @@ impl ConfigManager {
         // before the files are checked, so a broken edit of a frozen zone meets the freeze first
         // (`09-authoritative-zones/06-freeze-thaw.md`).
         self.check_frozen(&command.payload, current, files)?;
+        // A backslash right before a line end, a CRLF or an LF, or at the very end, of a new text
+        // of a `.zone` file (ADR-173, ADR-174). Before the reader, which takes a CRLF case of an
+        // earlier line with a warning and refuses an LF case of a later one, so the first such line
+        // is the one named (review RECC-001).
+        escapes::refuse_escapes(&command.payload, &self.roots.config.path)?;
         let checked = validate(files, &self.roots, revision)?;
         // The refusals that read the clock (`07-dnssec-validation/04-trust-anchors.md`). `Adopt`
         // takes what a start or a restore finds, and a start that refused it takes DNS down. A
@@ -2017,9 +2023,9 @@ impl ConfigManager {
         };
         // A hand edit of a dynamic zone is refused (`09-authoritative-zones/06-freeze-thaw.md`).
         self.check_hand_edit(&command.payload, parent.as_ref(), files)?;
-        // A backslash at the very end of a new text of a `.zone` file, and of a file that the
-        // command makes its zone read for the first time (ADR-173). A file that runs keeps loading.
-        escapes::refuse_escapes(&command.payload, &self.roots.config.path)?;
+        // Such a backslash in a file that the command makes its zone read for the first time
+        // (ADR-173, ADR-174); the files that it writes met the check before the reader. A file that
+        // runs keeps loading.
         self.check_newly_read(&command.payload, &checked, parent.as_ref())?;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         // A rollback and a restore put back the files of another generation, so neither lets a
