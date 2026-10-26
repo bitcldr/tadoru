@@ -50,6 +50,7 @@ pub fn router() -> Router<ApiState> {
         .route("/server/check", post(crate::dry_run::check_server))
         .route("/node/check", post(crate::dry_run::check_node))
         .route("/blocking/check", post(crate::dry_run::check_blocking))
+        .route("/clients/check", post(crate::dry_run::check_clients))
         .route("/revisions", get(revisions))
         .route("/revisions/{revision}/rollback", post(rollback))
         .route(
@@ -149,6 +150,7 @@ pub const PATHS: &[&str] = &[
     "/api/tokens",
     "/api/tokens/{token}",
     "/api/clients",
+    "/api/clients/check",
     "/api/queries",
     "/api/queries/redact",
     "/api/stats/hourly",
@@ -6457,6 +6459,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::dry_run::check_server,
         crate::dry_run::check_node,
         crate::dry_run::check_blocking,
+        crate::dry_run::check_clients,
         read_accounts,
         create_account,
         patch_account,
@@ -6713,6 +6716,11 @@ mod patch_clients_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/put_clients_tests.rs"]
 mod put_clients_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/check_clients_tests.rs"]
+mod check_clients_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

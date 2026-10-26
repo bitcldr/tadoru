@@ -1971,8 +1971,9 @@ these words:
 | `... holds a character outside ASCII`                                          | A name with a label outside ASCII                           | Write the label as its A-label, which starts with `xn--`           |
 | `... is not a domain name`                                                     | A name that does not read                                   | Write an absolute name, such as `dc1.corp.example`                 |
 
-`POST /api/server/check`, `POST /api/node/check` and `POST /api/blocking/check` check a change as
-its save would, and change nothing. Each answers with the refusal that the save of the same request gives, with the same
+`POST /api/server/check`, `POST /api/node/check`, `POST /api/blocking/check` and
+`POST /api/clients/check` check a change as its save would, and change nothing. Each answers with
+the refusal that the save of the same request gives, with the same
 `Idempotency-Key`. A key that a save used gets the answer of that save again. Without a key, the
 same body sent again against the same revision is the same change: where its save was refused,
 the check answers 409 `already-refused`, as the save does. Change the body, or read the

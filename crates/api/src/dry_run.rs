@@ -1,6 +1,7 @@
-//! The dry run of a change of `server.toml`, `node.toml` or `blocking.toml`
+//! The dry run of a change of `server.toml`, `node.toml`, `blocking.toml` or `clients.toml`
 //! (`10-web-console/03-settings-forms.md`, "A dry run"): `POST /api/server/check`,
-//! `POST /api/node/check` and `POST /api/blocking/check` (`05-blocking-and-clients.md`).
+//! `POST /api/node/check`, `POST /api/blocking/check` and `POST /api/clients/check`
+//! (`05-blocking-and-clients.md`).
 //!
 //! A dry run checks a change the way the save of the same request checks it, and records nothing
 //! ([`config::ConfigManager::check`]). The body is the body of the `PATCH` as JSON, or the whole
@@ -414,6 +415,52 @@ pub(crate) async fn check_blocking(
         Err(problem) => return problem.into_response(),
     };
     check_file(&state, &headers, &caller, SettingsFile::Blocking, &body).await
+}
+
+/// Check a change of `clients.toml` as its save would check it, and change nothing.
+///
+/// Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+#[utoipa::path(
+    post,
+    path = "/api/clients/check",
+    tag = "configuration",
+    params(
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
+    ),
+    request_body(
+        description = "The change, as its save takes it. A JSON object is checked as `PATCH /api/clients` applies it. A `text/plain` body is checked as `PUT /api/clients` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. The file is checked with `blocking.toml`, as the save checks it. Up to 4 MiB",
+        content(
+            (crate::setting_rules::ClientsPatch = "application/json", example = json!({"client": [{"name": "kids-tablet", "addresses": ["192.168.1.20"], "group": "kids"}]})),
+            (String = "text/plain", example = "[[group]]\nname = \"kids\"\nsources = \"all\"\n\n[[client]]\nname = \"kids-tablet\"\naddresses = [\"192.168.1.20\"]\ngroup = \"kids\"\n"),
+        ),
+    ),
+    responses(
+        (status = 200, body = CheckedChange, description = "The change passed every check of its save, or its save would make no new revision (`unchanged`)", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`, with its file, setting and line, as the save refuses it. A group naming a source that `blocking.toml` does not define names the group, such as `group.kids.sources`. A group gone that a `[[regex]]` rule names names the rule in `blocking.toml`, such as `regex[0].groups`. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+pub(crate) async fn check_clients(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds()) {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    check_file(&state, &headers, &caller, SettingsFile::Clients, &body).await
 }
 
 #[cfg(test)]
@@ -1291,6 +1338,7 @@ mod tests {
             "/api/server/check",
             "/api/node/check",
             "/api/blocking/check",
+            "/api/clients/check",
         ] {
             let post = &document["paths"][path]["post"];
             let content = &post["requestBody"]["content"];
