@@ -12,7 +12,7 @@ from the query string (ADR-001).
 | Monitor  | Overview   | `/`                   | Health, hourly statistics, top lists                         |
 | Monitor  | Query log  | `/queries/`           | Read, filter by time and device, clear names or addresses    |
 | Monitor  | Cache      | `/cache/`             | Browse and flush                                             |
-| Filter   | Blocklists | `/blocklists/`        | Read sources, refresh one or all, accept held content        |
+| Filter   | Blocklists | `/blocklists/`        | Sources: read, refresh, accept, add, change, move, remove    |
 | Filter   | Devices    | `/devices/`           | Read devices, names and groups                               |
 | Serve    | Zones      | `/zones/`             | Zones, their state and their records                         |
 | Settings | DNS        | `/settings/dns/`      | `server.toml`, shared by every node: resolver, cache, DNSSEC |
@@ -21,6 +21,12 @@ from the query string (ADR-001).
 | Settings | History    | `/settings/history/`  | Every revision of the settings, and the rollback             |
 
 A user who is not an administrator does not see Accounts.
+
+On 2026-10-25, the maintainer approved two more pages (ADR-040). Rules (`/rules/`) comes after
+Blocklists in the Filter group, and holds the names and the patterns of `blocking.toml`. Blocking
+(`/settings/blocking/`) comes after This node in the Settings group, and holds the single settings
+of `blocking.toml`. A test holds the sidebar to this table, so each page joins the table in the
+task that builds it.
 
 A note of 2026-10-18 names a conflict for the maintainer. This table lists privacy under This
 node, but the server keeps the three privacy settings in `server.toml`. So the DNS page shows
@@ -172,8 +178,8 @@ laptop ── group: kids ── blocking applied ── blocked by ads.example.
 
 The log does not record the servers that recursion asked, so the path ends at "resolved". A trace
 from the root down is a later server feature. Under the path, the panel offers "Show queries of
-this device". "Allow this name" and "Block this name" wait for the server to write
-`blocking.toml` (ADR-007).
+this device". "Allow this name" and "Block this name" are a later task. The server now writes
+`blocking.toml` with `PATCH /api/blocking`, so each can add the name to its list (ADR-040).
 
 ### On a phone
 
@@ -189,7 +195,6 @@ below. The panel of the path opens as a full screen.
 
 The server cannot read these yet, so they are not in the navigation (ADR-007):
 
-- Rules: `[[block]]`, `[[allow]]` and `[[regex]]`, in the Filter group.
 - DHCP, in the Serve group, with Zones. It arrives with phase 15 of the server. Shared keys
   (`/zones/keys/`), the TSIG keys of zone transfers and updates, arrive with its phase 12.
 - Cluster (`/settings/cluster/`), in the Settings group: start a cluster, and join, promote and

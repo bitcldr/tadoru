@@ -1,14 +1,16 @@
 # The Blocklists
 
-> This design is a draft for the review of the maintainer. The page map does not change until the
-> maintainer approves it.
+> On 2026-10-25, the maintainer approved the three screens of `blocking.toml` (ADR-040). This page
+> changes the sources. The rest of this design, from the first round of phase 03, is still a draft
+> for the review of the maintainer.
 
 ## What
 
-The blocklists page shows each blocklist source of the server, in the order of `blocking.toml`.
-Each row gives the state of the source, its rules, its size and its last read. An `operator` or an
+The blocklists page shows each blocklist source of the server, in the order of `blocking.toml`. Each
+row gives the state of the source, its rules, its size and its last read. An `operator` or an
 `admin` can refresh one list or all lists. They can also accept a copy of a list that a gate of the
-server refused. The page does not poll.
+server refused. The page does not poll. They also add, change, move and remove a source of
+`blocking.toml`, and save the change after a review.
 
 ## Why
 
@@ -19,11 +21,15 @@ user must call the API by hand.
 
 ## Routes
 
-| Route                                     | Role                  | What the page does with the answer     |
-| ----------------------------------------- | --------------------- | -------------------------------------- |
-| `GET /api/blocking/sources`               | Any role              | Shows each source and its state        |
-| `POST /api/blocking/sources/{id}/refresh` | `operator` or `admin` | The row takes the report, with a toast |
-| `POST /api/blocking/sources/{id}/accept`  | `operator` or `admin` | The row takes the report, with a toast |
+| Route                                     | Role                  | What the page does with the answer      |
+| ----------------------------------------- | --------------------- | --------------------------------------- |
+| `GET /api/blocking/sources`               | Any role              | Shows each source and its state         |
+| `POST /api/blocking/sources/{id}/refresh` | `operator` or `admin` | The row takes the report, with a toast  |
+| `POST /api/blocking/sources/{id}/accept`  | `operator` or `admin` | The row takes the report, with a toast  |
+| `GET /api/blocking`                       | Any role              | Gives the sources of the file, in order |
+| `PATCH /api/blocking`                     | `operator` or `admin` | Saves the changed list of sources       |
+| `POST /api/blocking/check`                | `operator` or `admin` | Checks the change in the review         |
+| `GET /api/clients`                        | Any role              | Gives the groups that name a source     |
 
 - `GET /api/blocking/sources` answers an array of `SourceReport`, in the order of `blocking.toml`.
   A server that keeps no lists answers 503 of type `/problems/blocking-not-running`.
@@ -62,8 +68,34 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
 - The server has no route that refreshes every source in one request. So "Refresh all" is a
   sequence in the console: it sends one refresh after the other. The request for such a route is
   in `docs/99-reference/server-requests.md`.
-- The server has no read or write of `blocking.toml` yet (C1). So the page cannot add, change or
-  remove a source or a rule.
+- `GET /api/blocking` answers `Blocking` with an `ETag`. Its `source` is the list of
+  `BlockingSource`, in the order of the file. A member that the source leaves out reads as `null`,
+  or as its default for `subtree`, `exceptions` and `format`. A server with no `blocking.toml`
+  answers every default, so the list is empty.
+- `PATCH /api/blocking` takes `If-Match`, `Idempotency-Key` and `x-csrf-token`, and the body `{
+source: [...] }`. The list goes whole and replaces every `[[source]]` block. A list equal to the
+  one that runs changes nothing. The answer is `Applied`. The other answers are those of the
+  settings forms (`04-server/01-forms.md`). A refusal of a source names its place, such as
+  `source[0].nosuch`. Or it names a member alone, such as `url` or `id`, or the list, `source`.
+- A list that the file writes on one line, or a block with a table under it, cannot be replaced in
+  place. The server then refuses the change with 422 and the setting `source`, with words such as
+  "is written in this file as something other than [[source]] blocks, so it is not replaced here.
+  Send the whole file". There are two ways out. `tadoru config edit` of `blocking.toml` works with
+  the server stopped. On a running server, it waits for the server task of
+  `05-blocking-and-clients.md` that gives `config apply`, `config edit` and `config show` of the two
+  files. The other way is a `PUT /api/blocking` of the whole file, which the server builds as task 7
+  of its feature 10.05. The console sends no file (ADR-008).
+- `POST /api/blocking/check` is the dry run of the change. The server builds it as task 8 of its
+  feature 10.05. The review sends it as it opens, and a 404 or a 405 means that the server has no
+  dry run yet (ADR-036.6).
+- A `null` inside an entry is the same as a member left out. The live check of 2026-10-25 sent
+  `min_rules: null` and `path: null`, and the server took them.
+- The server reads a new source at once after the save. The live check saw the state `empty` with no
+  `last_attempt` at the save, and the first pass less than one second later.
+- A group of `GET /api/clients` names a source where its `sources` is `named` and its
+  `resolved_sources` holds the id. A removal of such a source gives a 422 about `clients.toml`.
+- Rules and the single settings of the file are on other pages: `04-rules.md` and
+  `05-blocking-settings.md`. ADR-040 records the split.
 
 ## Design
 
@@ -136,12 +168,19 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 
 - The page reads on open, on "Read again", and after each refresh or accept. It does not poll,
   because ADR-009 names only the overview and the query log.
-- Loading: gray rows. An error: the words of the server and "Try again".
-- A 503 of type `/problems/blocking-not-running` of the first read is the empty state "This server
-  keeps no blocklists.", with the words of the server. `isNotRunning(problem)` checks the status
-  and the type, so a 503 of a proxy gives the error state.
-- An empty array gives "No blocklists yet. Add a source to blocking.toml on the server." The
-  console cannot write that file (C1).
+- The page reads the file, `GET /api/blocking`, and the state, `GET /api/blocking/sources`, at the
+  same time. The read of the file decides the rows and the empty state.
+- Loading: gray rows. A failed read of the file: the words of the server and "Try again".
+- An empty `source` is the empty state. It has words only: "No blocklists yet." for a writer, who
+  keeps "Add a list" in the header, and "No blocklists yet." with "An operator can add a list." for
+  a viewer. An absent file and an empty file look the same.
+- A row with no report, such as a new source before its first pass, shows "Not read yet". The server
+  reads a new source at once after the save, so the read after the save often shows the first pass
+  already.
+- A failed read of the state keeps the rows of the file. Each row shows "State unknown", and a line
+  above the table gives the words of the server. For a 503 of type `/problems/blocking-not-running`,
+  the line starts with "This server keeps no blocklists.". `isNotRunning(problem)` checks the status
+  and the type.
 
 ### The actions
 
@@ -202,6 +241,124 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 - At the end, one toast: "3 lists refreshed", or "2 of 3 lists refreshed. far-away stopped the
   run.", with the problem. Then the page reads the list again.
 - ADR-021 records this sequence.
+
+### Change the sources
+
+```
++----------------------------------------------------------------------------------+
+| Blocklists    3 lists, 224,572 rules, 5.2 MB  [Read again] [Refresh all] [Add a list] |
++----------------------------------------------------------------------------------+
+| hagezi-pro  (changed)     Serving    224,572   5.2 MB  10-18 21:40  [Refresh] [...] |
+|  https://cdn.../pro.txt                                                          |
+| new-list    (new)         Not read yet                                    [...]  |
+| far-away    (removed)     struck out                                   [Undo]    |
++----------------------------------------------------------------------------------+
+| 3 changes                                        [Discard]  [Review and save]    |
++----------------------------------------------------------------------------------+
+```
+
+- The rows follow the order of `source` in the file, and each row takes its state from the report of
+  its id. "The states of the page" above gives the states of a row and of the page.
+- The draft is the scope `source` of the settings form of the file `blocking` (ADR-040). So the key
+  rule, the merge after a 409, the save bar, the review and the leave guard are those of the
+  settings forms. The list is one value of the draft (ADR-033).
+- Each entry of the draft has a key of the console, set at the read or at the add, and never sent
+  (ADR-040.3). The marks, the "Undo" of a removal and the review follow that key, not the place. A
+  read again keeps the keys of a list that equals the old base by value. The merge compares the
+  lists without their keys. Only "Value of revision N" in a conflict of the list gives the draft the
+  keys of the new read.
+- "Add a list" opens the dialog of a new source, and "Done" puts it at the end of the list. The menu
+  of a row holds "Edit", "Move up", "Move down" and "Remove". "Done" puts the entry in the draft,
+  and nothing goes to the server before "Save changes".
+- The dialog of a source:
+  - "Name": the id, in the mono face, only for a new source. The id of a source does not change
+    (ADR-040.5). The dialog refuses an id that the draft holds already.
+  - "Where the list is": "A web address" (`url`) or "A file in the configuration folder" (`path`).
+    The body holds only the one that the user picks. The help of the file says that the file must be
+    in the folder already, because the console cannot upload it (C10).
+  - "Read as" (`format`), "Its allow rules cancel" (`exceptions`), "Block the names under each name"
+    (`subtree`) and "Read every" (`refresh_hours`, in hours).
+    - "Checks of a new copy", a disclosure with the six gates of the source: `max_source_bytes`,
+      `max_invalid_percent`, `min_rules`, `min_share_percent`, `max_compiled_bytes` and
+      `max_count_drift_percent`. An empty field takes the gate of the file. For a source with a
+      `path`, an empty "Fewest rules" (`min_rules`) is 1, whatever the file says, and its help says
+      so.
+  - The limits, the closed choices and the defaults come from the schema `BlockingSource`. A test
+    holds the members to it.
+- An entry keeps the members that the console does not know (ADR-033.4). A member left empty is left
+  out of the entry. A new entry leaves out `subtree`, `exceptions` and `format` while they hold the
+  default of the schema. An entry of the read keeps them as the read gave them, unless the user
+  changes them. So an entry that the user did not change equals the read.
+- "Remove" asks first: "Remove far-away?", with "After the save, the server stops blocking the names
+  of this list.". A group can name the source. Then the question also names the group. It says that
+  the server refuses the save until the group stops naming the source. If `GET /api/clients` fails,
+  the question has no line about groups, and the server still refuses such a save. A removed row
+  stays, struck out, with "Undo", until the save.
+- "Move up" and "Move down" move the entry one place. The focus stays on the menu button of the row.
+  A changed row has a mark at its left edge, with the word "new", "changed", "moved" or "removed"
+  for a screen reader.
+- "Refresh" and "Accept this copy" stay on each row that runs, also while the draft holds a change.
+  A new row has neither.
+- The review lists each change by entry: "Add new-list", "Change hagezi-pro: url", "Move tiny from 2
+  to 1", "Remove far-away". It matches the entries by their keys. A move is a change of order among
+  the entries that stay, so a removal moves no other entry. Where the order allows more than one
+  answer, the review names the entries that the user moved, and keeps the order of the others.
+  "From" is the place in the read, and "to" is the place in the sent list, both counted from 1
+  (ADR-040.3). Under the list is the line about comments of ADR-040.3.
+- A refusal at a place, such as `source[2].url`, marks that row with the words of the server. Every
+  other refusal shows above the table with the words of the server (ADR-040.6). That covers a member
+  alone, such as `url` or `id`, and the list alone, `source`. It also covers a member of a source
+  that has the name of a single setting, such as `refresh_hours` or `min_rules`. A 422 whose `file`
+  is `clients.toml`, such as `group.kids.sources`, adds a link to the Devices page.
+- A 413 `body-too-large` shows the words of the server above the table.
+- A place in a refusal of the check marks the line of that entry in the review. "Cancel" marks its
+  row and moves the focus to its menu button (ADR-040.6).
+- After `saved`, the page reads both answers again.
+
+- A viewer sees no "Add a list", no menu and no save bar (ADR-007).
+
+#### The words of the edits
+
+The task that builds the edits moves these rows into "Words on the screen", where a test holds them
+to `common.json`. The row `blocklists.empty` replaces the row of that key there.
+
+| Key                              | Text                                                                                         |
+| -------------------------------- | -------------------------------------------------------------------------------------------- |
+| `blocklists.add`                 | Add a list                                                                                   |
+| `blocklists.edit`                | Edit                                                                                         |
+| `blocklists.moveUp`              | Move up                                                                                      |
+| `blocklists.moveDown`            | Move down                                                                                    |
+| `blocklists.remove`              | Remove                                                                                       |
+| `blocklists.undo`                | Undo                                                                                         |
+| `blocklists.notReadYet`          | Not read yet                                                                                 |
+| `blocklists.stateUnknown`        | State unknown                                                                                |
+| `blocklists.empty`               | No blocklists yet.                                                                           |
+| `blocklists.emptyViewer`         | An operator can add a list.                                                                  |
+| `blocklists.dialog.newTitle`     | Add a list                                                                                   |
+| `blocklists.dialog.editTitle`    | Change {{id}}                                                                                |
+| `blocklists.dialog.id`           | Name                                                                                         |
+| `blocklists.dialog.where`        | Where the list is                                                                            |
+| `blocklists.dialog.url`          | A web address                                                                                |
+| `blocklists.dialog.path`         | A file in the configuration folder                                                           |
+| `blocklists.dialog.format`       | Read as                                                                                      |
+| `blocklists.dialog.exceptions`   | Its allow rules cancel                                                                       |
+| `blocklists.dialog.subtree`      | Block the names under each name                                                              |
+| `blocklists.dialog.refresh`      | Read every                                                                                   |
+| `blocklists.dialog.checks`       | Checks of a new copy                                                                         |
+| `blocklists.dialog.idTaken`      | Another list has this name.                                                                  |
+| `blocklists.askRemove`           | Remove {{id}}?                                                                               |
+| `blocklists.askRemoveDetail`     | After the save, the server stops blocking the names of this list.                            |
+| `blocklists.askRemoveGroups`     | The groups {{groups}} name this list. The server refuses the save until they stop naming it. |
+| `blocklists.askRemoveGroups_one` | The group {{groups}} names this list. The server refuses the save until it stops naming it.  |
+| `blocklists.mark.new`            | new                                                                                          |
+| `blocklists.mark.changed`        | changed                                                                                      |
+| `blocklists.mark.moved`          | moved                                                                                        |
+| `blocklists.mark.removed`        | removed                                                                                      |
+
+`blocklists.askRemoveGroups` takes `count`, the number of groups, so `_one` is the form for one
+group. The help of each member of the dialog is a key of `blocklists.dialog.help.<member>`, written
+from the description of the server. The lines of the review are keys of `settings.list`, in
+`05-blocking-settings.md`.
 
 ### Words on the screen
 
@@ -281,6 +438,24 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
 - [x] Write "Refresh", "Refresh all" and "Accept this copy", with their toasts and errors.
 - [x] Fix the findings of the review of phase 03: accept from `last_attempt`, a safe `passAnswer`,
       no read during a pass, and the toast of a list that keeps its old copy.
+- [ ] Regenerate `lib/api/schema.d.ts` and `tests/fixtures/openapi.json` with `pnpm api:types`,
+      about 1,700 generated lines, against the server release with task 7 of its feature 10.05.
+      Write `readBlocking`, `changeBlocking` and `checkBlocking` in `lib/api/settings.ts`, with
+      their tests. Add the file `blocking` to `SettingsFile`, and extend each record of it: `TABS`
+      and `SECTIONS` of `lib/settings/fields.ts`, `PAGE` of `components/settings/form.tsx`, `READS`,
+      `CHANGES` and `CHECKS` of `hooks/use-settings-form.ts`, `SCHEMAS` of `lib/settings/rules.ts`,
+      `COUNTS` of `tests/lib/settings/words.test.ts`, and `SCHEMAS` and `SECTION_KEYS` of
+      `tests/lib/settings/fields.test.ts`. The tabs, the sections and the test schemas of `blocking`
+      stay empty until `05-blocking-settings.md`. Add an optional scope of keys to
+      `useSettingsForm`. The DNS page and the This node page use the hook with no scope, and their
+      tests stay as they are. About 400 lines that a person writes.
+- [ ] Write the members of a source with their schema test, the inputs and the entry of the dialog,
+      the keys of the entries, `listChanges` for the review, `entryOfProblem`, `fieldOfProblem` with
+      a scope and `groupsNaming`, with their tests. About 400 lines.
+- [ ] Give the page its edits: the join of the two reads, "Add a list", the dialog, "Edit", "Remove"
+      with its question, the moves, the marks, the save bar, the review by entry and the new empty
+      state. Move the words of the edits into "Words on the screen". Update `manual/blocklists.md`.
+      About 400 lines.
 
 ## Testing
 
@@ -297,8 +472,31 @@ use `formatDayClock`. A count of 0 never shows in "Details", so no text needs a 
   on the second id, a 202, an aborted signal, a signal aborted during the last refresh, and the
   summary of each outcome.
 - `tests/lib/blocklists/words.test.ts`: holds `common.json` to the table above.
+- `tests/lib/blocklists/sources.test.ts`: the members against `BlockingSource` of the fixture, the
+  inputs and the entry of a source with a `url` and with a `path`. A member that the console does
+  not know, an empty gate left out, and an id that the draft holds. The help of "Fewest rules" for a
+  `path`. A new entry with `subtree`, `exceptions` and `format` at their defaults leaves them out.
+  An entry of the read that the user did not change equals the read. `groupsNaming` with a group of
+  `named` sources and one of `all`.
+- `tests/lib/settings/list-changes.test.ts`: an add, a change, a move, a removal, a move and a
+  change of one entry at once, and two equal lists. The removal of the first of three entries gives
+  one removal and no move. One "Move up" gives one move line, which names the entry that moved. A
+  move after a removal gives the places of the read and of the sent list. Two entries with the same
+  text stay apart by their keys. A 409 after a save of another scope, with a base list that did not
+  change, gives the same review lines and no conflict. "Value of revision N" gives the entries the
+  keys of the new read.
+- `tests/lib/settings/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
+  of `url` and of `source`. `fieldOfProblem` with the scope `source` gives null for `refresh_hours`.
+  `entryOfProblem` and `fieldOfProblem` give null for `group.kids.sources` of `clients.toml`.
+  `entryOfProblem` gives for `source[1].url` the key of the second sent entry, also when the draft
+  holds a removed row before it.
+- `tests/lib/settings/draft.test.ts`: a read again with a list that equals the base by value keeps
+  the keys, and a list that differs takes new keys.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
-  loading, empty and error states, a 503, and the actions as `viewer` and as `operator`.
+  loading, empty and error states, a 503, and the actions as `viewer` and as `operator`. Against a
+  scratch server, check an add, an edit, a move, and a removal with a group that names the source.
+  Check a 409 after a save of the DNS page, a refusal at a place, a 404 of the check and an absent
+  file.
 - Task 15 of the plan checked the page in headless Chrome, against a scratch server with three
   sources and `pnpm serve:csp`. All checks passed:
   - `ours` showed "Serving", `tiny` showed "Refused" with "Accept this copy", and `far-away` showed

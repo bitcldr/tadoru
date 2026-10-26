@@ -2,13 +2,16 @@
 
 ## Goal
 
-The user sees each blocklist and each device, and acts on what the server allows today.
+The user sees each blocklist and each device, and acts on what the server allows today. An
+operator changes the blocklists, the rules and the settings of `blocking.toml`.
 
 ## Exit criteria
 
 - [x] The blocklists page shows each source and its state, refreshes one, and accepts held content.
 - [x] The user can turn blocking off for a time, and sees the time at which it turns on again.
 - [x] The devices page shows each device, its name and its group.
+- [ ] An operator changes the blocklists, the rules and the settings of `blocking.toml`, after a
+      review, and sees a conflict.
 
 ## Features
 
@@ -17,3 +20,6 @@ The user sees each blocklist and each device, and acts on what the server allows
    of the maintainer.
 3. `03-devices.md` - devices and groups, read-only until the server writes `clients.toml`. The
    design is a draft for the review of the maintainer.
+4. `04-rules.md` - the blocked names, the allowed names and the patterns of `blocking.toml`.
+5. `05-blocking-settings.md` - the single settings of `blocking.toml`, on the Blocking page of
+   the Settings group.

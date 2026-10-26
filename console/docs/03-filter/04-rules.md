@@ -1,0 +1,210 @@
+# The Rules Page
+
+## What
+
+The Rules page shows the names that an operator blocks or allows, and the patterns that match a name
+by its shape. These are the `[[block]]`, `[[allow]]` and `[[regex]]` entries of `blocking.toml`. An
+`operator` or an `admin` adds, changes and removes an entry, and saves the change after a review. A
+`viewer` reads the lists.
+
+## Why
+
+A user who finds a name that the lists block by mistake needs to allow it. A user who finds a
+tracker that no list holds needs to block it. Without this page, the user edits `blocking.toml` on
+the server by hand.
+
+## Routes
+
+| Route                      | Role                  | What the page does with the answer       |
+| -------------------------- | --------------------- | ---------------------------------------- |
+| `GET /api/blocking`        | Any role              | Shows the three lists, with the `ETag`   |
+| `PATCH /api/blocking`      | `operator` or `admin` | Saves the lists that changed             |
+| `POST /api/blocking/check` | `operator` or `admin` | Checks the change in the review          |
+| `GET /api/clients`         | Any role              | Gives the groups that a pattern can name |
+
+- `block` and `allow` are lists of `BlockingEntry`: `name`, required, 1 to 253 characters, and
+  `note`. Each list holds 10,000 entries at most. An allowed name wins over every block.
+- `regex` is a list of `BlockingRegex`, 200 at most:
+  - `pattern`, required, 1 to 1,024 characters. It matches the name in lower case with no trailing
+    dot, anywhere in the name.
+  - `action`: `block`, the default, or `allow`.
+  - `invert`: the rule fires for the names that the pattern does not match. Off by default.
+  - `mode`: `zero`, `nodata`, `nxdomain` or `address`. With no `mode`, the answer of the group
+    applies. `block_v4` and `block_v6` need the mode `address`. An allow rule takes no mode and no
+    address.
+  - `groups` and `qtype`: lists with one entry at least where present. An absent key means every
+    group or every type. `qtype` holds 16 types at most.
+- The `PATCH` takes each list whole and replaces every block of it (ADR-040). Its answers are those
+  of the settings forms (`04-server/01-forms.md`).
+- A refusal names a place, such as `regex[0].pattern`, a member alone, such as `mode`, or the list
+  alone, such as `block`. The live check of 2026-10-25 saw `block` for a name with two dots
+  together, and `regex[0].pattern` for a pattern that does not compile.
+- A list that the file writes on one line, or a block with a table under it, cannot be replaced in
+  place. The server refuses the change with 422 and the name of the list, with words such as "is
+  written in this file as something other than [[regex]] blocks, so it is not replaced here. Send
+  the whole file". There are two ways out. `tadoru config edit` of `blocking.toml` works with the
+  server stopped. On a running server, it waits for the server task of `05-blocking-and-clients.md`
+  that gives `config apply`, `config edit` and `config show` of the two files. The other way is a
+  `PUT /api/blocking` of the whole file, which the server builds as task 7 of its feature 10.05. The
+  console sends no file (ADR-008).
+- A body over the limit of the route gets a 413 `body-too-large`. The limit is 1 MiB on the server
+  of today. From the server release with task 7 of its feature 10.05, it is the limit of one file of
+  `blocking.toml`, 4 MiB. The console regenerates its types after that release.
+- `POST /api/blocking/check` is the dry run, which the server builds as task 8 of its feature 10.05.
+  A 404 or a 405 means that the server has no dry run yet (ADR-036.6).
+- The server has no change of one name (`server-requests.md`).
+
+## Design
+
+```
++----------------------------------------------------------------------------+
+| Rules            12 blocked names, 3 allowed names, 2 patterns             |
++----------------------------------------------------------------------------+
+| [Blocked names 12] [Allowed names 3] [Patterns 2]                          |
+| [Find a name...                    ]                 [Add a blocked name]  |
+| ads.example.com            the banner of the news site            [...]    |
+| tracker.example.net  (new)                                        [...]    |
++----------------------------------------------------------------------------+
+| 1 change                                         [Discard]  [Review and save] |
++----------------------------------------------------------------------------+
+```
+
+### The page
+
+- Three tabs, one for each list, with the active tab in `?tab=` (ADR-024.7). A tab with a change or
+  an error shows the mark of ADR-024.5.
+- The draft is the scope `block`, `allow` and `regex` of the settings form of the file `blocking`
+  (ADR-040). One save sends each list that changed, and one review lists every change.
+- A list is virtual (`lib/virtual.ts`), because it can hold 10,000 names. "Find a name" filters the
+  rows of the draft by text, in the browser. The read holds the whole list, so the filter is
+  complete.
+- Each entry of the draft has a key of the console, set at the read or at the add, and never sent
+  (ADR-040.3). The marks, the review and the virtual rows follow that key, not the place. A read
+  again keeps the keys of a list that equals the old base by value. So after a 409, or a read during
+  the review, the review does not show every entry as removed and added again.
+- Each tab has one add button: "Add a blocked name", "Add an allowed name" or "Add a pattern".
+- The lists keep the order of the file. A new entry goes at the end, and an entry has no move
+  (ADR-040.4).
+
+### A name
+
+- A row: the name in the mono face, its note, and a menu with "Edit" and "Remove".
+- "Remove" asks first, as on the Blocklists page: "Remove ads.example.com?". Then the row stays,
+  struck out, with "Undo", until the save. A pattern is removed the same way.
+- The dialog has "Name" and "Note". It refuses a name that its list holds already. Where the other
+  list holds the name, a line says which name wins. The dialog of a blocked name says "The allowed
+  names hold ads.example.com too, and an allowed name wins.". The dialog of an allowed name says
+  "The blocked names hold ads.example.com too. This allowed name wins.".
+
+### A pattern
+
+- A row: the pattern in the mono face, and one line that says what it does, such as "Blocks A and
+  AAAA for kids, as NXDOMAIN" or "Allows every type for every group".
+- The dialog:
+  - "Pattern", in the mono face. The help says that it matches anywhere in the name.
+    - "What a match does": "Block" or "Allow". A change to "Allow" takes `mode`, `block_v4` and
+      `block_v6` out of the entry, because the server refuses them on an allow rule.
+  - "Match the names that the pattern does not match": the switch `invert`. Its help says that an
+    inverted block blocks every other name.
+  - "Answer", only for a block: "The answer of the group", with no `mode`, or one of the four modes.
+    The two addresses show only for `address`, and a change to another mode clears them.
+  - "Types": the query types, one on each line. Empty means every type.
+  - "Groups": a check box for each group of `GET /api/clients`. None checked means every group, and
+    the entry then leaves out `groups`. A group that the entry names and the read does not hold
+    stays, checked. If `GET /api/clients` fails, the field shows only the groups that the entry
+    names, checked. It adds "The groups did not load." and the words of the server.
+  - "Note".
+- The limits and the closed choices come from the schema `BlockingRegex`. A test holds the members
+  to it.
+
+### Review, save and refusals
+
+- The review matches the entries by their keys, and lists each change by entry: an add, a change and
+  a removal. A name shows by its `name`, and a pattern by its pattern. Under a changed list is the
+  line about comments of ADR-040.3.
+- A refusal at a place, such as `regex[0].pattern`, marks that row and opens its tab. Every other
+  refusal shows above the tabs with the words of the server (ADR-040.6). That covers a list alone,
+  such as `block`, and a member alone. A member of a pattern can have the name of a single setting,
+  such as `mode`, `block_v4` or `block_v6`. It still goes above the tabs.
+- A 413 `body-too-large` shows the words of the server above the tabs.
+- A place in a refusal of the check, such as `regex[1].pattern`, marks the line of that entry in the
+  review (ADR-040.6). "Cancel" then opens the tab of the entry, marks its row and moves the focus to
+  its menu button. Every other refusal of the check shows above the list of the review.
+- A 409 reads the lists again and keeps the edits. A conflict is on a whole list (ADR-033).
+
+### The states of the page
+
+- Loading: gray rows. An error: the words of the server and "Try again".
+- The empty state of a tab says what goes there: "No blocked names yet.", "No allowed names yet.",
+  "No patterns yet.". It has words only, and the add button of the tab stays above the list.
+- A viewer sees the lists and the filter, with no add button, no menu and no save bar (ADR-007).
+
+### Words on the screen
+
+| Key                         | Text                                                           |
+| --------------------------- | -------------------------------------------------------------- |
+| `rules.title`               | Rules                                                          |
+| `rules.totalBlock`          | {{count, number}} blocked names                                |
+| `rules.totalAllow`          | {{count, number}} allowed names                                |
+| `rules.totalRegex`          | {{count, number}} patterns                                     |
+| `rules.tab.block`           | Blocked names                                                  |
+| `rules.tab.allow`           | Allowed names                                                  |
+| `rules.tab.regex`           | Patterns                                                       |
+| `rules.find`                | Find a name                                                    |
+| `rules.addBlock`            | Add a blocked name                                             |
+| `rules.addAllow`            | Add an allowed name                                            |
+| `rules.addRegex`            | Add a pattern                                                  |
+| `rules.edit`                | Edit                                                           |
+| `rules.remove`              | Remove                                                         |
+| `rules.askRemove`           | Remove {{entry}}?                                              |
+| `rules.undo`                | Undo                                                           |
+| `rules.emptyBlock`          | No blocked names yet.                                          |
+| `rules.emptyAllow`          | No allowed names yet.                                          |
+| `rules.emptyRegex`          | No patterns yet.                                               |
+| `rules.dialog.name`         | Name                                                           |
+| `rules.dialog.note`         | Note                                                           |
+| `rules.dialog.nameTaken`    | This list holds this name already.                             |
+| `rules.dialog.allowWins`    | The allowed names hold {{name}} too, and an allowed name wins. |
+| `rules.dialog.blockedToo`   | The blocked names hold {{name}} too. This allowed name wins.   |
+| `rules.dialog.pattern`      | Pattern                                                        |
+| `rules.dialog.action`       | What a match does                                              |
+| `rules.dialog.invert`       | Match the names that the pattern does not match                |
+| `rules.dialog.answer`       | Answer                                                         |
+| `rules.dialog.groupAnswer`  | The answer of the group                                        |
+| `rules.dialog.types`        | Types                                                          |
+| `rules.dialog.groups`       | Groups                                                         |
+| `rules.dialog.groupsUnread` | The groups did not load.                                       |
+
+A text with a count also has a form for one, in the key that ends in `_one`. The summary lines of a
+pattern and the help of each member are finished in their task.
+
+## Tasks
+
+- [ ] Write the members of a name and of a pattern with their schema tests, the summary line of a
+      pattern and the filter of the rows. Write the rule that takes the mode and the addresses out
+      of an allow rule. All go in `lib/rules/`, with their tests. About 350 lines.
+- [ ] Build the page with the names: the route, the row of Rules in the sidebar table of
+      `05-page-map.md`, `nav.rules` in `common.json`, and the counts of
+      `tests/lib/navigation.test.ts`. Build the three tabs, the virtual list, the filter, the dialog
+      of a name, the review and the empty states. About 400 lines.
+- [ ] Build the dialog of a pattern, with the groups of `GET /api/clients`. Add the words test of
+      the page. Write `manual/rules.md` and add it to `manual/README.md`. About 350 lines.
+
+## Testing
+
+- `tests/lib/rules/entries.test.ts`: the members against the fixture, a name taken in its list, and
+  a name in the other list. A pattern with no groups and no types, and a change of the mode that
+  clears the addresses. A change of the action to allow takes out `mode`, `block_v4` and `block_v6`.
+- `tests/lib/settings/list-changes.test.ts`, shared with `02-blocklists.md`: the removal of the
+  first of three patterns gives exactly one removal. Two patterns with the same text stay apart by
+  their keys.
+- `tests/lib/settings/problems.test.ts`, shared with `02-blocklists.md`: `fieldOfProblem` with the
+  scope `regex` gives null for `mode`. `entryOfProblem` of `regex[0].pattern` gives the first
+  pattern. A refusal of the check at `regex[1].pattern` gives the key of the second sent pattern,
+  for the line of the review.
+- `tests/lib/rules/summary.test.ts`: the line of a block, an allow, an inverted rule, a rule with
+  types and groups, and a rule with an address.
+- `tests/lib/rules/words.test.ts`: holds `common.json` to the table above.
+- By hand, against a scratch server: an add, an edit and a removal in each tab, and the filter with
+  10,000 names. A refused pattern, a 409, and a 413 from long names and long notes. A viewer, the
+  keyboard, both themes and 360 px.

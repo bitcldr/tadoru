@@ -33,6 +33,11 @@ maintainer decides where each request goes there. This file only tracks what the
 | The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
 | An upload of a list file (11.02)                                           | C10     | The Blocklists page                   |
+| A dry run of `blocking.toml`: `POST /api/blocking/check` (10.05)           | none    | The review of the blocking screens    |
+| An add or a removal of one `[[block]]` or `[[allow]]` name, by its name    | none    | The Rules page and the query log      |
+| The place of an entry, such as `source[2].url`, in each of its refusals    | none    | The three blocking screens            |
+| The keys of the read schema `Blocking` marked `required`                   | none    | The blocking screens                  |
+| The defaults of the gates in the schema, with 1 for `min_rules` of a path  | none    | The Blocking page, the source dialog  |
 | A source that allows its names, and the time of the next refresh (11.02)   | none    | The Blocklists page                   |
 | A catalog of known blocklists (11.02)                                      | none    | Add a known list                      |
 | One switch in `blocking.toml` that turns blocking on and off (11.02)       | none    | The blocking switch                   |
@@ -93,7 +98,20 @@ device.
 The blocklists page and the devices page are read-only. The server has no form read or write of
 `blocking.toml` (C1) or of `clients.toml` (C11). So the console cannot add a source or a rule, and
 it cannot name a device or change a group (ADR-007). The edit controls come in the release of the
-server that writes these files.
+server that writes these files. Note: the server now reads and writes `blocking.toml` with
+`GET` and `PATCH /api/blocking`, and three screens use it (ADR-040). The row of C1 and C11 keeps
+`clients.toml` after the release.
+
+The live check of 2026-10-25 against `PATCH /api/blocking` found these facts:
+
+- A refusal that the parser makes names the place of the entry, such as `source[0].nosuch` or
+  `regex[0].pattern`. A refusal by a rule of the server names the member alone, such as `id` or
+  `url`. Or it names the list alone, such as `source` or `block`. The `detail` then names the entry. The
+  row "The place of the entry" above asks for the place in each refusal.
+- An address with the mode `zero` is refused with the setting `mode`.
+- A refused change spends no revision, and a list sent back as it came changes nothing.
+- A `null` inside an entry is the same as a member left out.
+- The server reads a new source at once. Its first pass ends less than one second after the save.
 
 The live checks of the phase found these facts about the server. They need no server change:
 

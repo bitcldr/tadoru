@@ -961,3 +961,74 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - Each question sends one more read. The server compares two revisions at a time, so a third
     question can get 503 `busy-comparing`, and "Try again".
   - A server that keeps an older contract still rolls back, with no preview.
+
+## ADR-040: Three screens change `blocking.toml`, each through one scope of one settings form (extends ADR-033)
+
+- **Context:** The server now reads `blocking.toml` with `GET /api/blocking` and changes it with
+  `PATCH /api/blocking` (C1). The file holds four lists of tables, `[[source]]`, `[[block]]`,
+  `[[allow]]` and `[[regex]]`, and 17 single settings. A `PATCH` takes a list whole and replaces
+  every block of it (server ADR-092). The comment lines above the n-th block stay above the n-th new
+  block, and the comment lines inside a block are lost. A read sent back whole writes every default
+  into the file, so a change sends only what changed. The `ETag` names a revision of the whole
+  configuration, so a save of any file makes an older tag answer 409. The server builds a dry run
+  for this file, `POST /api/blocking/check`, as task 8 of its feature 10.05. A refusal of an entry
+  names its place, such as `regex[0].pattern`, only in two cases: a key that the block does not
+  take, and a value that the parser refuses. A rule of the server names the member alone, such as
+  `id` or `url`, or the list alone, such as `block`. Its `detail` then names the entry. A member of
+  an entry can have the name of a single setting, such as `refresh_hours` of a source or `mode` of a
+  pattern. On 2026-10-25, the maintainer chose three screens.
+- **Decision:**
+  1. Three screens change the file. The Blocklists page changes `source`. A new Rules page in the
+     Filter group, `/rules/`, changes `block`, `allow` and `regex`. A new Blocking page in the
+     Settings group, `/settings/blocking/`, changes the single settings.
+  2. Each screen is one scope of the settings form of the file `blocking`: the keys that the screen
+     shows. A screen keeps its own draft, its own key and its own merge (ADR-016, ADR-023). A save
+     sends only the keys of its scope that changed, and a list only where it changed (ADR-033.1).
+  3. Each entry of a list in the draft has a key of the console. The draft sets it at the read or at
+     the add, and never sends it. The review matches the entries of the read and of the draft by
+     that key, and lists each change by entry: an add, a change with its members, a move and a
+     removal. A move is a change of order among the entries that stay: the entries outside the
+     longest common subsequence of the keys. So a removal moves no other entry. The draft records
+     the keys of the entries that "Move up" and "Move down" moved. Where more than one longest
+     common subsequence exists, the review takes one that leaves out those entries. So it keeps the
+     order of the entries that the user did not move. A move line gives "from", the place in the
+     read, and "to", the place in the sent list, both counted from 1. A new read keeps the keys:
+     where a list of the new read equals the old base by value, with the keys left out, the new base
+     keeps the old keys. The merge and the test of a change compare the lists without their keys.
+     The entries of the draft take the keys of the new read only where the user takes "Value of
+     revision N" in a conflict of a list. The review names a source by its `id`, a blocked or
+     allowed name by its `name`, and a pattern by its pattern. Under a changed list, one line says
+     that the comments of the file stay at their place. It also says that the comments inside an
+     entry are lost.
+  4. The order of `[[source]]` is the order in which the server tries the lists, so a source has
+     "Move up" and "Move down". The other three lists keep the order of the file, a new entry goes
+     at the end, and an entry has no move.
+  5. The id of a source does not change after its add. A rename is an add, a change of the groups in
+     `clients.toml`, and a removal, as the server teaches.
+  6. A refusal marks a field or a row only where it names a key of the scope of the screen: a single
+     setting of the scope, or a place in a list of the scope, such as `source[2].url`. A place marks
+     the entry at that place of the sent list. Every other refusal shows above the list or the tabs,
+     with the words of the server. That covers a member alone and a list alone. It covers a member
+     that has the name of a single setting, a setting of another scope, and a setting of another
+     file. The console does not guess the entry from the `detail`. A place in a refusal of the check
+     marks the line of the review for the entry at that place of the sent list. "Cancel" then marks
+     the row of that entry and moves the focus to its menu button. Every other refusal of the check
+     shows above the list of the review.
+  7. On the Blocking page, the two addresses show only while the mode is `address`. A change of the
+     mode away from `address`, also "Use the default" on the mode, puts `null` in the draft for each
+     address that holds a value. The server refuses an address with another mode.
+- **Why not one page with tabs:** the tabs then mix a status table, two lists of up to 10,000 names
+  and a form. **Why not every list in the Blocking form:** a source then sits apart from its state.
+  A list of 10,000 names does not fit the list field of ADR-033. **Why not match entries by place:**
+  a removal of the first entry then reads as a change of every entry after it.
+- **Consequences:**
+  - A save on one of the three screens makes the next save of another answer 409, and its merge
+    keeps the edits. That costs one more read.
+  - The review sends `POST /api/blocking/check` as it opens. Until the server ships it, the route
+    answers 404 and the review shows no line about a check (ADR-036.6).
+  - A list of 10,000 names goes whole with each change, and a body over the limit of the route gets
+    a 413. The limit is 1 MiB on the server of today. From the server release with task 7 of its
+    feature 10.05, it is 4 MiB, the limit of one file of `blocking.toml`. `server-requests.md` asks
+    for a change of one name.
+  - The page map adds Rules and Blocking. "Block this name" and "Allow this name" of the query log
+    can use the same route in a later task.
