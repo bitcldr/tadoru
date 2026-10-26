@@ -509,7 +509,7 @@ the route too. Each task compiles and passes the full checks on its own.
 - [x] `blocklist::matches` with its effects, and its property test against `decide`: each entry has
       one effect, and the hand-written table of the scoped example holds.
 - [x] `DnsService::search`, with a test that `by` agrees with the query path for every origin.
-- [ ] Tests of `DnsService::search`: a timed disable that ended stays as it was, a search by name
+- [x] Tests of `DnsService::search`: a timed disable that ended stays as it was, a search by name
       does not test `bypass`, an allow pattern that decides leaves the block `unused`, and a client
       that an `arrived_on` selector picks is not the client of a search by address.
 - [ ] `SearchControl`, the task of the binary, and `GET /api/blocking/search`.
