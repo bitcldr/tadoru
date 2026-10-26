@@ -404,6 +404,16 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 | `blocklists.running`                             | The read of {{id}} goes on. Read again in a minute.                                                       |
 | `blocklists.refreshed`                           | {{count, number}} lists refreshed                                                                         |
 | `blocklists.refreshStopped`                      | {{done, number}} of {{count, number}} lists refreshed. {{id}} stopped the run.                            |
+| `blocklists.refreshingAll`                       | Refreshing all lists                                                                                      |
+| `blocklists.refreshPartly`                       | {{done, number}} of {{count, number}} lists refreshed                                                     |
+| `blocklists.notKept`                             | Changed or removed during the run, so nothing was kept: {{ids}}.                                          |
+| `blocklists.runGoesOn`                           | The run goes on. The page reads the lists again until it ends.                                            |
+| `blocklists.runLate`                             | The run still goes on. Read again in a minute.                                                            |
+| `blocklists.refreshFault`                        | {{done, number}} of {{count, number}} lists refreshed. A fault ended the run. Read the log of the server. |
+| `blocklists.refreshFaultUnread`                  | A fault ended the run. The lists before it keep what they read. Read the log of the server.               |
+| `blocklists.refreshBusy`                         | No list was refreshed. Try again in a moment.                                                             |
+| `blocklists.refreshNone`                         | No list was refreshed.                                                                                    |
+| `blocklists.saveWaits`                           | The save waits until "Refresh all" ends.                                                                  |
 | `blocklists.empty`                               | No blocklists yet.                                                                                        |
 | `blocklists.emptyViewer`                         | An operator can add a list.                                                                               |
 | `blocklists.add`                                 | Add a list                                                                                                |
