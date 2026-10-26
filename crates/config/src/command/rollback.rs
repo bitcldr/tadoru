@@ -729,6 +729,49 @@ mod tests {
         assert!(!before.warnings().is_empty(), "the revision put back warns");
     }
 
+    /// A rollback to a `records.zone` with a backslash right before a CRLF line end, which a first
+    /// boot adopted, is taken (ADR-174). Where its serial moves, the text takes the serial in place
+    /// and the backslash is written as `\013`, so the comment, the layout and the records stay, with
+    /// the CR in the word, and the zone warns no more. No note says that it was written whole
+    /// (review ECP-001).
+    #[test]
+    fn a_rollback_writes_a_backslash_before_a_crlf_line_end_as_a_decimal_escape() {
+        let (_dir, manager) = manager();
+        let root = manager.roots.config.path.join("zones/static-test");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("zone.toml"), META).unwrap();
+        let escaped = records_at(7, "; kept by hand\nnote IN TXT a\\\r\n");
+        std::fs::write(root.join("records.zone"), &escaped).unwrap();
+        assert_eq!(
+            manager.adopt(100).unwrap(),
+            Some(1),
+            "a first boot takes it"
+        );
+        let edited = Payload::ReplaceFile {
+            path: zone_file("records.zone"),
+            content: records_at(500, "; kept by hand\nnote IN TXT a\\013\n"),
+        };
+        submit(&manager, "edited", edited, 210);
+        assert_eq!(notes_of(&manager, 1, 300), []);
+        let back = submit(&manager, "back", Payload::Rollback { to: 1 }, 300);
+        assert_eq!(
+            file_of(&manager, back, "records.zone"),
+            records_at(501, "; kept by hand\nnote IN TXT a\\013\r\n")
+        );
+        let (restored, before) = (
+            manager.snapshot_of(back).unwrap(),
+            manager.snapshot_of(1).unwrap(),
+        );
+        let (restored, before) = (
+            restored.zones.iter().next().unwrap(),
+            before.zones.iter().next().unwrap(),
+        );
+        assert_eq!(restored.soa().serial, 501);
+        assert_eq!(restored.records(), before.records());
+        assert!(restored.warnings().is_empty(), "{:?}", restored.warnings());
+        assert!(!before.warnings().is_empty(), "the revision put back warns");
+    }
+
     /// A zone whose `records.zone` an `$INCLUDE` line splits takes the export of the zone with the
     /// serial moved, and a warning, as `05-dynamic-updates.md` says. At the served serial with the
     /// same records, it is written as it is. Review found such a rollback refused, though a

@@ -417,6 +417,73 @@ fn a_rollback_to_such_a_file_is_taken() {
     assert_eq!(files[&path].0, ended.as_bytes());
 }
 
+/// A freeze checkpoints a zone only where updates sit past the base of its journal. With one, the
+/// checkpoint writes a backslash right before a CRLF line end as `\013` in place, and the warning
+/// goes. With none, the freeze writes no file, so the backslash and its warning stay (ADR-174 point
+/// 5, reviews REC-006 and RECA-004). The zone is made with the check off, as a build before the
+/// check made it.
+#[test]
+fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints() {
+    let zone = zone::ZoneId::new("example-test").unwrap();
+    let origin = || tadoru_core::ChangeOrigin::Api {
+        user: "operator".into(),
+    };
+    for updated in [false, true] {
+        let (dir, manager) = manager();
+        let live = std::sync::Arc::new(crate::live::Live::starting());
+        let manager = manager.with_live(std::sync::Arc::clone(&live));
+        let escaped = format!("{}note IN TXT a\\\r\n", super::super::tests::ZONE_RECORDS);
+        let made = Payload::Batch(vec![
+            Payload::CreateFile {
+                path: PathBuf::from("zones/example-test/zone.toml"),
+                content: super::super::tests::ZONE_META.to_owned(),
+            },
+            Payload::CreateFile {
+                path: PathBuf::from("zones/example-test/records.zone"),
+                content: escaped.clone(),
+            },
+        ]);
+        uncheck_escapes();
+        let made = manager.submit(command("add-zone", made), 100);
+        check_escapes_again();
+        made.expect("the zone, as an older build made it");
+        if updated {
+            let update = crate::command::updates::tests::command(
+                "u1",
+                crate::command::updates::tests::add_host(),
+            );
+            manager.submit_update(update, 200).expect("an update");
+        }
+        match manager
+            .freeze(&zone, super::super::tests::id("freeze"), origin(), 300)
+            .unwrap()
+        {
+            super::super::Freeze::Made(_) => {}
+            other => panic!("a freeze is made: {other:?}"),
+        }
+        let path = dir.path().join("config/zones/example-test/records.zone");
+        let written = std::fs::read_to_string(&path).unwrap();
+        let current = manager.generations.current().unwrap().expect("a revision");
+        let warned = manager
+            .snapshot_of(current)
+            .unwrap()
+            .zones
+            .iter()
+            .find(|held| held.id() == &zone)
+            .expect("the zone")
+            .warnings()
+            .iter()
+            .any(|warning| matches!(warning, zone::ZoneWarning::EscapedCrlf { .. }));
+        if updated {
+            assert!(written.contains("note IN TXT a\\013\r\n"), "{written:?}");
+            assert!(!warned, "the checkpoint takes the warning away");
+        } else {
+            assert_eq!(written, escaped, "a freeze with no update writes no file");
+            assert!(warned, "the warning stays");
+        }
+    }
+}
+
 /// `check_file`, which `tadoru config apply` runs before its test of no change, refuses such a
 /// text of a `.zone` file of a zone, by its path, and leaves every other file to its own rules.
 #[test]

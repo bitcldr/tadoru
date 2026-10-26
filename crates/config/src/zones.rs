@@ -3658,6 +3658,30 @@ pub(crate) mod tests {
         assert!(reads_as(&files, &text, &at_head), "{text}");
     }
 
+    /// A checkpoint of a text with a backslash right before a CRLF line end keeps the text and its
+    /// comments, and writes the backslash as `\013` in place, so the word keeps the CR. The text
+    /// reads as the zone at the head, and warns no more (ADR-174, review ECP-001).
+    #[test]
+    fn a_checkpoint_writes_a_backslash_before_a_crlf_line_end_as_a_decimal_escape() {
+        let files_text = format!("{FILES}note IN TXT a\\\r\n");
+        let files = checkpoint_parts(&files_text, &[]);
+        let (text, at_head) = rewrite(&files, &format!("{HEAD}note IN TXT a\\013\n"));
+        let Some(Rewritten::Kept(text)) = text else {
+            panic!("the layout is kept: {text:?}");
+        };
+        assert!(
+            text.contains("; the house") && text.contains("; the server"),
+            "{text}"
+        );
+        assert!(text.contains("\nnote IN TXT a\\013\r\n"), "{text:?}");
+        assert!(!text.contains("\\\r"), "{text:?}");
+        assert!(reads_as(&files, &text, &at_head), "{text}");
+        let mut written = files.clone();
+        written.records = Some(Cow::Owned(text.clone()));
+        let read = one(Path::new(""), &checkpoint_id(), &written).unwrap();
+        assert!(read.warnings().is_empty(), "{:?}", read.warnings());
+    }
+
     /// A kept text longer than the room that the writers counted gives way to the export, which
     /// the room holds, and a room as long as the kept text keeps it (ADR-094).
     #[test]

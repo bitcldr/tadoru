@@ -281,7 +281,8 @@ impl Document {
         self.end_origin = Some(origin);
     }
 
-    /// The text with `change` applied, every line that the change does not touch byte for byte.
+    /// The text with `change` applied, every line that the change does not touch byte for byte, but
+    /// for rule 10.
     ///
     /// Rule 1: a removed record loses its entry, the lines of its span. A comment on a line of its
     /// own above it stays, because it can describe the next entry as well.
@@ -350,6 +351,11 @@ impl Document {
     /// its owner, or at the end of the text. An `;off` line passes no owner and no lifetime on, so
     /// rules 7 and 8 hold for the lines below it. After a checkpoint the order of a set and of the
     /// records turned off is the order of the file.
+    ///
+    /// Rule 10: each backslash right before a CRLF line end, which escapes the CR, is written as
+    /// `\013` in the text that `apply` gives, on a line that the change touches or not (ADR-174
+    /// point 5, review RECA-001). The word keeps byte 13, so the text reads as the same records.
+    /// Every other byte stays.
     ///
     /// The records go in the order of `change`, and an added line ends as the lines of the text
     /// end. A change that does not map gives [`Rewrite::Canonical`]: a removed record that no
@@ -494,7 +500,7 @@ impl Document {
         for record in plan.off.get(&None).into_iter().flatten() {
             write_record(&mut out, record, end, self.line_end, MARK, None)?;
         }
-        Ok(out)
+        Ok(with_crlf_escapes_written(out))
     }
 
     /// The edit that takes the `;refreshed=` mark of `entry` away, or `None` where it has none
@@ -834,6 +840,28 @@ impl Document {
 /// whose first line starts with a space or a tab.
 fn write_owner(out: &mut String, owner: &Name<'_>, origin: &Name<'_>) -> Result<(), Rewrite> {
     crate::export::relative(out, owner, origin).map_err(|_| Rewrite::Canonical)
+}
+
+/// `text` with the backslash of each escape of a CR right before an LF written as `\013`, and every
+/// other byte as it was (ADR-174, review ECP-001). The CR stays as the blank of the CRLF line end,
+/// and the word keeps byte 13, so the text reads as the same records. The server then writes no
+/// text that a new text is refused for: neither the lines that it keeps nor a line that its own
+/// rewrite makes so, as where a mark goes after a word that ends in an escaped CR.
+fn with_crlf_escapes_written(text: String) -> String {
+    let mut escapes = crate::master::crlf_escapes(&text).peekable();
+    if escapes.peek().is_none() {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + 3);
+    let mut from = 0;
+    for escape in escapes {
+        // The byte of an escape is a backslash, one byte of ASCII, so each cut is on a char boundary.
+        out.push_str(text.get(from..escape.at).unwrap_or_default());
+        out.push_str("\\013");
+        from = escape.at + 1;
+    }
+    out.push_str(text.get(from..).unwrap_or_default());
+    out
 }
 
 /// Whether `text` ends in a backslash that no backslash before it escapes, with no line end after
@@ -2193,8 +2221,9 @@ mod tests {
         assert_eq!(applied(text, retimed), Ok(expected));
     }
 
-    /// The seeds of the `zone_rewrite` fuzz target: each text of the property, and a text that
-    /// ends in a backslash that escapes nothing, and then the steps of a change after a NUL byte,
+    /// The seeds of the `zone_rewrite` fuzz target: each text of the property, a text that ends in a
+    /// backslash that escapes nothing, and texts with a backslash right before a CRLF line end, one
+    /// before a mark and one at the end (ADR-174), and then the steps of a change after a NUL byte,
     /// three bytes to a step. Here a removal, an add with a lifetime of 60, a new lifetime of a
     /// set, a new serial, a record turned off and then on, a record added off, a record turned
     /// off and deleted while off, and two replays with a flag rewritten. Then the seeds of the
@@ -2213,6 +2242,12 @@ mod tests {
         let texts = rewrite_texts();
         let (hand, layouts) = texts.split_at(texts.len() - 120);
         let escape = format!("{HEAD}x IN TXT a\\");
+        // A backslash before a CRLF line end beside a comment that holds one, and a word that ends
+        // in an escaped CR at the very end, after which an add puts a line.
+        let crlf = format!(
+            "{HEAD}x IN TXT a\\\r\nwww IN A 192.0.2.1 ; c\\\r\nmore IN TXT ( b\\\r\n c )\r\n"
+        );
+        let crlf_end = format!("{HEAD}www IN A 192.0.2.1\nx IN TXT a\\\r");
         let with_marks: Vec<String> = hand.iter().map(|text| marked(text).0).collect();
         let chosen = hand
             .iter()
@@ -2224,7 +2259,11 @@ mod tests {
                     .enumerate()
                     .map(|(at, text)| (format!("marked-{at}"), text)),
             )
-            .chain([(String::from("escape"), &escape)])
+            .chain([
+                (String::from("escape"), &escape),
+                (String::from("escaped-crlf"), &crlf),
+                (String::from("escaped-cr-end"), &crlf_end),
+            ])
             .chain(
                 layouts
                     .iter()
@@ -2241,6 +2280,9 @@ mod tests {
             4, 0xFF, 0xFF, 0x04, 2, 0, 0, 0x05, 0, 0, 0, 0x01, 5, 60, 0, 0x80, 5, 1, 2, 0x80, 0, 7,
             7,
         ];
+        // A word that ends in an escaped CR before a mark, which a clear takes away (ADR-174).
+        let crlf_mark =
+            format!("{HEAD}www IN A 192.0.2.1\nx IN TXT a\\\r ;refreshed=2020-01-01T00:00:00Z\n");
         // And the text that the target found refused: a comment with no mark and a later word of a
         // mark, which takes no mark.
         let later = format!(
@@ -2283,7 +2325,10 @@ mod tests {
                     .enumerate()
                     .map(|(at, text)| (format!("times-marked-{at}"), text)),
             )
-            .chain([(String::from("times-later-mark"), &later)])
+            .chain([
+                (String::from("times-later-mark"), &later),
+                (String::from("times-escaped-cr-mark"), &crlf_mark),
+            ])
             .chain(
                 beside
                     .iter()
@@ -2635,6 +2680,47 @@ mod tests {
         assert!(
             result.ends_with(&format!("192.0.2.7 ;refreshed={t}\n")),
             "{result}"
+        );
+    }
+
+    /// A backslash right before a CRLF line end is written as `\013` in place in every text that
+    /// `apply` gives, and every other byte stays: in a change of nothing and with an added record,
+    /// after a mark that a clear takes away, and before a line that an add puts after a text that
+    /// ends in such a word (ADR-174, review ECP-001). The text reads as the same records, with no
+    /// such backslash. A comment, an escaped backslash, a quoted string and a CR before a CR stay.
+    #[test]
+    fn a_backslash_before_a_crlf_line_end_is_written_as_a_decimal_escape() {
+        let kept = "; a comment\\\r\nwww IN A 192.0.2.1 ; kept\r\nesc IN TXT a\\\\\r\n\
+                    q IN TXT \"a\\\r\" ; q\r\ncr IN TXT a\\\r\r\n";
+        let text = format!("{HEAD}note IN TXT a\\\r\n{kept}more IN TXT ( b\\\r\n c )\r\n");
+        let want = format!("{HEAD}note IN TXT a\\013\r\n{kept}more IN TXT ( b\\013\r\n c )\r\n");
+        assert_eq!(applied(&text, Change::default()), Ok(want.clone()));
+        let added = applied(&text, adding(&["nas IN A 192.0.2.5"]));
+        assert_eq!(added, Ok(format!("{want}nas 300 IN A 192.0.2.5\n")));
+        let (before, _) = read(&text);
+        let (after, _) = read(&want);
+        assert_eq!(after.records, before.records);
+        assert_eq!(before.crlf_escapes.len(), 1);
+        assert!(after.crlf_escapes.is_empty(), "{:?}", after.crlf_escapes);
+
+        // A clear of a mark takes it away back to the end of the word, which ends in an escaped CR.
+        let marked = format!(
+            "{HEAD}note IN TXT a\\\r ;refreshed={}\n",
+            crate::civil::moment_text(NEW_TIME)
+        );
+        let (record, time) = held(&marked, "note.home.arpa", dns_proto::RecordType::TXT);
+        assert_eq!(time, Some(NEW_TIME));
+        assert_eq!(
+            applied(&marked, retimed(&record, None)),
+            Ok(format!("{HEAD}note IN TXT a\\013\r\n"))
+        );
+        // A line that an add puts after a text that ends in such a word, with the LF of the text.
+        let ended = format!("{HEAD}note IN TXT a\\\r");
+        assert_eq!(
+            applied(&ended, adding(&["nas IN A 192.0.2.5"])),
+            Ok(format!(
+                "{HEAD}note IN TXT a\\013\r\nnas 300 IN A 192.0.2.5\n"
+            ))
         );
     }
 

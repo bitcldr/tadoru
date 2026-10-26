@@ -689,7 +689,8 @@ leave many transactions behind that no kept revision needs, it drops them, and w
 past a limit, or five minutes after the last change of a zone without an update policy. It writes the
 zone into `records.zone` as a new revision. [When something is refused](troubleshooting.md) has the
 numbers. The checkpoint keeps the comments and the layout of the file where it can. Where it
-cannot, it writes the zone whole, and the log says that the layout was not kept. An update that
+cannot, it writes the zone whole, and the log says that the layout was not kept. A backslash right
+before a CRLF line end is written as `\013` in place, so the word keeps the CR. An update that
 arrives while the checkpoint runs waits for it. A hand edit of the records of a zone with an update
 rule is refused, and so is one of a zone whose changes wait for the checkpoint. The next section
 says how to edit such a zone.
