@@ -39,8 +39,8 @@ mod set;
 pub mod telemetry;
 
 pub use compile::{
-    Checksum, Compiled, Compiler, Counts, Decision, Exceptions, IdProblem, Matched, Origin,
-    READER_VERSION, Rules, SourceId, SourceKey, Sources,
+    Checksum, Compiled, Compiler, Counts, Decision, Effect, Exceptions, IdProblem, Match, Matched,
+    Origin, READER_VERSION, Rules, SourceId, SourceKey, Sources,
 };
 pub use line::{Format, Invalid, Line, MAX_LINE, Reading, read_each, read_line};
 pub use name::{EscapedText, Key, Labels, Name, NameProblem, escaped_text_of, labels, text_of};
@@ -195,6 +195,87 @@ pub fn decide<'a>(
         Some(hit) => Decision::Blocked(hit),
         None => Decision::Unlisted,
     }
+}
+
+/// Every rule of these tiers and sources that covers the name, each with what it did.
+///
+/// It walks the sets in the order of [`decide`]: the allow rule of each tier, the block rule
+/// of each tier, and then the allow rule and the block rule of each source. Each set gives the
+/// one rule that it answers, so the answer holds at most two entries for each tier and each
+/// source. Unlike `decide`, it reads every set, and does not stop at the hit.
+///
+/// The effect of each entry follows the rules of `decide`. The first allow of a tier decides,
+/// and else the first allow of a source whose exceptions are global. Where no allow decides,
+/// the first block of a tier decides, and else the first block of a source that its own allow
+/// does not cancel. The allow and the block of one source cancel each other whatever the scope
+/// of the source. So exactly one entry decides where `decide` answers a hit, and it is that hit.
+///
+/// The patterns are outside, as they are for `decide`. The caller adds them
+/// (`10-web-console/05-blocking-and-clients.md`).
+pub fn matches<'a>(
+    entries: &[(Origin<'a>, &'a Rules)],
+    sources: impl IntoIterator<Item = &'a Compiled>,
+    key: &Key,
+) -> Vec<Match<'a>> {
+    let mut found = Vec::new();
+    let mut entry = |action, hit, effect| {
+        found.push(Match {
+            action,
+            hit,
+            effect,
+        });
+        found.len() - 1
+    };
+    // The positions of the allow and of the block that `decide` would answer.
+    let mut allowed = None;
+    let mut blocked = None;
+
+    for (origin, tier) in entries {
+        if let Some(hit) = tier.allows(*origin, key) {
+            let at = entry(Action::Allow, hit, Effect::Unused);
+            allowed = allowed.or(Some(at));
+        }
+    }
+    for (origin, tier) in entries {
+        if let Some(hit) = tier.blocks(*origin, key) {
+            let at = entry(Action::Block, hit, Effect::Unused);
+            blocked = blocked.or(Some(at));
+        }
+    }
+    for source in sources {
+        let allow = source.allows(key);
+        let block = source.blocks(key);
+        let cancelled = allow.is_some() && block.is_some();
+        if let Some(hit) = allow {
+            let effect = if cancelled {
+                Effect::Cancels
+            } else {
+                Effect::Unused
+            };
+            let at = entry(Action::Allow, hit, effect);
+            if source.scope == Exceptions::Global {
+                allowed = allowed.or(Some(at));
+            }
+        }
+        if let Some(hit) = block {
+            let effect = if cancelled {
+                Effect::Cancelled
+            } else {
+                Effect::Unused
+            };
+            let at = entry(Action::Block, hit, effect);
+            if !cancelled {
+                blocked = blocked.or(Some(at));
+            }
+        }
+    }
+
+    if let Some(at) = allowed.or(blocked)
+        && let Some(by) = found.get_mut(at)
+    {
+        by.effect = Effect::Decides;
+    }
+    found
 }
 
 #[cfg(test)]
@@ -388,6 +469,252 @@ mod tests {
             ),
             Decision::Unlisted
         );
+    }
+
+    fn listed(id: &str, block: &[&str], allow: &[&str], scope: Exceptions) -> Compiled {
+        let rules = manual(block, allow);
+        Compiled {
+            id: SourceId::new(id).expect("an id"),
+            counts: Counts::default(),
+            rules,
+            scope,
+            inputs: Checksum::default(),
+        }
+    }
+
+    /// Each entry as a row of the table in `05-blocking-and-clients.md`.
+    fn table(found: &[Match<'_>]) -> Vec<(Action, Option<String>, String, Effect)> {
+        found
+            .iter()
+            .map(|each| {
+                let list = each.hit.origin.list().map(|id| String::from(id.as_str()));
+                (each.action, list, each.hit.rule(), each.effect)
+            })
+            .collect()
+    }
+
+    /// The scoped example of `05-blocking-and-clients.md`: source A allows and blocks the name
+    /// with source scope, and source B blocks it. B decides, A's pair cancels itself, and a
+    /// block of a source read after B is unused. The control makes A's exceptions global, and
+    /// then A's allow decides.
+    #[test]
+    fn a_scoped_exception_is_named_in_the_matches() {
+        let name = "clicks.example.com";
+        let rule = String::from("*.clicks.example.com");
+        let none = Rules::empty();
+        let b = listed("b", &[name], &[], Exceptions::Source);
+        let c = listed("c", &[name], &[], Exceptions::Source);
+        let row =
+            |action, list: &str, effect| (action, Some(String::from(list)), rule.clone(), effect);
+
+        let a = listed("a", &[name], &[name], Exceptions::Source);
+        let found = matches(&[(Origin::Baseline, &none)], [&a, &b, &c], &key(name));
+        assert_eq!(
+            table(&found),
+            [
+                row(Action::Allow, "a", Effect::Cancels),
+                row(Action::Block, "a", Effect::Cancelled),
+                row(Action::Block, "b", Effect::Decides),
+                row(Action::Block, "c", Effect::Unused),
+            ]
+        );
+
+        let a = listed("a", &[name], &[name], Exceptions::Global);
+        let found = matches(&[(Origin::Baseline, &none)], [&a, &b, &c], &key(name));
+        assert_eq!(
+            table(&found),
+            [
+                row(Action::Allow, "a", Effect::Decides),
+                row(Action::Block, "a", Effect::Cancelled),
+                row(Action::Block, "b", Effect::Unused),
+                row(Action::Block, "c", Effect::Unused),
+            ]
+        );
+    }
+
+    /// Where a tier allows the name, its allow decides and every block that no allow of its
+    /// own source cancels is unused, the block of a tier among them.
+    #[test]
+    fn a_tier_allow_leaves_every_block_unused() {
+        let name = "clicks.example.com";
+        let group = manual(&[], &[name]);
+        let baseline = manual(&[name], &[]);
+        let a = listed("a", &[name], &[], Exceptions::Source);
+
+        let found = matches(
+            &[(Origin::Group, &group), (Origin::Baseline, &baseline)],
+            [&a],
+            &key(name),
+        );
+        let effects: Vec<_> = found
+            .iter()
+            .map(|each| (each.action, each.effect))
+            .collect();
+        assert_eq!(
+            effects,
+            [
+                (Action::Allow, Effect::Decides),
+                (Action::Block, Effect::Unused),
+                (Action::Block, Effect::Unused),
+            ]
+        );
+        assert_eq!(found[0].hit.origin, Origin::Group);
+    }
+
+    /// A generator of the property test, xorshift, so each seed gives one run.
+    struct Draws(u64);
+
+    impl Draws {
+        fn below(&mut self, bound: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % bound
+        }
+    }
+
+    /// The names of the property test: a chain of ancestors, so exact and subtree rules of
+    /// one set cover one key, and a name apart from the chain.
+    const DRAWN: [&str; 4] = [
+        "example.com",
+        "ads.example.com",
+        "img.ads.example.com",
+        "example.net",
+    ];
+
+    /// A set of rules: each name of `DRAWN` blocked, allowed, both or neither, each rule exact
+    /// or over its subtree.
+    fn drawn_rules(draws: &mut Draws) -> Rules {
+        let mut compiler = Compiler::new(Reading::default());
+        for text in DRAWN {
+            let name = || Name::new(text.as_bytes()).expect("a name");
+            if draws.below(4) == 0 {
+                let subtree = draws.below(2) == 0;
+                compiler
+                    .add(Line::Block {
+                        name: name(),
+                        subtree,
+                    })
+                    .expect("room for it");
+            }
+            if draws.below(5) == 0 {
+                let subtree = draws.below(2) == 0;
+                compiler
+                    .add(Line::Allow {
+                        name: name(),
+                        subtree,
+                    })
+                    .expect("room for it");
+            }
+        }
+        compiler.finish().0
+    }
+
+    /// For random tiers, sources, scopes and names, the entries are what each set answers, in
+    /// the order of the walk. The entry that decides is the hit of `decide`, and there is one
+    /// exactly where `decide` answers a hit. Every other entry has the effect of the first row
+    /// of the table that holds for it. Each kind of answer and each effect turns up, so the
+    /// draws reach every rule.
+    #[test]
+    fn the_entry_that_decides_is_the_hit_of_decide() {
+        let ids: Vec<SourceId> = ["a", "b", "c"]
+            .map(|id| SourceId::new(id).expect("an id"))
+            .into();
+        let mut seen = std::collections::HashSet::new();
+        for seed in 1..=4000_u64 {
+            let mut draws = Draws(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let tiers: Vec<Rules> = (0..draws.below(3))
+                .map(|_| drawn_rules(&mut draws))
+                .collect();
+            let entries: Vec<(Origin<'_>, &Rules)> = tiers
+                .iter()
+                .zip([Origin::Group, Origin::Baseline])
+                .map(|(rules, origin)| (origin, rules))
+                .collect();
+            let sources: Vec<Compiled> = ids[..draws.below(4) as usize]
+                .iter()
+                .map(|id| Compiled {
+                    id: id.clone(),
+                    rules: drawn_rules(&mut draws),
+                    scope: match draws.below(3) {
+                        0 => Exceptions::Global,
+                        _ => Exceptions::Source,
+                    },
+                    counts: Counts::default(),
+                    inputs: Checksum::default(),
+                })
+                .collect();
+            let key = key(match draws.below(5) {
+                4 => "x.img.ads.example.com",
+                at => DRAWN[at as usize],
+            });
+
+            let decision = decide(&entries, &sources, &key);
+            let found = matches(&entries, &sources, &key);
+            let hit = match decision {
+                Decision::Allowed(hit) => Some((Action::Allow, hit)),
+                Decision::Blocked(hit) => Some((Action::Block, hit)),
+                Decision::Unlisted => None,
+            };
+
+            // The walk, from each set on its own: the allow of each tier, the block of each
+            // tier, then the allow and the block of each source. Its origins are apart, so this
+            // also holds at most one allow and one block for each origin.
+            let tier_allows = entries
+                .iter()
+                .map(|(origin, tier)| (Action::Allow, tier.allows(*origin, &key)));
+            let tier_blocks = entries
+                .iter()
+                .map(|(origin, tier)| (Action::Block, tier.blocks(*origin, &key)));
+            let each_source = sources.iter().flat_map(|source| {
+                [
+                    (Action::Allow, source.allows(&key)),
+                    (Action::Block, source.blocks(&key)),
+                ]
+            });
+            let walk: Vec<_> = tier_allows
+                .chain(tier_blocks)
+                .chain(each_source)
+                .filter_map(|(action, hit)| Some((action, hit?)))
+                .collect();
+            let listed: Vec<_> = found.iter().map(|each| (each.action, each.hit)).collect();
+            assert_eq!(listed, walk, "seed {seed}");
+
+            // The effect of each entry, by the first row of the table that holds for it.
+            let holds = |action, origin| {
+                found
+                    .iter()
+                    .any(|other| other.action == action && other.hit.origin == origin)
+            };
+            for each in &found {
+                let expected = if hit == Some((each.action, each.hit)) {
+                    Effect::Decides
+                } else if matches!(each.hit.origin, Origin::Source(_))
+                    && holds(Action::Allow, each.hit.origin)
+                    && holds(Action::Block, each.hit.origin)
+                {
+                    match each.action {
+                        Action::Block => Effect::Cancelled,
+                        Action::Allow => Effect::Cancels,
+                    }
+                } else {
+                    Effect::Unused
+                };
+                assert_eq!(each.effect, expected, "seed {seed}: {found:?}");
+            }
+            let deciding = found
+                .iter()
+                .filter(|each| each.effect == Effect::Decides)
+                .count();
+            assert_eq!(
+                deciding,
+                usize::from(hit.is_some()),
+                "seed {seed}: {found:?}"
+            );
+            seen.insert(format!("{:?}", std::mem::discriminant(&decision)));
+            seen.extend(found.iter().map(|each| format!("{:?}", each.effect)));
+        }
+        assert_eq!(seen.len(), 3 + 4, "{seen:?}");
     }
 
     /// The message a caller shows names the text it refused.

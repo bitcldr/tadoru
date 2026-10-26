@@ -247,6 +247,33 @@ pub enum Decision<'a> {
     Unlisted,
 }
 
+/// One rule that covers a name, and what it did in the test of [`crate::decide`].
+///
+/// What [`crate::matches`] answers, for the blocking search of
+/// `10-web-console/05-blocking-and-clients.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Match<'a> {
+    /// Whether the rule allows the name or blocks it.
+    pub action: crate::Action,
+    /// The rule, and the tier or the source it came from.
+    pub hit: Matched<'a>,
+    /// What the rule did.
+    pub effect: Effect,
+}
+
+/// What one rule did in the test, by the first of these that holds for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// This rule is the hit of the [`Decision`].
+    Decides,
+    /// A block that an allow of its own source cancels.
+    Cancelled,
+    /// An allow of one source that cancels the block of that source.
+    Cancels,
+    /// The test reads it, and it changes nothing.
+    Unused,
+}
+
 /// Four sets of names, and nothing about where they came from.
 ///
 /// A source has one of these, and so does an operator's own list of entries. Keeping the

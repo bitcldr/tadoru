@@ -420,6 +420,9 @@ a task of the binary, as the cache routes do (`06-advanced-cache/04-cache-api.md
   walks the tiers and the sources in the order of `decide`. It marks each match with its effect by
   the same rules that `decide` applies. A property test holds the `decides` entry of `matches` to
   the hit of `decide` for random tiers, sources and scopes.
+  `matches` reads the sets alone, because the patterns live in `pipeline`. So `search` adds the
+  two pattern entries, with the origin `regex`, in an entry type of its own. Where an allow pattern
+  decides, the block that `matches` marked `decides` becomes `unused`, as the table says.
 - `DnsService::search(&self, ask: &SearchAsk) -> Searched` runs the steps of `blocked` in its
   order: `bypass` where it has an address, the group switch `blocking`, the built-in names, then
   `judged`. It reads the switch with `self.switch.load().is_off(Instant::now())`, and not with
@@ -499,7 +502,7 @@ the route too. Each task compiles and passes the full checks on its own.
       answer.
 - [x] `judged` in place of `hit_of`, with no change of behavior: every test of the blocking test
       passes unchanged.
-- [ ] `blocklist::matches` with its effects, and its property test against `decide`: each entry has
+- [x] `blocklist::matches` with its effects, and its property test against `decide`: each entry has
       one effect, and the hand-written table of the scoped example holds.
 - [ ] `DnsService::search`, with a test that `by` agrees with the query path for every origin.
 - [ ] `SearchControl`, the task of the binary, and `GET /api/blocking/search`.
