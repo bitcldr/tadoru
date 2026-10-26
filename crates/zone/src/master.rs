@@ -694,6 +694,91 @@ pub(crate) fn dangling_line(text: &str) -> Option<usize> {
     lex_line(record, &mut open).then_some(line)
 }
 
+/// One backslash right before a CRLF line end, which escapes the CR (ADR-174): the line of it, and
+/// the byte of the backslash in the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CrlfEscape {
+    pub(crate) line: usize,
+    pub(crate) at: usize,
+}
+
+/// Each backslash of `text` right before a CRLF line end that escapes the CR, in the order of the
+/// text (ADR-174). A lexical pass of its own over every line, by the rules of [`bare`] and of
+/// [`dangling_line`], so an error of the text hides nothing.
+///
+/// No escape, quoted string or comment runs past a line end, so each line starts outside all
+/// three, and only the parentheses that the lines above leave open carry over. A line counts where
+/// its last byte before the LF is a CR, and the bytes before that CR end in a backslash that
+/// escapes nothing, outside a quoted string and a comment ([`lex_line`]). A line that opens with
+/// the mark `;off ` where no parenthesis is open holds a record after the mark, whose parentheses
+/// close on its line, and is a comment inside parentheses (`Cut::off_entry`). The last line has no
+/// LF after it, so it never counts. Where the cut reads the whole text, the first line and the
+/// count of the pass are those of its mark.
+pub(crate) fn crlf_escapes(text: &str) -> CrlfScan<'_> {
+    CrlfScan {
+        text: text.as_bytes(),
+        at: 0,
+        line: 1,
+        open: 0,
+    }
+}
+
+/// The line and the byte of each backslash of `text` right before a CRLF line end, by the scan of
+/// [`crlf_escapes`], for the fuzz targets alone: they hold the scan to the cut and to the text that
+/// `Document::apply` writes (ADR-174, reviews ECP-002 and ECP-004).
+#[cfg(fuzzing)]
+pub fn crlf_escapes_for_fuzzing(text: &str) -> Vec<(usize, usize)> {
+    crlf_escapes(text)
+        .map(|escape| (escape.line, escape.at))
+        .collect()
+}
+
+/// The iterator of [`crlf_escapes`], one line at a time, which holds no list.
+pub(crate) struct CrlfScan<'t> {
+    text: &'t [u8],
+    /// The byte where the next line starts.
+    at: usize,
+    /// The number of that line.
+    line: usize,
+    /// The parentheses that the lines above leave open.
+    open: usize,
+}
+
+impl Iterator for CrlfScan<'_> {
+    type Item = CrlfEscape;
+
+    fn next(&mut self) -> Option<CrlfEscape> {
+        loop {
+            let start = self.at;
+            let rest = self.text.get(start..)?;
+            let end = rest.iter().position(|&byte| byte == b'\n')?;
+            let bytes = rest.get(..end).unwrap_or_default();
+            let line = self.line;
+            self.at = start + end + 1;
+            self.line += 1;
+            let body = bytes.strip_suffix(b"\r");
+            let escaped = match (self.open, off_record(bytes)) {
+                // A record turned off is one line, whose parentheses close on it or are refused
+                // there, so it leaves none open.
+                (0, Some(record)) => {
+                    body.is_some() && {
+                        let record = record.strip_suffix(b"\r").unwrap_or(record);
+                        lex_line(record, &mut 0)
+                    }
+                }
+                _ => lex_line(body.unwrap_or(bytes), &mut self.open) && body.is_some(),
+            };
+            if escaped {
+                // The backslash is the byte before the CR, the last of the line.
+                return Some(CrlfEscape {
+                    line,
+                    at: (start + end).saturating_sub(2),
+                });
+            }
+        }
+    }
+}
+
 /// The bytes after the mark `;off ` that opens `line` after the blanks of the cut, a space, a tab
 /// or a CR, or `None` where no mark opens it.
 fn off_record(line: &[u8]) -> Option<&[u8]> {
@@ -4042,6 +4127,99 @@ mod tests {
         ] {
             assert!(Cut::new(text).next_entry().is_err(), "{text:?}");
             assert_eq!(dangling_line(text), None, "{text:?}");
+        }
+    }
+
+    /// The scan of a text for a backslash right before a CRLF line end reads every line by the
+    /// rules of `bare` (ADR-174): an escaped backslash, a comment, a quoted string, a CR before
+    /// another CR or a byte, the last line, and a mark `;off ` inside parentheses or after a word
+    /// give none. Where the cut reads a text to its end, the first line and the count of the scan
+    /// are those of its mark. An error before such a line hides nothing: the cut refuses each text
+    /// of the second list, on that line or above it, and the scan finds the backslash all the same.
+    #[test]
+    fn the_scan_of_crlf_escapes_finds_each_whatever_comes_before_it() {
+        let scan = |text: &str| -> Vec<usize> {
+            crlf_escapes(text)
+                .map(|escape| {
+                    assert_eq!(
+                        text.as_bytes().get(escape.at..escape.at + 3),
+                        Some(&b"\\\r\n"[..]),
+                        "{text:?}"
+                    );
+                    escape.line
+                })
+                .collect()
+        };
+        // Two places, written by hand: the backslash is the byte before the CR.
+        let at: Vec<usize> = crlf_escapes("note IN TXT a\\\r\nb IN TXT c\\\r\n")
+            .map(|escape| escape.at)
+            .collect();
+        assert_eq!(at, [13, 26]);
+        for (text, lines) in [
+            (
+                "note IN TXT a\\\r\nmore IN TXT b\r\nlast IN TXT c\\\r\n",
+                vec![1, 3],
+            ),
+            ("$TTL 300\r\n\r\nnote IN TXT a b\\\r\n", vec![3]),
+            ("a IN TXT b\\\r\nc IN TXT d\n", vec![1]),
+            (";off note IN TXT a\\\r\n", vec![1]),
+            (" \t;off note IN TXT a\\\r\n", vec![1]),
+            ("note IN TXT ( a\\\r\n b\\\r\n )\r\n", vec![1, 2]),
+            ("note IN TXT \"a;b\" c\\\r\n", vec![1]),
+            ("note IN TXT ( a ) \\\r\n", vec![1]),
+            ("bad IN TXT ( a )\r\n;off note IN TXT a\\\r\n", vec![2]),
+            ("bad IN TXT \"(\"\r\n;off note IN TXT a\\\r\n", vec![2]),
+            ("bad IN TXT a\\(\r\n;off note IN TXT a\\\r\n", vec![2]),
+            (
+                "off IN TXT a\r\n;off x IN TXT ( a )\r\n;off note IN TXT a\\\r\n",
+                vec![3],
+            ),
+            ("note IN TXT a\\\\\r\n", vec![]),
+            ("note IN TXT a ; \\\r\n", vec![]),
+            ("note IN TXT \"a\\\r\"\r\n", vec![]),
+            ("note IN TXT a\\\r\r\n", vec![]),
+            ("note IN TXT a\\\rb\r\n", vec![]),
+            ("note IN TXT a\\\r", vec![]),
+            ("note IN TXT a ;off b\\\r\n", vec![]),
+            ("note IN TXT ( a\r\n;off x IN TXT b\\\r\n)\r\n", vec![]),
+            ("\x0c;off note IN TXT a\\\r\n", vec![]),
+            ("", vec![]),
+            ("\\\\\r\n", vec![]),
+        ] {
+            assert_eq!(scan(text), lines, "{text:?}");
+            let mut cut = Cut::new(text);
+            let read = loop {
+                match cut.next_entry() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break true,
+                    Err(_) => break false,
+                }
+            };
+            assert!(read, "the cut reads {text:?}");
+            assert_eq!(
+                (cut.crlf_first, cut.crlf_count),
+                (lines.first().copied(), lines.len()),
+                "the mark of the cut in {text:?}"
+            );
+        }
+        for (text, lines) in [
+            ("note IN TXT ( a\\\r\n", vec![1]),
+            ("note IN TXT \"a\"b c\\\r\n", vec![1]),
+            ("bad IN TXT \"open\r\nspare IN TXT a\\\r\n", vec![2]),
+            ("first\\\nsecond IN TXT a\\\r\n", vec![2]),
+            // The parentheses of a record turned off do not leak into the lines below it.
+            (";off x IN TXT ( a\r\n;off note IN TXT b\\\r\n", vec![2]),
+        ] {
+            let mut cut = Cut::new(text);
+            let refused = loop {
+                match cut.next_entry() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break false,
+                    Err(_) => break true,
+                }
+            };
+            assert!(refused, "the cut refuses {text:?}");
+            assert_eq!(scan(text), lines, "{text:?}");
         }
     }
 

@@ -27,10 +27,14 @@
 //!   change, and for no other text of one file. The zone of a text warns of such a backslash
 //!   (`ZoneWarning::DanglingEscape`, ADR-173) only where the text ends so. A comment that ends in a
 //!   backslash gives `Canonical` and no warning, so the other way does not hold.
-//! - A change of nothing gives the text back byte for byte.
+//! - A change of nothing gives the text back byte for byte, but for each backslash right before a
+//!   CRLF line end, which escapes the CR: `apply` writes it as `\013` in place, and nothing else
+//!   changes (ADR-174, reviews ECP-001 and ECP-002). The places come from the scan of the zone
+//!   crate (`crlf_escapes_for_fuzzing`). No such backslash gives `Canonical`.
 //! - The text reads back into a zone, with no refusal of any kind, and the zone holds the records
 //!   and the records turned off of the replayed zone, each by its owner as written, its type, its
-//!   data and its lifetime. Its ANAMEs stay as they were, because a change carries no ANAME.
+//!   data and its lifetime. Its ANAMEs stay as they were, because a change carries no ANAME. It
+//!   warns of no backslash before a CRLF line end: the server writes none.
 //!
 //! The times of aging (A2b-2 of `10-dynamic-updates-later.md`, ADR-156): where the change part of
 //! the input starts with the byte 0xA2, its steps are four bytes, and a step whose first byte has
@@ -66,7 +70,10 @@ use std::collections::HashMap;
 use dns_proto::{Name, RData, Record, RecordType, Ttl, TxtData};
 use libfuzzer_sys::fuzz_target;
 use zone::journal::Transaction;
-use zone::{Change, Files, Refreshed, Rewrite, Zone, ZoneId, ZoneWarning, marks_for_fuzzing};
+use zone::{
+    Change, Files, Refreshed, Rewrite, Zone, ZoneId, ZoneWarning, crlf_escapes_for_fuzzing,
+    marks_for_fuzzing,
+};
 
 /// The steps of one change at most, so an input of any length costs a bounded change.
 const MAX_STEPS: usize = 16;
@@ -117,6 +124,19 @@ fn identities<'r>(records: impl Iterator<Item = &'r Record<'static>>) -> Vec<Ide
 /// Whether `text` ends in a backslash that no backslash before it escapes.
 fn ends_in_escape(text: &str) -> bool {
     text.bytes().rev().take_while(|byte| *byte == b'\\').count() % 2 == 1
+}
+
+/// `text` with the backslash at each place of `escapes` written as `\013`, as `apply` writes it.
+fn with_decimal_escapes(text: &str, escapes: &[(usize, usize)]) -> String {
+    let mut out = String::with_capacity(text.len() + 3 * escapes.len());
+    let mut from = 0;
+    for &(_, at) in escapes {
+        out.push_str(&text[from..at]);
+        out.push_str("\\013");
+        from = at + 1;
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// The records and the records turned off after one step, or `None` for a step that changes
@@ -604,10 +624,11 @@ fuzz_target!(|data: &[u8]| {
         }
         return;
     }
+    let escapes = crlf_escapes_for_fuzzing(text);
     assert_eq!(
-        document.apply(&Change::default()).as_deref(),
-        Ok(text),
-        "a change of nothing changed the text"
+        document.apply(&Change::default()),
+        Ok(with_decimal_escapes(text, &escapes)),
+        "a change of nothing changed more than the backslashes before a CRLF line end"
     );
     let Some((change, after)) = replayed else {
         return;
@@ -645,6 +666,13 @@ fuzz_target!(|data: &[u8]| {
     let read = Zone::read(id, apex, &result).unwrap_or_else(|refused| {
         panic!("the text that apply wrote is refused: {refused}\n{result:?}")
     });
+    assert!(
+        !read
+            .warnings()
+            .iter()
+            .any(|warning| matches!(warning, ZoneWarning::EscapedCrlf { .. })),
+        "the text that apply wrote holds a backslash before a CRLF line end: {result:?}"
+    );
     assert_eq!(
         identities(read.holds()),
         identities(after.holds()),

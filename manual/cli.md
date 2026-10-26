@@ -256,7 +256,9 @@ A serial that is the same as the served one moves too, where the records differ.
 file stays as the old revision wrote it. Where an `$INCLUDE` line splits the file, the rollback
 writes the whole zone into `records.zone`, and the log has a warning. The file that the line named
 stays, and nothing reads it. A `records.zone` that ends in a backslash that escapes nothing is
-written whole too, with the same records and without the backslash.
+written whole too, with the same records and without the backslash. A `records.zone` with a
+backslash right before a CRLF line end keeps its layout: the rollback writes each such backslash as
+`\013`, so the word keeps the CR and the warning goes.
 
 The serial stays as the old revision wrote it for a zone that the running revision does not hold,
 such as one deleted since. It also stays, with a warning in the log, in three cases: the name of
