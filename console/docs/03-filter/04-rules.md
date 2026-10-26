@@ -73,8 +73,9 @@ the server by hand.
 
 - Three tabs, one for each list, with the active tab in `?tab=` (ADR-024.7). A tab with a change or
   an error shows the mark of ADR-024.5.
-- The draft is the scope `block`, `allow` and `regex` of the settings form of the file `blocking`
-  (ADR-040). One save sends each list that changed, and one review lists every change.
+- The draft is the draft of lists of `lib/settings/lists-draft.ts`, with the lists `block`, `allow`
+  and `regex` (ADR-040). Each list has its own conflict and its own pick, under one tag (ADR-043). One save
+  sends each list that changed, and one review lists every change.
 - A list is virtual (`lib/virtual.ts`), because it can hold 10,000 names. "Find a name" filters the
   rows of the draft by text, in the browser. The read holds the whole list, so the filter is
   complete.
@@ -198,10 +199,16 @@ task.
 - [x] Write the members of a name and of a pattern with their schema tests, the summary line of a
       pattern and the filter of the rows. Write the rule that takes the mode and the addresses out
       of an allow rule. All go in `lib/rules/`, with their tests. About 350 lines.
-- [ ] Build the page with the names: the route, the row of Rules in the sidebar table of
-      `05-page-map.md`, `nav.rules` in `common.json`, and the counts of
-      `tests/lib/navigation.test.ts`. Build the three tabs, the virtual list, the filter, the dialog
-      of a name, the review and the empty states. About 400 lines.
+- [x] Move the draft of the Blocklists page into a draft of lists in `lib/settings/lists-draft.ts`,
+      with its hook `hooks/use-lists-edit.ts`. Each list has its own base, conflict and pick, under
+      one tag, one save and one review (ADR-043). The sources are the case of one list. The tests of the
+      draft move to `tests/lib/settings/lists-draft.test.ts`, with tests of two lists at once.
+- [ ] Build the page with the names, read-only: the route, the row of Rules in the sidebar table
+      of `05-page-map.md`, `nav.rules` in `common.json`, and the counts of
+      `tests/lib/navigation.test.ts`. Build the three tabs, the virtual list, the filter and the
+      empty states. About 350 lines.
+- [ ] Build the dialog of a name, the question of a removal with "Undo", the save bar and the
+      review. About 350 lines.
 - [ ] Build the dialog of a pattern, with the groups of `GET /api/clients`. Add the words test of
       the page. Write `manual/rules.md` and add it to `manual/README.md`. About 350 lines.
 
@@ -210,6 +217,10 @@ task.
 - `tests/lib/rules/entries.test.ts`: the members against the fixture, a name taken in its list, and
   a name in the other list. A pattern with no groups and no types, and a change of the mode that
   clears the addresses. A change of the action to allow takes out `mode`, `block_v4` and `block_v6`.
+- `tests/lib/settings/lists-draft.test.ts`, shared with `02-blocklists.md`: two lists at once. A
+  save sends only the lists that changed. A refusal at a place in the second list marks its entry.
+  A read over the edit of one list is a conflict of that list alone, and the other list takes the
+  read. Each list takes its own pick, and the last pick brings the tag of the new read.
 - `tests/lib/settings/list-changes.test.ts`, shared with `02-blocklists.md`: the removal of the
   first of three patterns gives exactly one removal. Two patterns with the same text stay apart by
   their keys.

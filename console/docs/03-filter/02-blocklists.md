@@ -259,9 +259,9 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 
 - The rows follow the order of `source` in the file, and each row takes its state from the report of
   its id. "The states of the page" above gives the states of a row and of the page.
-- The draft is the scope `source` of the settings form of the file `blocking` (ADR-040). So the key
-  rule, the merge after a 409, the save bar, the review and the leave guard are those of the
-  settings forms. The list is one value of the draft (ADR-033).
+- The draft is the draft of lists of `lib/settings/lists-draft.ts`, with the one list `source`
+  (ADR-040). The Rules page uses it with three lists. The key rule, the merge after a 409, the save
+  bar, the review and the leave guard are those of the settings forms.
 - Each entry of the draft has a key of the console, set at the read or at the add, and never sent
   (ADR-040.3). The marks, the "Undo" of a removal and the review follow that key, not the place. A
   read again keeps the keys of a list that equals the old base by value. The merge compares the
@@ -527,6 +527,11 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
   and b moved below c gives "Move b from 1 to 2". A source moved from first to last in a list of 300
   gives one move line. A list of 10,000 with `moves: false` gives its removal, its change and its
   add alone. Two entries with the same text stay apart by their keys.
+- `tests/lib/settings/lists-draft.test.ts`: the draft of the sources as a list of its own. Its add,
+  edit, move, removal and "Undo", the merge after a 409, a conflict and both picks, the keys of
+  "Keep your list" by value and by id, the save, the check and their refusals.
+- `tests/lib/blocklists/edits.test.ts`: the list of the sources, `joinRows`, `takenIds` and
+  `aboutDevices`.
 - `tests/lib/settings/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
   of `url` and of `source`. `fieldOfProblem` with the scope `source` gives null for `refresh_hours`.
   `entryOfProblem` and `fieldOfProblem` give null for `group.kids.sources` of `clients.toml`.

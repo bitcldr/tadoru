@@ -1074,3 +1074,27 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     revision and the draft: the changes of the draft, and each change of the other writer that the
     draft does not hold, such as an added source as a removal.
   - An entry that both sides changed shows as a change of its members, not as a removal and an add.
+
+## ADR-043: Each list of a draft has its own conflict and its own pick, under one tag (extends ADR-040.3 and ADR-042)
+
+- **Context:** The Rules page changes three lists of `blocking.toml`, `block`, `allow` and `regex`,
+  with one tag, one save and one review (ADR-040). The draft of the sources had one list, so a
+  conflict was one conflict and one pick (ADR-042). A read of another revision can now change one
+  list over the edits and leave another one alone. On 2026-10-26, Zeus decided the rules in the
+  review of task 2a of `04-rules.md`, which moved the draft of the Blocklists page into a draft of
+  lists in `lib/settings/lists-draft.ts`.
+- **Decision:**
+  1. Each list of the draft has its own base, its own conflict and its own pick, under one tag, one
+     save and one review. A save sends each list that changed, and only those.
+  2. A read over the edits treats each list on its own, as ADR-040.3 and ADR-042 say. A list with
+     no edit takes the new read at once, before any pick. The old tag stays while any list waits for
+     a pick, so the save waits too.
+  3. The tag of the new read comes with the last pick. It also comes where the last waiting list
+     ends its conflict with no pick: an edit or an "Undo" that leaves that list with no change, or
+     "Discard". Such a list takes the read that waited, and each of its entries that equals an entry
+     of the old base by value keeps the key of that entry.
+- **Consequences:**
+  - A conflict in one list does not stop the user from seeing the new read of another list.
+  - The Blocklists page is the case of one list, and behaves as before. Where its conflict ends
+    with no pick, it now takes the newer read and its tag, so the next save does not answer 409.
+  - The Devices page can use the same draft for the lists of `clients.toml`.
