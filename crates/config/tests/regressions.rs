@@ -1,5 +1,5 @@
-//! Every input that ever failed the `setting_write` and `blocking_read` fuzz targets, replayed
-//! under `cargo test`, and the seeds of the targets, written and replayed here.
+//! Every input that ever failed the `setting_write`, `blocking_read` and `clients_read` fuzz
+//! targets, replayed under `cargo test`, and the seeds of the targets, written and replayed here.
 //!
 //! Two layers, for the reason given in `crates/dns-proto/tests/regressions.rs`: a named test per
 //! input stating what it must do, and a replay of every file so a new crash file joins by being
@@ -20,6 +20,10 @@ mod setting_write;
 /// The input of the target `blocking_read` and what it holds the read to.
 #[path = "support/blocking_read.rs"]
 mod blocking_read;
+
+/// The input of the target `clients_read` and what it holds the read to.
+#[path = "support/clients_read.rs"]
+mod clients_read;
 
 fn fuzz_dir(kind: &str) -> PathBuf {
     target_dir(kind, "setting_write")
@@ -300,4 +304,125 @@ fn only_an_unknown_group_parts_the_file_from_the_set() {
     assert!(set("default").is_ok());
     let refused = set("kids").expect_err("no group kids");
     assert_eq!(refused.setting.as_deref(), Some("regex[0].groups"));
+}
+
+/// The seeds of `clients_read`, each with whether the check passes it: the file as it ships, a
+/// file of every list, and the refusals of a parse, of a key the file does not take, of the checks
+/// of a client and of a group, and of the bounds.
+fn clients_seeds() -> Vec<(&'static str, String, bool)> {
+    let every = "# the house\n[[group]]\nname = \"kids\"\nsources = \"all\"\n\
+        allow = [\"school.example\"]\nblock = [\"games.example.net\"]\nmode = \"address\"\n\
+        block_v4 = \"192.0.2.1\"\n\n[[group]]\nname = \"default\"\nsources = []\nblocking = false\n\n\
+        [[client]]\nname = \"tablet\"\naddresses = [\"192.0.2.10\", \"2001:db8::10\"]\n\
+        group = \"kids\"\n\n[[client]]\nname = \"desk\"\nsubnets = [\"198.51.100.0/24\"]\n\
+        arrived_on = [\"192.0.2.53\"]\n";
+    let groups: String = (0..64)
+        .map(|at| format!("[[group]]\nname = \"g{at}\"\nsources = \"all\"\n"))
+        .collect();
+    let text = |text: &str| text.to_owned();
+    vec![
+        ("shipped", text(ConfigFile::Clients.default_text()), true),
+        ("empty", String::new(), true),
+        ("every-list", text(every), true),
+        (
+            "crlf",
+            text("# x\r\n[[client]]\r\nname = \"tv\"\r\naddresses = [\"192.0.2.4\"]"),
+            true,
+        ),
+        ("unparsable", text("[[client]\nname = \"tv\"\n"), false),
+        (
+            "unknown-key",
+            text("[[group]]\nname = \"kids\"\nsources = \"all\"\nnosuch = 1\n"),
+            false,
+        ),
+        (
+            "default-client",
+            text("[[client]]\nname = \"default\"\naddresses = [\"192.0.2.4\"]\n"),
+            false,
+        ),
+        ("no-selector", text("[[client]]\nname = \"tv\"\n"), false),
+        (
+            "unknown-group",
+            text("[[client]]\nname = \"tv\"\naddresses = [\"192.0.2.4\"]\ngroup = \"nobody\"\n"),
+            false,
+        ),
+        ("no-sources", text("[[group]]\nname = \"kids\"\n"), false),
+        ("too-many-groups", groups, false),
+        (
+            "group-of-a-source",
+            text("[[group]]\nname = \"kids\"\nsources = [\"strict\"]\n"),
+            true,
+        ),
+    ]
+}
+
+/// The seeds of `clients_read`: written where `TADORU_WRITE_FUZZ_SEEDS` is set, and else held to
+/// the files, which the target reads alike.
+#[test]
+fn clients_seeds_are_written_and_hold() {
+    let dir = target_dir("seeds", "clients_read");
+    for (name, text, passes) in clients_seeds() {
+        let read = clients_read::decode(text.as_bytes()).expect("a seed is text");
+        assert_eq!(clients_read::check(read), passes, "{name}");
+        let path = dir.join(name);
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).expect("the seed directory");
+            std::fs::write(&path, &text).expect("a seed written");
+        }
+        assert_eq!(
+            std::fs::read(&path).ok(),
+            Some(text.into_bytes()),
+            "{name} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds"
+        );
+    }
+}
+
+/// Every file under `regressions/clients_read/` holds the rules of the target. The target has
+/// found no crash, so the directory holds no input, and this says so rather than passing on
+/// nothing.
+#[test]
+fn every_clients_regression_holds() {
+    let dir = target_dir("regressions", "clients_read");
+    assert!(
+        inputs(&dir).is_empty(),
+        "flip this assertion with the first crash file"
+    );
+    for (name, bytes) in inputs(&dir) {
+        if let Some(text) = clients_read::decode(&bytes) {
+            eprintln!("replaying {name}");
+            let _ = clients_read::check(text);
+        }
+    }
+}
+
+/// The one case where the file passes and the set refuses: a group that names a source the
+/// default `blocking.toml` lacks. `all` and an empty list name none.
+#[test]
+fn only_a_named_source_parts_the_clients_file_from_the_set() {
+    let root = std::path::Path::new(clients_read::ROOT);
+    let set = |sources: &str| {
+        let text = format!("[[group]]\nname = \"kids\"\nsources = {sources}\n");
+        config::check_set(root, &[("clients.toml", text.as_str())])
+    };
+    assert!(set("\"all\"").is_ok());
+    assert!(set("[]").is_ok());
+    let refused = set("[\"strict\"]").expect_err("no source strict");
+    assert_eq!(refused.setting.as_deref(), Some("group.kids.sources"));
+}
+
+/// A file with a group of `all` and a group of source ids passes alone, and the set refuses it at
+/// the group that names the ids, whichever of the two comes first.
+#[test]
+fn the_set_names_the_group_that_names_a_source() {
+    let all = "[[group]]\nname = \"guests\"\nsources = \"all\"\n";
+    let ids = "[[group]]\nname = \"kids\"\nsources = [\"strict\"]\n";
+    for text in [format!("{all}\n{ids}"), format!("{ids}\n{all}")] {
+        assert!(clients_read::check(&text), "{text}");
+        let refused = config::check_set(
+            std::path::Path::new(clients_read::ROOT),
+            &[("clients.toml", text.as_str())],
+        )
+        .expect_err("no source strict");
+        assert_eq!(refused.setting.as_deref(), Some("group.kids.sources"));
+    }
 }

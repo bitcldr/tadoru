@@ -1,0 +1,23 @@
+# the house
+[[group]]
+name = "kids"
+sources = "all"
+allow = ["school.example"]
+block = ["games.example.net"]
+mode = "address"
+block_v4 = "192.0.2.1"
+
+[[group]]
+name = "default"
+sources = []
+blocking = false
+
+[[client]]
+name = "tablet"
+addresses = ["192.0.2.10", "2001:db8::10"]
+group = "kids"
+
+[[client]]
+name = "desk"
+subnets = ["198.51.100.0/24"]
+arrived_on = ["192.0.2.53"]

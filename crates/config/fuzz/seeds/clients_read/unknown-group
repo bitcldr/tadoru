@@ -1,0 +1,4 @@
+[[client]]
+name = "tv"
+addresses = ["192.0.2.4"]
+group = "nobody"
