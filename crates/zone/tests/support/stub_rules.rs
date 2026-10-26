@@ -6,12 +6,92 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use dns_proto::Name;
-use zone::{LearnedStub, StubServer, StubServers, StubState};
+use zone::{
+    LearnedStub, MAX_TEXT_BYTES, StubServer, StubServers, StubState, StubWarning, Zone, ZoneError,
+    ZoneId,
+};
+
+/// The lines of the warnings of a backslash at the very end of the file of `stub`, and the file
+/// that each names.
+fn dangling_of(stub: &StubServers) -> Vec<(String, usize)> {
+    stub.warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            StubWarning::DanglingEscape { file, line, .. } => Some((file.clone(), *line)),
+            StubWarning::Unreachable { .. } => None,
+        })
+        .collect()
+}
+
+/// The line where the check of a new text refuses `text` as `records.zone`, or `None`. Any other
+/// refusal is a defect of the check.
+fn refused_end(text: &str, named: &str) -> Option<usize> {
+    let id = ZoneId::new("stub").expect("an id this check writes");
+    match Zone::check_new_text(&id, "records.zone", text) {
+        Ok(()) => None,
+        Err(ZoneError::Line { line, .. }) => Some(line),
+        Err(other) => {
+            panic!("{named}: the check of a new text refused for another reason: {other}")
+        }
+    }
+}
+
+/// The two texts that differ by one backslash at the very end of `text`, and the last line: the
+/// mended text, whose last bare word ends without it, and the text that ends in it, where it
+/// escapes nothing. The reader reads the two alike, the second with a warning at that line
+/// (ADR-173). `None` where `text` does not end in a bare word: a blank, a parenthesis, a quote or a
+/// line end at the end makes the backslash a word of its own, and a comment or a quoted string that
+/// runs to the end makes it no escape at all. A text at the bound of a zone has no room for it.
+fn mended_and_ended(text: &str, named: &str) -> Option<(String, String, usize)> {
+    let (mended, ended) = match refused_end(text, named) {
+        Some(_) => (text.strip_suffix('\\')?.to_owned(), text.to_owned()),
+        None => (text.to_owned(), format!("{text}\\")),
+    };
+    let last = mended.bytes().last()?;
+    if matches!(last, b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' | b'"')
+        || mended.len() >= MAX_TEXT_BYTES
+        || refused_end(&mended, named).is_some()
+    {
+        return None;
+    }
+    let line = refused_end(&ended, named)?;
+    Some((mended, ended, line))
+}
 
 /// Hold the reader of a `stub.zone` to its rules on any text: a stub or a refusal, never a panic.
 /// A stub holds the rules of its servers and timers within their bounds, its text reads back
-/// equal, and its state follows its age.
+/// equal, and its state follows its age. A body that ends in a backslash that escapes nothing
+/// warns of `stub.zone` at its last line, and its text, which holds no such backslash, reads back
+/// with the same servers, timers and primaries and without that warning (ADR-173, review RBSA-001).
 pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
+    // Where the text without a backslash at its end reads, the text with it reads too, with the
+    // same servers, timers and primaries, and the warning of stub.zone at its last line. A reader
+    // that refuses such a backslash in a stub that runs fails here (review RBSC-002).
+    if text.contains('\n')
+        && let Some((mended, ended, line)) = mended_and_ended(text, named)
+        && let Ok(read) = LearnedStub::read(apex, &mended)
+    {
+        let again = LearnedStub::read(apex, &ended).unwrap_or_else(|error| {
+            panic!(
+                "{named}: a backslash at the end of a learned stub that reads is refused: {error}"
+            )
+        });
+        assert_eq!(
+            again.servers().servers(),
+            read.servers().servers(),
+            "{named}"
+        );
+        assert_eq!(
+            (again.timers(), again.primaries(), again.refreshed()),
+            (read.timers(), read.primaries(), read.refreshed()),
+            "{named}"
+        );
+        assert_eq!(
+            dangling_of(again.servers()),
+            [(String::from("stub.zone"), line)],
+            "{named}"
+        );
+    }
     let Ok(stub) = LearnedStub::read(apex, text) else {
         return;
     };
@@ -19,7 +99,17 @@ pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
     let body = format!("\n{}", text.split_once('\n').map_or("", |(_, body)| body));
     stub_holds(apex, &body, named);
     let servers = StubServers::read(apex, &body).expect("the body of a learned stub");
-    assert_eq!(stub.servers(), &servers, "{named}: the servers of the body");
+    assert_eq!(
+        stub.servers().servers(),
+        servers.servers(),
+        "{named}: the servers of the body"
+    );
+    let dangling = refused_end(&body, named).map(|line| (String::from("stub.zone"), line));
+    assert_eq!(
+        dangling_of(stub.servers()),
+        Vec::from_iter(dangling.clone()),
+        "{named}: the warning of a backslash at the end names stub.zone"
+    );
     // The bounds of the design, written here rather than taken from the constants, so a change
     // of a bound fails the check.
     let secs = Duration::from_secs;
@@ -37,7 +127,26 @@ pub fn learned_holds(apex: &Name<'_>, text: &str, named: &str) {
         "{named}: {timers:?}"
     );
     let again = LearnedStub::read(apex, &stub.to_text()).expect("the text of a learned stub");
-    assert_eq!(again, stub, "{named}: the text does not read back");
+    match dangling {
+        None => assert_eq!(again, stub, "{named}: the text does not read back"),
+        Some(_) => {
+            assert_eq!(
+                again.servers().servers(),
+                stub.servers().servers(),
+                "{named}: the servers do not read back"
+            );
+            assert_eq!(
+                (again.timers(), again.primaries(), again.refreshed()),
+                (stub.timers(), stub.primaries(), stub.refreshed()),
+                "{named}: the timers, the primaries and the time do not read back"
+            );
+            assert_eq!(
+                dangling_of(again.servers()),
+                [],
+                "{named}: its text ends so"
+            );
+        }
+    }
     let refreshed = stub.refreshed();
     let at = |seconds: Duration| refreshed + seconds;
     assert_eq!(stub.state(at(Duration::ZERO)), StubState::Fresh, "{named}");
@@ -89,6 +198,22 @@ pub fn sendable(address: std::net::IpAddr) -> bool {
 /// Hold the static stub reader to its rules on the text of `records.zone`, as `config` reads a
 /// static stub: the servers or a refusal, never a panic. `named` says where the text came from.
 pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
+    // Where the text without a backslash at its end reads, the text with it reads too, with the
+    // same servers and the warning at its last line. A reader that refuses such a backslash in a
+    // stub that runs fails here (review RBSC-002).
+    if let Some((mended, ended, line)) = mended_and_ended(text, named)
+        && let Ok(read) = StubServers::read(apex, &mended)
+    {
+        let again = StubServers::read(apex, &ended).unwrap_or_else(|error| {
+            panic!("{named}: a backslash at the end of a stub that reads is refused: {error}")
+        });
+        assert_eq!(again.servers(), read.servers(), "{named}");
+        assert_eq!(
+            dangling_of(&again),
+            [(String::from("records.zone"), line)],
+            "{named}"
+        );
+    }
     let stub = match StubServers::read(apex, text) {
         Ok(stub) => stub,
         Err(error) => {
@@ -134,9 +259,18 @@ pub fn stub_holds(apex: &Name<'_>, text: &str, named: &str) {
         servers.iter().any(|server| reachable(&server)),
         "{named}: no server to ask"
     );
+    let unreachable = stub
+        .warnings()
+        .iter()
+        .filter(|warning| matches!(warning, StubWarning::Unreachable { .. }))
+        .count();
     assert_eq!(
-        stub.warnings().len(),
+        unreachable,
         servers.iter().filter(|server| !reachable(server)).count(),
         "{named}"
     );
+    // One warning of a backslash at the very end, at the line where the check of a new text
+    // refuses the same text, and none where it does not (ADR-173, review RBSA-001).
+    let dangling = refused_end(text, named).map(|line| (String::from("records.zone"), line));
+    assert_eq!(dangling_of(&stub), Vec::from_iter(dangling), "{named}");
 }

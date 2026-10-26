@@ -48,6 +48,13 @@
 //!   (`09-authoritative-zones/05-dynamic-updates.md`).
 //! - `Zones::unchecked` and then `UncheckedZones::check` give a set of one what `Zones::new` gives:
 //!   the same set, or the same refusal (`09-authoritative-zones/01-zone-lookup.md`).
+//! - A backslash at the very end of a file that escapes nothing (ADR-173). The reader never refuses
+//!   with `Problem::DanglingEscape`. `Zone::check_new_text` of each file of the input refuses with
+//!   it alone, where the file ends in an odd run of backslashes, at its last line. In a zone that
+//!   read, each file that an `$INCLUDE` reached warns with `ZoneWarning::DanglingEscape` exactly
+//!   where that check refuses it, at the same line. Where the byte before that backslash is part of
+//!   its word, the input without the backslash reads as the same zone, with no such warning for the
+//!   file. The export of a zone never ends so.
 //!
 //! `docs/04-blocking-and-first-deploy/10-local-zone-lite.md` has the format and the limits.
 
@@ -314,6 +321,140 @@ fn marks_hold(text: &str, apex: &Name<'static>, zone: &Zone) {
     assert!(none.refreshed.is_empty(), "a plain comment gave a time");
 }
 
+/// The input `text` with the file `name` replaced by `part`, the files joined by NUL bytes as
+/// [`files_of`] cuts them.
+fn with_part(text: &str, name: &str, part: &str) -> String {
+    let at = match name {
+        Files::START => 0,
+        other => {
+            1 + INCLUDED
+                .iter()
+                .position(|included| *included == other)
+                .expect("a file this target names")
+        }
+    };
+    let mut parts: Vec<&str> = text.splitn(1 + INCLUDED.len(), '\0').collect();
+    parts[at] = part;
+    parts.join("\0")
+}
+
+/// The line that `Zone::check_new_text` refuses the file `name` of the input `part` at, or `None`.
+/// A refusal is of a backslash at the end alone, and names the file and its last line.
+fn refused_end(name: &str, part: &str) -> Option<usize> {
+    let id = ZoneId::new("fuzzed").expect("an id this target writes");
+    let refused = Zone::check_new_text(&id, name, part).err()?;
+    let ZoneError::Line {
+        file,
+        line,
+        problem: Problem::DanglingEscape,
+        ..
+    } = &refused
+    else {
+        panic!("the check of a new text refused for another reason: {refused}");
+    };
+    assert_eq!(file, name, "the check named another file");
+    let run = part.bytes().rev().take_while(|byte| *byte == b'\\').count();
+    assert_eq!(
+        run % 2,
+        1,
+        "a refusal of {name}, which ends in {run} backslashes"
+    );
+    assert_eq!(
+        *line,
+        part.matches('\n').count() + 1,
+        "a refusal of {name} at a line that is not its last"
+    );
+    Some(*line)
+}
+
+/// Whether the file `part`, in a zone that read, must end in a backslash that escapes nothing, by
+/// an oracle apart from the reader: it ends in an odd run of backslashes, and its last line holds
+/// no `;` and no `"` after the mark `;off ` that can open it. Then the run is the end of a bare
+/// word, whose backslashes pair from the left, and the last one escapes nothing. A zone that read
+/// cut each file that it reached to its end, so the cut met that run. Any other text can hold the
+/// run in a comment or a quoted string, and the oracle says nothing about it.
+fn must_mark(part: &str) -> bool {
+    let run = part.bytes().rev().take_while(|byte| *byte == b'\\').count();
+    let last = part.rsplit('\n').next().unwrap_or_default();
+    let opened = last.trim_start_matches([' ', '\t']);
+    let body = opened.strip_prefix(";off ").unwrap_or(last);
+    run % 2 == 1 && !body.contains([';', '"'])
+}
+
+/// The rules of a backslash at the very end of a file (ADR-173), for the files `names` of the input
+/// `text`, read as `zone` at `apex`.
+fn dangling_holds(text: &str, apex: &Name<'static>, names: &[&'static str], zone: &Zone) {
+    let unread: HashSet<&str> = zone
+        .warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            ZoneWarning::Unread { file, .. } => Some(file.as_str()),
+            _ => None,
+        })
+        .collect();
+    let warned: HashMap<&str, usize> = zone
+        .warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            ZoneWarning::DanglingEscape { file, line, .. } => Some((file.as_str(), *line)),
+            _ => None,
+        })
+        .collect();
+    for name in names {
+        let part = part_of(text, name).unwrap_or_default();
+        let refused = refused_end(name, part);
+        if unread.contains(name) {
+            assert!(
+                !warned.contains_key(name),
+                "a warning of {name}, which no line read"
+            );
+            continue;
+        }
+        assert_eq!(
+            warned.get(name).copied(),
+            refused,
+            "the warning and the check disagree about {name}"
+        );
+        assert!(
+            !must_mark(part) || refused.is_some(),
+            "{name} ends in a backslash that escapes nothing, and nothing marked it"
+        );
+        let Some(_) = refused else {
+            continue;
+        };
+        // The backslash is the last byte, and the byte before it is part of the word of the
+        // backslash: then the word is the same without it. A blank, a line end or a parenthesis
+        // before it makes the backslash a word of its own, which reads as an empty word.
+        let kept = &part[..part.len() - 1];
+        if kept
+            .bytes()
+            .next_back()
+            .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')'))
+        {
+            continue;
+        }
+        let whole = with_part(text, name, kept);
+        let (files, _) = files_of(&whole);
+        let again = Zone::read_files(
+            ZoneId::new("fuzzed").expect("an id this target writes"),
+            apex.clone(),
+            &files,
+        )
+        .unwrap_or_else(|error| panic!("the text without the backslash is refused: {error}"));
+        assert_eq!(
+            content(&again),
+            content(zone),
+            "the backslash changed the zone"
+        );
+        assert!(
+            !again.warnings().iter().any(
+                |warning| matches!(warning, ZoneWarning::DanglingEscape { file, .. } if file == name)
+            ),
+            "a warning of {name} without its backslash"
+        );
+    }
+}
+
 /// What a zone charges toward [`MAX_RECORDS`]: its records, each ANAME target, and each record
 /// turned off.
 fn charged(zone: &Zone) -> usize {
@@ -361,6 +502,21 @@ fuzz_target!(|data: &[u8]| {
     let zone = match Zone::read_files(id, apex.clone(), &files) {
         Ok(zone) => zone,
         Err(error) => {
+            // The reader takes a backslash at the end with a warning, and refuses no file for it
+            // (ADR-173). The check of a new text still holds for each file of the input.
+            assert!(
+                !matches!(
+                    error,
+                    ZoneError::Line {
+                        problem: Problem::DanglingEscape,
+                        ..
+                    }
+                ),
+                "the reader refused a backslash at the end: {error}"
+            );
+            for name in &names {
+                refused_end(name, part_of(&text, name).unwrap_or_default());
+            }
             // A refusal about one line says which line, and the file of that line. The rest are
             // about the zone as a whole or about the set of zones, and there is no line to name.
             if let ZoneError::Line { line, file, .. } = &error {
@@ -393,6 +549,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     marks_hold(&text, &apex, &zone);
+    dangling_holds(&text, &apex, &names, &zone);
 
     assert!(
         charged(&zone) <= MAX_RECORDS,
@@ -452,6 +609,14 @@ fuzz_target!(|data: &[u8]| {
             content(&again),
             content(&zone),
             "the export changed the zone:\n{exported}"
+        );
+        // The export never ends in a backslash that escapes nothing (ADR-173).
+        assert!(
+            !again
+                .warnings()
+                .iter()
+                .any(|warning| matches!(warning, ZoneWarning::DanglingEscape { .. })),
+            "the export ends in a backslash that escapes nothing:\n{exported}"
         );
     }
 
