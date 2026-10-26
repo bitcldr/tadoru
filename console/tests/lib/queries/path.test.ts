@@ -32,9 +32,13 @@ function group(name: string): DevicePolicy["groups"][number] {
 
 const devices: DevicePolicy = {
   clients: [
-    { name: "default", group: "default" },
-    { name: "laptop", group: "family" },
+    { name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] },
+    { name: "laptop", group: "family", addresses: ["192.168.1.40"], subnets: [], arrived_on: [] },
   ],
+  file: {
+    client: [{ name: "laptop", group: "family", addresses: ["192.168.1.40"], subnets: null, arrived_on: null }],
+    group: [{ name: "family", sources: null, blocking: null }],
+  },
   groups: [group("default"), group("family")],
 }
 

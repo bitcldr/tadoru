@@ -112,7 +112,11 @@ export interface paths {
          *     Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093).
          */
         get: operations["read_blocking"];
-        put?: never;
+        /**
+         * Replace `blocking.toml` with the text in the body.
+         * @description Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+         */
+        put: operations["replace_blocking"];
         post?: never;
         delete?: never;
         options?: never;
@@ -123,6 +127,26 @@ export interface paths {
          * @description Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
          */
         patch: operations["patch_blocking"];
+        trace?: never;
+    };
+    "/api/blocking/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a change of `blocking.toml` as its save would check it, and change nothing.
+         * @description Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+         */
+        post: operations["check_blocking"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/blocking/sources": {
@@ -280,15 +304,46 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The clients and the groups the server is running.
-         * @description Role: any role. This is policy rather than content: it says which machines a name is grouped
-         *     with, and no query, no name and no address of a query.
+         * The clients and the groups the server is running, and `clients.toml`.
+         * @description Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the
+         *     running revision from the disk, so a copy of `clients.toml` that is damaged fails both.
          *
-         *     A caller needs a credential here. The socket alone does not admit a reader.
+         *     Role: any role. On the socket, the server's own uid or root needs no credential (ADR-093). Any
+         *     role sees the addresses, the subnets and the listening addresses that pick each client, in the
+         *     lists and in `file`. It is policy rather than content: no query and no address that asked.
          */
         get: operations["clients"];
-        put?: never;
+        /**
+         * Replace `clients.toml` with the text in the body.
+         * @description Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+         */
+        put: operations["replace_clients"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the clients or the groups of `clients.toml` that this names, and leave the rest of the
+         *     file alone.
+         * @description Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+         */
+        patch: operations["patch_clients"];
+        trace?: never;
+    };
+    "/api/clients/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a change of `clients.toml` as its save would check it, and change nothing.
+         * @description Role: `operator` or `admin`. On the socket, the server's own uid or root needs none (ADR-093).
+         */
+        post: operations["check_clients"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1838,29 +1893,186 @@ export interface components {
             sources: string;
         };
         /**
-         * @description The clients and the groups of the running revision.
+         * @description The clients and the groups of the running revision, and `clients.toml` as that revision holds
+         *     it.
          *
          *     Two lists, and a client carries the name of its group rather than a copy of the policy. To read
-         *     what one machine is tested against, take its `group` and find that name in `groups`.
+         *     what one machine is tested against, take its `group` and find that name in `groups`. The lists
+         *     answer what a query gets, and `file` answers what the file says.
          */
         ClientPolicy: {
             /** @description Every client this revision names, `default` first. */
             clients: components["schemas"]["ClientRow"][];
+            /**
+             * @description `clients.toml` as the running revision holds it, in the shape that a change of the file
+             *     takes back. A top-level key the file leaves out is left out here too, and a key that an
+             *     entry leaves out is `null`. A file that is not there is an object with no key.
+             *
+             *     It differs from the lists in three places. The lists name `default` as a client, give the
+             *     group of a client that names none, and count the entries of a group that the file lists.
+             */
+            file: components["schemas"]["Clients"];
             /** @description Every group this revision holds, `default` first. */
             groups: components["schemas"]["ClientGroup"][];
         };
         /**
-         * @description One client, and the group whose policy applies to it.
+         * @description One client, the group whose policy applies to it, and the selectors that pick it.
          *
-         *     The selectors are not here. This answers what a query gets, which is a name for a log row and a
-         *     group. Read `clients.toml` for the addresses that pick the name.
+         *     The selectors are the ones the server matches with, as the running revision checked them, and
+         *     not the text of the file: `file` of the answer holds that.
          */
         ClientRow: {
+            /**
+             * @description The source addresses that are this client, sorted, such as `192.168.1.20`. Empty for
+             *     `default`.
+             */
+            addresses: string[];
+            /**
+             * @description The listening addresses of this server that make a query this client, sorted. Empty for
+             *     `default`.
+             */
+            arrived_on: string[];
             /** @description The group this client joined, or `default` where it named none. */
             group: string;
             /** @description The name a log row carries. `default` is the client every unmatched query gets. */
             name: string;
+            /**
+             * @description The prefixes whose addresses are this client, longest first, such as `192.168.20.0/24`. A
+             *     prefix of one address reads as the address alone, such as `192.0.2.9`. Empty for
+             *     `default`.
+             */
+            subnets: string[];
         };
+        /**
+         * @description `clients.toml`: who is asking, by name, and the policy each one is under.
+         *
+         *     Entries only. Each `[[client]]` is a name and the selectors that pick it out, each
+         *     `[[group]]` is a policy a client joins, and the file carries no settings of its own.
+         *
+         *     Both in one file because a group is what a client is for.
+         */
+        Clients: {
+            /** @description The clients this server knows about. 256 at most. */
+            client?: components["schemas"]["ClientsClient"][] | null;
+            /**
+             * @description The groups a client joins. 64 at most, and `default` is one of them whether the file
+             *     writes it, so a file that leaves it out holds 63 others.
+             */
+            group?: components["schemas"]["ClientsGroup"][] | null;
+        };
+        /** @description One `[[client]]`: a name, and the selectors that pick it out. */
+        ClientsClient: {
+            /**
+             * @description Source addresses that are this client, of either family. A subnet goes in `subnets`,
+             *     and a link-local IPv6 address is refused. A client has one selector at least and 64 at
+             *     most, across `addresses`, `subnets` and `arrived_on` together.
+             */
+            addresses?: string[] | null;
+            /**
+             * @description Listening addresses of this server. A query sent to one of them is this client, which
+             *     is how an operator names a link rather than a machine. It counts toward the 64 selectors
+             *     of the client.
+             */
+            arrived_on?: string[] | null;
+            /**
+             * @description The `[[group]]` this client is in, by name. A client with no group is in `default`, and
+             *     a name no `[[group]]` in this file declares is refused.
+             */
+            group?: string | null;
+            /**
+             * @description What to call this client. Lower case letters, digits and hyphens, 40 bytes at most,
+             *     and unique in the file. It names the client in a query log row, so it is checked like
+             *     a name. `default` is refused: that is the name every query matching no selector has.
+             */
+            name: string | null;
+            /**
+             * @description Prefixes whose addresses are this client, such as `192.168.20.0/24`. A bare address is
+             *     a range of one. `/0` is refused, because that is what the `default` client means. It
+             *     counts toward the 64 selectors of the client.
+             */
+            subnets?: string[] | null;
+        };
+        /**
+         * @description One `[[group]]`: a blocking policy with a name, that a client joins.
+         *
+         *     A group says which sources apply to its clients, which names it allows or blocks above
+         *     the entries in `blocking.toml`, and what a blocked answer looks like for it.
+         */
+        ClientsGroup: {
+            /**
+             * @description Names allowed for this group alone, above the `[[allow]]` entries of `blocking.toml`.
+             *     A name covers the names under it. No note here, unlike a baseline entry. 1000 at most.
+             */
+            allow?: string[] | null;
+            /**
+             * @description Names blocked for this group alone, above the `[[block]]` entries of `blocking.toml`.
+             *     1000 at most.
+             */
+            block?: string[] | null;
+            /**
+             * @description The IPv4 address to answer with. Only where this group's mode is `address`, which an
+             *     address needs written.
+             */
+            block_v4?: string | null;
+            /**
+             * @description The IPv6 address to answer with. Only where this group's mode is `address`, which an
+             *     address needs written.
+             */
+            block_v6?: string | null;
+            /**
+             * @description Whether anything is tested for this group at all. `true` by default, and `false` is
+             *     how an operator says "no blocking for these machines".
+             * @default true
+             */
+            blocking: boolean | null;
+            /**
+             * @description Whether the canary domain is answered NXDOMAIN for this group. The `canary` of
+             *     `blocking.toml` where this group names none.
+             */
+            canary?: boolean | null;
+            /**
+             * @description Whether the names inside an answer are tested for this group as well as the name asked
+             *     for. The `cname_blocking` of `blocking.toml` where this group names none.
+             */
+            cname_blocking?: boolean | null;
+            /**
+             * @description What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`.
+             *     The `mode` of `blocking.toml` where this group names none. `address` needs `block_v4`
+             *     or `block_v6`.
+             * @enum {string|null}
+             */
+            mode?: "zero" | "nodata" | "nxdomain" | "address" | null;
+            /**
+             * @description What to call this group. The alphabet and the length of a client name. `default` is
+             *     allowed here and means the group every client with no `group` key is in.
+             */
+            name: string | null;
+            /**
+             * @description What this group does about the Private Relay names: `allow` or `block`. The
+             *     `private_relay` of `blocking.toml` where this group names none.
+             * @enum {string|null}
+             */
+            private_relay?: "allow" | "block" | null;
+            sources: null | components["schemas"]["ClientsSourceChoice"];
+        };
+        /** @description The body of `PATCH /api/clients`: the lists of `clients.toml` to change, as `file` of `GET /api/clients` gives them. A list that the body leaves out stays as it is. `client` and `group` take the whole list and replace every block of it, so a key that an entry leaves out takes its default: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. The two lists are checked together, so a group renamed goes in one body with the clients that name it. */
+        ClientsPatch: {
+            /** @description The clients this server knows about. 256 at most. */
+            client?: components["schemas"]["ClientsClient"][] | null;
+            /**
+             * @description The groups a client joins. 64 at most, and `default` is one of them whether the file
+             *     writes it, so a file that leaves it out holds 63 others.
+             */
+            group?: components["schemas"]["ClientsGroup"][] | null;
+        };
+        /**
+         * @description `sources = "all"`, or `sources = ["one", "two"]`.
+         *
+         *     Two shapes for one key, because "every enabled source, including one added tomorrow" is a
+         *     thing a file says rather than a thing a missing key implies. Untagged, so TOML reads the
+         *     word and the list without a wrapper an operator would have to write.
+         */
+        ClientsSourceChoice: string | string[];
         /**
          * @description How far the server trusts the wall clock.
          *
@@ -5841,7 +6053,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5870,6 +6082,142 @@ export interface operations {
             };
         };
     };
+    replace_blocking: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
+                "if-match"?: string | null;
+                /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The whole file, as its own text. Not JSON: this replaces the file, comments and all, byte for byte. Any content type is taken. A server that has no `blocking.toml` gets one, and an empty body writes an empty file, so every setting is at its default and every list is empty */
+        requestBody: {
+            content: {
+                /**
+                 * @example # what this house blocks
+                 *     mode = "nxdomain"
+                 *
+                 *     [[block]]
+                 *     name = "ads.example.com"
+                 *     note = "the banner"
+                 */
+                "text/plain": string;
+            };
+        };
+        responses: {
+            /** @description Applied, with the revision it became */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:9d04e7b3c15a28f6e0b1c4a7",
+                     *       "revision": 2
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Applied"];
+                };
+            };
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 4 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A file the server cannot use, or a key that `blocking.toml` does not take */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the change failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     patch_blocking: {
         parameters: {
             query?: never;
@@ -5884,7 +6232,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        /** @description The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A file that has no `blocking.toml` gets one. A whole read sent back writes every setting it holds into the file, so send the settings that change alone */
+        /** @description The settings to change. Anything left out is left alone, and the comments and the layout of the file survive. A key sent as `null` is taken out of the file, so its default applies, and its commented line from the default file comes back. A key this server does not know is refused rather than ignored, also as `null`. A list of tables, `source`, `block`, `allow` or `regex`, goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. A list of objects for any other setting is refused. A server that has no `blocking.toml` gets one with the first change that writes into it, and a change that leaves it empty adds none and spends no revision. A whole read sent back writes every setting it holds into the file, so send the settings that change alone */
         requestBody: {
             content: {
                 /**
@@ -5926,7 +6274,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -5962,7 +6310,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The body passes the limit of this route, 1 MiB (`body-too-large`). */
+            /** @description The body passes the limit of this route, 4 MiB (`body-too-large`). */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -6008,6 +6356,161 @@ export interface operations {
                 };
             };
             /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    check_blocking: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is */
+                "if-match"?: string | null;
+                /** @description The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The change, as its save takes it. A JSON object is checked as `PATCH /api/blocking` applies it. A `text/plain` body is checked as `PUT /api/blocking` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. Up to 4 MiB */
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "regex": [
+                 *         {
+                 *           "pattern": "^ads\\."
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["BlockingPatch"];
+                /**
+                 * @example mode = "nxdomain"
+                 *
+                 *     [[block]]
+                 *     name = "ads.example.com"
+                 */
+                "text/plain": string;
+            };
+        };
+        responses: {
+            /** @description The change passed every check of its save, or its save would make no new revision (`unchanged`). Whether a source answers is not checked: the refresh after the save reads it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "results_owed": false,
+                     *       "revision": 41,
+                     *       "unchanged": false,
+                     *       "waits_for_restart": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["CheckedChange"];
+                };
+            };
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 4 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A content type other than `application/json` and `text/plain` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` is named by its place, such as `regex[1].pattern`, and an entry of `source`, `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `"results_owed": true` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Reading the ledger failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6731,13 +7234,16 @@ export interface operations {
     clients: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description `text/plain` answers with the file's own text, comments and all, which is what `PUT` takes back. Anything else answers with the policy and the file as JSON */
+                accept?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description The clients and the groups of the running revision */
+            /** @description The clients, their selectors and the groups of the running revision, and the file as that revision holds it. Any role sees the addresses, the subnets and the listening addresses that pick each client. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `clients.toml` */
             200: {
                 headers: {
                     /** @description The revision this answer is from, with its record. Send it back as If-Match to write against it */
@@ -6749,14 +7255,57 @@ export interface operations {
                      * @example {
                      *       "clients": [
                      *         {
+                     *           "addresses": [],
+                     *           "arrived_on": [],
                      *           "group": "default",
-                     *           "name": "default"
+                     *           "name": "default",
+                     *           "subnets": []
                      *         },
                      *         {
+                     *           "addresses": [
+                     *             "192.168.1.20"
+                     *           ],
+                     *           "arrived_on": [],
                      *           "group": "kids",
-                     *           "name": "kids-tablet"
+                     *           "name": "kids-tablet",
+                     *           "subnets": []
                      *         }
                      *       ],
+                     *       "file": {
+                     *         "client": [
+                     *           {
+                     *             "addresses": [
+                     *               "192.168.1.20"
+                     *             ],
+                     *             "arrived_on": null,
+                     *             "group": "kids",
+                     *             "name": "kids-tablet",
+                     *             "subnets": null
+                     *           }
+                     *         ],
+                     *         "group": [
+                     *           {
+                     *             "allow": [
+                     *               "school.example.org"
+                     *             ],
+                     *             "block": [
+                     *               "games.example.net",
+                     *               "video.example.net"
+                     *             ],
+                     *             "block_v4": null,
+                     *             "block_v6": null,
+                     *             "blocking": null,
+                     *             "canary": null,
+                     *             "cname_blocking": null,
+                     *             "mode": "nxdomain",
+                     *             "name": "kids",
+                     *             "private_relay": null,
+                     *             "sources": [
+                     *               "hagezi-pro"
+                     *             ]
+                     *           }
+                     *         ]
+                     *       },
                      *       "groups": [
                      *         {
                      *           "allows": 0,
@@ -6794,7 +7343,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -6805,6 +7354,478 @@ export interface operations {
             };
             /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Reading `clients.toml` of the running revision failed, for either answer */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replace_clients: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
+                "if-match"?: string | null;
+                /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The whole file, as its own text. Not JSON: this replaces the file, comments and all, byte for byte. Any content type is taken. The file is checked whole and with `blocking.toml`. A server that has no `clients.toml` gets one, and an empty body writes an empty file, so no client and no group but `default` is left */
+        requestBody: {
+            content: {
+                /**
+                 * @example # the devices of the house
+                 *     [[group]]
+                 *     name = "kids"
+                 *     sources = "all"
+                 *
+                 *     [[client]]
+                 *     name = "kids-tablet"
+                 *     addresses = ["192.168.1.20"]
+                 *     group = "kids"
+                 */
+                "text/plain": string;
+            };
+        };
+        responses: {
+            /** @description Applied, with the revision it became */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:4b8e1f06c27d93a5e0c1b7d2",
+                     *       "revision": 2
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Applied"];
+                };
+            };
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 4 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A file the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`: a group naming a source it does not define, or a group gone that one of its `[[regex]]` rules names */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the change failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_clients: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409 */
+                "if-match"?: string | null;
+                /** @description Names this change, so sending it again answers with the first outcome rather than applying it twice */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The lists to change, `client`, `group` or both, as `file` of `GET /api/clients` gives them. A list left out is left alone. A list goes whole as a list of objects and replaces every block of it, in place, with the keys in the order of the manual and a key at its default left out. A key of an entry sent as `null` is left out of the entry. The comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, so `file` of a read sent back spends no revision. An empty list or `null` takes every block out. The two lists are checked together and with `blocking.toml`, so a group renamed goes in one body with the clients that name it. A server that has no `clients.toml` gets one with the first change that writes an entry, and a change that leaves it empty adds none and spends no revision */
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "client": [
+                 *         {
+                 *           "addresses": [
+                 *             "192.168.1.20"
+                 *           ],
+                 *           "group": "kids",
+                 *           "name": "kids-tablet"
+                 *         }
+                 *       ],
+                 *       "group": [
+                 *         {
+                 *           "block": [
+                 *             "games.example.net"
+                 *           ],
+                 *           "name": "kids",
+                 *           "sources": [
+                 *             "hagezi-pro"
+                 *           ]
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["ClientsPatch"];
+            };
+        };
+        responses: {
+            /** @description Applied, with the revision it became */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "command": "api:5c7e02a9d14b3f68e1a0b7c4",
+                     *       "revision": 2
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Applied"];
+                };
+            };
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 4 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`: a group naming a source it does not define, or a group gone that one of its `[[regex]]` rules names */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Recording the change failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    check_clients: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is */
+                "if-match"?: string | null;
+                /** @description The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save */
+                "idempotency-key"?: string | null;
+                /** @description The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token */
+                "x-csrf-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The change, as its save takes it. A JSON object is checked as `PATCH /api/clients` applies it. A `text/plain` body is checked as `PUT /api/clients` applies the same text. The content type picks one, so a check takes these two types alone, where `PUT` takes text in any type. The file is checked with `blocking.toml`, as the save checks it. Up to 4 MiB */
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "client": [
+                 *         {
+                 *           "addresses": [
+                 *             "192.168.1.20"
+                 *           ],
+                 *           "group": "kids",
+                 *           "name": "kids-tablet"
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["ClientsPatch"];
+                /**
+                 * @example [[group]]
+                 *     name = "kids"
+                 *     sources = "all"
+                 *
+                 *     [[client]]
+                 *     name = "kids-tablet"
+                 *     addresses = ["192.168.1.20"]
+                 *     group = "kids"
+                 */
+                "text/plain": string;
+            };
+        };
+        responses: {
+            /** @description The change passed every check of its save, or its save would make no new revision (`unchanged`) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "results_owed": false,
+                     *       "revision": 41,
+                     *       "unchanged": false,
+                     *       "waits_for_restart": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["CheckedChange"];
+                };
+            };
+            /** @description A body or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body was not whole 10 seconds after the head (`body-too-slow`). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body passes the limit of this route, 4 MiB (`body-too-large`). */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A content type other than `application/json` and `text/plain` */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`, with its file, setting and line, as the save refuses it. A group naming a source that `blocking.toml` does not define names the group, such as `group.kids.sources`. A group gone that a `[[regex]]` rule names names the rule in `blocking.toml`, such as `regex[0].groups`. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `"results_owed": true` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Reading the ledger failed, or reading the credential failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7509,7 +8530,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            /** @description The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -8658,7 +9679,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes wait (`too-many-changes`), or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
+            /** @description The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -20,15 +20,34 @@ function group(parts: Partial<Group> = {}): Group {
 
 const POLICY: DevicePolicy = {
   clients: [
-    { name: "default", group: "default" },
-    { name: "kids-tablet", group: "kids" },
-    { name: "laptop", group: "default" },
+    { name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] },
+    { name: "kids-tablet", group: "kids", addresses: ["192.168.1.20"], subnets: [], arrived_on: [] },
+    { name: "laptop", group: "default", addresses: [], subnets: ["192.168.20.0/24"], arrived_on: [] },
   ],
+  file: {
+    client: [
+      { name: "kids-tablet", group: "kids", addresses: ["192.168.1.20"], subnets: null, arrived_on: null },
+      { name: "laptop", group: null, addresses: null, subnets: ["192.168.20.0/24"], arrived_on: null },
+    ],
+    group: [
+      {
+        name: "kids",
+        sources: ["hagezi-pro"],
+        blocking: null,
+        allow: ["school.example"],
+        block: ["games.example", "video.example"],
+      },
+    ],
+  },
   groups: [group(), group({ name: "kids", sources: "named", resolved_sources: ["hagezi-pro"], blocks: 2, allows: 1 })],
 }
 
 function onlyGroup(parts: Partial<Group>) {
-  const rows = groupRows({ clients: [{ name: "default", group: "default" }], groups: [group(parts)] })
+  const rows = groupRows({
+    clients: [{ name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] }],
+    file: {},
+    groups: [group(parts)],
+  })
   const row = rows[0]
   assert.ok(row)
   return row
@@ -43,9 +62,16 @@ test("deviceRows keeps the order of the server and puts default last as every ot
 })
 
 test("deviceRows gives no row for every other device when the server sends no default", () => {
-  assert.deepEqual(deviceRows({ clients: [{ name: "laptop", group: "kids" }], groups: [] }), [
-    { kind: "named", name: "laptop", group: "kids" },
-  ])
+  assert.deepEqual(
+    deviceRows({
+      clients: [{ name: "laptop", group: "kids", addresses: ["192.168.1.30"], subnets: [], arrived_on: [] }],
+      file: {
+        client: [{ name: "laptop", group: "kids", addresses: ["192.168.1.30"], subnets: null, arrived_on: null }],
+      },
+      groups: [],
+    }),
+    [{ kind: "named", name: "laptop", group: "kids" }],
+  )
 })
 
 test("groupRows gives one row for each group in the order of the server, with its count of devices", () => {
@@ -161,8 +187,15 @@ test("groupRows gives the word of the server for a Private Relay value that it d
 })
 
 test("isUnnamed is true when the policy names only default", () => {
-  assert.equal(isUnnamed({ clients: [{ name: "default", group: "default" }], groups: [group()] }), true)
-  assert.equal(isUnnamed({ clients: [], groups: [group()] }), true)
+  assert.equal(
+    isUnnamed({
+      clients: [{ name: "default", group: "default", addresses: [], subnets: [], arrived_on: [] }],
+      file: {},
+      groups: [group()],
+    }),
+    true,
+  )
+  assert.equal(isUnnamed({ clients: [], file: {}, groups: [group()] }), true)
 })
 
 test("isUnnamed is false when the policy names a device", () => {
