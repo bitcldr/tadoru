@@ -153,9 +153,18 @@ a restart, so it is false here.
 
 ### `PUT /api/blocking` and `PUT /api/clients`
 
-- **Request:** `Content-Type: text/plain`, the whole file.
-- **Work:** `replace_file`. It becomes one `ReplaceFile`.
-- **Answers:** the shared table.
+- **Request:** the whole file as the body, in any content type, as `PUT /api/server` takes it.
+  `problem::text_of` checks no type, because `curl --data-binary @file` sends a form type, so the
+  route declares no 415. A body labelled JSON is read as TOML and refused with 422. A body that is
+  not UTF-8 is 400 `unreadable-body`.
+- **Work:** `replace_file`. It becomes one `ReplaceFile`, and the generation holds the body byte for
+  byte.
+- **Answers:** the shared table, without the 415.
+- **An absent file and an empty body.** A `PUT` of the empty body on a generation without the file
+  adds an empty file, with one revision, while an `Unset` there adds nothing. A replace says "the
+  file is this text", and the operator wrote that text as the file. An absent file and an empty one
+  read the same, but they are two states on purpose: task 1 chose that a change of one setting adds
+  no file where none is needed, and a replace names the file whole.
 
 ### `POST /api/blocking/check` and `POST /api/clients/check`
 
@@ -442,7 +451,7 @@ the route too. Each task compiles and passes the full checks on its own.
       `manual/blocking.md`.
 - [x] `PATCH /api/blocking` (needs the arrays of tables of `03-settings-forms.md`).
       `manual/blocking.md` and `manual/troubleshooting.md`.
-- [ ] `PUT /api/blocking`. `manual/blocking.md`.
+- [x] `PUT /api/blocking`. `manual/blocking.md`.
 - [ ] `POST /api/blocking/check` (needs the dry run of `03-settings-forms.md`).
       `manual/blocking.md`.
 - [ ] `tadoru_core::Clients::selectors`, with the property test of the selectors below.

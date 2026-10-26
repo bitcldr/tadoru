@@ -9,9 +9,12 @@ use serde_json::json;
 use tadoru_core::Role;
 use tower::ServiceExt as _;
 
+// The helpers down to the first test take the method, the headers and the body from their caller,
+// so `put_blocking_tests.rs` uses them too. Keep them free of anything that only a `PATCH` means.
+
 /// The file the tests start from, with a comment above the first block and names in a spelling
 /// that the check reads one way.
-const FILE: &str = "# the lists of the house\n\
+pub(super) const FILE: &str = "# the lists of the house\n\
 mode = \"nxdomain\"\n\
 \n\
 # what this house blocks\n\
@@ -27,19 +30,19 @@ name = \"CDN.example\"\n";
 
 const JSON: (&str, &str) = ("content-type", "application/json");
 
-struct Answer {
-    status: StatusCode,
-    tag: Option<String>,
-    body: String,
+pub(super) struct Answer {
+    pub(super) status: StatusCode,
+    pub(super) tag: Option<String>,
+    pub(super) body: String,
 }
 
 impl Answer {
-    fn json(&self) -> serde_json::Value {
+    pub(super) fn json(&self) -> serde_json::Value {
         serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {}", self.body))
     }
 }
 
-async fn call(router: &axum::Router, request: Request<Body>) -> Answer {
+pub(super) async fn call(router: &axum::Router, request: Request<Body>) -> Answer {
     let response = router.clone().oneshot(request).await.unwrap();
     let tag = response
         .headers()
@@ -57,7 +60,12 @@ async fn call(router: &axum::Router, request: Request<Body>) -> Answer {
 }
 
 /// A request of `/api/blocking`, from the socket's own uid where `local` is set.
-fn ask(method: &str, headers: &[(&str, &str)], body: &str, local: bool) -> Request<Body> {
+pub(super) fn ask(
+    method: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+    local: bool,
+) -> Request<Body> {
     let mut request = Request::builder().method(method).uri("/api/blocking");
     for (name, value) in headers {
         request = request.header(*name, *value);
@@ -79,19 +87,19 @@ fn patch(headers: &[(&str, &str)], body: &str, local: bool) -> Request<Body> {
     ask("PATCH", &all, body, local)
 }
 
-fn running(manager: &config::ConfigManager) -> u64 {
+pub(super) fn running(manager: &config::ConfigManager) -> u64 {
     manager.generations().current().unwrap().unwrap()
 }
 
 /// The text of `blocking.toml` in the running generation, or `None` where it holds none.
-fn text(manager: &config::ConfigManager) -> Option<String> {
+pub(super) fn text(manager: &config::ConfigManager) -> Option<String> {
     manager
         .file_of(running(manager), &PathBuf::from("blocking.toml"))
         .unwrap()
         .map(|bytes| String::from_utf8(bytes).unwrap())
 }
 
-fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) {
+pub(super) fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) {
     manager
         .submit(
             config::Command {
@@ -105,7 +113,7 @@ fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) {
         .unwrap();
 }
 
-fn replaced(manager: &config::ConfigManager, content: &str) {
+pub(super) fn replaced(manager: &config::ConfigManager, content: &str) {
     let payload = config::Payload::ReplaceFile {
         path: PathBuf::from("blocking.toml"),
         content: content.to_owned(),
@@ -114,7 +122,7 @@ fn replaced(manager: &config::ConfigManager, content: &str) {
 }
 
 /// Who each row of the ledger names, newest first.
-fn actors(manager: &config::ConfigManager) -> Vec<String> {
+pub(super) fn actors(manager: &config::ConfigManager) -> Vec<String> {
     manager
         .audit(0, 100)
         .unwrap()
@@ -124,7 +132,7 @@ fn actors(manager: &config::ConfigManager) -> Vec<String> {
 }
 
 /// A session of the account `tester`, with the forgery token `the-forgery-token`, as a cookie.
-fn session(state: &crate::ApiState) -> String {
+pub(super) fn session(state: &crate::ApiState) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = state.auth.account_named("tester").unwrap().unwrap();
