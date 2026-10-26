@@ -87,6 +87,10 @@ pub fn router() -> Router<ApiState> {
             post(accept_blocklist_source),
         )
         .route(
+            "/blocking/refresh",
+            post(crate::blocking_refresh::refresh_all),
+        )
+        .route(
             "/blocking/state",
             get(blocking_state).put(set_blocking_state),
         )
@@ -158,6 +162,7 @@ pub const PATHS: &[&str] = &[
     "/api/blocking/sources",
     "/api/blocking/sources/{id}/refresh",
     "/api/blocking/sources/{id}/accept",
+    "/api/blocking/refresh",
     "/api/blocking/state",
     "/api/cache",
     "/api/cache/flush",
@@ -1201,9 +1206,9 @@ async fn blocking_sources(
 
 /// One source's row, from what is serving and what the last pass did.
 ///
-/// Both routes that answer a row use this, so a refresh and the list cannot drift about what a field
-/// means.
-fn report_of(
+/// Every route that answers a row uses this, so a refresh and the list cannot drift about what a
+/// field means.
+pub(crate) fn report_of(
     source: &config::blocking::Source,
     held: &blocklist::Sources,
     records: &blocklist::record::Records,
@@ -1255,24 +1260,30 @@ fn report_of(
                 },
             },
         }),
-        last_attempt: last.map(|attempt| LastAttempt {
-            state: String::from(attempt.state.label()),
-            at: attempt.checked_at,
-            succeeded_at: attempt.succeeded_at,
-            problem: attempt
-                .problem
-                .as_ref()
-                .map(ToString::to_string)
-                .or_else(|| attempt.unreachable.clone()),
-            refused: attempt.refused.map(|body| body.to_string()),
-            same_body_as: attempt
-                .duplicate_of
-                .as_ref()
-                .map(|id| String::from(id.as_str())),
-            declared_expiry: attempt.declared_expiry,
-            stored: attempt.stored,
-        }),
+        last_attempt: last.map(last_attempt_of),
         interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
+    }
+}
+
+/// The row of one record, for the list of the sources and for the answer of a refresh of every
+/// source, so the two cannot drift about what a field means.
+pub(crate) fn last_attempt_of(attempt: &blocklist::record::Attempt) -> LastAttempt {
+    LastAttempt {
+        state: String::from(attempt.state.label()),
+        at: attempt.checked_at,
+        succeeded_at: attempt.succeeded_at,
+        problem: attempt
+            .problem
+            .as_ref()
+            .map(ToString::to_string)
+            .or_else(|| attempt.unreachable.clone()),
+        refused: attempt.refused.map(|body| body.to_string()),
+        same_body_as: attempt
+            .duplicate_of
+            .as_ref()
+            .map(|id| String::from(id.as_str())),
+        declared_expiry: attempt.declared_expiry,
+        stored: attempt.stored,
     }
 }
 
@@ -6441,6 +6452,7 @@ pub(crate) fn now_seconds() -> i64 {
         health,
         blocking_sources,
         refresh_blocklist_source,
+        crate::blocking_refresh::refresh_all,
         accept_blocklist_source,
         blocking_state,
         set_blocking_state,
@@ -6512,6 +6524,9 @@ pub(crate) fn now_seconds() -> i64 {
         BlockingHealth,
         EmptySource,
         SourceReport,
+        crate::blocking_refresh::RefreshAll,
+        crate::blocking_refresh::SourceRun,
+        crate::blocking_refresh::SourceRunOutcome,
         SourceCounts,
         Serving,
         LastAttempt,

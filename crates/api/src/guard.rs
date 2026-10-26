@@ -411,6 +411,14 @@ pub const ROUTES: &[Route] = &[
         true,
         SMALL_BODY,
     ),
+    // Not on the socket's word: no command of the command line asks for it (ADR-093).
+    change(
+        Method::POST,
+        "/api/blocking/refresh",
+        Needs::Operator,
+        false,
+        SMALL_BODY,
+    ),
     change(
         Method::PUT,
         "/api/blocking/state",
@@ -1231,6 +1239,11 @@ mod tests {
             .route("/api/accounts", axum::routing::get(ran).post(ran))
             .route("/api/tokens", axum::routing::get(ran).post(ran))
             .route("/api/nothing", axum::routing::get(ran))
+            .route("/api/blocking/refresh", axum::routing::post(ran))
+            .route(
+                "/api/blocking/sources/{id}/refresh",
+                axum::routing::post(ran),
+            )
             .route_layer(axum::middleware::from_fn_with_state(state, role))
             .layer(axum::Extension(door))
     }
@@ -1410,6 +1423,22 @@ mod tests {
             "the query log does not take the socket's word"
         );
         assert_eq!(
+            ask(
+                &socket,
+                "POST",
+                "/api/blocking/sources/a/refresh",
+                None,
+                true
+            )
+            .await,
+            (StatusCode::OK, true)
+        );
+        assert_eq!(
+            ask(&socket, "POST", "/api/blocking/refresh", None, true).await,
+            (StatusCode::UNAUTHORIZED, false),
+            "a refresh of every source does not take the socket's word"
+        );
+        assert_eq!(
             ask(&socket, "GET", "/api/server", None, false).await,
             (StatusCode::UNAUTHORIZED, false),
             "a uid the policy refused carries no word"
@@ -1566,6 +1595,7 @@ mod tests {
                 "/api/blocking/sources/{id}/refresh",
                 &["401", "403", "429"],
             ),
+            ("post", "/api/blocking/refresh", &["401", "403", "429"]),
             (
                 "put",
                 "/api/accounts/{account}/password",

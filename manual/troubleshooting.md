@@ -1989,19 +1989,21 @@ Until the step ends, `control.sqlite` stays at version 14.
 A change of records has answers of its own, which
 [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses) lists.
 
-The blocking routes have six of their own. The `type` in the document says which:
+The blocking routes have seven of their own. The `type` in the document says which:
 
 | `type`                 | Means                                                            | Do                                                  |
 | ---------------------- | ---------------------------------------------------------------- | --------------------------------------------------- |
-| `pass-running`         | A pass over the lists is running, and one runs at a time         | Ask again when it is done                           |
+| `pass-running`         | A pass over the lists is running, and one runs at a time         | With 409, nothing started. Ask again when done      |
+| `pass-failed`          | A pass panicked. The lists before it kept what they read         | Read the log. Restart on `blocking-not-running`     |
 | `nothing-refused`      | That list is serving what it read, so there is nothing to accept | Read it again if you expected a refusal             |
 | `another-body`         | The list refused a different body while you were reading         | The answer names the one it holds. Accept that      |
 | `revision-moved`       | The configuration changed while the pass ran                     | Nothing was kept. The pass on the timer reads it    |
 | `blocking-not-running` | Nothing is fetching the lists in this server                     | Read the log for why that task ended                |
 | `unusable-switch`      | The body read fine, and it is not a switch this server can set   | Read the `detail`. It names the field and the bound |
 
-`202` from a refresh or an accept means the pass is taking longer than the request waits. It
-carries on, and `tadoru blocklist status` says what it did.
+`202` from a refresh, a refresh of every list or an accept means the pass is taking longer than
+the request waits. Your request started it, and it carries on. `GET /api/blocking/sources` says
+what it did, and `tadoru blocklist status` shows the same rows on the machine.
 
 `POST /api/zones` answers `invalid-zone` for a body that makes no zone. The `detail` starts with
 these words:
