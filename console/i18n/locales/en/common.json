@@ -1686,6 +1686,33 @@
       "dataName": "Write the name in the data with a final dot.",
       "nameDoubled": "This name becomes {{name}}. End it with a dot to keep it as it is.",
       "ttlSet": "Your changes give this name and type the TTL {{ttl}}. Leave TTL empty, or write {{ttl}}."
+    },
+    "fields": {
+      "asText": "Write the data as text",
+      "asFields": "Use the fields",
+      "cannotHold": "The fields cannot hold this data. Change it as text.",
+      "openedAsText": "The fields cannot show this data, so it opens as text.",
+      "line": "The line of this record:",
+      "empty": "Enter a value.",
+      "number": "Enter a whole number from {{min}} to {{max}}.",
+      "dataNameHelp": "A name with no final dot goes under the zone, so mail becomes mail.{{zone}}. End a name outside the zone with a dot.",
+      "ipv4": "IPv4 address",
+      "ipv4Help": "An address such as 192.168.1.10.",
+      "ipv4Bad": "Enter an IPv4 address, such as 192.168.1.10.",
+      "ipv6": "IPv6 address",
+      "ipv6Help": "An address such as 2001:db8::10.",
+      "ipv6Bad": "Enter an IPv6 address, such as 2001:db8::10.",
+      "target": "Target",
+      "cnameHelp": "The name that this name is an alias for.",
+      "dnameHelp": "Each name below this name maps to the same name below the target.",
+      "ptrHelp": "The name of the host at this address.",
+      "nameServer": "Name server",
+      "nameServerHelp": "A server that answers for this name. Add its address as an A or AAAA record where it is in the zone.",
+      "preference": "Preference",
+      "preferenceHelp": "Lower is tried first.",
+      "mailServer": "Mail server",
+      "mailServerHelp": "The host that takes mail for this name. A preference of 0 with the mail server \".\" says that the name takes no mail.",
+      "nameEscape": "A name cannot end with a single backslash. Write \\\\ for a backslash."
     }
   },
   "settingsTableMembers": {

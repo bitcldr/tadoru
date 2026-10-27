@@ -352,6 +352,34 @@ test holds `common.json` to the table, so a key comes with its first use. The ke
 `zones.form.nameSpace` and `zones.form.nameDoubled`. The names of registries in the selects, such
 as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 
+| Key                           | Text                                                                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `zones.fields.asText`         | Write the data as text                                                                                               |
+| `zones.fields.asFields`       | Use the fields                                                                                                       |
+| `zones.fields.cannotHold`     | The fields cannot hold this data. Change it as text.                                                                 |
+| `zones.fields.openedAsText`   | The fields cannot show this data, so it opens as text.                                                               |
+| `zones.fields.line`           | The line of this record:                                                                                             |
+| `zones.fields.empty`          | Enter a value.                                                                                                       |
+| `zones.fields.number`         | Enter a whole number from {{min}} to {{max}}.                                                                        |
+| `zones.fields.dataNameHelp`   | A name with no final dot goes under the zone, so mail becomes mail.{{zone}}. End a name outside the zone with a dot. |
+| `zones.fields.ipv4`           | IPv4 address                                                                                                         |
+| `zones.fields.ipv4Help`       | An address such as 192.168.1.10.                                                                                     |
+| `zones.fields.ipv4Bad`        | Enter an IPv4 address, such as 192.168.1.10.                                                                         |
+| `zones.fields.ipv6`           | IPv6 address                                                                                                         |
+| `zones.fields.ipv6Help`       | An address such as 2001:db8::10.                                                                                     |
+| `zones.fields.ipv6Bad`        | Enter an IPv6 address, such as 2001:db8::10.                                                                         |
+| `zones.fields.target`         | Target                                                                                                               |
+| `zones.fields.cnameHelp`      | The name that this name is an alias for.                                                                             |
+| `zones.fields.dnameHelp`      | Each name below this name maps to the same name below the target.                                                    |
+| `zones.fields.ptrHelp`        | The name of the host at this address.                                                                                |
+| `zones.fields.nameServer`     | Name server                                                                                                          |
+| `zones.fields.nameServerHelp` | A server that answers for this name. Add its address as an A or AAAA record where it is in the zone.                 |
+| `zones.fields.preference`     | Preference                                                                                                           |
+| `zones.fields.preferenceHelp` | Lower is tried first.                                                                                                |
+| `zones.fields.mailServer`     | Mail server                                                                                                          |
+| `zones.fields.mailServerHelp` | The host that takes mail for this name. A preference of 0 with the mail server "." says that the name takes no mail. |
+| `zones.fields.nameEscape`     | A name cannot end with a single backslash. Write `\\` for a backslash.                                               |
+
 ### What this feature does not do
 
 - No Comment field, no expiry time and no replace flag of a record. They wait for server feature
@@ -370,7 +398,7 @@ Each task is about 400 changed lines, tests included, in one commit or a few. Ea
 dialog that works: a type without its fields yet opens in the text, as today, and has no "Use the
 fields". Each task adds its words to the table above.
 
-- [ ] Write `lib/zones/record-text.ts` (`dataWords`) and `lib/zones/record-forms.ts` with the
+- [x] Write `lib/zones/record-text.ts` (`dataWords`) and `lib/zones/record-forms.ts` with the
       forms of A, AAAA, CNAME, DNAME, PTR, NS and MX, `strictIpv4` and the three entry functions,
       with their tests. Add the fields and the text to the dialog in
       `components/zones/record-dialog.tsx` and `components/zones/record-fields.tsx`: the switch,

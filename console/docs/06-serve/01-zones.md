@@ -391,8 +391,10 @@ draft as one request (ADR-038).
   name, empty data, and a TTL from 0 to 2,147,483,647. It also checks the final dot of a name in the
   data of NS, CNAME, DNAME, PTR, MX and SRV. The server checks the rest. A name can end with the
   name of the zone and have no final dot. Then a note gives the whole name that the server gets
-  (`nameHint`). "Add to changes" puts the record in the draft. `03-record-fields.md` designs fields for the
-  data of each type, in place of Data.
+  (`nameHint`). "Add to changes" puts the record in the draft. A, AAAA, CNAME, DNAME, PTR, NS
+  and MX give fields for their data in place of Data, and "Write the data as text" opens Data. In
+  the fields, a name in the data with no final dot goes under the zone. `03-record-fields.md`
+  designs the fields of each type.
 - "Edit" opens the same dialog with Name and Type fixed, filled from the change that the draft holds
   for the row, else from the record (`editFields`). New data is a removal and an add with no TTL.
   Data that differs only in the case of a name, or in the form of an address, is no change

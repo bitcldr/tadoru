@@ -285,17 +285,25 @@ To add a record:
 3. Pick the "Type", such as `A` or `MX`.
 4. Leave "TTL" empty to use the TTL of the other records of the same name and type. A new name
    and type gets the default TTL of the zone. A TTL is a whole number of seconds.
-5. Write the "Data" as in a zone file. Write each name in the data with a final dot, such as
-   `nas.home.arpa.`.
+5. Fill in the fields of the type. An A record has "IPv4 address", and an MX record has
+   "Preference" and "Mail server". A name in a field with no final dot goes under the zone, so
+   `mail` becomes `mail.home.arpa.`. Under the fields, "The line of this record" shows the record
+   that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
+
+A, AAAA, CNAME, DNAME, PTR, NS and MX have fields. The other types have one "Data" field. Write
+their data as in a zone file, with a final dot after each name, such as `nas.home.arpa.`. To write
+the data of a type with fields as text, click "Write the data as text". "Use the fields" goes back.
+If the fields cannot hold the text, the dialog says so and keeps the text.
 
 Each record has a menu button at the end of its row. Its name for a screen reader is "More
 actions for www A". The menu has these items:
 
-- "Edit" opens the same dialog, with the name and the type fixed. Change the data, the TTL, or
-  both, and click "Add to changes". A new TTL applies to every record of the same name and type.
-  Each of their rows shows it, and it shows under "New TTLs" with its own "Undo". Type the old
-  TTL again to drop it. To change a name or a type, remove the record and add a new
+- "Edit" opens the same dialog, with the name and the type fixed. It shows the data in the fields of
+  the type. Data that the fields cannot show opens as text, with a line that says so. Change the
+  data, the TTL, or both, and click "Add to changes". A new TTL applies to every record of the same
+  name and type. Each of their rows shows it, and it shows under "New TTLs" with its own "Undo".
+  Type the old TTL again to drop it. To change a name or a type, remove the record and add a new
   one. A record that is off has no "Edit". Turn it on first.
 - "Turn off" keeps the record in the zone, and the server stops serving it. "Turn on" serves it
   again.
