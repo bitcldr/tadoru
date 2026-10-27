@@ -59,7 +59,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   `span` with `lang="ja"`, so a screen reader says it in Japanese, and the browser picks a
   Japanese font for it. The fonts of the build hold only Latin letters, so the word comes from a
   font of the system. The mark and the browser icons come from `site/assets/` of the server
-  repository. Each page has an icon, and the sidebar marks the current page. At the bottom, it holds the user menu.
+  repository. Each page has an icon, and the sidebar marks the current page. At the bottom, it holds the link to the help and the
+  user menu.
 - On a wide screen, the sidebar folds to a row of icons. Each icon shows its page name on hover.
   On a narrow screen, it opens as a `sheet`. The button in the top bar does both, and so does
   Ctrl+B or Cmd+B.
@@ -68,6 +69,13 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   dashboard layout reads it in the browser with `sidebarOpenFromCookie` in
   `lib/sidebar-state.ts`, and gives the result to `SidebarProvider` as `defaultOpen`. The
   sidebar shows only with a session, so the static HTML never holds it, and there is no flash.
+- The link "Help" opens <https://tadorudns.com/> (`HELP_URL` in `lib/help.ts`) in a new tab, with
+  `rel="noopener noreferrer"`. It is above the user menu, so every role sees it on every page, and
+  it shows as an icon when the sidebar is folded. A second icon shows that it leaves the console,
+  and a screen reader hears "Help (opens in a new tab)". The page stays open in its own tab, so
+  the link does not ask "Leave this page?". The login and setup pages have no sidebar, and no
+  link. The content security policy limits what a page loads, not where a link goes, so it lets
+  the link through.
 - The user menu is a shadcn `dropdown-menu` with three items: Your account, the theme, and Log out.
   Above them, a line says when the server ends the session, as "Logged in until 16:32" (ADR-030).
   An end on another day comes with its date, as "Logged in until 2026-10-24 04:30".
@@ -169,6 +177,8 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `nav.history`           | History                                                                                                                  |
 | `shell.toggleSidebar`   | Show or hide the sidebar                                                                                                 |
 | `shell.node`            | Node {{node}}                                                                                                            |
+| `shell.help`            | Help                                                                                                                     |
+| `shell.newTab`          | (opens in a new tab)                                                                                                     |
 | `shell.unreachable`     | Tadoru does not answer                                                                                                   |
 | `shell.unreachableHelp` | The console did not get your session from the server. The session can still be open. When the server answers, try again. |
 | `app.tagline`           | `<ja>辿る</ja>, to trace a path to its end`                                                                              |
@@ -213,6 +223,7 @@ is a server component, so `app/layout.tsx` reads them from `i18n/locales/en/comm
       administrator.
 - [x] Show "辿る, to trace a path to its end" under "Tadoru", with `lang="ja"` on the word in
       Japanese, and move the name of the node to the top bar, as "Node dns1".
+- [x] Add the link "Help" to <https://tadorudns.com/> above the user menu, in a new tab.
 
 ## Testing
 
@@ -223,6 +234,8 @@ is a server component, so `app/layout.tsx` reads them from `i18n/locales/en/comm
   slash.
 - `tests/lib/tagline.test.ts`: the tagline and the node name of the top bar match their rows of
   the words table, and the tagline marks the word in Japanese.
+- `tests/lib/help.test.ts`: the help link opens `HELP_URL` in a new tab with
+  `rel="noopener noreferrer"`, and its words match the words table.
 - After `pnpm build`, each path is a folder with `index.html` in `out/`.
 - By hand: 360 px and wide, both themes, the keyboard only, and the focus ring on each control.
   The sidebar opens as a sheet on a narrow screen.

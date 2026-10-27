@@ -37,6 +37,7 @@ import { useLeaveGuard } from "@/contexts/unsaved"
 import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
 
+import { HelpLink } from "./help-link"
 import { LogoMark } from "./logo"
 import { UserMenu } from "./user-menu"
 
@@ -132,6 +133,7 @@ export function ShellSidebar({ session }: { session: Session }) {
         ))}
       </SidebarContent>
       <SidebarFooter>
+        <HelpLink />
         <UserMenu session={session} />
       </SidebarFooter>
       <SidebarRail />

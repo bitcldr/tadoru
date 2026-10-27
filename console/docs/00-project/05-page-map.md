@@ -45,7 +45,8 @@ where privacy belongs.
 - The name of the current page, and the button that shows or hides the sidebar.
 
 The user menu is at the bottom of the sidebar: Your account (`/account/`, your password and your
-tokens), the theme, and Log out.
+tokens), the theme, and Log out. Above it, the link "Help" opens <https://tadorudns.com/> in a new
+tab.
 
 ## The overview
 

@@ -70,6 +70,8 @@
   "shell": {
     "toggleSidebar": "Show or hide the sidebar",
     "node": "Node {{node}}",
+    "help": "Help",
+    "newTab": "(opens in a new tab)",
     "unreachable": "Tadoru does not answer",
     "unreachableHelp": "The console did not get your session from the server. The session can still be open. When the server answers, try again."
   },

@@ -88,6 +88,11 @@ On a narrow screen, such as a phone, the words "Blocking on" and "Blocking off" 
 shield shows the state. The countdown and "Turn on" stay. To see the time at which blocking turns
 on, put the pointer on the countdown, or move to it with the Tab key.
 
+## Help
+
+"Help", above the user menu at the bottom of the sidebar, opens the Tadoru site,
+<https://tadorudns.com/>, in a new tab. The console stays open in its own tab, with your changes.
+
 ## The user menu
 
 The user menu is at the bottom of the sidebar. Its button shows your user name and your role:
