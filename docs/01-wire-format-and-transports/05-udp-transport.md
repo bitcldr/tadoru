@@ -140,10 +140,43 @@ on itself.
 - Listen addresses come from the config snapshot; the listener manager reconciles
   actual sockets against desired state on config change (hot reload, phase 03 doc).
 - Socket receive/send buffer sizes (`SO_RCVBUF`/`SO_SNDBUF`) configurable; defaults
-  2 MB - drops under burst show up as `udp_recv_drops` in metrics (read from
-  /proc/net/udp on Linux).
+  2 MB - drops under burst show up as `dns_udp_kernel_drops_total` in metrics (read
+  from /proc/net/udp on Linux, see "Metrics of a worker").
 - Port 53 needs privilege: bind before dropping privileges, or
   `CAP_NET_BIND_SERVICE` on Linux (packaging, phase 04).
+
+### Metrics of a worker
+
+A worker is named by the `address` of its listener and its `worker` number among the
+workers of that address, from 0. Two addresses each have a worker 0, so the address is a
+label too. A reload that retires an address leaves its series until the process ends,
+because the exporter removes none by name. The handles are made once, when the worker
+starts, so a datagram costs one atomic add.
+
+- `dns_udp_datagrams_received_total` counts every datagram the worker read, before it
+  checked anything.
+- `dns_udp_datagrams_dropped_total` adds a `reason`: `oversized` for a datagram past the
+  size limit, `proxy_header` for one whose PROXY header was refused or whose client no rule
+  can name, and `silent` for one that the pipeline answered with silence. The last overlaps
+  `dns_malformed_packets_total` and `dns_rate_limited_total`, which say why. This one says
+  which worker got no answer to how many. A datagram whose answer could not be sent is not
+  here, because a failed send says nothing about the datagram.
+- `dns_udp_kernel_drops_total` is the number the kernel keeps for the socket: datagrams it
+  dropped before a worker saw them. Nearly always the receive queue was full. The kernel
+  also counts a datagram with a bad checksum and one that a socket filter refused.
+
+**The kernel counter reads `/proc/net/udp` and `/proc/net/udp6`, so it exists on Linux
+alone.** Several workers share one address, so the address does not name a row of the
+table. The inode does: `stat` of the descriptor under `/proc/self/fd` reports the inode of
+a socket, and each row has it as a column. Both are plain reads, so no `unsafe` is needed.
+A system without the table, and a socket with no row in it, get no series, which says
+"unknown" where zero would say "no drops". A task reads the table every ten seconds, in a
+blocking task, because the table lists every UDP socket on the host. The kernel keeps the
+number in 32 bits and it wraps, and the table writes it as a signed number, so the task
+reads the bits as unsigned and adds the growth since the last read, across a wrap too. A
+listener that ends loses what the kernel dropped since its last read, up to ten seconds.
+A last read at the end is not worth its cost: a listener usually ends by being cancelled,
+which runs no more code, so the read would need a guard that blocks in `Drop`.
 
 ## Tasks
 
@@ -193,9 +226,9 @@ on itself.
 - [x] Metrics by transport: queries received, responses sent, and malformed
       packets. The pipeline records them, because it is the one place that knows
       the opcode and the response code.
-- [ ] Metrics per worker: datagrams received and dropped, and the kernel's own
+- [x] Metrics per worker: datagrams received and dropped, and the kernel's own
       drop counter. Tracked in `09-observability-skeleton.md`, which owns the
-      whole metric set.
+      whole metric set. See "Metrics of a worker" above. The kernel counter is Linux only.
 - [ ] Socket buffer sizes (`SO_RCVBUF` and `SO_SNDBUF`) from configuration. Phase 03 built the
       configuration, so this waits on nothing but a reason to set them.
 

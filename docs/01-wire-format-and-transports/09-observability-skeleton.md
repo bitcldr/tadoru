@@ -137,9 +137,12 @@ a query with its full context.
       each query. Every value is known at compile time. It waits on the same measurement the
       paragraph above names, and review asked for the task to exist rather than the argument to
       be re-made.
-- [ ] Metrics for the UDP worker: datagrams received and dropped per worker, and
-      the kernel's own drop counter from `/proc/net/udp` on Linux. Needs the
-      per-worker identity that phase 04 benchmarking wants anyway.
+- [x] Metrics for the UDP worker: datagrams received and dropped per worker, and
+      the kernel's own drop counter from `/proc/net/udp` on Linux. The worker is named
+      by the `address` of its listener and its `worker` number, which
+      `05-udp-transport.md` describes ("Metrics of a worker"). The names are
+      `dns_udp_datagrams_received_total`, `dns_udp_datagrams_dropped_total` and
+      `dns_udp_kernel_drops_total`.
 
 ## References
 
