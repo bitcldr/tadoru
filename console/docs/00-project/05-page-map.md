@@ -40,7 +40,8 @@ where privacy belongs.
 - The blocking switch. It shows whether blocking is on. One click turns it off for a time that the
   user picks: 5 minutes, 30 minutes, 1 hour, or until turned on. While it is off, it counts down,
   and one click turns it on again.
-- The node selector. It is hidden on a server that reports one node (ADR-005).
+- The node selector. It is hidden on a server that reports one node (ADR-005). Until it comes,
+  the same place shows the name of this node as text, such as "Node dns1".
 - The name of the current page, and the button that shows or hides the sidebar.
 
 The user menu is at the bottom of the sidebar: Your account (`/account/`, your password and your

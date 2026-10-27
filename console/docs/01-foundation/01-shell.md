@@ -54,12 +54,12 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   it. After a 401, `next` holds the current page. After Log out, the login page opens
   with no `next`. `03-session.md` has the details.
 - The sidebar is the shadcn `sidebar` primitive, in the style of the shadcn example. At the top, it
-  shows the Tadoru mark, the name of the console, and the node name, such as "DNS server dns1".
-  `useNodeName` reads `GET /api/info` at each move to another page, and after each save of
-  `node.toml` (`nodeSaved`). A failed read keeps the last name, and with no name the line says
-  "DNS server". The mark and the browser icons come from
-  `site/assets/` of the server repository. Each page has an icon, and the sidebar marks the
-  current page. At the bottom, it holds the user menu.
+  shows the Tadoru mark, the name of the console, and the line "辿る, to trace a path to its
+  end". Tadoru (辿る) is Japanese for following a path to its end. The word 辿る sits in a
+  `span` with `lang="ja"`, so a screen reader says it in Japanese, and the browser picks a
+  Japanese font for it. The fonts of the build hold only Latin letters, so the word comes from a
+  font of the system. The mark and the browser icons come from `site/assets/` of the server
+  repository. Each page has an icon, and the sidebar marks the current page. At the bottom, it holds the user menu.
 - On a wide screen, the sidebar folds to a row of icons. Each icon shows its page name on hover.
   On a narrow screen, it opens as a `sheet`. The button in the top bar does both, and so does
   Ctrl+B or Cmd+B.
@@ -77,7 +77,15 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   has no room. So there the three themes show in the menu itself, under the label "Theme".
 - The top bar holds the button of the sidebar, and the group and name of the current page.
   `findPage(path)` in `lib/navigation.ts` finds them. The blocking switch is at the right end
-  (`docs/03-filter/01-blocking-switch.md`). The node selector arrives in phase 05.
+  (`docs/03-filter/01-blocking-switch.md`). Before it, the top bar shows the name of the node as
+  plain text, such as "Node dns1" (`NodeName` in `components/shell/node-name.tsx`). A node with
+  no name shows nothing there. The name takes only the room that the page name and the switch
+  leave, at most 16rem, so in a full bar it gives up its width first and ends in an ellipsis. The
+  page name ends in an ellipsis too, if the switch alone fills the bar. The keyboard and a tap
+  reach the name, and its tooltip holds the whole text. `useNodeName` reads `GET /api/info`
+  at each move to another page, and after each save of `node.toml` (`nodeSaved`), so a new name
+  shows at once. A failed read keeps the last name. The node selector arrives in phase 05, in the
+  place of the name (ADR-005).
 - The contract line is at the top of every page, the login and setup pages too. It shows on a
   mismatch, and it names both contract numbers. If the console cannot read the schema, the line
   says so too. The `ApiProvider` reads the schema again after the next login.
@@ -160,10 +168,10 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `nav.accounts`          | Accounts                                                                                                                 |
 | `nav.history`           | History                                                                                                                  |
 | `shell.toggleSidebar`   | Show or hide the sidebar                                                                                                 |
+| `shell.node`            | Node {{node}}                                                                                                            |
 | `shell.unreachable`     | Tadoru does not answer                                                                                                   |
 | `shell.unreachableHelp` | The console did not get your session from the server. The session can still be open. When the server answers, try again. |
-| `app.tagline`           | DNS server                                                                                                               |
-| `app.node`              | DNS server {{node}}                                                                                                      |
+| `app.tagline`           | `<ja>辿る</ja>, to trace a path to its end`                                                                              |
 | `role.admin`            | Administrator                                                                                                            |
 | `role.operator`         | Operator                                                                                                                 |
 | `role.viewer`           | Viewer                                                                                                                   |
@@ -203,6 +211,8 @@ is a server component, so `app/layout.tsx` reads them from `i18n/locales/en/comm
 - [x] Write the empty page of each path, with its title and its empty state.
 - [x] Make Accounts say "Only an administrator can see this page" to a user who is not an
       administrator.
+- [x] Show "辿る, to trace a path to its end" under "Tadoru", with `lang="ja"` on the word in
+      Japanese, and move the name of the node to the top bar, as "Node dns1".
 
 ## Testing
 
@@ -211,6 +221,8 @@ is a server component, so `app/layout.tsx` reads them from `i18n/locales/en/comm
   navigation has a `page.tsx` under `app/(dashboard)/`.
   `visibleNavigation` removes a group with no item left. `canOpen` reads a path without its last
   slash.
+- `tests/lib/tagline.test.ts`: the tagline and the node name of the top bar match their rows of
+  the words table, and the tagline marks the word in Japanese.
 - After `pnpm build`, each path is a folder with `index.html` in `out/`.
 - By hand: 360 px and wide, both themes, the keyboard only, and the focus ring on each control.
   The sidebar opens as a sheet on a narrow screen.
