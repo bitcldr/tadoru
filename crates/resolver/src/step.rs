@@ -1734,6 +1734,152 @@ mod tests {
         );
     }
 
+    /// A question for a DNAME below a DNAME follows it like a question for any other type, because
+    /// a server substitutes the name before it looks for the type (RFC 6672 section 3.2). The
+    /// DNAME above the name is a link of the chain, not the answer. Here the target is outside
+    /// the zone and delegated, which is a referral of the target rather than an answer.
+    #[test]
+    fn a_dname_question_below_a_dname_follows_it() {
+        let mut message = reply(
+            "www.old.example.com",
+            RecordType::DNAME,
+            Rcode::NOERROR,
+            true,
+        );
+        message
+            .answers
+            .push(dname("old.example.com", "sub.example.net"));
+        message
+            .answers
+            .push(cname("www.old.example.com", "www.sub.example.net"));
+        message
+            .authorities
+            .push(ns("sub.example.net", "ns1.sub.example.net"));
+
+        let step = read(
+            &message,
+            "www.old.example.com",
+            RecordType::DNAME,
+            "example.com",
+        );
+
+        assert_eq!(
+            step,
+            Step::Restart {
+                effective: name("www.sub.example.net"),
+                records: vec![
+                    dname("old.example.com", "sub.example.net"),
+                    cname("www.old.example.com", "www.sub.example.net"),
+                ],
+                evidence: Evidence::default(),
+            }
+        );
+    }
+
+    /// The same with the target inside the zone asked, below a cut. The DNAME above the name still
+    /// answers nothing, so the NS set is a delegation of the target.
+    #[test]
+    fn a_dname_question_below_a_dname_restarts_at_a_cut() {
+        let mut message = reply(
+            "www.old.example.com",
+            RecordType::DNAME,
+            Rcode::NOERROR,
+            true,
+        );
+        message
+            .answers
+            .push(dname("old.example.com", "sub.example.com"));
+        message
+            .authorities
+            .push(ns("sub.example.com", "ns1.sub.example.com"));
+
+        let step = read(
+            &message,
+            "www.old.example.com",
+            RecordType::DNAME,
+            "example.com",
+        );
+
+        assert_eq!(
+            step,
+            Step::Restart {
+                effective: name("www.sub.example.com"),
+                records: vec![
+                    dname("old.example.com", "sub.example.com"),
+                    cname("www.old.example.com", "www.sub.example.com"),
+                ],
+                evidence: Evidence::default(),
+            }
+        );
+    }
+
+    /// A question for a DNAME at its owner is answered with it. A DNAME never rewrites its own
+    /// owner (RFC 6672 section 2.3), so the type at the owner is the answer.
+    #[test]
+    fn a_dname_question_at_the_owner_is_answered_with_it() {
+        let mut message = reply("old.example.com", RecordType::DNAME, Rcode::NOERROR, true);
+        message
+            .answers
+            .push(dname("old.example.com", "sub.example.net"));
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+
+        let step = read(
+            &message,
+            "old.example.com",
+            RecordType::DNAME,
+            "example.com",
+        );
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![dname("old.example.com", "sub.example.net")],
+                evidence: Evidence::default(),
+            }
+        );
+    }
+
+    /// A chain from a DNAME that reaches a name owning a DNAME answers the question there.
+    #[test]
+    fn a_dname_question_reaching_a_dname_is_answered_there() {
+        let mut message = reply(
+            "www.old.example.com",
+            RecordType::DNAME,
+            Rcode::NOERROR,
+            true,
+        );
+        message
+            .answers
+            .push(dname("old.example.com", "new.example.com"));
+        message
+            .answers
+            .push(dname("www.new.example.com", "elsewhere.example.net"));
+        message
+            .authorities
+            .push(ns("example.com", "ns1.example.com"));
+
+        let step = read(
+            &message,
+            "www.old.example.com",
+            RecordType::DNAME,
+            "example.com",
+        );
+
+        assert_eq!(
+            step,
+            Step::Answered {
+                records: vec![
+                    dname("old.example.com", "new.example.com"),
+                    cname("www.old.example.com", "www.new.example.com"),
+                    dname("www.new.example.com", "elsewhere.example.net"),
+                ],
+                evidence: Evidence::default(),
+            }
+        );
+    }
+
     /// A DNAME owned above the zone asked is another zone's data, so it rewrites nothing.
     #[test]
     fn a_dname_above_the_zone_asked_is_not_read() {
@@ -2835,6 +2981,30 @@ mod tests {
         let mut rewritten = reply("www.example.com", RecordType::A, Rcode::NOERROR, true);
         rewritten.answers.push(dname("example.com", "example.net"));
         write("dname", 1, Query::Whole, &rewritten);
+
+        // A question for a DNAME below a DNAME, whose target is delegated, and one at the owner.
+        let mut below = reply(
+            "www.old.example.com",
+            RecordType::DNAME,
+            Rcode::NOERROR,
+            true,
+        );
+        below
+            .answers
+            .push(dname("old.example.com", "sub.example.net"));
+        below
+            .answers
+            .push(cname("www.old.example.com", "www.sub.example.net"));
+        below
+            .authorities
+            .push(ns("sub.example.net", "ns1.sub.example.net"));
+        write("dname_question", 2, Query::Whole, &below);
+
+        let mut owner = reply("old.example.com", RecordType::DNAME, Rcode::NOERROR, true);
+        owner
+            .answers
+            .push(dname("old.example.com", "sub.example.net"));
+        write("dname_owner", 1, Query::Whole, &owner);
 
         let mut shortened = reply("example.com", RecordType::A, Rcode::NOERROR, true);
         shortened.answers.push(cname("example.com", "example.net"));
