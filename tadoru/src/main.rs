@@ -654,19 +654,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         .enable_all()
         .build()?;
 
-    // The query log. A database that will not open leaves the server answering and
-    // recording nothing, which `08-state-stores.md` asks for: losing the log is not
-    // worth losing DNS.
-    let telemetry = match state::TelemetryStore::open(&roots.state.path, Retention::default()) {
-        Ok(telemetry) => Some(telemetry),
-        Err(error) => {
-            tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
-            None
-        }
-    };
-    let queries = telemetry
-        .as_ref()
-        .map(|telemetry| Arc::new(telemetry.store.clone()));
+    // The query log. Its writer thread opens the database and runs its migrations, so a long
+    // upgrade does not hold DNS. Until the open ends, rows wait in its queue and the routes of the
+    // log answer 503 `query-log-starting`. A database that will not open leaves the server
+    // answering and the log off, which `08-state-stores.md` asks for: losing the log is not worth
+    // losing DNS (`10-web-console/06-query-log.md`).
+    let telemetry = state::TelemetryStore::start(&roots.state.path, Retention::default());
+    let queries = Some(Arc::new(telemetry.store.clone()));
 
     // What the query path answers with, before any configuration is read. The
     // first commit below reloads both with what the running generation says, and
@@ -689,16 +683,13 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The servers that the stub zones that learn them learned, which the refresh task writes
     // (`09-authoritative-zones/07-zone-types.md`).
     let learned_stubs = Arc::new(pipeline::LearnedStubs::default());
-    let mut service = DnsService::new()
+    let service = DnsService::new()
         .with_cache(Arc::clone(&cache))
         .with_sources(Arc::clone(&compiled))
         .with_switch(Arc::clone(&switch))
         .with_updates(update_channel)
-        .with_learned_stubs(Arc::clone(&learned_stubs));
-    if let Some(telemetry) = &telemetry {
-        service = service.with_query_log(telemetry.log.clone());
-    }
-    let service = service;
+        .with_learned_stubs(Arc::clone(&learned_stubs))
+        .with_query_log(telemetry.log.clone());
 
     // Where the running configuration is published, what binds a listener before
     // a generation becomes current, and what starts serving it afterwards
@@ -1174,7 +1165,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             manager: &manager,
             auth: &auth,
             queries: queries.clone(),
-            query_log: telemetry.as_ref().map(|telemetry| telemetry.log.clone()),
+            query_log: Some(telemetry.log.clone()),
             compiled: &compiled,
             switch: &switch,
             loaded,
@@ -1218,6 +1209,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // and the writer that held it. So the revision in force is the last one. A revision that
     // turned the snapshot off after its task ended still deletes the file.
     snapshots::settle(&live, &roots.state.path);
+    // A query log that still opens gets 5 seconds. Past them, the stop leaves its thread to the
+    // exit of the process, and the step of the upgrade that runs then does not commit.
     drop(telemetry);
     outcome
 }
