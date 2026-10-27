@@ -92,6 +92,13 @@ pure functions give each change of the entry, so a test reaches every path:
 
 ### The fields of each type
 
+The fields of each type are one component in its own file of `components/zones/fields/`, such as
+`mx.tsx` with `MxFields`. Types that share one form share one file: `address.tsx` for A and AAAA,
+and `name.tsx` for CNAME, DNAME, PTR and NS. `parts.tsx` holds the pieces that more than one type
+uses, such as `RecordInput`, `HexInput` and the select of a registry.
+`components/zones/record-fields.tsx` holds only the switch over the type. So a new type adds one
+file and one case, and no file grows with each type.
+
 Each field shows its name, its help text and its error, in that order (`03-design-system.md`). A
 number field takes digits only, and starts empty unless the table gives a value. A select of
 numbers shows the name of the registry and the number, such as `ECDSAP256SHA256 (13)`. A name of a

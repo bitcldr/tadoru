@@ -3,7 +3,7 @@
 // common.json, and each key that the helpers of lib/zones/ can give has a
 // text.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { ZoneRow } from "../../../lib/api/zones.ts"
@@ -82,6 +82,9 @@ test("the page and the table use the keys of the table", () => {
     "components/zones/record-actions.tsx",
     "components/zones/record-dialog.tsx",
     "components/zones/record-fields.tsx",
+    ...readdirSync(new URL("../../../components/zones/fields/", import.meta.url)).map(
+      (file) => `components/zones/fields/${file}`,
+    ),
     "components/zones/new-records.tsx",
     "components/zones/records-review.tsx",
     "hooks/use-records-save.ts",

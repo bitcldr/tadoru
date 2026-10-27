@@ -14,7 +14,8 @@ import {
 } from "@/components/ui/dialog"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import { RecordFormFields, RecordInput } from "@/components/zones/record-fields"
+import { RecordInput } from "@/components/zones/fields/parts"
+import { RecordFormFields } from "@/components/zones/record-fields"
 import type { RecordLine } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
 import {
