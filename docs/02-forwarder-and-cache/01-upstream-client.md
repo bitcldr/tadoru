@@ -468,13 +468,20 @@ is a task below rather than an assumption.
       held them to it. The `step_read` target now checks one more rule. An
       answer to any type but CNAME and ANY holds a record of that type at the
       end of its chain. That target reads the walk, not the forwarder below.
-- [ ] One reader says where the alias chain of an answer ends, and the DNSSEC
-      check reads it first. The chain ends at a name with no alias. Or it loops,
-      or it forks at a name with two aliases. The order of the records decides
-      none of it. An ANY question stops at a CNAME, but not at one that a DNAME
-      above it explains: there the chain goes on (RFC 6672 section 3.2). The
-      check took the first alias of a name, and let the CNAME that a DNAME made
-      answer an ANY question. Found by review of the plan.
+- [x] One reader says where the alias chain of an answer ends: `ChainEnd` in
+      `resolver`. The chain ends at a name with no alias. Or it loops, runs past
+      16 aliases, or cannot be read at a name, such as a name with two aliases.
+      The order of the records decides none of it, and only the class of the
+      question counts. A DNAME above the name is a link with or without its
+      CNAME, as `Step::read` reads it. An ANY question stops at a CNAME, but not
+      at one that a DNAME makes: there the chain goes on (RFC 6672 section 3.2).
+      Each step reads the answer section once.
+- [ ] The DNSSEC check and the route of a stub read the end of a chain from
+      `ChainEnd`. The check took the first alias of a name, and did not follow a
+      DNAME without its CNAME. It let the CNAME that a DNAME made answer an ANY
+      question. The stub route stopped every ANY question at its name, so a
+      chain below a DNAME that left the stub was judged as a denial. Found by
+      review.
 - [ ] A referral can still pass as an answer for QTYPE=DNAME. An ancestor DNAME
       with its synthesized CNAME satisfies the type test while the authority
       section delegates the unresolved target (RFC 6672 section 3.2). Catching

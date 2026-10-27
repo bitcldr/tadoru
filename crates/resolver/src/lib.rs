@@ -1,3 +1,4 @@
+mod alias_chain;
 pub mod anchors;
 pub mod assemble;
 mod budget;
@@ -39,6 +40,7 @@ pub mod upstream;
 pub mod walk;
 pub mod wall;
 
+pub use alias_chain::ChainEnd;
 pub use anchors::{
     AnchorKey, Anchors, BuiltIn, Change, Effect, KeyState, Observed, ROOT_ANCHORS, Tracker,
     TrustAnchors,
