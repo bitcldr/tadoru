@@ -474,7 +474,7 @@ what it adds too.
 - [x] The gates of the open of the query log for tests, under `test-support`: before the open and
       inside a migration step, in process and across processes. `dns_querylog_dropped_total` gets
       the label `reason`: `queue_full`, `log_off` and `write_failed`.
-- [ ] The open in the writer thread: `TelemetryStore::start`, `Lifecycle`, `StoreError::Starting`
+- [x] The open in the writer thread: `TelemetryStore::start`, `Lifecycle`, `StoreError::Starting`
       and `StoreError::Off` from the reader, `carrying`, `fold` and `redact`, the drops of the start
       recorded once the log is ready, a log that did not open counting each row as `log_off` until
       the stop, and a stop while it opens that waits 5 s and leaves the rest to the exit. `open`

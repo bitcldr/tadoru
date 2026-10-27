@@ -91,6 +91,16 @@ pub enum StoreError {
     /// route answers 503 `recovery-owed` for it (ADR-095 Decision 10).
     #[error("an earlier change with the key {key} waits for the server to start again")]
     RecoveryOwed { key: String },
+
+    /// The query log is still opening its database, which takes a while after an upgrade. A
+    /// read and a piece of work answer this rather than wait behind the migration
+    /// (`10-web-console/06-query-log.md`).
+    #[error("the query log is opening its database. It takes a while after an upgrade")]
+    Starting,
+
+    /// The query log is not running: its database did not open, and the log says why.
+    #[error("the query log is not running: its database did not open, and the log says why")]
+    Off,
 }
 
 impl StoreError {

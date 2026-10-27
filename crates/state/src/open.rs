@@ -109,6 +109,25 @@ pub(crate) fn open(
     durability: Durability,
     migrations: &[Migration],
 ) -> Result<Connection, StoreError> {
+    open_committing_with(path, durability, migrations, &|commit| commit())
+}
+
+/// How a step of a migration commits: `commit_step` is given the `COMMIT` of the step, and runs
+/// it or answers an error instead. An error rolls the step back, and the open answers
+/// `MigrationFailed`.
+pub(crate) type CommitStep<'a> =
+    &'a dyn Fn(&dyn Fn() -> rusqlite::Result<()>) -> rusqlite::Result<()>;
+
+/// [`open`], with the `COMMIT` of each step of a migration run through `commit_step`. For the
+/// query log, whose stop can give up on an open that still runs: it commits a step under the lock
+/// that the stop takes to give up, so each step commits before the give-up or not at all
+/// (`10-web-console/06-query-log.md`).
+pub(crate) fn open_committing_with(
+    path: &Path,
+    durability: Durability,
+    migrations: &[Migration],
+    commit_step: CommitStep<'_>,
+) -> Result<Connection, StoreError> {
     let opened = resolved(path)?;
     let connection = Connection::open_with_flags(&opened, flags())
         .map_err(|error| StoreError::unopenable(path, &error))?;
@@ -159,7 +178,7 @@ pub(crate) fn open(
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(|error| StoreError::unopenable(path, &error))?;
 
-    migrate(&connection, path, migrations)?;
+    migrate(&connection, path, migrations, commit_step)?;
     Ok(connection)
 }
 
@@ -172,6 +191,7 @@ fn migrate(
     connection: &Connection,
     path: &Path,
     migrations: &[Migration],
+    commit_step: CommitStep<'_>,
 ) -> Result<(), StoreError> {
     connection
         .execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -223,7 +243,7 @@ fn migrate(
         .pragma_update(None, "cache_size", MIGRATION_CACHE_KIB)
         .and_then(|()| connection.busy_timeout(MIGRATION_WAIT))
         .map_err(|error| StoreError::unopenable(path, &error))?;
-    let stepped = apply_steps(connection, path, &steps, known);
+    let stepped = apply_steps(connection, path, &steps, known, commit_step);
     let restored = connection
         .pragma_update(None, "cache_size", cache)
         .and_then(|()| connection.busy_timeout(std::time::Duration::from_millis(wait)));
@@ -246,6 +266,7 @@ fn apply_steps(
     path: &Path,
     steps: &[&Migration],
     known: u32,
+    commit_step: CommitStep<'_>,
 ) -> Result<(), StoreError> {
     for migration in steps {
         // One transaction per migration, so an interrupted upgrade leaves the
@@ -296,7 +317,7 @@ fn apply_steps(
             // A test can hold the query log here, inside the step, to show what a stop while it
             // opens leaves behind. Nothing outside a test holds it (`telemetry::gate`).
             crate::telemetry::gate::reach(crate::telemetry::gate::Point::InStep, path);
-            connection.execute_batch("COMMIT")
+            commit_step(&|| connection.execute_batch("COMMIT"))
         };
         // A step can read every row of a table, so a first start after an upgrade can take a
         // while on a large database, and this line says what it waits for.
@@ -642,7 +663,8 @@ mod tests {
 
         let connection = Connection::open(&path).unwrap();
         let had = settings(&connection);
-        let error = migrate(&connection, &path, FAILS).expect_err("thing exists already");
+        let error = migrate(&connection, &path, FAILS, &|commit| commit())
+            .expect_err("thing exists already");
         assert!(matches!(
             error,
             StoreError::MigrationFailed { version: 3, .. }
