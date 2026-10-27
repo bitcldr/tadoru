@@ -32,6 +32,9 @@ const EXAMPLES: [string, string][] = [
   ["MX", "10 mail.home.arpa."],
   ["TXT", '"v=spf1 -all"'],
   ["HINFO", '"ARM" "Linux"'],
+  ["RP", "admin.home.arpa. info.home.arpa."],
+  ["SRV", "0 5 5060 sip.home.arpa."],
+  ["URI", '10 1 "ftp://ftp1.example.com/public"'],
 ]
 
 test("the data of each example reads into the fields and back, byte for byte", () => {
@@ -70,7 +73,7 @@ test("data that the fields cannot hold gives null", () => {
   assert.equal(formOf("CNAME", "", APEX), null)
   assert.equal(formOf("MX", "mail.home.arpa.", APEX), null)
   assert.equal(formOf("MX", "70000 mail.home.arpa.", APEX), null)
-  assert.equal(formOf("SRV", "0 5 5060 sip.home.arpa.", APEX), null)
+  assert.equal(formOf("DS", "12345 13 2 3E8A", APEX), null)
 })
 
 test("a name with no final dot gives null, so the text keeps its rule", () => {
@@ -101,23 +104,21 @@ test("the round trip holds up to the case of names", () => {
 })
 
 test("the types with fields, and the empty form of each", () => {
-  assert.deepEqual(["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "SRV"].filter(hasForm), [
-    "A",
-    "AAAA",
-    "CNAME",
-    "DNAME",
-    "PTR",
-    "NS",
-    "MX",
-    "TXT",
-    "HINFO",
-  ])
+  assert.deepEqual(
+    ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "NAPTR", "CAA", "URI", "DS"].filter(
+      hasForm,
+    ),
+    ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "URI"],
+  )
   assert.deepEqual(emptyForm("A"), { type: "A", address: "" })
   assert.deepEqual(emptyForm("NS"), { type: "NS", target: "" })
   assert.deepEqual(emptyForm("MX"), { type: "MX", preference: "10", exchange: "" })
   assert.deepEqual(emptyForm("TXT"), { type: "TXT", strings: [""] })
   assert.deepEqual(emptyForm("HINFO"), { type: "HINFO", hardware: "", system: "" })
-  assert.equal(emptyForm("SRV"), null)
+  assert.deepEqual(emptyForm("RP"), { type: "RP", mailbox: "", textName: "" })
+  assert.deepEqual(emptyForm("SRV"), { type: "SRV", priority: "0", weight: "0", port: "", target: "" })
+  assert.deepEqual(emptyForm("URI"), { type: "URI", priority: "10", weight: "1", uri: "" })
+  assert.equal(emptyForm("DS"), null)
 })
 
 test("formErrors finds an empty field, a bad address, a bad number and a space in a name", () => {
@@ -163,14 +164,14 @@ function fields(entry: Entry): RecordForm | null {
 
 test("an add opens in the fields, and an edit reads its data or opens as text", () => {
   assert.deepEqual(fields(entryOnOpen("A", "", APEX, false)), { type: "A", address: "" })
-  assert.deepEqual(entryOnOpen("SRV", "", APEX, false), TEXT)
+  assert.deepEqual(entryOnOpen("DS", "", APEX, false), TEXT)
   assert.deepEqual(fields(entryOnOpen("MX", "10 mail.home.arpa.", APEX, true)), {
     type: "MX",
     preference: "10",
     exchange: "mail",
   })
   assert.deepEqual(entryOnOpen("A", "\\# 4 C0A8010A", APEX, true), { ...TEXT, note: "openedAsText" })
-  assert.deepEqual(entryOnOpen("SRV", "0 5 5060 sip.home.arpa.", APEX, true), TEXT)
+  assert.deepEqual(entryOnOpen("DS", "12345 13 2 3E8A", APEX, true), TEXT)
   assert.deepEqual(fields(entryOnOpen("TXT", '"hi" "there"', APEX, true)), { type: "TXT", strings: ["hi", "there"] })
   assert.deepEqual(entryOnOpen("TXT", '"a\\009b"', APEX, true), { ...TEXT, note: "openedAsText" })
 })
@@ -184,11 +185,11 @@ test("the type list from A through TXT to MX ends in the fields of MX", () => {
 })
 
 test("text that a type without fields left gives way to the fields of the new type", () => {
-  const srv = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "SRV", "")
-  assert.deepEqual(srv, { entry: TEXT, data: "" })
-  const typed = entryAfterType(srv.entry, "SRV", "MX", "0 5 5060 sip.home.arpa.")
+  const ds = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "DS", "")
+  assert.deepEqual(ds, { entry: TEXT, data: "" })
+  const typed = entryAfterType(ds.entry, "DS", "MX", "12345 13 2 3E8A")
   assert.deepEqual(fields(typed.entry), { type: "MX", preference: "10", exchange: "" })
-  assert.equal(typed.data, "0 5 5060 sip.home.arpa.")
+  assert.equal(typed.data, "12345 13 2 3E8A")
 })
 
 test("a new type keeps text that the user chose for a type with fields, and clears the note", () => {
@@ -309,4 +310,132 @@ test("the split of a long TXT string gives rows that the server takes", () => {
   assert.equal(form.strings.length, 3)
   assert.equal(form.strings.slice(1).join(""), key)
   assert.deepEqual(formErrors(form), {})
+})
+
+const keysOf = (form: RecordForm) =>
+  Object.fromEntries(Object.entries(formErrors(form)).map(([path, phrase]) => [path, phrase?.key]))
+
+test("SRV and URI write their numbers, their target and their URI", () => {
+  assert.equal(
+    formData({ type: "SRV", priority: "0", weight: "5", port: "5060", target: "sip" }, APEX),
+    "0 5 5060 sip.home.arpa.",
+  )
+  assert.equal(formData({ type: "SRV", priority: "0", weight: "0", port: "0", target: "." }, APEX), "0 0 0 .")
+  assert.equal(
+    formData({ type: "URI", priority: "10", weight: "1", uri: "ftp://ftp1.example.com/public" }, APEX),
+    '10 1 "ftp://ftp1.example.com/public"',
+  )
+  assert.deepEqual(formOf("SRV", "0 5 5060 sip.home.arpa.", APEX), {
+    type: "SRV",
+    priority: "0",
+    weight: "5",
+    port: "5060",
+    target: "sip",
+  })
+  assert.deepEqual(formOf("URI", "10 1 https://a.example/x", APEX), {
+    type: "URI",
+    priority: "10",
+    weight: "1",
+    uri: "https://a.example/x",
+  })
+})
+
+test("SRV, URI and RP data that the fields cannot hold gives null", () => {
+  assert.equal(formOf("SRV", "0 5 5060", APEX), null)
+  assert.equal(formOf("SRV", "0 5 70000 sip.home.arpa.", APEX), null)
+  assert.equal(formOf("SRV", "0 5 5060 sip", APEX), null)
+  assert.equal(formOf("SRV", '0 5 "5060" sip.home.arpa.', APEX), null)
+  assert.equal(formOf("URI", '10 1 "a\\009b"', APEX), null)
+  assert.equal(formOf("URI", '10 "1" "x:"', APEX), null)
+  assert.equal(formOf("RP", "admin.home.arpa.", APEX), null)
+  assert.equal(formOf("RP", "admin info.home.arpa.", APEX), null)
+  // An @ in a later label of the mailbox, which an address cannot hold.
+  assert.equal(formOf("RP", "a.b@c.home.arpa. .", APEX), null)
+})
+
+test("formErrors of SRV and URI", () => {
+  const srv = { type: "SRV", priority: "0", weight: "0", port: "", target: "" } as const
+  assert.deepEqual(keysOf(srv), { port: "zones.fields.empty", target: "zones.fields.empty" })
+  assert.deepEqual(keysOf({ ...srv, port: "65535", target: "." }), {})
+  assert.deepEqual(keysOf({ ...srv, weight: "-1", port: "443", target: "sip" }), { weight: "zones.fields.number" })
+  const uri = { type: "URI", priority: "10", weight: "1", uri: "" } as const
+  assert.deepEqual(keysOf(uri), { uri: "zones.fields.empty" })
+  assert.deepEqual(keysOf({ ...uri, uri: "example.com" }), { uri: "zones.fields.uriBad" })
+  assert.deepEqual(keysOf({ ...uri, uri: "1ftp://x" }), { uri: "zones.fields.uriBad" })
+  assert.deepEqual(keysOf({ ...uri, uri: "mailto:a@b.example" }), {})
+  // A URI holds no 255 byte limit, as on the server.
+  assert.deepEqual(keysOf({ ...uri, uri: `https://a.example/${"x".repeat(300)}` }), {})
+})
+
+test("RP writes a mailbox as a name, and reads it back as an address", () => {
+  assert.equal(
+    formData({ type: "RP", mailbox: "first.last@home.arpa", textName: "info" }, APEX),
+    "first\\.last.home.arpa. info.home.arpa.",
+  )
+  assert.deepEqual(formOf("RP", "first\\.last.home.arpa. info.home.arpa.", APEX), {
+    type: "RP",
+    mailbox: "first.last@home.arpa",
+    textName: "info",
+  })
+  assert.equal(formData({ type: "RP", mailbox: "", textName: "" }, APEX), ". .")
+  assert.deepEqual(formOf("RP", ". .", APEX), { type: "RP", mailbox: "", textName: "" })
+  assert.equal(formData({ type: "RP", mailbox: "admin", textName: "." }, APEX), "admin.home.arpa. .")
+  assert.equal(formData({ type: "RP", mailbox: "admin@example.com.", textName: "" }, APEX), "admin.example.com. .")
+  assert.deepEqual(formOf("RP", "admin.example.com. .", APEX), {
+    type: "RP",
+    mailbox: "admin@example.com",
+    textName: "",
+  })
+  assert.deepEqual(formOf("RP", "admin. .", APEX), { type: "RP", mailbox: "admin.", textName: "" })
+  // A first label with an escape other than a dot stays a name.
+  assert.deepEqual(formOf("RP", "a\\032b.home.arpa. .", APEX), { type: "RP", mailbox: "a\\032b", textName: "" })
+  assert.equal(formData({ type: "RP", mailbox: "a\\032b", textName: "" }, APEX), "a\\032b.home.arpa. .")
+  // The server escapes . \ " ( ) ; @ and $ in a label, and so does the mailbox.
+  assert.deepEqual(formOf("RP", "a\\@b.home.arpa. .", APEX), { type: "RP", mailbox: "a@b@home.arpa", textName: "" })
+  assert.equal(formData({ type: "RP", mailbox: "a@b@home.arpa", textName: "" }, APEX), "a\\@b.home.arpa. .")
+  assert.deepEqual(formOf("RP", "bob\\$smith.example.com. .", APEX), {
+    type: "RP",
+    mailbox: "bob$smith@example.com",
+    textName: "",
+  })
+  assert.equal(
+    formData({ type: "RP", mailbox: "bob$smith@example.com", textName: "" }, APEX),
+    "bob\\$smith.example.com. .",
+  )
+  assert.equal(
+    formData({ type: "RP", mailbox: 'a"(b);c@x.example', textName: "" }, APEX),
+    'a\\"\\(b\\)\\;c.x.example. .',
+  )
+  // A byte of that set that is not escaped is text that the address cannot hold.
+  assert.equal(formOf("RP", "a@b.home.arpa. .", APEX), null)
+  assert.equal(formData({ type: "RP", mailbox: "a\\b.c@home.arpa", textName: "" }, APEX), "a\\\\b\\.c.home.arpa. .")
+  assert.deepEqual(formOf("RP", "a\\\\b\\.c.home.arpa. .", APEX), {
+    type: "RP",
+    mailbox: "a\\b.c@home.arpa",
+    textName: "",
+  })
+})
+
+test("formErrors of RP", () => {
+  assert.deepEqual(keysOf({ type: "RP", mailbox: "", textName: "" }), {})
+  assert.deepEqual(keysOf({ type: "RP", mailbox: "@home.arpa", textName: "" }), { mailbox: "zones.fields.empty" })
+  assert.deepEqual(keysOf({ type: "RP", mailbox: "admin@ ", textName: "" }), { mailbox: "zones.fields.empty" })
+  assert.deepEqual(keysOf({ type: "RP", mailbox: "a b@home.arpa", textName: "" }), { mailbox: "zones.form.nameSpace" })
+  assert.deepEqual(keysOf({ type: "RP", mailbox: "admin@home\\", textName: "x\\" }), {
+    mailbox: "zones.fields.nameEscape",
+    textName: "zones.fields.nameEscape",
+  })
+})
+
+// A mixed-case example reads back to data that sameData takes as the same.
+function assertSameUpToCase(type: string, data: string) {
+  const form = formOf(type, data, APEX)
+  assert.notEqual(form, null, data)
+  if (form !== null) assert.ok(sameData(type, formData(form, APEX), data), data)
+}
+
+test("the names of RP and SRV compare without regard to case", () => {
+  assertSameUpToCase("RP", "Admin.Home.Arpa. INFO.home.arpa.")
+  assertSameUpToCase("SRV", "0 5 5060 SIP.Home.Arpa.")
+  assert.ok(!sameData("RP", "a.home.arpa. .", "b.home.arpa. ."))
 })

@@ -41,6 +41,15 @@ import {
   withEdit,
 } from "@/lib/zones/records-draft"
 
+// The help of Name for a type whose name has a form of its own.
+const NAME_HELP: Readonly<Record<string, string>> = {
+  SRV: "zones.fields.nameSrv",
+  TLSA: "zones.fields.nameTlsa",
+  SVCB: "zones.fields.nameSvcb",
+  HTTPS: "zones.fields.nameSvcb",
+  DS: "zones.fields.nameDs",
+}
+
 // What the dialog does: add a new record, or edit the data and the TTL of a
 // record of the zone.
 // An edit starts from `fields`: the change that the draft holds for the row,
@@ -197,7 +206,7 @@ function DialogForm({
           <RecordInput
             field="name"
             label={t("zones.owner")}
-            help={t("zones.form.nameHelp")}
+            help={t(NAME_HELP[fields.type] ?? "zones.form.nameHelp")}
             hint={hint ? t(hint.key, hint.values) : null}
             value={fields.name}
             onChange={set("name")}

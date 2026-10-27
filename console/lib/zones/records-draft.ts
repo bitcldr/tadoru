@@ -9,6 +9,7 @@ import type { Phrase } from "../phrase.ts"
 import type { Pending } from "../settings/draft.ts"
 import { keyFor, type Random } from "../settings/key.ts"
 import { sameValue } from "../settings/values.ts"
+import { dataWords } from "./record-text.ts"
 import { relativeOwner } from "./view.ts"
 
 // One thing that the user did to one record. `line` of a row is the record
@@ -370,10 +371,24 @@ export function sameData(type: string, a: string, b: string): boolean {
   const upper = type.toUpperCase()
   if (upper === "A") return ipv4(a) !== null && ipv4(a) === ipv4(b)
   if (upper === "AAAA") return ipv6(a) !== null && ipv6(a) === ipv6(b)
+  const places = NAME_WORDS[upper]
+  if (places !== undefined) {
+    const [left, right] = [dataWords(a), dataWords(b)]
+    if (left === null || right === null || left.length !== right.length) return false
+    return left.every((word, at) => {
+      const other = right[at]?.raw ?? ""
+      return places.includes(at) ? word.raw.toLowerCase() === other.toLowerCase() : word.raw === other
+    })
+  }
   if (NAME_FIELDS[upper] === undefined) return false
   const words = (text: string) => text.toLowerCase().split(/\s+/).join(" ")
   return words(a) === words(b)
 }
+
+// The place of each name in the data of a type whose data holds strings or
+// more than one name, by the words of the data. Each other word compares as
+// it is written.
+const NAME_WORDS: Readonly<Record<string, number[]>> = { RP: [0, 1] }
 
 // The canonical form of an IPv4 address, or null.
 export function ipv4(text: string): string | null {

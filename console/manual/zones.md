@@ -291,8 +291,8 @@ To add a record:
    that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
-A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT and HINFO have fields. The other types have one "Data"
-field. Write their data as in a zone file, with a final dot after each name, such as
+A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV and URI have fields. The other types have
+one "Data" field. Write their data as in a zone file, with a final dot after each name, such as
 `nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as text".
 "Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps the
 text.
@@ -308,10 +308,31 @@ end that you type or paste. To write one, use the text, as `\010`.
 
 An HINFO record has "Hardware" and "Operating system", one string each.
 
+The help of "Name" follows the type. For SRV, write the service and the protocol, such as
+`_sip._udp`. For TLSA, write the port, the protocol and the host, such as `_443._tcp.www`. For SVCB
+and HTTPS, write `@` or a name in the zone. For DS, write the name of a delegated zone, such as
+`lab`.
+
+An SRV record has "Priority", "Weight", "Port" and "Target". Priority and Weight start at 0. A
+lower priority is tried first. Among records of the same priority, a higher weight gets more of the
+clients. Each number is from 0 to 65535. The target `.` says that this name does not offer the
+service.
+
+A URI record has "Priority", which starts at 10, "Weight", which starts at 1, and "URI". The URI
+starts with a scheme and a colon, such as `https:`.
+
+An RP record names the person responsible for a name. "Mailbox" takes an email address, such as
+`first.last@home.arpa`. The dialog writes it as a name: the part before the `@` becomes the first
+label, with each dot written `\.`, so the address becomes `first\.last.home.arpa.`. The part after
+the `@` is a whole domain, so it needs no final dot. An edit shows the name as an email address
+again. "Text name" is a name with TXT records about the person. Leave a field empty for none, and
+the dialog writes `.`.
+
 The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
 backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes
-`"caf\195\169"`. A record whose strings hold a tab, another control character, or a character that
-does not show, such as a zero-width space, opens as text.
+`"caf\195\169"`. This holds for the strings of TXT and HINFO, and the URI of URI. A record whose
+strings hold a tab, another control character, or a character that does not show, such as a
+zero-width space, opens as text.
 
 Each record has a menu button at the end of its row. Its name for a screen reader is "More
 actions for www A". The menu has these items:

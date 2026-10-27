@@ -1720,7 +1720,22 @@
       "stringLong": "This string has {{bytes}} bytes, and a string holds at most 255.",
       "split": "Split into strings of 255 bytes",
       "hardware": "Hardware",
-      "system": "Operating system"
+      "system": "Operating system",
+      "nameSrv": "Write the service and the protocol, such as _sip._udp, or a whole name with a final dot.",
+      "nameTlsa": "Write the port, the protocol and the host, such as _443._tcp.www, or a whole name with a final dot.",
+      "nameSvcb": "Write @ or a name in the zone. For a port other than the default, write it first, such as _8443._https.www.",
+      "nameDs": "Write the name of a delegated zone, such as lab.",
+      "mailbox": "Mailbox",
+      "mailboxHelp": "An email address, such as admin@home.arpa. The part after the @ is a whole domain. Leave it empty for none.",
+      "textName": "Text name",
+      "textNameHelp": "A name with TXT records about the person. Leave it empty for none.",
+      "priority": "Priority",
+      "weight": "Weight",
+      "weightHelp": "Among records of the same priority, a higher weight gets more of the clients.",
+      "port": "Port",
+      "srvTargetHelp": "The host of the service. Write \".\" to say that this name does not offer the service.",
+      "uri": "URI",
+      "uriBad": "A URI starts with a scheme and a colon, such as https:."
     }
   },
   "settingsTableMembers": {
