@@ -19,6 +19,7 @@ use tadoru_core::{
     Validation,
 };
 
+use crate::alias_chain::{ChainEnd, implies_alias};
 use crate::anchors::{Anchors, TrustAnchors};
 use crate::chain::{Above, Chain, Link};
 use crate::delegation::Signer;
@@ -35,9 +36,6 @@ use crate::wall::{Wall, grace_name};
 /// The most chain questions one chase asks. A chain from the root to a zone twelve cuts deep fits
 /// cold. The reverse tree of IPv6 is the deepest real case, at about seven cuts.
 pub const MOST_QUESTIONS: usize = 24;
-
-/// The most aliases the machine follows from the question's name to the name a denial is about.
-const MOST_ALIASES: usize = 16;
 
 /// Who answered the reply under judgement.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,20 +298,37 @@ impl Chase {
         // Nobody signs a signature record, so an RRSIG question judges nothing, and its answer
         // stays `Unchecked`.
         if question.qtype != RecordType::RRSIG {
-            let sets = sets_of(&reply.answers);
-            let name = terminal_of(&reply.answers, &question.name);
-            // A set of the type at the end of the aliases answers the question. A CNAME question,
-            // and an ANY question, which stops at a CNAME, are answered at their own name too. A
-            // set anywhere else answers nothing.
-            let answered = sets.iter().any(|set| {
-                let at_end = *set.name() == name
-                    && (set.rtype() == question.qtype || question.qtype == RecordType::ANY);
-                let at_start = *set.name() == question.name
-                    && (question.qtype == RecordType::ANY
-                        || (question.qtype == RecordType::CNAME
-                            && set.rtype() == RecordType::CNAME));
-                at_end || at_start
-            });
+            // Only the sets of the question's class are judged, or of every class where it asks
+            // for every class. A set of another class answers nothing, and judging it let
+            // unsigned data of another class turn a signed answer Bogus. Found by review.
+            let sets: Vec<RecordSet> = sets_of(&reply.answers)
+                .into_iter()
+                .filter(|set| question.qclass == Class::ANY || set.class() == question.qclass)
+                .collect();
+            // A set of the type and class at the end of the aliases answers the question, or any
+            // set there for an ANY question. A CNAME question ends at its own name, and an ANY
+            // question at an ordinary CNAME, so the alias answers both (`ChainEnd::of`). A CNAME
+            // question is answered by a DNAME above the name too, whose CNAME the reply need not
+            // carry. A set anywhere else answers nothing.
+            //
+            // A chain that loops, runs past the bound or cannot be read answers nothing either, and
+            // its denial is about the name it stopped at. That name owns an alias, and a NODATA
+            // proof needs the CNAME bit clear, so no NSEC or NSEC3 proves it, and a signed zone
+            // reads Bogus. The reader before `ChainEnd` took the first alias of a name, so the
+            // order of the section chose between a Secure answer and a denial. Found by review.
+            let (name, answered) = match ChainEnd::of(&reply.answers, question) {
+                ChainEnd::Terminal(name) => {
+                    let answered = sets.iter().any(|set| {
+                        *set.name() == name
+                            && (set.rtype() == question.qtype || question.qtype == RecordType::ANY)
+                    }) || (question.qtype == RecordType::CNAME
+                        && implies_alias(&reply.answers, &name, question.qclass));
+                    (name, answered)
+                }
+                ChainEnd::Looped { at } | ChainEnd::TooLong { at } | ChainEnd::Ambiguous { at } => {
+                    (at, false)
+                }
+            };
             items.extend(sets.into_iter().map(Item::Set));
             let denial = match reply.rcode() {
                 Rcode::NXDOMAIN => true,
@@ -1614,22 +1629,6 @@ fn answer_set(reply: &Message<'_>, owner: &Name<'_>, rtype: RecordType) -> Optio
         .cloned()
         .collect();
     sets_of(&at).into_iter().find(|set| set.rtype() == rtype)
-}
-
-/// The name the aliases of the answer section end at, from `name`.
-fn terminal_of(answers: &[Record<'_>], name: &Name<'_>) -> Name<'static> {
-    let mut at = name.clone().into_owned();
-    for _ in 0..MOST_ALIASES {
-        let next = answers.iter().find_map(|record| match &record.rdata {
-            RData::Cname(target) if record.name == at => Some(target.clone().into_owned()),
-            _ => None,
-        });
-        match next {
-            Some(target) => at = target,
-            None => break,
-        }
-    }
-    at
 }
 
 /// A tree signed for the tests of this file, of the walk, and of the crates that drive a chase:
@@ -3268,6 +3267,65 @@ mod tests {
         assert_eq!(verdict.sets.len(), 3);
     }
 
+    /// A signed DNAME with no CNAME beside it leads to its target, where the answer is (RFC 6672
+    /// section 5.3.1). So the reply is Secure, and no denial is added at the asked name. The first
+    /// reader of the chain followed only a CNAME. Found by review.
+    #[test]
+    fn a_dname_without_its_cname_leads_to_the_answer() {
+        let world = World::new();
+        let mut answers = world
+            .example
+            .sign(vec![dname("d.example", "other.example")]);
+        answers.extend(world.example.sign(vec![a("x.other.example")]));
+        let reply = message(
+            "x.d.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            answers,
+            vec![],
+        );
+        let (verdict, _) = world.judge(&reply, Speaker::Zone(name("example")));
+        assert_eq!(verdict.validation, Validation::Secure);
+        let judged: Vec<_> = verdict
+            .sets
+            .iter()
+            .map(|judged| (judged.owner.clone(), judged.rtype))
+            .collect();
+        assert_eq!(
+            judged,
+            [
+                (name("d.example"), Some(RecordType::DNAME)),
+                (name("x.other.example"), Some(RecordType::A)),
+            ]
+        );
+    }
+
+    /// A set of another class is not judged. Here an unsigned CHAOS record sits beside a signed
+    /// answer in class IN, and the answer stays Secure. Judging it made the answer Bogus. Found by
+    /// review.
+    #[test]
+    fn a_set_of_another_class_is_not_judged() {
+        let world = World::new();
+        let mut answers = world.example.sign(vec![a("www.example")]);
+        answers.push(Record::new(
+            name("www.example"),
+            Class::CH,
+            Ttl::new(3_600).unwrap(),
+            RData::A([192, 0, 2, 9].into()),
+        ));
+        let reply = message(
+            "www.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            answers,
+            vec![],
+        );
+        let (verdict, _) = world.judge(&reply, Speaker::Zone(name("example")));
+        assert_eq!(verdict.validation, Validation::Secure);
+        let judged: Vec<_> = verdict.sets.iter().map(|judged| judged.class).collect();
+        assert_eq!(judged, [Class::IN]);
+    }
+
     /// The aliases of a restart are judged as sets alone: no denial is added for the name they
     /// lead to.
     #[test]
@@ -3458,6 +3516,88 @@ mod tests {
         let (verdict, _) = world.judge(&reply, Speaker::Zone(name("example")));
         assert_eq!(verdict.sets.len(), 1);
         assert_eq!(verdict.validation, Validation::Secure);
+    }
+
+    /// An ANY question below a DNAME goes on to the target, because the CNAME the DNAME implies is
+    /// not an alias the question stops at (RFC 6672 section 3.2). The target holds nothing here,
+    /// so the reply is a denial of the target, which no NSEC proves. The first version let the
+    /// implied CNAME answer the question, and judged the reply Secure. Found by review.
+    #[test]
+    fn an_any_question_below_a_dname_is_a_denial_of_the_target() {
+        let mut world = World::new();
+        let apex = message(
+            "x.other.example",
+            RecordType::SOA,
+            Rcode::NOERROR,
+            vec![],
+            vec![soa("example")],
+        );
+        world.reply("x.other.example", RecordType::SOA, apex);
+        let mut answers = world
+            .example
+            .sign(vec![dname("d.example", "other.example")]);
+        answers.push(record("x.d.example", RData::Cname(name("x.other.example"))));
+        let reply = message(
+            "x.d.example",
+            RecordType::ANY,
+            Rcode::NOERROR,
+            answers,
+            vec![],
+        );
+        let (verdict, _) = world.judge(&reply, Speaker::Zone(name("example")));
+        let denied: Vec<_> = verdict
+            .sets
+            .iter()
+            .filter(|judged| judged.rtype == Some(RecordType::ANY))
+            .map(|judged| judged.owner.clone())
+            .collect();
+        assert_eq!(denied, [name("x.other.example")]);
+        assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
+    }
+
+    /// Two aliases of one name with two targets fork the chain, and the denial is about the name
+    /// that forks, in both orders. The first version followed the first alias in the section, so
+    /// one order was a Secure answer and the other a denial of the second target.
+    #[test]
+    fn two_aliases_of_one_name_are_a_denial_at_the_fork_in_both_orders() {
+        let mut world = World::new();
+        let apex = message(
+            "www.example",
+            RecordType::SOA,
+            Rcode::NOERROR,
+            vec![],
+            vec![soa("example")],
+        );
+        world.reply("www.example", RecordType::SOA, apex);
+        let aliases = world.example.sign(vec![
+            record("www.example", RData::Cname(name("a.example"))),
+            record("www.example", RData::Cname(name("b.example"))),
+        ]);
+        let address = world.example.sign(vec![a("a.example")]);
+        let mut swapped = aliases.clone();
+        swapped.swap(0, 1);
+        for order in [aliases, swapped] {
+            let mut answers = order;
+            answers.extend(address.clone());
+            let reply = message(
+                "www.example",
+                RecordType::A,
+                Rcode::NOERROR,
+                answers,
+                vec![],
+            );
+            let (verdict, _) = world.judge(&reply, Speaker::Zone(name("example")));
+            let denied: Vec<_> = verdict
+                .sets
+                .iter()
+                .filter(|judged| {
+                    judged.rtype == Some(RecordType::A) && judged.owner != name("a.example")
+                })
+                .map(|judged| judged.owner.clone())
+                .collect();
+            assert_eq!(denied, [name("www.example")]);
+            assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
+        }
     }
 
     /// A set of the type at another name answers nothing, so the reply is judged as a denial too.
