@@ -425,6 +425,12 @@ impl Resolution {
         // Everybody failed, but somebody said so in a real response. That code
         // is more truthful than an error we invent, and it carries the reply's
         // authority section and its extended error, if it has one.
+        //
+        // It wins over every error, a referral included. So where one upstream
+        // answered SERVFAIL and another sent a referral, the client gets the
+        // SERVFAIL, and the referral shows only in the attempt's own failure
+        // counter. The referral is the outcome only where no upstream sent a
+        // failure code.
         if let Some(reply) = rejected {
             return Ok(reply);
         }
