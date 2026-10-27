@@ -291,10 +291,27 @@ To add a record:
    that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
-A, AAAA, CNAME, DNAME, PTR, NS and MX have fields. The other types have one "Data" field. Write
-their data as in a zone file, with a final dot after each name, such as `nas.home.arpa.`. To write
-the data of a type with fields as text, click "Write the data as text". "Use the fields" goes back.
-If the fields cannot hold the text, the dialog says so and keeps the text.
+A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT and HINFO have fields. The other types have one "Data"
+field. Write their data as in a zone file, with a final dot after each name, such as
+`nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as text".
+"Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps the
+text.
+
+A TXT record has one or more strings, and each string has its own row, "String 1", "String 2" and
+so on. Click "Add a string" for one more row. With two or more rows, each row has a remove button.
+A string holds at most 255 bytes. A letter with an accent takes two bytes or more. A longer value,
+such as a DKIM key, takes more than one string, and a client joins them in the order of the rows.
+If a string is too long, the dialog says how many bytes it has, and shows the button "Split into
+strings of 255 bytes". The button puts the string in rows of 255 bytes at most, and it never cuts
+the bytes of a character in two. The fields cannot hold a line end, so the dialog drops each line
+end that you type or paste. To write one, use the text, as `\010`.
+
+An HINFO record has "Hardware" and "Operating system", one string each.
+
+The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
+backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes
+`"caf\195\169"`. A record whose strings hold a tab, another control character, or a character that
+does not show, such as a zero-width space, opens as text.
 
 Each record has a menu button at the end of its row. Its name for a screen reader is "More
 actions for www A". The menu has these items:

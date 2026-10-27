@@ -1712,7 +1712,15 @@
       "preferenceHelp": "Lower is tried first.",
       "mailServer": "Mail server",
       "mailServerHelp": "The host that takes mail for this name. A preference of 0 with the mail server \".\" says that the name takes no mail.",
-      "nameEscape": "A name cannot end with a single backslash. Write \\\\ for a backslash."
+      "nameEscape": "A name cannot end with a single backslash. Write \\\\ for a backslash.",
+      "string": "String {{number}}",
+      "stringHelp": "A string holds at most 255 bytes. A long value, such as a DKIM key, takes more than one string.",
+      "addString": "Add a string",
+      "removeString": "Remove string {{number}}",
+      "stringLong": "This string has {{bytes}} bytes, and a string holds at most 255.",
+      "split": "Split into strings of 255 bytes",
+      "hardware": "Hardware",
+      "system": "Operating system"
     }
   },
   "settingsTableMembers": {

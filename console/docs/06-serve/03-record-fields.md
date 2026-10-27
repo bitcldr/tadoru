@@ -203,7 +203,7 @@ The rules are those of `crates/dns-proto/src/svcb.rs` of the server:
 
 A TXT string of more than 255 bytes gets the error `zones.fields.stringLong`, with the button
 "Split into strings of 255 bytes". The button replaces the row with rows of 255 bytes at most. It
-never cuts a UTF-8 character in two. A DKIM key, a long value of TXT, needs this split.
+never cuts the bytes of a character in two. A DKIM key, a long value of TXT, needs this split.
 
 ### The line and its read back
 
@@ -261,7 +261,8 @@ that the server takes. The browser checks these rules:
 - A number is a whole number in the range of its field.
 - An IPv4 address, an IPv6 address, a name with no space, hex, and base64 read. An IPv4 address
   has no number with a leading zero, as the server reads it (`strictIpv4`).
-- A string holds at most 255 bytes.
+- A string holds at most 255 bytes. An empty string is no error, because the server takes a TXT
+  record of one `""` and an HINFO record of `"" ""`, so such a record opens and saves in the fields.
 - A DS digest, a TLSA hash and an SSHFP fingerprint have the length that their type fixes, by
   `digest_len` and `rule_broken` of the server.
 - The flags of NAPTR hold letters and digits. NAPTR has a regular expression or a replacement, not
@@ -379,6 +380,14 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.mailServer`     | Mail server                                                                                                          |
 | `zones.fields.mailServerHelp` | The host that takes mail for this name. A preference of 0 with the mail server "." says that the name takes no mail. |
 | `zones.fields.nameEscape`     | A name cannot end with a single backslash. Write `\\` for a backslash.                                               |
+| `zones.fields.string`         | String {{number}}                                                                                                    |
+| `zones.fields.stringHelp`     | A string holds at most 255 bytes. A long value, such as a DKIM key, takes more than one string.                      |
+| `zones.fields.addString`      | Add a string                                                                                                         |
+| `zones.fields.removeString`   | Remove string {{number}}                                                                                             |
+| `zones.fields.stringLong`     | This string has {{bytes}} bytes, and a string holds at most 255.                                                     |
+| `zones.fields.split`          | Split into strings of 255 bytes                                                                                      |
+| `zones.fields.hardware`       | Hardware                                                                                                             |
+| `zones.fields.system`         | Operating system                                                                                                     |
 
 ### What this feature does not do
 
@@ -405,7 +414,7 @@ fields". Each task adds its words to the table above.
       the line of the record, and the read back of an edit. Add the words and extend
       `tests/lib/zones/words.test.ts` to this table. Update the dialog in `01-zones.md` and
       `manual/zones.md`. About 700 lines, in three commits: the design, the lib, the dialog.
-- [ ] Add `quoted` and `stringBytes` to `lib/zones/record-text.ts`, and the forms of TXT and
+- [x] Add `quoted` and `stringBytes` to `lib/zones/record-text.ts`, and the forms of TXT and
       HINFO, with the rows of strings, the error of a long string and
       "Split into strings of 255 bytes", with their tests. Update `manual/zones.md`. About 350
       lines.

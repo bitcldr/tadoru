@@ -3,7 +3,7 @@
 // the form that the server writes back, and reads that data back into its
 // fields. The design is in docs/06-serve/03-record-fields.md.
 import type { Phrase } from "../phrase.ts"
-import { dataWords } from "./record-text.ts"
+import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"
 import { absoluteName, ipv6 } from "./records-draft.ts"
 import { relativeOwner } from "./view.ts"
 
@@ -12,6 +12,11 @@ export type RecordForm =
   | { type: "A" | "AAAA"; address: string }
   | { type: "CNAME" | "DNAME" | "PTR" | "NS"; target: string }
   | { type: "MX"; preference: string; exchange: string }
+  | TxtForm
+  | { type: "HINFO"; hardware: string; system: string }
+
+// The strings of a TXT record, one for each row, in the order of the rows.
+export type TxtForm = { type: "TXT"; strings: string[] }
 
 // The error of each field, by the name of the field.
 export type FormErrors = Partial<Record<string, Phrase>>
@@ -25,7 +30,7 @@ export type Entry = {
 }
 
 // The types with fields. A type without fields takes its data as text.
-const FORM_TYPES = ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX"] as const
+const FORM_TYPES = ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO"] as const
 
 type FormType = (typeof FORM_TYPES)[number]
 
@@ -44,13 +49,18 @@ export function emptyForm(type: string): RecordForm | null {
       return { type, address: "" }
     case "MX":
       return { type, preference: "10", exchange: "" }
+    case "TXT":
+      return { type, strings: [""] }
+    case "HINFO":
+      return { type, hardware: "", system: "" }
     default:
       return { type, target: "" }
   }
 }
 
 // The data of the line. A name with no final dot goes under the zone, and an
-// empty field adds nothing, so a form with errors still gives text.
+// empty field adds nothing, so a form with errors still gives text. Each
+// string is written in quotes, as the server writes it.
 export function formData(form: RecordForm, apex: string): string {
   switch (form.type) {
     case "A":
@@ -58,18 +68,31 @@ export function formData(form: RecordForm, apex: string): string {
       return form.address.trim()
     case "MX":
       return [form.preference.trim(), dataName(form.exchange, apex)].filter(Boolean).join(" ")
+    case "TXT":
+      return form.strings.map(quoted).join(" ")
+    case "HINFO":
+      return `${quoted(form.hardware)} ${quoted(form.system)}`
     default:
       return dataName(form.target, apex)
   }
 }
 
 // The fields of the data of a line, or null where the fields cannot hold the
-// data exactly: the generic form of RFC 3597, a word too many or too few, or
-// a name with no final dot, which the text reads in another way.
+// data exactly: the generic form of RFC 3597, a word too many or too few, a
+// name with no final dot, which the text reads in another way, or a string
+// that a text box cannot show.
 export function formOf(type: string, data: string, apex: string): RecordForm | null {
   if (!hasForm(type)) return null
   const words = dataWords(data)
-  if (words === null || words.some((word) => word.quoted)) return null
+  if (words === null) return null
+  if (type === "TXT" || type === "HINFO") {
+    const strings = stringsOf(words)
+    if (strings === null) return null
+    if (type === "TXT") return strings.length === 0 ? null : { type, strings }
+    const [hardware, system] = strings
+    return strings.length === 2 && hardware !== undefined && system !== undefined ? { type, hardware, system } : null
+  }
+  if (words.some((word) => word.quoted)) return null
   const raw = words.map((word) => word.raw)
   switch (type) {
     case "A":
@@ -113,6 +136,13 @@ export function formErrors(form: RecordForm): FormErrors {
     case "MX":
       add("preference", numberError(form.preference, MAX_U16))
       add("exchange", nameError(form.exchange))
+      break
+    case "TXT":
+      form.strings.forEach((text, index) => add(`strings.${index}`, stringError(text)))
+      break
+    case "HINFO":
+      add("hardware", stringError(form.hardware))
+      add("system", stringError(form.system))
       break
     default:
       add("target", nameError(form.target))
@@ -163,6 +193,12 @@ export function entryAfterSwitch(
   return { entry: { entry: { kind: "fields", form }, note: null }, data }
 }
 
+// "Split into strings of 255 bytes": the row at `index` becomes rows of 255
+// bytes at most, in its place.
+export function withSplit(form: TxtForm, index: number): TxtForm {
+  return { ...form, strings: form.strings.flatMap((text, at) => (at === index ? splitString(text) : [text])) }
+}
+
 // An IPv4 address as the server reads it: four numbers, each 0 to 255, with
 // no leading zero. ipv4 of records-draft is looser, because it compares.
 export function strictIpv4(text: string): string | null {
@@ -183,6 +219,29 @@ function relativeName(name: string, apex: string): string | null {
   if (!name.endsWith(".") || oddBackslashes(name.slice(0, -1))) return null
   const relative = relativeOwner(name, apex)
   return relative !== name && oddBackslashes(relative) ? null : relative
+}
+
+// The text of each word, or null where a text box cannot show a word: bytes
+// that are not UTF-8, a control character such as a tab or a line end, or a
+// format character such as a zero-width space or a mark of text direction,
+// which a text box can change or hide, and a plain word with a backslash, a quote,
+// a ";", a "(" or a ")", which the text reads in its own way. So the generic
+// form \# of RFC 3597 gives null too.
+function stringsOf(words: DataWord[]): string[] | null {
+  const strings: string[] = []
+  for (const word of words) {
+    if (word.text === null || /[\p{Cc}\p{Cf}]/u.test(word.text)) return null
+    if (!word.quoted && /[\\";()]/.test(word.raw)) return null
+    strings.push(word.text)
+  }
+  return strings
+}
+
+// A string holds 255 bytes at most. An empty string is no error, because
+// the server takes it, such as a TXT record of one "".
+function stringError(text: string): Phrase | null {
+  const bytes = stringBytes(text)
+  return bytes > MAX_STRING_BYTES ? { key: "zones.fields.stringLong", values: { bytes } } : null
 }
 
 function nameError(name: string): Phrase | null {

@@ -13,6 +13,7 @@ import {
   hasForm,
   type RecordForm,
   strictIpv4,
+  withSplit,
 } from "../../../lib/zones/record-forms.ts"
 import { sameData } from "../../../lib/zones/records-draft.ts"
 
@@ -29,6 +30,8 @@ const EXAMPLES: [string, string][] = [
   ["PTR", "nas.home.arpa."],
   ["NS", "ns.home.arpa."],
   ["MX", "10 mail.home.arpa."],
+  ["TXT", '"v=spf1 -all"'],
+  ["HINFO", '"ARM" "Linux"'],
 ]
 
 test("the data of each example reads into the fields and back, byte for byte", () => {
@@ -67,7 +70,7 @@ test("data that the fields cannot hold gives null", () => {
   assert.equal(formOf("CNAME", "", APEX), null)
   assert.equal(formOf("MX", "mail.home.arpa.", APEX), null)
   assert.equal(formOf("MX", "70000 mail.home.arpa.", APEX), null)
-  assert.equal(formOf("TXT", '"hello"', APEX), null)
+  assert.equal(formOf("SRV", "0 5 5060 sip.home.arpa.", APEX), null)
 })
 
 test("a name with no final dot gives null, so the text keeps its rule", () => {
@@ -98,7 +101,7 @@ test("the round trip holds up to the case of names", () => {
 })
 
 test("the types with fields, and the empty form of each", () => {
-  assert.deepEqual(["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "SRV"].filter(hasForm), [
+  assert.deepEqual(["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "SRV"].filter(hasForm), [
     "A",
     "AAAA",
     "CNAME",
@@ -106,11 +109,15 @@ test("the types with fields, and the empty form of each", () => {
     "PTR",
     "NS",
     "MX",
+    "TXT",
+    "HINFO",
   ])
   assert.deepEqual(emptyForm("A"), { type: "A", address: "" })
   assert.deepEqual(emptyForm("NS"), { type: "NS", target: "" })
   assert.deepEqual(emptyForm("MX"), { type: "MX", preference: "10", exchange: "" })
-  assert.equal(emptyForm("TXT"), null)
+  assert.deepEqual(emptyForm("TXT"), { type: "TXT", strings: [""] })
+  assert.deepEqual(emptyForm("HINFO"), { type: "HINFO", hardware: "", system: "" })
+  assert.equal(emptyForm("SRV"), null)
 })
 
 test("formErrors finds an empty field, a bad address, a bad number and a space in a name", () => {
@@ -156,23 +163,32 @@ function fields(entry: Entry): RecordForm | null {
 
 test("an add opens in the fields, and an edit reads its data or opens as text", () => {
   assert.deepEqual(fields(entryOnOpen("A", "", APEX, false)), { type: "A", address: "" })
-  assert.deepEqual(entryOnOpen("TXT", "", APEX, false), TEXT)
+  assert.deepEqual(entryOnOpen("SRV", "", APEX, false), TEXT)
   assert.deepEqual(fields(entryOnOpen("MX", "10 mail.home.arpa.", APEX, true)), {
     type: "MX",
     preference: "10",
     exchange: "mail",
   })
   assert.deepEqual(entryOnOpen("A", "\\# 4 C0A8010A", APEX, true), { ...TEXT, note: "openedAsText" })
-  assert.deepEqual(entryOnOpen("TXT", '"hi"', APEX, true), TEXT)
+  assert.deepEqual(entryOnOpen("SRV", "0 5 5060 sip.home.arpa.", APEX, true), TEXT)
+  assert.deepEqual(fields(entryOnOpen("TXT", '"hi" "there"', APEX, true)), { type: "TXT", strings: ["hi", "there"] })
+  assert.deepEqual(entryOnOpen("TXT", '"a\\009b"', APEX, true), { ...TEXT, note: "openedAsText" })
 })
 
 test("the type list from A through TXT to MX ends in the fields of MX", () => {
   const start = entryOnOpen("A", "", APEX, false)
   const txt = entryAfterType(start, "A", "TXT", "")
-  assert.deepEqual(txt, { entry: TEXT, data: "" })
-  const typed = entryAfterType(txt.entry, "TXT", "MX", '"hello"')
+  assert.deepEqual(fields(txt.entry), { type: "TXT", strings: [""] })
+  const mx = entryAfterType(txt.entry, "TXT", "MX", "")
+  assert.deepEqual(fields(mx.entry), { type: "MX", preference: "10", exchange: "" })
+})
+
+test("text that a type without fields left gives way to the fields of the new type", () => {
+  const srv = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "SRV", "")
+  assert.deepEqual(srv, { entry: TEXT, data: "" })
+  const typed = entryAfterType(srv.entry, "SRV", "MX", "0 5 5060 sip.home.arpa.")
   assert.deepEqual(fields(typed.entry), { type: "MX", preference: "10", exchange: "" })
-  assert.equal(typed.data, '"hello"')
+  assert.equal(typed.data, "0 5 5060 sip.home.arpa.")
 })
 
 test("a new type keeps text that the user chose for a type with fields, and clears the note", () => {
@@ -208,4 +224,89 @@ test("the switch writes the fields as text and reads the text back", () => {
 
 test("Use the fields on empty text gives the empty form", () => {
   assert.deepEqual(fields(entryAfterSwitch(TEXT, "NS", "", APEX).entry), { type: "NS", target: "" })
+})
+
+test("the strings of TXT and HINFO are written in quotes, in the order of the rows", () => {
+  assert.equal(formData({ type: "TXT", strings: ["v=spf1 -all"] }, APEX), '"v=spf1 -all"')
+  assert.equal(
+    formData({ type: "TXT", strings: ["k=rsa; p=AB", 'say "hi"', "café"] }, APEX),
+    '"k=rsa; p=AB" "say \\"hi\\"" "caf\\195\\169"',
+  )
+  assert.equal(formData({ type: "TXT", strings: [""] }, APEX), '""')
+  assert.equal(formData({ type: "HINFO", hardware: "ARM", system: "Linux 6.1" }, APEX), '"ARM" "Linux 6.1"')
+})
+
+test("TXT and HINFO read their strings back, quoted or plain", () => {
+  assert.deepEqual(formOf("TXT", '"v=spf1 -all" "two" ""', APEX), { type: "TXT", strings: ["v=spf1 -all", "two", ""] })
+  assert.deepEqual(formOf("TXT", 'hello "big world"', APEX), { type: "TXT", strings: ["hello", "big world"] })
+  assert.deepEqual(formOf("TXT", '"caf\\195\\169 \\"x\\" a\\\\b"', APEX), { type: "TXT", strings: ['café "x" a\\b'] })
+  assert.deepEqual(formOf("HINFO", '"ARM" "Linux"', APEX), { type: "HINFO", hardware: "ARM", system: "Linux" })
+  assert.deepEqual(formOf("HINFO", "ARM Linux", APEX), { type: "HINFO", hardware: "ARM", system: "Linux" })
+})
+
+test("TXT and HINFO data that the fields cannot hold gives null", () => {
+  assert.equal(formOf("TXT", "", APEX), null)
+  assert.equal(formOf("TXT", "\\# 4 C0A8010A", APEX), null)
+  assert.equal(formOf("TXT", '"a\\009b"', APEX), null)
+  assert.equal(formOf("TXT", '"line\\010end"', APEX), null)
+  assert.equal(formOf("TXT", '"a\\127"', APEX), null)
+  // C1 controls, a zero-width space and a mark of text direction.
+  assert.equal(formOf("TXT", '"a\\194\\133b"', APEX), null)
+  assert.equal(formOf("TXT", '"a\\226\\128\\139b"', APEX), null)
+  assert.equal(formOf("TXT", '"a\\226\\128\\174b"', APEX), null)
+  assert.equal(formOf("TXT", '"a""b"', APEX), null)
+  assert.deepEqual(formOf("TXT", "a\u00a0b", APEX), { type: "TXT", strings: ["a\u00a0b"] })
+  assert.equal(formOf("TXT", '"\\255\\254"', APEX), null)
+  assert.equal(formOf("TXT", '"open', APEX), null)
+  // A plain word with an escape or a sign that the text reads in its own way.
+  assert.equal(formOf("TXT", "a\\;b", APEX), null)
+  assert.equal(formOf("TXT", "a;b", APEX), null)
+  assert.equal(formOf("TXT", "(a)", APEX), null)
+  assert.equal(formOf("HINFO", '"ARM"', APEX), null)
+  assert.equal(formOf("HINFO", '"ARM" "Linux" "6.1"', APEX), null)
+  assert.equal(formOf("HINFO", '"ARM" "Lin\\009ux"', APEX), null)
+})
+
+test("formErrors finds a string of more than 255 bytes, and takes an empty string", () => {
+  const keys = (form: RecordForm) =>
+    Object.fromEntries(Object.entries(formErrors(form)).map(([path, phrase]) => [path, phrase?.key]))
+  assert.deepEqual(keys({ type: "TXT", strings: ["v=spf1 -all"] }), {})
+  assert.deepEqual(keys({ type: "TXT", strings: ["a".repeat(255), "é".repeat(127)] }), {})
+  assert.deepEqual(keys({ type: "TXT", strings: ["ok", ""] }), {})
+  assert.deepEqual(keys({ type: "TXT", strings: [""] }), {})
+  assert.deepEqual(keys({ type: "HINFO", hardware: "", system: "" }), {})
+  assert.deepEqual(keys({ type: "TXT", strings: ["a".repeat(256)] }), { "strings.0": "zones.fields.stringLong" })
+  assert.deepEqual(formErrors({ type: "TXT", strings: ["é".repeat(128)] })["strings.0"]?.values, { bytes: 256 })
+  assert.deepEqual(keys({ type: "HINFO", hardware: "", system: "x".repeat(300) }), {
+    system: "zones.fields.stringLong",
+  })
+  assert.deepEqual(keys({ type: "HINFO", hardware: "ARM", system: "Linux" }), {})
+})
+
+test("a record of empty strings opens in the fields and writes the same data back", () => {
+  for (const [type, data] of [
+    ["TXT", '""'],
+    ["HINFO", '"" ""'],
+  ] as const) {
+    const form = formOf(type, data, APEX)
+    assert.notEqual(form, null, data)
+    if (form !== null) {
+      assert.deepEqual(formErrors(form), {}, data)
+      assert.equal(formData(form, APEX), data)
+    }
+  }
+})
+
+test("a TXT string with spaces at its ends keeps them", () => {
+  assert.equal(formData({ type: "TXT", strings: [" padded "] }, APEX), '" padded "')
+  assert.deepEqual(formOf("TXT", '" padded "', APEX), { type: "TXT", strings: [" padded "] })
+})
+
+test("the split of a long TXT string gives rows that the server takes", () => {
+  const key = `p=${"A".repeat(400)}`
+  const form = withSplit({ type: "TXT", strings: ["v=DKIM1", key] }, 1)
+  assert.deepEqual(form.strings.slice(0, 1), ["v=DKIM1"])
+  assert.equal(form.strings.length, 3)
+  assert.equal(form.strings.slice(1).join(""), key)
+  assert.deepEqual(formErrors(form), {})
 })
