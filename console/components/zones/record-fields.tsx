@@ -1,12 +1,15 @@
 "use client"
 
-import { type ReactNode, useId } from "react"
+import { RiAddLine, RiCloseLine } from "@remixicon/react"
+import { type ReactNode, useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { textOf } from "@/lib/phrase"
-import type { FormErrors, RecordForm } from "@/lib/zones/record-forms"
+import { type FormErrors, type RecordForm, type TxtForm, withSplit } from "@/lib/zones/record-forms"
 import { nameHint } from "@/lib/zones/records-draft"
 import { withoutFinalDot } from "@/lib/zones/view"
 
@@ -69,6 +72,27 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
           />
         </>
       )
+    case "TXT":
+      return <TxtStrings form={form} errors={errors} onChange={onChange} />
+    case "HINFO":
+      return (
+        <>
+          <RecordInput
+            field="form.hardware"
+            label={t("zones.fields.hardware")}
+            value={form.hardware}
+            onChange={(hardware) => onChange({ ...form, hardware })}
+            error={error("hardware")}
+          />
+          <RecordInput
+            field="form.system"
+            label={t("zones.fields.system")}
+            value={form.system}
+            onChange={(system) => onChange({ ...form, system })}
+            error={error("system")}
+          />
+        </>
+      )
     default: {
       const label = form.type === "NS" ? t("zones.fields.nameServer") : t("zones.fields.target")
       const help = {
@@ -90,6 +114,120 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
       )
     }
   }
+}
+
+type TxtStringsProps = {
+  form: TxtForm
+  errors: FormErrors
+  onChange: (form: TxtForm) => void
+}
+
+// The strings of a TXT record, one text box for each row. A row with more
+// than 255 bytes offers "Split into strings of 255 bytes". After an add, a
+// remove or a split, the focus goes to the text box of a row, so a keyboard
+// user does not lose the place.
+function TxtStrings({ form, errors, onChange }: TxtStringsProps) {
+  const { t } = useTranslation()
+  const id = useId()
+  const { strings } = form
+  const focusRow = useRef<number | null>(null)
+  useEffect(() => {
+    if (focusRow.current === null) return
+    document.getElementById(`${id}-${focusRow.current}`)?.focus()
+    focusRow.current = null
+  }, [strings, id])
+  const setRow = (index: number, text: string) =>
+    onChange({ ...form, strings: strings.map((old, at) => (at === index ? text : old)) })
+
+  return (
+    <div className="flex flex-col gap-4">
+      {strings.map((text, index) => {
+        const number = index + 1
+        const rowId = `${id}-${index}`
+        const found = errors[`strings.${index}`]
+        const described = [`${id}-help`, found ? `${rowId}-error` : null].filter(Boolean).join(" ")
+        return (
+          <div key={index} role="group" aria-labelledby={`${rowId}-label`} className="flex flex-col gap-2">
+            {/* The remove button and the split button sit outside the field,
+                so they keep their own color when the field has an error. */}
+            <div className="flex items-start gap-2">
+              <Field data-invalid={found ? true : undefined} className="min-w-0 flex-1">
+                <FieldLabel id={`${rowId}-label`} htmlFor={rowId}>
+                  {t("zones.fields.string", { number })}
+                </FieldLabel>
+                <Textarea
+                  id={rowId}
+                  data-record-field={`form.strings.${index}`}
+                  value={text}
+                  // The fields hold no line end. Enter adds the record, as in
+                  // the other fields, and a key pasted over several lines
+                  // becomes one string.
+                  onChange={(event) => setRow(index, event.target.value.replace(/[\r\n]/g, ""))}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return
+                    event.preventDefault()
+                    event.currentTarget.form?.requestSubmit()
+                  }}
+                  rows={1}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="min-h-9 font-mono wrap-anywhere"
+                  aria-invalid={found ? true : undefined}
+                  aria-describedby={described}
+                />
+                {/* The help is the same for each row, so it shows once. */}
+                {index === 0 ? (
+                  <FieldDescription id={`${id}-help`}>{t("zones.fields.stringHelp")}</FieldDescription>
+                ) : null}
+                {found ? <FieldError id={`${rowId}-error`}>{textOf(found, t)}</FieldError> : null}
+              </Field>
+              {strings.length > 1 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="mt-5.5"
+                  aria-label={t("zones.fields.removeString", { number })}
+                  onClick={() => {
+                    focusRow.current = Math.min(index, strings.length - 2)
+                    onChange({ ...form, strings: strings.filter((_, at) => at !== index) })
+                  }}
+                >
+                  <RiCloseLine aria-hidden />
+                </Button>
+              ) : null}
+            </div>
+            {found?.key === "zones.fields.stringLong" ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="self-start"
+                onClick={() => {
+                  focusRow.current = index
+                  onChange(withSplit(form, index))
+                }}
+              >
+                {t("zones.fields.split")}
+              </Button>
+            ) : null}
+          </div>
+        )
+      })}
+      <Button
+        type="button"
+        variant="outline"
+        className="self-start"
+        onClick={() => {
+          focusRow.current = strings.length
+          onChange({ ...form, strings: [...strings, ""] })
+        }}
+      >
+        <RiAddLine aria-hidden data-icon="inline-start" />
+        {t("zones.fields.addString")}
+      </Button>
+    </div>
+  )
 }
 
 type RecordInputProps = {

@@ -10,13 +10,19 @@ export type DataWord = { raw: string; quoted: boolean; text: string | null }
 const ENCODER = new TextEncoder()
 const DECODER = new TextDecoder("utf-8", { fatal: true })
 
-// The words of the data. A quoted string is one word. Null where a quote
-// does not close or a backslash ends the data.
+// What separates two words, as the server reads a line: a space, a tab or a
+// line end. Other white space, such as a no-break space, is part of a word.
+const SEPARATOR = /[ \t\r\n]/
+
+// The words of the data. A quoted string is one word. Null where the server
+// reads the data in another way or refuses it: a quote that does not close, a
+// word right after a quoted word with no space between them, a quote inside a
+// plain word, a backslash at the end, and a backslash before one or two digits.
 export function dataWords(data: string): DataWord[] | null {
   const words: DataWord[] = []
   let at = 0
   while (at < data.length) {
-    if (/\s/.test(data[at] ?? "")) {
+    if (SEPARATOR.test(data[at] ?? "")) {
       at += 1
       continue
     }
@@ -30,12 +36,15 @@ export function dataWords(data: string): DataWord[] | null {
       if (isQuoted && char === '"') {
         at += 1
         closed = true
+        if (at < data.length && !SEPARATOR.test(data[at] ?? "")) return null
         break
       }
-      if (!isQuoted && /\s/.test(char)) break
+      if (!isQuoted && SEPARATOR.test(char)) break
+      if (!isQuoted && char === '"') return null
       if (char === "\\") {
-        const digits = /^\d{3}/.exec(data.slice(at + 1))?.[0]
+        const digits = /^\d{1,3}/.exec(data.slice(at + 1))?.[0]
         if (digits !== undefined) {
+          if (digits.length < 3) return null
           if (Number(digits) > 255) return null
           bytes.push(Number(digits))
           at += 4
@@ -65,4 +74,46 @@ function textOf(bytes: number[]): string | null {
   } catch {
     return null
   }
+}
+
+// The longest string that a record holds, because its length is one byte.
+export const MAX_STRING_BYTES = 255
+
+// A string in quotes, as the server writes it (write_quoted): `"` as `\"`,
+// `\` as `\\`, each printable ASCII byte and the space as it is, and each
+// other byte of the UTF-8 text as `\DDD`.
+export function quoted(text: string): string {
+  let out = '"'
+  for (const byte of ENCODER.encode(text)) {
+    if (byte === 0x22) out += '\\"'
+    else if (byte === 0x5c) out += "\\\\"
+    else if (byte >= 0x20 && byte <= 0x7e) out += String.fromCharCode(byte)
+    else out += `\\${String(byte).padStart(3, "0")}`
+  }
+  return `${out}"`
+}
+
+// The number of UTF-8 bytes of a string.
+export function stringBytes(text: string): number {
+  return ENCODER.encode(text).length
+}
+
+// A string cut into strings of 255 bytes at most. A cut never falls inside a
+// character.
+export function splitString(text: string): string[] {
+  const parts: string[] = []
+  let part = ""
+  let bytes = 0
+  for (const char of text) {
+    const size = stringBytes(char)
+    if (bytes + size > MAX_STRING_BYTES) {
+      parts.push(part)
+      part = ""
+      bytes = 0
+    }
+    part += char
+    bytes += size
+  }
+  parts.push(part)
+  return parts
 }
