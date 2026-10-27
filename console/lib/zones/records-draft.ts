@@ -375,14 +375,15 @@ export function sameData(type: string, a: string, b: string): boolean {
   return words(a) === words(b)
 }
 
-function ipv4(text: string): string | null {
+// The canonical form of an IPv4 address, or null.
+export function ipv4(text: string): string | null {
   const parts = text.split(".")
   if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return null
   return parts.map(Number).join(".")
 }
 
 // The canonical form of an IPv6 address, from the parser of URLs.
-function ipv6(text: string): string | null {
+export function ipv6(text: string): string | null {
   if (!/^[0-9a-f:.]+$/i.test(text)) return null
   try {
     return new URL(`http://[${text}]/`).hostname
