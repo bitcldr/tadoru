@@ -291,11 +291,11 @@ To add a record:
    that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
-A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV and URI have fields. The other types have
-one "Data" field. Write their data as in a zone file, with a final dot after each name, such as
-`nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as text".
-"Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps the
-text.
+A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA and URI have fields. The other
+types have one "Data" field. Write their data as in a zone file, with a final dot after each name,
+such as `nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as
+text". "Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps
+the text.
 
 A TXT record has one or more strings, and each string has its own row, "String 1", "String 2" and
 so on. Click "Add a string" for one more row. With two or more rows, each row has a remove button.
@@ -328,11 +328,23 @@ the `@` is a whole domain, so it needs no final dot. An edit shows the name as a
 again. "Text name" is a name with TXT records about the person. Leave a field empty for none, and
 the dialog writes `.`.
 
+A NAPTR record is a rule that rewrites a string into a name or a URI. It has "Order", which starts
+at 100, and "Preference", which starts at 10. "Flags", "Service" and "Regular expression" are
+strings, and each can be empty. The flags hold letters and digits only. "Replacement" is a name.
+Leave it empty for the root. A record has a regular expression or a replacement, not both.
+
+A CAA record names the certificate authorities that can issue certificates for a name. "Critical"
+starts off. "Tag" offers `issue`, `issuewild`, `iodef`, `issuemail` and "Another tag". "Another tag"
+adds "Tag name", which holds letters and digits only. For `issue`, `issuewild` and `issuemail`, the
+value is "Authority", such as `letsencrypt.org`. For `iodef` it is "Report address", a `mailto:`,
+`http://` or `https://` URL. A record with flags other than 0 and 128 opens as text. The server
+checks the authority.
+
 The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
 backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes
-`"caf\195\169"`. This holds for the strings of TXT and HINFO, and the URI of URI. A record whose
-strings hold a tab, another control character, or a character that does not show, such as a
-zero-width space, opens as text.
+`"caf\195\169"`. This holds for the strings of TXT, HINFO and NAPTR, the URI of URI, and the
+value of CAA. A record whose strings hold a tab, another control character, or a character that
+does not show, such as a zero-width space, opens as text.
 
 Each record has a menu button at the end of its row. Its name for a screen reader is "More
 actions for www A". The menu has these items:

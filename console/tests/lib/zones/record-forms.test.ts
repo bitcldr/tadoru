@@ -34,6 +34,8 @@ const EXAMPLES: [string, string][] = [
   ["HINFO", '"ARM" "Linux"'],
   ["RP", "admin.home.arpa. info.home.arpa."],
   ["SRV", "0 5 5060 sip.home.arpa."],
+  ["NAPTR", '100 10 "S" "SIP+D2U" "" _sip._udp.home.arpa.'],
+  ["CAA", '0 issue "letsencrypt.org"'],
   ["URI", '10 1 "ftp://ftp1.example.com/public"'],
 ]
 
@@ -108,7 +110,7 @@ test("the types with fields, and the empty form of each", () => {
     ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "NAPTR", "CAA", "URI", "DS"].filter(
       hasForm,
     ),
-    ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "URI"],
+    ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "NAPTR", "CAA", "URI"],
   )
   assert.deepEqual(emptyForm("A"), { type: "A", address: "" })
   assert.deepEqual(emptyForm("NS"), { type: "NS", target: "" })
@@ -353,6 +355,90 @@ test("SRV, URI and RP data that the fields cannot hold gives null", () => {
   assert.equal(formOf("RP", "a.b@c.home.arpa. .", APEX), null)
 })
 
+test("NAPTR writes its strings in quotes and an empty replacement as the root", () => {
+  assert.equal(
+    formData(
+      {
+        type: "NAPTR",
+        order: "100",
+        preference: "10",
+        flags: "S",
+        service: "SIP+D2U",
+        regexp: "",
+        replacement: "_sip._udp",
+      },
+      APEX,
+    ),
+    '100 10 "S" "SIP+D2U" "" _sip._udp.home.arpa.',
+  )
+  const regexp = "!^.*$!sip:info@example.com!"
+  const data = `100 10 "U" "E2U+sip" "${regexp}" .`
+  assert.equal(
+    formData(
+      { type: "NAPTR", order: "100", preference: "10", flags: "U", service: "E2U+sip", regexp, replacement: "" },
+      APEX,
+    ),
+    data,
+  )
+  assert.deepEqual(formOf("NAPTR", data, APEX), {
+    type: "NAPTR",
+    order: "100",
+    preference: "10",
+    flags: "U",
+    service: "E2U+sip",
+    regexp,
+    replacement: "",
+  })
+})
+
+test("the empty forms of NAPTR and CAA", () => {
+  assert.deepEqual(emptyForm("NAPTR"), {
+    type: "NAPTR",
+    order: "100",
+    preference: "10",
+    flags: "",
+    service: "",
+    regexp: "",
+    replacement: "",
+  })
+  assert.deepEqual(emptyForm("CAA"), { type: "CAA", critical: false, tag: "issue", tagName: "", value: "" })
+})
+
+test("NAPTR and CAA data that the fields cannot hold gives null", () => {
+  assert.equal(formOf("NAPTR", '100 10 "S" "SIP+D2U" ""', APEX), null)
+  assert.equal(formOf("NAPTR", '100 10 "S" "SIP\\010" "" .', APEX), null)
+  assert.equal(formOf("NAPTR", '100 10 "S" "SIP" "" "_sip._udp.home.arpa."', APEX), null)
+  assert.equal(formOf("CAA", '1 issue "letsencrypt.org"', APEX), null)
+  assert.equal(formOf("CAA", '0 "issue" "letsencrypt.org"', APEX), null)
+  assert.equal(formOf("CAA", '0 issue "a\\009b"', APEX), null)
+  assert.equal(formOf("CAA", "\\# 4 00056973", APEX), null)
+})
+
+test("formErrors of NAPTR mirrors the rules of the server", () => {
+  const naptr = {
+    type: "NAPTR",
+    order: "100",
+    preference: "10",
+    flags: "",
+    service: "",
+    regexp: "",
+    replacement: "",
+  } as const
+  assert.deepEqual(keysOf(naptr), {})
+  assert.deepEqual(keysOf({ ...naptr, flags: "S+" }), { flags: "zones.fields.flagsBad" })
+  assert.deepEqual(keysOf({ ...naptr, flags: "Sa1" }), {})
+  assert.deepEqual(keysOf({ ...naptr, regexp: "!x!y!", replacement: "sip" }), {
+    replacement: "zones.fields.naptrBoth",
+  })
+  assert.deepEqual(keysOf({ ...naptr, regexp: "!x!y!", replacement: "." }), {})
+  assert.deepEqual(keysOf({ ...naptr, service: "x".repeat(256) }), { service: "zones.fields.stringLong" })
+  assert.deepEqual(keysOf({ ...naptr, order: "65536", preference: "" }), {
+    order: "zones.fields.number",
+    preference: "zones.fields.empty",
+  })
+  assert.deepEqual(keysOf({ ...naptr, replacement: "a b" }), { replacement: "zones.form.nameSpace" })
+})
+
 test("formErrors of SRV and URI", () => {
   const srv = { type: "SRV", priority: "0", weight: "0", port: "", target: "" } as const
   assert.deepEqual(keysOf(srv), { port: "zones.fields.empty", target: "zones.fields.empty" })
@@ -365,6 +451,47 @@ test("formErrors of SRV and URI", () => {
   assert.deepEqual(keysOf({ ...uri, uri: "mailto:a@b.example" }), {})
   // A URI holds no 255 byte limit, as on the server.
   assert.deepEqual(keysOf({ ...uri, uri: `https://a.example/${"x".repeat(300)}` }), {})
+})
+
+test("CAA writes the critical flag, the tag in small letters and the value in quotes", () => {
+  const caa = { type: "CAA", critical: false, tag: "issue", tagName: "", value: "letsencrypt.org" } as const
+  assert.equal(formData(caa, APEX), '0 issue "letsencrypt.org"')
+  assert.equal(
+    formData({ ...caa, critical: true, tag: "iodef", value: "mailto:a@b.example" }, APEX),
+    '128 iodef "mailto:a@b.example"',
+  )
+  assert.equal(formData({ ...caa, tag: "other", tagName: "TBS", value: "x" }, APEX), '0 tbs "x"')
+  assert.equal(formData({ ...caa, value: "" }, APEX), '0 issue ""')
+  assert.deepEqual(formOf("CAA", '128 issuewild ";"', APEX), {
+    type: "CAA",
+    critical: true,
+    tag: "issuewild",
+    tagName: "",
+    value: ";",
+  })
+  assert.deepEqual(formOf("CAA", '0 tbs "Unknown"', APEX), {
+    type: "CAA",
+    critical: false,
+    tag: "other",
+    tagName: "tbs",
+    value: "Unknown",
+  })
+  assert.deepEqual(formOf("CAA", "0 ISSUE letsencrypt.org", APEX), { ...caa })
+})
+
+test("formErrors of CAA", () => {
+  const caa = { type: "CAA", critical: false, tag: "issue", tagName: "", value: "" } as const
+  assert.deepEqual(keysOf(caa), {})
+  assert.deepEqual(keysOf({ ...caa, tag: "other" }), { tagName: "zones.fields.empty" })
+  assert.deepEqual(keysOf({ ...caa, tag: "other", tagName: "a-b" }), { tagName: "zones.fields.tagBad" })
+  assert.deepEqual(keysOf({ ...caa, tag: "other", tagName: "x".repeat(256) }), { tagName: "zones.fields.stringLong" })
+  assert.deepEqual(keysOf({ ...caa, tag: "iodef", value: "" }), { value: "zones.fields.reportBad" })
+  assert.deepEqual(keysOf({ ...caa, tag: "iodef", value: "ftp://x" }), { value: "zones.fields.reportBad" })
+  assert.deepEqual(keysOf({ ...caa, tag: "iodef", value: "https:ca.example" }), { value: "zones.fields.reportBad" })
+  assert.deepEqual(keysOf({ ...caa, tag: "iodef", value: "HTTPS://ca.example/report" }), {})
+  assert.deepEqual(keysOf({ ...caa, tag: "iodef", value: "mailto:security@home.arpa" }), {})
+  // The value of a CAA record has no 255 byte limit.
+  assert.deepEqual(keysOf({ ...caa, tag: "other", tagName: "x", value: "v".repeat(300) }), {})
 })
 
 test("RP writes a mailbox as a name, and reads it back as an address", () => {
@@ -438,4 +565,10 @@ test("the names of RP and SRV compare without regard to case", () => {
   assertSameUpToCase("RP", "Admin.Home.Arpa. INFO.home.arpa.")
   assertSameUpToCase("SRV", "0 5 5060 SIP.Home.Arpa.")
   assert.ok(!sameData("RP", "a.home.arpa. .", "b.home.arpa. ."))
+})
+
+test("the replacement of NAPTR compares without regard to case, and its strings with it", () => {
+  assertSameUpToCase("NAPTR", '100 10 "S" "SIP+D2U" "" _SIP._udp.Home.Arpa.')
+  assert.ok(!sameData("NAPTR", '100 10 "S" "SIP+D2U" "" .', '100 10 "s" "SIP+D2U" "" .'))
+  assert.ok(sameData("NAPTR", '100 10 "S" "x y" "" A.', '100  10 "S" "x y" "" a.'))
 })

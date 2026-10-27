@@ -16,7 +16,26 @@ export type RecordForm =
   | { type: "HINFO"; hardware: string; system: string }
   | { type: "RP"; mailbox: string; textName: string }
   | { type: "SRV"; priority: string; weight: string; port: string; target: string }
+  | {
+      type: "NAPTR"
+      order: string
+      preference: string
+      flags: string
+      service: string
+      regexp: string
+      replacement: string
+    }
+  | { type: "CAA"; critical: boolean; tag: CaaTag; tagName: string; value: string }
   | { type: "URI"; priority: string; weight: string; uri: string }
+
+// The tags that the select of CAA offers. "other" is "Another tag", which
+// takes its name from Tag name.
+export const CAA_TAGS = ["issue", "issuewild", "iodef", "issuemail", "other"] as const
+
+export type CaaTag = (typeof CAA_TAGS)[number]
+
+// The flag of a critical CAA property (RFC 8659 section 4.1).
+const CAA_CRITICAL = 128
 
 // The strings of a TXT record, one for each row, in the order of the rows.
 export type TxtForm = { type: "TXT"; strings: string[] }
@@ -33,7 +52,22 @@ export type Entry = {
 }
 
 // The types with fields. A type without fields takes its data as text.
-const FORM_TYPES = ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "URI"] as const
+const FORM_TYPES = [
+  "A",
+  "AAAA",
+  "CNAME",
+  "DNAME",
+  "PTR",
+  "NS",
+  "MX",
+  "TXT",
+  "HINFO",
+  "RP",
+  "SRV",
+  "NAPTR",
+  "CAA",
+  "URI",
+] as const
 
 type FormType = (typeof FORM_TYPES)[number]
 
@@ -60,6 +94,10 @@ export function emptyForm(type: string): RecordForm | null {
       return { type, mailbox: "", textName: "" }
     case "SRV":
       return { type, priority: "0", weight: "0", port: "", target: "" }
+    case "NAPTR":
+      return { type, order: "100", preference: "10", flags: "", service: "", regexp: "", replacement: "" }
+    case "CAA":
+      return { type, critical: false, tag: "issue", tagName: "", value: "" }
     case "URI":
       return { type, priority: "10", weight: "1", uri: "" }
     default:
@@ -89,6 +127,15 @@ export function formData(form: RecordForm, apex: string): string {
         .concat(dataName(form.target, apex))
         .filter(Boolean)
         .join(" ")
+    case "NAPTR": {
+      const strings = [form.flags, form.service, form.regexp].map(quoted)
+      const head = [form.order.trim(), form.preference.trim()].filter(Boolean)
+      return [...head, ...strings, dataName(form.replacement, apex) || "."].join(" ")
+    }
+    case "CAA": {
+      const tag = form.tag === "other" ? form.tagName.trim().toLowerCase() : form.tag
+      return [form.critical ? CAA_CRITICAL : 0, tag, quoted(form.value)].filter((part) => part !== "").join(" ")
+    }
     case "URI":
       return [form.priority.trim(), form.weight.trim(), quoted(form.uri)].filter(Boolean).join(" ")
     default:
@@ -111,7 +158,7 @@ export function formOf(type: string, data: string, apex: string): RecordForm | n
     const [hardware, system] = strings
     return strings.length === 2 && hardware !== undefined && system !== undefined ? { type, hardware, system } : null
   }
-  if (type === "URI") return mixedFormOf(type, words)
+  if (type === "NAPTR" || type === "CAA" || type === "URI") return mixedFormOf(type, words, apex)
   if (words.some((word) => word.quoted)) return null
   const raw = words.map((word) => word.raw)
   switch (type) {
@@ -187,6 +234,31 @@ export function formErrors(form: RecordForm): FormErrors {
       add("weight", numberError(form.weight, MAX_U16))
       add("port", numberError(form.port, MAX_U16))
       add("target", nameError(form.target))
+      break
+    case "NAPTR": {
+      add("order", numberError(form.order, MAX_U16))
+      add("preference", numberError(form.preference, MAX_U16))
+      add(
+        "flags",
+        stringError(form.flags) ?? (/^[A-Za-z0-9]*$/.test(form.flags) ? null : phrase("zones.fields.flagsBad")),
+      )
+      add("service", stringError(form.service))
+      add("regexp", stringError(form.regexp))
+      // A regular expression and a replacement other than the root exclude
+      // each other.
+      const root = [".", ""].includes(form.replacement.trim())
+      add(
+        "replacement",
+        optionalNameError(form.replacement) ?? (form.regexp !== "" && !root ? phrase("zones.fields.naptrBoth") : null),
+      )
+      break
+    }
+    case "CAA":
+      if (form.tag === "other") add("tagName", tagError(form.tagName.trim()))
+      // An iodef value is a mailto, http or https URL. The server checks the
+      // rest of it, and the value of the other tags.
+      if (form.tag === "iodef" && !/^(mailto:|https?:\/\/)/i.test(form.value))
+        add("value", phrase("zones.fields.reportBad"))
       break
     case "URI":
       add("priority", numberError(form.priority, MAX_U16))
@@ -278,16 +350,37 @@ function relativeName(name: string, apex: string): string | null {
   return relative !== name && oddBackslashes(relative) ? null : relative
 }
 
-// The fields of URI, whose data mixes numbers and a string. A number is a
-// plain word, and the string is quoted or plain.
-function mixedFormOf(type: "URI", words: DataWord[]): RecordForm | null {
+// The fields of NAPTR, CAA and URI, whose data mixes numbers, strings and
+// names. A number, a tag and a name are plain words, and each string is
+// quoted or plain.
+function mixedFormOf(type: "NAPTR" | "CAA" | "URI", words: DataWord[], apex: string): RecordForm | null {
   const number = (word: DataWord | undefined, max: number) =>
     word !== undefined && !word.quoted && numberError(word.raw, max) === null ? word.raw : null
   const string = (word: DataWord | undefined) => (word === undefined ? null : (stringsOf([word])?.[0] ?? null))
-  const [first, second, third] = words
-  const [priority, weight, uri] = [number(first, MAX_U16), number(second, MAX_U16), string(third)]
-  if (words.length !== 3 || priority === null || weight === null || uri === null) return null
-  return { type, priority, weight, uri }
+  const [first, second, third, fourth, fifth, sixth] = words
+  if (type === "URI") {
+    const [priority, weight, uri] = [number(first, MAX_U16), number(second, MAX_U16), string(third)]
+    if (words.length !== 3 || priority === null || weight === null || uri === null) return null
+    return { type, priority, weight, uri }
+  }
+  if (type === "CAA") {
+    // Flags other than 0 and 128 have no field, and the server refuses them.
+    const flags = number(first, MAX_U16)
+    const tag =
+      second !== undefined && !second.quoted && /^[A-Za-z0-9]+$/.test(second.raw) ? second.raw.toLowerCase() : null
+    const value = string(third)
+    if (words.length !== 3 || (flags !== "0" && flags !== String(CAA_CRITICAL)) || tag === null || value === null)
+      return null
+    const known = CAA_TAGS.find((name) => name === tag && name !== "other")
+    return { type, critical: flags !== "0", tag: known ?? "other", tagName: known ? "" : tag, value }
+  }
+  const [order, preference] = [number(first, MAX_U16), number(second, MAX_U16)]
+  const [flags, service, regexp] = [string(third), string(fourth), string(fifth)]
+  const replacement =
+    sixth === undefined || sixth.quoted ? null : sixth.raw === "." ? "" : relativeName(sixth.raw, apex)
+  if (words.length !== 6 || order === null || preference === null || replacement === null) return null
+  if (flags === null || service === null || regexp === null) return null
+  return { type, order, preference, flags, service, regexp, replacement }
 }
 
 // The mailbox of RP as a name. An email address becomes a name: the part
@@ -360,6 +453,13 @@ function mailboxError(mailbox: string): Phrase | null {
 // A name that can be empty, which writes the root.
 function optionalNameError(name: string): Phrase | null {
   return name.trim() === "" ? null : nameError(name)
+}
+
+// A CAA tag holds letters and digits, 255 bytes at most.
+function tagError(tag: string): Phrase | null {
+  if (tag === "") return phrase("zones.fields.empty")
+  if (!/^[A-Za-z0-9]+$/.test(tag)) return phrase("zones.fields.tagBad")
+  return stringError(tag)
 }
 
 function nameError(name: string): Phrase | null {
