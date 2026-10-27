@@ -1,6 +1,6 @@
 "use client"
 
-import { type FormEvent, useId, useState } from "react"
+import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
@@ -12,11 +12,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import { Field, FieldLabel } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { RecordFormFields, RecordInput } from "@/components/zones/record-fields"
 import type { RecordLine } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
+import {
+  type Entry,
+  entryAfterSwitch,
+  entryAfterType,
+  entryOnOpen,
+  type FormErrors,
+  formData,
+  formErrors,
+  hasForm,
+  type RecordForm,
+} from "@/lib/zones/record-forms"
 import {
   dataExample,
   holdsName,
@@ -64,7 +75,7 @@ export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
               <DialogTitle>{mode.kind === "add" ? t("zones.form.addTitle") : t("zones.form.editTitle")}</DialogTitle>
               {mode.kind === "edit" ? <DialogDescription>{t("zones.form.fixed")}</DialogDescription> : null}
             </DialogHeader>
-            <RecordForm mode={mode} {...rest} />
+            <DialogForm mode={mode} {...rest} />
           </>
         )}
       </DialogContent>
@@ -72,7 +83,7 @@ export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
   )
 }
 
-function RecordForm({
+function DialogForm({
   mode,
   apex,
   onClose,
@@ -81,30 +92,76 @@ function RecordForm({
   ttlOf,
 }: Omit<RecordDialogProps, "mode"> & { mode: RecordDialogMode }) {
   const { t } = useTranslation()
+  const editing = mode.kind === "edit"
   const [fields, setFields] = useState<RecordFields>(() => {
     return mode.kind === "add" ? { name: "", type: "A", ttl: "", data: "" } : mode.fields
   })
+  const [{ entry, note }, setEntry] = useState<Entry>(() => entryOnOpen(fields.type, fields.data, apex, editing))
   const [errors, setErrors] = useState<RecordFieldErrors>({})
-  const editing = mode.kind === "edit"
+  const [formErrorsFound, setFormErrors] = useState<FormErrors>({})
+  // The field that takes the focus after a switch between the fields and the
+  // text. Set in the click, read in the effect, so the effect sets no state.
+  const focusAfterSwitch = useRef<string | null>(null)
+  useEffect(() => {
+    if (focusAfterSwitch.current === null) return
+    document.querySelector<HTMLElement>(`[data-record-field^="${focusAfterSwitch.current}"]`)?.focus()
+    focusAfterSwitch.current = null
+  }, [entry.kind])
+
   const set = (key: keyof RecordFields) => (value: string) => {
     setFields({ ...fields, [key]: value })
     setErrors({ ...errors, [key]: undefined })
+    if (key === "data" && note === "cannotHold") setEntry({ entry, note: null })
+  }
+  const setType = (type: string) => {
+    const next = entryAfterType({ entry, note }, fields.type, type, fields.data)
+    setFields({ ...fields, type, data: next.data })
+    setErrors({ ...errors, data: undefined })
+    setFormErrors({})
+    setEntry(next.entry)
+  }
+  const setForm = (form: RecordForm) => {
+    setEntry({ entry: { kind: "fields", form }, note: null })
+    setFormErrors({})
+  }
+  const data = entry.kind === "fields" ? formData(entry.form, apex) : fields.data
+
+  function onSwitch() {
+    const next = entryAfterSwitch({ entry, note }, fields.type, fields.data, apex)
+    setFields({ ...fields, data: next.data })
+    setErrors({ ...errors, data: undefined })
+    setFormErrors({})
+    if (next.entry.entry.kind !== entry.kind)
+      focusAfterSwitch.current = next.entry.entry.kind === "text" ? "data" : "form."
+    setEntry(next.entry)
   }
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const found = recordFieldErrors(fields, !editing, editing ? undefined : ttlOf(fields.name, fields.type))
-    if (Object.values(found).some(Boolean)) {
+    const found = recordFieldErrors(
+      { ...fields, data },
+      !editing,
+      editing ? undefined : ttlOf(fields.name, fields.type),
+    )
+    // In the fields, the form checks the data, and a name of the data goes
+    // under the zone.
+    if (entry.kind === "fields") found.data = undefined
+    const foundInForm = entry.kind === "fields" ? formErrors(entry.form) : {}
+    if (Object.values(found).some(Boolean) || Object.values(foundInForm).some(Boolean)) {
       setErrors(found)
+      setFormErrors(foundInForm)
       // The first field with an error takes the focus.
-      const first = (["name", "ttl", "data"] as const).find((key) => found[key])
+      const first = [
+        ...(["name", "ttl", "data"] as const).filter((key) => found[key]),
+        ...Object.keys(foundInForm).map((key) => `form.${key}`),
+      ][0]
       document.querySelector<HTMLElement>(`[data-record-field="${first}"]`)?.focus()
       return
     }
-    const line = mode.kind === "add" ? newRecordLine(fields, apex) : null
+    const line = mode.kind === "add" ? newRecordLine({ ...fields, data }, apex) : null
     if (mode.kind === "add" && line !== null) onChange((draft) => withEdit(draft, { kind: "add", line }))
     // The data is a change of the row, and the TTL an entry of its set.
-    if (mode.kind === "edit") onRowEdit(mode.line, fields.data, fields.ttl)
+    if (mode.kind === "edit") onRowEdit(mode.line, data, fields.ttl)
     onClose()
   }
 
@@ -122,6 +179,10 @@ function RecordForm({
       )}
     </>
   )
+  // The line that the draft gets. An edit keeps the TTL of its set, so its
+  // line has none.
+  const preview =
+    fields.name.trim() === "" ? null : newRecordLine({ ...fields, data, ttl: editing ? "" : fields.ttl }, apex).trim()
   return (
     <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
       {editing ? (
@@ -133,7 +194,7 @@ function RecordForm({
         </dl>
       ) : (
         <>
-          <TextInput
+          <RecordInput
             field="name"
             label={t("zones.owner")}
             help={t("zones.form.nameHelp")}
@@ -142,10 +203,10 @@ function RecordForm({
             onChange={set("name")}
             error={errors.name ? textOf(errors.name, t) : null}
           />
-          <TypeSelect value={fields.type} onChange={set("type")} />
+          <TypeSelect value={fields.type} onChange={setType} />
         </>
       )}
-      <TextInput
+      <RecordInput
         field="ttl"
         label={t("zones.ttl")}
         help={editing ? t("zones.form.ttlSetHelp") : t("zones.form.ttlHelp")}
@@ -154,14 +215,38 @@ function RecordForm({
         error={errors.ttl ? textOf(errors.ttl, t) : null}
         numeric
       />
-      <TextInput
-        field="data"
-        label={t("zones.data")}
-        help={dataHelp}
-        value={fields.data}
-        onChange={set("data")}
-        error={errors.data ? textOf(errors.data, t) : null}
-      />
+      {entry.kind === "fields" ? (
+        <>
+          <RecordFormFields form={entry.form} apex={apex} errors={formErrorsFound} onChange={setForm} />
+          {preview === null ? null : (
+            <div className="flex flex-col gap-1 text-sm">
+              <p className="text-muted-foreground">{t("zones.fields.line")}</p>
+              <p className="font-mono wrap-anywhere">{preview}</p>
+            </div>
+          )}
+        </>
+      ) : (
+        <RecordInput
+          field="data"
+          label={t("zones.data")}
+          help={dataHelp}
+          value={fields.data}
+          onChange={set("data")}
+          error={errors.data ? textOf(errors.data, t) : null}
+        />
+      )}
+      {hasForm(fields.type) ? (
+        <div className="flex flex-col items-start gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={onSwitch}>
+            {entry.kind === "fields" ? t("zones.fields.asText") : t("zones.fields.asFields")}
+          </Button>
+          {/* The status stays mounted, so a screen reader reads each new note. */}
+          <p role="status" className="text-muted-foreground text-sm empty:sr-only">
+            {note === "cannotHold" ? t("zones.fields.cannotHold") : null}
+            {note === "openedAsText" ? t("zones.fields.openedAsText") : null}
+          </p>
+        </div>
+      ) : null}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onClose}>
           {t("feedback.cancel")}
@@ -169,47 +254,6 @@ function RecordForm({
         <Button type="submit">{t("zones.form.addToChanges")}</Button>
       </DialogFooter>
     </form>
-  )
-}
-
-type TextInputProps = {
-  field: keyof RecordFields
-  label: string
-  help: React.ReactNode
-  value: string
-  onChange: (value: string) => void
-  error: string | null
-  // A note under the help, such as the name that the server would get.
-  hint?: string | null
-  numeric?: boolean
-}
-
-// A field in the mono face, because names and record data use it.
-function TextInput({ field, label, help, value, onChange, error, hint = null, numeric = false }: TextInputProps) {
-  const id = useId()
-  return (
-    <Field data-invalid={error ? true : undefined}>
-      <FieldLabel htmlFor={id}>{label}</FieldLabel>
-      <Input
-        id={id}
-        data-record-field={field}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        inputMode={numeric ? "numeric" : undefined}
-        autoComplete="off"
-        spellCheck={false}
-        className="font-mono"
-        aria-invalid={error ? true : undefined}
-        aria-describedby={`${id}-help${error ? ` ${id}-error` : ""}`}
-      />
-      <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
-      {hint ? (
-        <p role="status" className="text-ochre text-sm font-medium">
-          {hint}
-        </p>
-      ) : null}
-      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
-    </Field>
   )
 }
 

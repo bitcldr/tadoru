@@ -1,5 +1,5 @@
 // Holds the words of the Zones pages to the tables "Words on the screen" of
-// docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md. Each key of the table has its text in
+// docs/06-serve/01-zones.md, 02-zone-files-and-stubs.md and 03-record-fields.md. Each key of the table has its text in
 // common.json, and each key that the helpers of lib/zones/ can give has a
 // text.
 import assert from "node:assert/strict"
@@ -9,6 +9,7 @@ import { test } from "node:test"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS } from "../../../lib/hours.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
+import { formErrors } from "../../../lib/zones/record-forms.ts"
 import { nameHint, recordFieldErrors } from "../../../lib/zones/records-draft.ts"
 import { recordsStep } from "../../../lib/zones/records-outcome.ts"
 import { zoneRows } from "../../../lib/zones/view.ts"
@@ -16,6 +17,7 @@ import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/06-serve/01-zones.md"
 const FILES_FEATURE = "docs/06-serve/02-zone-files-and-stubs.md"
+const FIELDS_FEATURE = "docs/06-serve/03-record-fields.md"
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
 
@@ -35,15 +37,24 @@ test("each key of the table of zone files and stubs has the text of the table", 
   }
 })
 
-test("no key is in both tables", () => {
-  const first = new Set(wordsTable(FEATURE).map(([key]) => key))
-  for (const [key] of wordsTable(FILES_FEATURE)) {
-    assert.ok(!first.has(key), key)
+test("each key of the table of record fields has the text of the table", () => {
+  const rows = wordsTable(FIELDS_FEATURE)
+  assert.ok(rows.length >= 25, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
+test("no key is in two tables", () => {
+  const seen = new Set<string>()
+  for (const [key] of [FEATURE, FILES_FEATURE, FIELDS_FEATURE].flatMap((path) => wordsTable(path))) {
+    assert.ok(!seen.has(key), key)
+    seen.add(key)
   }
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = [...wordsTable(FEATURE), ...wordsTable(FILES_FEATURE)].map(([key]) => key)
+  const keys = [...wordsTable(FEATURE), ...wordsTable(FILES_FEATURE), ...wordsTable(FIELDS_FEATURE)].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }
@@ -70,6 +81,7 @@ test("the page and the table use the keys of the table", () => {
     "components/zones/replace-dialog.tsx",
     "components/zones/record-actions.tsx",
     "components/zones/record-dialog.tsx",
+    "components/zones/record-fields.tsx",
     "components/zones/new-records.tsx",
     "components/zones/records-review.tsx",
     "hooks/use-records-save.ts",
@@ -222,6 +234,26 @@ test("the page and the table use the keys of the table", () => {
     "zones.edit.moved",
     "zones.form.dataNameHelp",
     "zones.form.addToChanges",
+    "zones.fields.asText",
+    "zones.fields.asFields",
+    "zones.fields.cannotHold",
+    "zones.fields.openedAsText",
+    "zones.fields.line",
+    "zones.fields.dataNameHelp",
+    "zones.fields.ipv4",
+    "zones.fields.ipv4Help",
+    "zones.fields.ipv6",
+    "zones.fields.ipv6Help",
+    "zones.fields.target",
+    "zones.fields.cnameHelp",
+    "zones.fields.dnameHelp",
+    "zones.fields.ptrHelp",
+    "zones.fields.nameServer",
+    "zones.fields.nameServerHelp",
+    "zones.fields.preference",
+    "zones.fields.preferenceHelp",
+    "zones.fields.mailServer",
+    "zones.fields.mailServerHelp",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
@@ -286,5 +318,19 @@ test("each key that the checks and the outcomes of a change of records give has 
   keys.push(nameHint("www.home.arpa", "home.arpa.")?.key ?? "")
   keys.push(recordFieldErrors({ name: "www", type: "A", ttl: "300", data: "192.0.2.1" }, true, 600).ttl?.key ?? "")
   assert.equal(new Set(keys).size, 10)
+  for (const key of keys) assert.equal(typeof english(key), "string", key)
+})
+
+test("each key that the checks of the record fields give has a text", () => {
+  const checks = [
+    formErrors({ type: "A", address: "" }),
+    formErrors({ type: "A", address: "x" }),
+    formErrors({ type: "AAAA", address: "x" }),
+    formErrors({ type: "CNAME", target: "a b" }),
+    formErrors({ type: "PTR", target: "nas\\" }),
+    formErrors({ type: "MX", preference: "x", exchange: "" }),
+  ]
+  const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
+  assert.equal(new Set(keys).size, 6)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
