@@ -355,56 +355,82 @@ test holds `common.json` to the table, so a key comes with its first use. The ke
 `zones.form.nameSpace` and `zones.form.nameDoubled`. The names of registries in the selects, such
 as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 
-| Key                           | Text                                                                                                                 |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `zones.fields.asText`         | Write the data as text                                                                                               |
-| `zones.fields.asFields`       | Use the fields                                                                                                       |
-| `zones.fields.cannotHold`     | The fields cannot hold this data. Change it as text.                                                                 |
-| `zones.fields.openedAsText`   | The fields cannot show this data, so it opens as text.                                                               |
-| `zones.fields.line`           | The line of this record:                                                                                             |
-| `zones.fields.empty`          | Enter a value.                                                                                                       |
-| `zones.fields.number`         | Enter a whole number from {{min}} to {{max}}.                                                                        |
-| `zones.fields.dataNameHelp`   | A name with no final dot goes under the zone, so mail becomes mail.{{zone}}. End a name outside the zone with a dot. |
-| `zones.fields.ipv4`           | IPv4 address                                                                                                         |
-| `zones.fields.ipv4Help`       | An address such as 192.168.1.10.                                                                                     |
-| `zones.fields.ipv4Bad`        | Enter an IPv4 address, such as 192.168.1.10.                                                                         |
-| `zones.fields.ipv6`           | IPv6 address                                                                                                         |
-| `zones.fields.ipv6Help`       | An address such as 2001:db8::10.                                                                                     |
-| `zones.fields.ipv6Bad`        | Enter an IPv6 address, such as 2001:db8::10.                                                                         |
-| `zones.fields.target`         | Target                                                                                                               |
-| `zones.fields.cnameHelp`      | The name that this name is an alias for.                                                                             |
-| `zones.fields.dnameHelp`      | Each name below this name maps to the same name below the target.                                                    |
-| `zones.fields.ptrHelp`        | The name of the host at this address.                                                                                |
-| `zones.fields.nameServer`     | Name server                                                                                                          |
-| `zones.fields.nameServerHelp` | A server that answers for this name. Add its address as an A or AAAA record where it is in the zone.                 |
-| `zones.fields.preference`     | Preference                                                                                                           |
-| `zones.fields.preferenceHelp` | Lower is tried first.                                                                                                |
-| `zones.fields.mailServer`     | Mail server                                                                                                          |
-| `zones.fields.mailServerHelp` | The host that takes mail for this name. A preference of 0 with the mail server "." says that the name takes no mail. |
-| `zones.fields.nameEscape`     | A name cannot end with a single backslash. Write `\\` for a backslash.                                               |
-| `zones.fields.string`         | String {{number}}                                                                                                    |
-| `zones.fields.stringHelp`     | A string holds at most 255 bytes. A long value, such as a DKIM key, takes more than one string.                      |
-| `zones.fields.addString`      | Add a string                                                                                                         |
-| `zones.fields.removeString`   | Remove string {{number}}                                                                                             |
-| `zones.fields.stringLong`     | This string has {{bytes}} bytes, and a string holds at most 255.                                                     |
-| `zones.fields.split`          | Split into strings of 255 bytes                                                                                      |
-| `zones.fields.hardware`       | Hardware                                                                                                             |
-| `zones.fields.system`         | Operating system                                                                                                     |
-| `zones.fields.nameSrv`        | Write the service and the protocol, such as _sip._udp, or a whole name with a final dot.                             |
-| `zones.fields.nameTlsa`       | Write the port, the protocol and the host, such as _443._tcp.www, or a whole name with a final dot.                  |
-| `zones.fields.nameSvcb`       | Write @ or a name in the zone. For a port other than the default, write it first, such as _8443._https.www.          |
-| `zones.fields.nameDs`         | Write the name of a delegated zone, such as lab.                                                                     |
-| `zones.fields.mailbox`        | Mailbox                                                                                                              |
-| `zones.fields.mailboxHelp`    | An email address, such as admin@home.arpa. The part after the @ is a whole domain. Leave it empty for none.          |
-| `zones.fields.textName`       | Text name                                                                                                            |
-| `zones.fields.textNameHelp`   | A name with TXT records about the person. Leave it empty for none.                                                   |
-| `zones.fields.priority`       | Priority                                                                                                             |
-| `zones.fields.weight`         | Weight                                                                                                               |
-| `zones.fields.weightHelp`     | Among records of the same priority, a higher weight gets more of the clients.                                        |
-| `zones.fields.port`           | Port                                                                                                                 |
-| `zones.fields.srvTargetHelp`  | The host of the service. Write "." to say that this name does not offer the service.                                 |
-| `zones.fields.uri`            | URI                                                                                                                  |
-| `zones.fields.uriBad`         | A URI starts with a scheme and a colon, such as https:.                                                              |
+| Key                            | Text                                                                                                                 |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| `zones.fields.asText`          | Write the data as text                                                                                               |
+| `zones.fields.asFields`        | Use the fields                                                                                                       |
+| `zones.fields.cannotHold`      | The fields cannot hold this data. Change it as text.                                                                 |
+| `zones.fields.openedAsText`    | The fields cannot show this data, so it opens as text.                                                               |
+| `zones.fields.line`            | The line of this record:                                                                                             |
+| `zones.fields.empty`           | Enter a value.                                                                                                       |
+| `zones.fields.number`          | Enter a whole number from {{min}} to {{max}}.                                                                        |
+| `zones.fields.dataNameHelp`    | A name with no final dot goes under the zone, so mail becomes mail.{{zone}}. End a name outside the zone with a dot. |
+| `zones.fields.ipv4`            | IPv4 address                                                                                                         |
+| `zones.fields.ipv4Help`        | An address such as 192.168.1.10.                                                                                     |
+| `zones.fields.ipv4Bad`         | Enter an IPv4 address, such as 192.168.1.10.                                                                         |
+| `zones.fields.ipv6`            | IPv6 address                                                                                                         |
+| `zones.fields.ipv6Help`        | An address such as 2001:db8::10.                                                                                     |
+| `zones.fields.ipv6Bad`         | Enter an IPv6 address, such as 2001:db8::10.                                                                         |
+| `zones.fields.target`          | Target                                                                                                               |
+| `zones.fields.cnameHelp`       | The name that this name is an alias for.                                                                             |
+| `zones.fields.dnameHelp`       | Each name below this name maps to the same name below the target.                                                    |
+| `zones.fields.ptrHelp`         | The name of the host at this address.                                                                                |
+| `zones.fields.nameServer`      | Name server                                                                                                          |
+| `zones.fields.nameServerHelp`  | A server that answers for this name. Add its address as an A or AAAA record where it is in the zone.                 |
+| `zones.fields.preference`      | Preference                                                                                                           |
+| `zones.fields.preferenceHelp`  | Lower is tried first.                                                                                                |
+| `zones.fields.mailServer`      | Mail server                                                                                                          |
+| `zones.fields.mailServerHelp`  | The host that takes mail for this name. A preference of 0 with the mail server "." says that the name takes no mail. |
+| `zones.fields.nameEscape`      | A name cannot end with a single backslash. Write `\\` for a backslash.                                               |
+| `zones.fields.string`          | String {{number}}                                                                                                    |
+| `zones.fields.stringHelp`      | A string holds at most 255 bytes. A long value, such as a DKIM key, takes more than one string.                      |
+| `zones.fields.addString`       | Add a string                                                                                                         |
+| `zones.fields.removeString`    | Remove string {{number}}                                                                                             |
+| `zones.fields.stringLong`      | This string has {{bytes}} bytes, and a string holds at most 255.                                                     |
+| `zones.fields.split`           | Split into strings of 255 bytes                                                                                      |
+| `zones.fields.hardware`        | Hardware                                                                                                             |
+| `zones.fields.system`          | Operating system                                                                                                     |
+| `zones.fields.nameSrv`         | Write the service and the protocol, such as _sip._udp, or a whole name with a final dot.                             |
+| `zones.fields.nameTlsa`        | Write the port, the protocol and the host, such as _443._tcp.www, or a whole name with a final dot.                  |
+| `zones.fields.nameSvcb`        | Write @ or a name in the zone. For a port other than the default, write it first, such as _8443._https.www.          |
+| `zones.fields.nameDs`          | Write the name of a delegated zone, such as lab.                                                                     |
+| `zones.fields.mailbox`         | Mailbox                                                                                                              |
+| `zones.fields.mailboxHelp`     | An email address, such as admin@home.arpa. The part after the @ is a whole domain. Leave it empty for none.          |
+| `zones.fields.textName`        | Text name                                                                                                            |
+| `zones.fields.textNameHelp`    | A name with TXT records about the person. Leave it empty for none.                                                   |
+| `zones.fields.priority`        | Priority                                                                                                             |
+| `zones.fields.weight`          | Weight                                                                                                               |
+| `zones.fields.weightHelp`      | Among records of the same priority, a higher weight gets more of the clients.                                        |
+| `zones.fields.port`            | Port                                                                                                                 |
+| `zones.fields.srvTargetHelp`   | The host of the service. Write "." to say that this name does not offer the service.                                 |
+| `zones.fields.order`           | Order                                                                                                                |
+| `zones.fields.orderHelp`       | Lower is used first. Preference orders the rules of the same order.                                                  |
+| `zones.fields.flags`           | Flags                                                                                                                |
+| `zones.fields.flagsHelp`       | Letters and digits, such as S, A, U or P. Leave it empty for a rule that leads to more rules.                        |
+| `zones.fields.flagsBad`        | Flags hold letters and digits only.                                                                                  |
+| `zones.fields.service`         | Service                                                                                                              |
+| `zones.fields.regexp`          | Regular expression                                                                                                   |
+| `zones.fields.replacement`     | Replacement                                                                                                          |
+| `zones.fields.replacementHelp` | A name to look up next. With a regular expression, leave it empty.                                                   |
+| `zones.fields.naptrBoth`       | Write a regular expression or a replacement, not both.                                                               |
+| `zones.fields.critical`        | Critical                                                                                                             |
+| `zones.fields.criticalHelp`    | A certificate authority that does not know the tag must not issue.                                                   |
+| `zones.fields.tag`             | Tag                                                                                                                  |
+| `zones.fields.tagIssue`        | issue: who can issue certificates                                                                                    |
+| `zones.fields.tagIssuewild`    | issuewild: who can issue wildcard certificates                                                                       |
+| `zones.fields.tagIodef`        | iodef: where to report a refused request                                                                             |
+| `zones.fields.tagIssuemail`    | issuemail: who can issue email certificates                                                                          |
+| `zones.fields.tagOther`        | Another tag                                                                                                          |
+| `zones.fields.tagName`         | Tag name                                                                                                             |
+| `zones.fields.tagBad`          | A tag holds letters and digits only.                                                                                 |
+| `zones.fields.authority`       | Authority                                                                                                            |
+| `zones.fields.authorityHelp`   | The domain name of a certificate authority, such as letsencrypt.org. Write ";" alone to let no authority issue.      |
+| `zones.fields.report`          | Report address                                                                                                       |
+| `zones.fields.reportHelp`      | A mailto:, http:// or https:// URL.                                                                                  |
+| `zones.fields.reportBad`       | Enter a URL that starts with mailto:, http:// or https://.                                                           |
+| `zones.fields.value`           | Value                                                                                                                |
+| `zones.fields.uri`             | URI                                                                                                                  |
+| `zones.fields.uriBad`          | A URI starts with a scheme and a colon, such as https:.                                                              |
 
 ### What this feature does not do
 
@@ -437,7 +463,7 @@ fields". Each task adds its words to the table above.
       lines.
 - [x] Add the forms of SRV, URI and RP, and the help of Name by type, with their tests. Update
       `manual/zones.md`. About 490 lines.
-- [ ] Add the forms of NAPTR and CAA, with their tests. Update `manual/zones.md`. About 610
+- [x] Add the forms of NAPTR and CAA, with their tests. Update `manual/zones.md`. About 610
       lines.
 - [ ] Add the forms of DS, SSHFP, APL and DHCID, with the hex and base64 checks and the rows of
       networks, with their tests. Update `manual/zones.md`. About 380 lines.

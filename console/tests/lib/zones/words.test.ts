@@ -274,6 +274,28 @@ test("the page and the table use the keys of the table", () => {
     "zones.fields.weightHelp",
     "zones.fields.port",
     "zones.fields.srvTargetHelp",
+    "zones.fields.order",
+    "zones.fields.orderHelp",
+    "zones.fields.flags",
+    "zones.fields.flagsHelp",
+    "zones.fields.service",
+    "zones.fields.regexp",
+    "zones.fields.replacement",
+    "zones.fields.replacementHelp",
+    "zones.fields.critical",
+    "zones.fields.criticalHelp",
+    "zones.fields.tag",
+    "zones.fields.tagIssue",
+    "zones.fields.tagIssuewild",
+    "zones.fields.tagIodef",
+    "zones.fields.tagIssuemail",
+    "zones.fields.tagOther",
+    "zones.fields.tagName",
+    "zones.fields.authority",
+    "zones.fields.authorityHelp",
+    "zones.fields.report",
+    "zones.fields.reportHelp",
+    "zones.fields.value",
     "zones.fields.uri",
   ]
   for (const key of used) {
@@ -351,9 +373,20 @@ test("each key that the checks of the record fields give has a text", () => {
     formErrors({ type: "PTR", target: "nas\\" }),
     formErrors({ type: "MX", preference: "x", exchange: "" }),
     formErrors({ type: "TXT", strings: ["x".repeat(256)] }),
+    formErrors({
+      type: "NAPTR",
+      order: "1",
+      preference: "1",
+      flags: "+",
+      service: "",
+      regexp: "!a!b!",
+      replacement: "x",
+    }),
+    formErrors({ type: "CAA", critical: false, tag: "other", tagName: "a-b", value: "" }),
+    formErrors({ type: "CAA", critical: false, tag: "iodef", tagName: "", value: "x" }),
     formErrors({ type: "URI", priority: "1", weight: "1", uri: "x" }),
   ]
   const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
-  assert.equal(new Set(keys).size, 8)
+  assert.equal(new Set(keys).size, 12)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })

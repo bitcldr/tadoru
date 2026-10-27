@@ -388,7 +388,7 @@ export function sameData(type: string, a: string, b: string): boolean {
 // The place of each name in the data of a type whose data holds strings or
 // more than one name, by the words of the data. Each other word compares as
 // it is written.
-const NAME_WORDS: Readonly<Record<string, number[]>> = { RP: [0, 1] }
+const NAME_WORDS: Readonly<Record<string, number[]>> = { RP: [0, 1], NAPTR: [5] }
 
 // The canonical form of an IPv4 address, or null.
 export function ipv4(text: string): string | null {

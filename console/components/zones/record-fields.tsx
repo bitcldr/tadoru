@@ -5,11 +5,13 @@ import { type ReactNode, useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
+import { Checkbox } from "@/components/ui/checkbox"
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { textOf } from "@/lib/phrase"
-import { type FormErrors, type RecordForm, type TxtForm, withSplit } from "@/lib/zones/record-forms"
+import { CAA_TAGS, type FormErrors, type RecordForm, type TxtForm, withSplit } from "@/lib/zones/record-forms"
 import { nameHint } from "@/lib/zones/records-draft"
 import { withoutFinalDot } from "@/lib/zones/view"
 
@@ -177,6 +179,62 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
         </>
       )
     }
+    case "NAPTR":
+      return (
+        <>
+          <RecordInput
+            field="form.order"
+            label={t("zones.fields.order")}
+            help={t("zones.fields.orderHelp")}
+            value={form.order}
+            onChange={(order) => onChange({ ...form, order })}
+            error={error("order")}
+            numeric
+          />
+          <RecordInput
+            field="form.preference"
+            label={t("zones.fields.preference")}
+            help={t("zones.fields.preferenceHelp")}
+            value={form.preference}
+            onChange={(preference) => onChange({ ...form, preference })}
+            error={error("preference")}
+            numeric
+          />
+          <RecordInput
+            field="form.flags"
+            label={t("zones.fields.flags")}
+            help={t("zones.fields.flagsHelp")}
+            value={form.flags}
+            onChange={(flags) => onChange({ ...form, flags })}
+            error={error("flags")}
+          />
+          <RecordInput
+            field="form.service"
+            label={t("zones.fields.service")}
+            value={form.service}
+            onChange={(service) => onChange({ ...form, service })}
+            error={error("service")}
+          />
+          <RecordInput
+            field="form.regexp"
+            label={t("zones.fields.regexp")}
+            value={form.regexp}
+            onChange={(regexp) => onChange({ ...form, regexp })}
+            error={error("regexp")}
+          />
+          <RecordInput
+            field="form.replacement"
+            label={t("zones.fields.replacement")}
+            help={nameHelp(t("zones.fields.replacementHelp"))}
+            hint={hintOf(form.replacement)}
+            value={form.replacement}
+            onChange={(replacement) => onChange({ ...form, replacement })}
+            error={error("replacement")}
+          />
+        </>
+      )
+    case "CAA":
+      return <CaaFields form={form} errors={errors} onChange={onChange} />
     default: {
       const label = form.type === "NS" ? t("zones.fields.nameServer") : t("zones.fields.target")
       const help = {
@@ -198,6 +256,99 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
       )
     }
   }
+}
+
+type CaaForm = Extract<RecordForm, { type: "CAA" }>
+
+// The name and the help of the value of each tag of CAA.
+const CAA_VALUE = {
+  issue: ["zones.fields.authority", "zones.fields.authorityHelp"],
+  issuewild: ["zones.fields.authority", "zones.fields.authorityHelp"],
+  issuemail: ["zones.fields.authority", "zones.fields.authorityHelp"],
+  iodef: ["zones.fields.report", "zones.fields.reportHelp"],
+  other: ["zones.fields.value", null],
+} as const
+
+// The words of each tag in the select of CAA.
+const CAA_TAG_WORDS = {
+  issue: "zones.fields.tagIssue",
+  issuewild: "zones.fields.tagIssuewild",
+  iodef: "zones.fields.tagIodef",
+  issuemail: "zones.fields.tagIssuemail",
+  other: "zones.fields.tagOther",
+} as const
+
+// The fields of CAA: "Critical", the tag, the name of another tag, and the
+// value, whose name and help follow the tag.
+function CaaFields({
+  form,
+  errors,
+  onChange,
+}: {
+  form: CaaForm
+  errors: FormErrors
+  onChange: (form: CaaForm) => void
+}) {
+  const { t } = useTranslation()
+  const id = useId()
+  const error = (field: string) => {
+    const found = errors[field]
+    return found ? textOf(found, t) : null
+  }
+  const [valueLabel, valueHelp] = CAA_VALUE[form.tag]
+  return (
+    <>
+      <Field orientation="horizontal">
+        <Checkbox
+          id={`${id}-critical`}
+          data-record-field="form.critical"
+          checked={form.critical}
+          onCheckedChange={(critical) => onChange({ ...form, critical: critical === true })}
+          aria-describedby={`${id}-critical-help`}
+        />
+        <FieldContent>
+          <FieldLabel htmlFor={`${id}-critical`}>{t("zones.fields.critical")}</FieldLabel>
+          <FieldDescription id={`${id}-critical-help`}>{t("zones.fields.criticalHelp")}</FieldDescription>
+        </FieldContent>
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={`${id}-tag`}>{t("zones.fields.tag")}</FieldLabel>
+        <NativeSelect
+          id={`${id}-tag`}
+          data-record-field="form.tag"
+          value={form.tag}
+          onChange={(event) => {
+            const tag = CAA_TAGS.find((name) => name === event.target.value)
+            if (tag !== undefined) onChange({ ...form, tag })
+          }}
+          className="w-full"
+        >
+          {CAA_TAGS.map((tag) => (
+            <NativeSelectOption key={tag} value={tag}>
+              {t(CAA_TAG_WORDS[tag])}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      </Field>
+      {form.tag === "other" ? (
+        <RecordInput
+          field="form.tagName"
+          label={t("zones.fields.tagName")}
+          value={form.tagName}
+          onChange={(tagName) => onChange({ ...form, tagName })}
+          error={error("tagName")}
+        />
+      ) : null}
+      <RecordInput
+        field="form.value"
+        label={t(valueLabel)}
+        help={valueHelp === null ? null : t(valueHelp)}
+        value={form.value}
+        onChange={(value) => onChange({ ...form, value })}
+        error={error("value")}
+      />
+    </>
+  )
 }
 
 type TxtStringsProps = {
