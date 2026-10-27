@@ -457,9 +457,10 @@ is a task below rather than an assumption.
 - [x] A referral is caught in both of its shapes. RFC 2308 section 2.1 shows the
       second one: the alias is answered, its target is in another zone, and the
       authority section delegates to that zone. So the test is "no record of the
-      type asked for" rather than "no records at all". A query type that matches
-      many types is its own case: no record has type ANY, so for those any
-      answer record at all counts as an answer (RFC 8482 section 4).
+      type asked for at the end of the chain" rather than "no records at all".
+      ANY is its own case. No record has type ANY, so any record at the end of
+      the chain answers it (RFC 8482 section 4). The line below made "at the end
+      of the chain" part of the test.
 - [x] The walk and the cache read a question for a DNAME at the end of its chain,
       and tests hold them to it. A DNAME above the name is a link of the chain
       whatever the type. A server substitutes the name before it looks for the
@@ -482,10 +483,16 @@ is a task below rather than an assumption.
       question. The stub route stopped every ANY question at its name, so a
       chain below a DNAME that left the stub was judged as a denial. Found by
       review.
-- [ ] A referral can still pass as an answer for QTYPE=DNAME. An ancestor DNAME
-      with its synthesized CNAME satisfies the type test while the authority
-      section delegates the unresolved target (RFC 6672 section 3.2). Catching
-      it needs the end of the alias chain. Found by review. It waited for
+- [x] A referral passed as an answer for QTYPE=DNAME. An ancestor DNAME with its
+      synthesized CNAME passed the type test while the authority section
+      delegated the target (RFC 6672 section 3.2). So did the signature over that
+      DNAME for QTYPE=RRSIG, and a record of the type at a name off the chain for
+      any type. Now a record answers only at the end of the chain, in the class
+      of the question. `ChainEnd` reads that end, as for the DNSSEC check. The
+      SOA and the NS records of the authority section count in that class too. A
+      chain that loops or cannot be read answers nothing. A chain past 16
+      aliases proves nothing, so it is no referral. Only ANY takes any record,
+      so MAILA and MAILB take the ordinary rule. Found by review. It waited for
       recursion, which phase 05 built.
 - [x] A referral is refused rather than returned. An upstream that answers with
       a delegation is an authoritative server, not the recursive resolver it was

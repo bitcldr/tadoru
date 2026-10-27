@@ -11,12 +11,15 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use dns_proto::{Edns, MAX_MESSAGE_LEN, Message, Name, Padding, Question, Rcode, RecordType};
+use dns_proto::{
+    Class, Edns, MAX_MESSAGE_LEN, Message, Name, Padding, Question, Rcode, Record, RecordType,
+};
 use metrics::counter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
+use crate::alias_chain::ChainEnd;
 pub use crate::budget::DEFAULT_MAX_SOCKETS;
 use crate::budget::SocketBudget;
 use crate::case::{CaseMarks, Read, randomise_case, read_reply};
@@ -1317,50 +1320,55 @@ fn padded_query(query: &Message<'_>, target: SocketAddr) -> Result<Vec<u8>, Upst
     Ok(body)
 }
 
-/// Did the upstream reject the query in the way an EDNS-blind resolver does?
-///
-/// FORMERR means it could not read what we sent, and NOTIMP means it does not
-/// implement it. Both are the documented answers from a resolver that predates
-/// EDNS (RFC 6891 section 6.2.2). Anything else is about the question rather
-/// than about the OPT record.
 /// Whether a reply is a delegation rather than an answer.
 ///
-/// The shape is RFC 1034 section 4.3.2: NOERROR, no record of the type asked
-/// for, and NS records naming the servers for a zone below the question.
+/// The shape is RFC 1034 section 4.3.2: NOERROR, no answer, and NS records naming the servers for
+/// a zone below the question.
 ///
-/// "No record of the type asked for" rather than "no records at all", because
-/// RFC 2308 section 2.1 shows the other referral: an alias is answered, the
-/// target lives in another zone, and the authority section delegates to it. The
-/// answer section is not empty there, and nothing in it answers the question.
+/// The answer is a record of the type asked for at the name the alias chain ends at (step 3a), and
+/// [`ChainEnd`] says which name that is. RFC 2308 section 2.1 shows a referral after an alias: the
+/// alias is answered, the target lives in another zone, and the authority section delegates to it.
+/// A DNAME makes the same shape, with the DNAME and the CNAME it implies in the answer section
+/// (RFC 6672 section 3.2). The first version asked for a record of the type anywhere in the
+/// section. So a question for a DNAME below a DNAME took the DNAME above the name as its answer,
+/// a question for a signature took the signature over it, and a record of the type at a name off
+/// the chain answered any question. Found by review. A chain that loops, or cannot be read at a
+/// name with two aliases, answers nothing, whatever the order of its records. Only records of the
+/// question's class count, so a record of another class neither answers nor diverts the chain.
 ///
-/// A NODATA reply also has no record of the type asked for. The SOA is what
-/// separates the two (RFC 2308 section 2.2), so a reply carrying one is an
-/// answer whatever else it holds.
+/// A chain past [`ChainEnd`]'s bound of aliases is no referral. It can be a long chain that ends
+/// in the answer, and the bound is this server's, not the upstream's. So the reply goes on as an
+/// answer, as it did before the chain was read. The pipeline holds it to its own bound where its
+/// blocking check runs. Review found the first version reading it as a loop.
 ///
-/// A query type that matches many types is its own case. No record has type
-/// ANY, so comparing types would call every answered ANY query a referral
-/// (RFC 8482 section 4 describes what those answers look like). For those, any
-/// answer record at all is an answer.
+/// A NODATA reply also has no answer. The SOA is what separates the two (RFC 2308 section 2.2), so
+/// a reply carrying one is an answer whatever else it holds.
+///
+/// The SOA and the NS records count only in the question's class, as the records of the answer
+/// section do. An SOA of another class let a referral pass as an answer, and an NS set of another
+/// class made a referral of a reply that held no delegation. Both rules were older than the
+/// chain. Found by review.
+///
+/// A question for every type is answered by any record at the end of the chain (RFC 8482 section 4
+/// describes those answers). ANY alone reads it so. MAILA and MAILB are query types too, and no
+/// record has either type, so they take the ordinary rule. Review found that the first version
+/// gave them the rule of ANY.
 fn is_referral(reply: &Message<'_>, question: &Question<'_>) -> bool {
-    let answered = if question.qtype.is_query_only() {
-        !reply.answers.is_empty()
-    } else {
-        reply
-            .answers
-            .iter()
-            .any(|record| record.record_type() == question.qtype)
-    };
-
+    let in_class =
+        |record: &Record<'_>| question.qclass == Class::ANY || record.class == question.qclass;
     reply.rcode() == Rcode::NOERROR
-        && !answered
+        && match ChainEnd::of(&reply.answers, question) {
+            ChainEnd::TooLong { .. } => false,
+            end => !end.is_answered_in(&reply.answers, question),
+        }
         && !reply
             .authorities
             .iter()
-            .any(|record| record.record_type() == RecordType::SOA)
+            .any(|record| in_class(record) && record.record_type() == RecordType::SOA)
         && reply
             .authorities
             .iter()
-            .any(|record| record.record_type() == RecordType::NS)
+            .any(|record| in_class(record) && record.record_type() == RecordType::NS)
 }
 
 /// A refusal of EDNS as the failed attempt it is where this server validates, and any other
@@ -1376,6 +1384,12 @@ fn refused_by(
     }
 }
 
+/// Did the upstream reject the query in the way an EDNS-blind resolver does?
+///
+/// FORMERR means it could not read what we sent, and NOTIMP means it does not
+/// implement it. Both are the documented answers from a resolver that predates
+/// EDNS (RFC 6891 section 6.2.2). Anything else is about the question rather
+/// than about the OPT record.
 fn refuses_edns(outcome: &Result<Message<'static>, UpstreamError>) -> bool {
     // The OPT record has to be absent. A FORMERR that carries one comes from a
     // resolver that read our OPT record and disliked something else, so asking
@@ -2897,5 +2911,468 @@ mod tests {
         let plain = Upstream::udp(["127.0.0.1:9".parse().unwrap()]);
         let refused = client.resolve(&request, &plain).await.unwrap_err();
         assert_eq!(refused.label(), "no_sockets_left", "{refused}");
+    }
+
+    /// The DNAME shape of a referral from an upstream: the DNAME above the name, the CNAME it
+    /// implies, and a delegation of the target. It is no answer to a question for a DNAME, and the
+    /// attempt fails as a referral.
+    #[tokio::test]
+    async fn a_dname_referral_from_an_upstream_is_refused() {
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| {
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::NOERROR);
+            let ttl = Ttl::new(300).unwrap();
+            reply.answers.push(Record::new(
+                name(b"\x03com\x00"),
+                Class::IN,
+                ttl,
+                RData::Dname(name(b"\x05other\x00")),
+            ));
+            reply.answers.push(Record::new(
+                query.questions[0].name.clone().into_owned(),
+                Class::IN,
+                ttl,
+                RData::Cname(name(b"\x07example\x05other\x00")),
+            ));
+            reply.authorities.push(Record::new(
+                name(b"\x05other\x00"),
+                Class::IN,
+                ttl,
+                RData::Ns(name(b"\x03ns1\x05other\x00")),
+            ));
+            Some(encode(&reply))
+        });
+
+        let mut asking_for_dname = question();
+        asking_for_dname.qtype = RecordType::DNAME;
+        let error = UpstreamClient::new()
+            .resolve(&Request::new(asking_for_dname), &upstream.upstream())
+            .await
+            .expect_err("a delegation of the target is not an answer");
+        assert_eq!(error.label(), "referral", "got {error}");
+    }
+
+    /// `is_referral` on hand-written replies: which record answers a question, by the end of its
+    /// alias chain.
+    mod referrals {
+        use super::super::is_referral;
+        use dns_proto::{
+            Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Ttl,
+        };
+
+        fn named(text: &str) -> Name<'static> {
+            Name::from_text(text).unwrap()
+        }
+
+        fn rr(owner: &str, rdata: RData<'static>) -> Record<'static> {
+            Record::new(named(owner), Class::IN, Ttl::new(300).unwrap(), rdata)
+        }
+
+        fn cname(owner: &str, target: &str) -> Record<'static> {
+            rr(owner, RData::Cname(named(target)))
+        }
+
+        fn dname(owner: &str, target: &str) -> Record<'static> {
+            rr(owner, RData::Dname(named(target)))
+        }
+
+        fn a(owner: &str) -> Record<'static> {
+            rr(owner, RData::A([192, 0, 2, 1].into()))
+        }
+
+        fn ns(owner: &str) -> Record<'static> {
+            rr(owner, RData::Ns(named("ns1.example.org")))
+        }
+
+        fn soa(owner: &str) -> Record<'static> {
+            rr(
+                owner,
+                RData::Soa(dns_proto::Soa {
+                    mname: named("ns1.example.org"),
+                    rname: named("hostmaster.example.org"),
+                    serial: 1,
+                    refresh: 7200,
+                    retry: 3600,
+                    expire: 604_800,
+                    minimum: 3600,
+                }),
+            )
+        }
+
+        fn rrsig(owner: &str, covered: RecordType) -> Record<'static> {
+            rr(
+                owner,
+                RData::Rrsig(dns_proto::Rrsig::new(
+                    covered,
+                    dns_proto::Algorithm::ECDSAP256SHA256,
+                    3,
+                    300,
+                    2,
+                    1,
+                    7,
+                    named("example.com"),
+                    vec![0x5A; 64],
+                )),
+            )
+        }
+
+        /// A record of `qtype` at `owner`, or an address for a type no record has.
+        fn of_type(owner: &str, qtype: RecordType) -> Record<'static> {
+            match qtype {
+                RecordType::DNAME => dname(owner, "decoy.example"),
+                RecordType::RRSIG => rrsig(owner, RecordType::A),
+                RecordType::CNAME => cname(owner, "decoy.example"),
+                RecordType::AAAA => rr(owner, RData::Aaaa(std::net::Ipv6Addr::LOCALHOST)),
+                _ => a(owner),
+            }
+        }
+
+        fn reply(
+            qname: &str,
+            qtype: RecordType,
+            rcode: Rcode,
+            answers: Vec<Record<'static>>,
+            authorities: Vec<Record<'static>>,
+        ) -> Message<'static> {
+            let query = Message::query(
+                1,
+                Opcode::QUERY,
+                Question {
+                    name: named(qname),
+                    qtype,
+                    qclass: Class::IN,
+                },
+            );
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(rcode);
+            reply.answers = answers;
+            reply.authorities = authorities;
+            reply
+        }
+
+        fn referral(qname: &str, qtype: RecordType, answers: Vec<Record<'static>>) -> bool {
+            let reply = reply(
+                qname,
+                qtype,
+                Rcode::NOERROR,
+                answers,
+                vec![ns("sub.example.net")],
+            );
+            is_referral(&reply, &reply.questions[0])
+        }
+
+        /// The DNAME above the name is a link of the chain, not the answer to a question for a
+        /// DNAME, and the target is delegated (RFC 6672 section 3.2). The first version found a
+        /// record of type DNAME in the section and called it an answer. Its control has a DNAME
+        /// at the end of the chain.
+        #[test]
+        fn a_dname_question_below_a_dname_with_a_delegation_is_a_referral() {
+            let chain = vec![
+                dname("old.example.com", "sub.example.net"),
+                cname("www.old.example.com", "www.sub.example.net"),
+            ];
+            assert!(referral(
+                "www.old.example.com",
+                RecordType::DNAME,
+                chain.clone()
+            ));
+
+            let mut answered = chain;
+            answered.push(dname("www.sub.example.net", "elsewhere.example.org"));
+            assert!(!referral(
+                "www.old.example.com",
+                RecordType::DNAME,
+                answered
+            ));
+        }
+
+        /// A question for a DNAME at its owner is answered by it: a DNAME never rewrites its owner
+        /// (RFC 6672 section 2.3).
+        #[test]
+        fn a_dname_question_at_the_owner_is_an_answer() {
+            let answers = vec![dname("old.example.com", "sub.example.net")];
+            assert!(!referral("old.example.com", RecordType::DNAME, answers));
+        }
+
+        /// The signature over the DNAME above the name answers no question for signatures.
+        #[test]
+        fn an_rrsig_question_below_a_signed_dname_with_a_delegation_is_a_referral() {
+            let answers = vec![
+                dname("old.example.com", "sub.example.net"),
+                rrsig("old.example.com", RecordType::DNAME),
+                cname("www.old.example.com", "www.sub.example.net"),
+            ];
+            assert!(referral("www.old.example.com", RecordType::RRSIG, answers));
+        }
+
+        /// A record of the type asked for at a name the chain never reaches answers nothing. The
+        /// first version took it, and the delegation of the target passed as the answer.
+        #[test]
+        fn a_record_of_the_type_off_the_chain_answers_nothing() {
+            let answers = vec![
+                cname("www.example.com", "www.sub.example.net"),
+                a("x.example.com"),
+            ];
+            assert!(referral("www.example.com", RecordType::A, answers.clone()));
+
+            let mut reached = answers;
+            reached.push(a("www.sub.example.net"));
+            assert!(!referral("www.example.com", RecordType::A, reached));
+        }
+
+        /// A question for a CNAME is answered by the alias at its own name, whether a DNAME made
+        /// it or not, and by no alias at another name.
+        #[test]
+        fn a_cname_question_is_answered_by_the_alias_at_its_name() {
+            let ordinary = vec![cname("www.example.com", "www.sub.example.net")];
+            assert!(!referral("www.example.com", RecordType::CNAME, ordinary));
+            let implied = vec![
+                dname("old.example.com", "sub.example.net"),
+                cname("www.old.example.com", "www.sub.example.net"),
+            ];
+            assert!(!referral("www.old.example.com", RecordType::CNAME, implied));
+            let elsewhere = vec![cname("x.example.com", "www.sub.example.net")];
+            assert!(referral("www.example.com", RecordType::CNAME, elsewhere));
+        }
+
+        /// An ANY question below a DNAME goes on to the target, because the CNAME the DNAME implies
+        /// is not what it asks for (RFC 6672 section 3.2). The target is delegated, so the reply is
+        /// a referral. An ordinary CNAME at the name answers the same question.
+        #[test]
+        fn an_any_question_below_a_dname_with_a_delegation_is_a_referral() {
+            let implied = vec![
+                dname("old.example.com", "sub.example.net"),
+                cname("www.old.example.com", "www.sub.example.net"),
+            ];
+            assert!(referral("www.old.example.com", RecordType::ANY, implied));
+            let ordinary = vec![cname("www.old.example.com", "www.sub.example.net")];
+            assert!(!referral("www.old.example.com", RecordType::ANY, ordinary));
+        }
+
+        /// MAILA takes the ordinary rule, so an address at the name is no answer to it. ANY is the
+        /// only type that any record answers.
+        #[test]
+        fn a_maila_question_takes_the_ordinary_rule() {
+            for qtype in [RecordType::new(253), RecordType::new(254)] {
+                assert!(
+                    referral("www.example.com", qtype, vec![a("www.example.com")]),
+                    "{qtype}"
+                );
+            }
+            assert!(!referral(
+                "www.example.com",
+                RecordType::ANY,
+                vec![a("www.example.com")]
+            ));
+        }
+
+        /// Two aliases of one name with two targets are a referral beside a delegation, in both
+        /// orders, although one target holds the answer. The first reader of the chain followed the
+        /// first alias in the section.
+        #[test]
+        fn two_aliases_of_one_name_with_a_delegation_are_a_referral_in_both_orders() {
+            let one = cname("www.example.com", "a.example.com");
+            let other = cname("www.example.com", "b.example.com");
+            for (first, second) in [(&one, &other), (&other, &one)] {
+                let answers = vec![first.clone(), second.clone(), a("a.example.com")];
+                assert!(referral("www.example.com", RecordType::A, answers));
+            }
+        }
+
+        /// A DNAME with no CNAME beside it is a link on its own (RFC 6672 section 5.3.1), so an
+        /// answer at its target is an answer, and none there is a referral. The first version
+        /// ended the chain at the asked name, and refused the answer. Found by review.
+        #[test]
+        fn a_dname_without_its_cname_leads_to_the_answer() {
+            let bare = vec![dname("old.example.com", "sub.example.net")];
+            assert!(referral("www.old.example.com", RecordType::A, bare.clone()));
+            let mut answered = bare;
+            answered.push(a("www.sub.example.net"));
+            assert!(!referral("www.old.example.com", RecordType::A, answered));
+        }
+
+        /// Only records of the question's class count. A CNAME of another class does not divert
+        /// the chain from the answer, and a record of another class at the end does not answer.
+        /// The first version read every class. Found by review.
+        #[test]
+        fn only_the_class_of_the_question_counts() {
+            let chaos = |owner: &str, rdata| {
+                Record::new(named(owner), Class::CH, Ttl::new(300).unwrap(), rdata)
+            };
+            let answered = vec![
+                a("www.example.com"),
+                chaos(
+                    "www.example.com",
+                    RData::Cname(named("www.sub.example.net")),
+                ),
+            ];
+            assert!(!referral("www.example.com", RecordType::A, answered));
+            let other = vec![
+                cname("www.example.com", "www.sub.example.net"),
+                chaos("www.sub.example.net", RData::A([192, 0, 2, 1].into())),
+            ];
+            assert!(referral("www.example.com", RecordType::A, other));
+        }
+
+        /// The SOA and the NS set of the authority section count only in the question's class. A
+        /// forged SOA of another class does not make a referral an answer, and an NS set of another
+        /// class does not make a referral of a reply with no delegation. Found by review.
+        #[test]
+        fn the_authority_section_counts_only_in_the_class_of_the_question() {
+            let chaos = |record: Record<'static>| {
+                Record::new(record.name, Class::CH, record.ttl, record.rdata)
+            };
+            let unanswered = || vec![dname("old.example.com", "sub.example.net")];
+            let read = |authorities: Vec<Record<'static>>| {
+                let reply = reply(
+                    "www.old.example.com",
+                    RecordType::A,
+                    Rcode::NOERROR,
+                    unanswered(),
+                    authorities,
+                );
+                is_referral(&reply, &reply.questions[0])
+            };
+            assert!(read(vec![ns("sub.example.net"), chaos(soa("example.net"))]));
+            assert!(!read(vec![ns("sub.example.net"), soa("example.net")]));
+            assert!(!read(vec![chaos(ns("sub.example.net"))]));
+            assert!(read(vec![ns("sub.example.net")]));
+        }
+
+        /// A chain past the bound of aliases proves nothing, so it is no referral, with the answer
+        /// at its end or without it. The first version read it as a loop. Found by review.
+        #[test]
+        fn a_chain_past_the_bound_is_no_referral() {
+            let chain: Vec<Record<'static>> = (0..17)
+                .map(|hop| {
+                    cname(
+                        &format!("h{hop}.example.com"),
+                        &format!("h{}.example.com", hop + 1),
+                    )
+                })
+                .collect();
+            assert!(!referral("h0.example.com", RecordType::A, chain.clone()));
+            let mut answered = chain;
+            answered.push(a("h17.example.com"));
+            assert!(!referral("h0.example.com", RecordType::A, answered));
+            let looped = vec![
+                cname("h0.example.com", "h1.example.com"),
+                cname("h1.example.com", "h0.example.com"),
+            ];
+            assert!(referral("h0.example.com", RecordType::A, looped));
+        }
+
+        /// Every chain shape, every type, every authority section and both response codes.
+        ///
+        /// The end of each chain is written by hand from RFC 1034 section 4.3.2 step 3a and RFC
+        /// 6672 section 3.2, not read from `ChainEnd`. Three properties hold:
+        ///
+        /// - A reply with an SOA, without an NS set, or with NXDOMAIN is never a referral.
+        /// - A record of the type at a name other than the end changes nothing.
+        /// - A record of the type at the end answers, and changes every referral into an answer.
+        #[test]
+        fn every_chain_and_type_reads_by_the_end_of_its_chain() {
+            const Q: &str = "www.old.example.com";
+            const PLAIN: &str = "t1.example.net";
+            const IMPLIED: &str = "www.sub.example.net";
+            const SECOND: &str = "t2.example.org";
+            // The links: `true` for a CNAME a DNAME explains, `false` for an ordinary one. A
+            // second link is always ordinary.
+            let shapes: [&[bool]; 5] = [&[], &[false], &[true], &[false, false], &[true, false]];
+            let types = [
+                RecordType::A,
+                RecordType::AAAA,
+                RecordType::DNAME,
+                RecordType::RRSIG,
+                RecordType::CNAME,
+                RecordType::ANY,
+                RecordType::new(251),
+                RecordType::new(252),
+                RecordType::new(253),
+                RecordType::new(254),
+            ];
+            let only_query = |qtype: RecordType| qtype.is_query_only() && qtype != RecordType::ANY;
+            let mut changed = 0;
+            for shape in shapes {
+                let mut chain = Vec::new();
+                let mut walked = vec![Q];
+                for (hop, &implied) in shape.iter().enumerate() {
+                    let target = match (hop, implied) {
+                        (0, true) => IMPLIED,
+                        (0, false) => PLAIN,
+                        _ => SECOND,
+                    };
+                    if implied {
+                        chain.push(dname("old.example.com", "sub.example.net"));
+                    }
+                    chain.push(cname(walked[hop], target));
+                    walked.push(target);
+                }
+                for qtype in types {
+                    // Where the chain ends, and whether the chain alone already answers.
+                    let (end, answered) = match qtype {
+                        RecordType::CNAME => (Q, !shape.is_empty()),
+                        RecordType::ANY => match shape {
+                            [] => (Q, false),
+                            [false, ..] => (Q, true),
+                            [true] => (IMPLIED, false),
+                            _ => (IMPLIED, true),
+                        },
+                        _ => (walked[walked.len() - 1], false),
+                    };
+                    let decoy = match qtype {
+                        RecordType::ANY | RecordType::CNAME => RecordType::A,
+                        other => other,
+                    };
+                    let answer = match qtype {
+                        RecordType::ANY => RecordType::A,
+                        other => other,
+                    };
+                    let read =
+                        |answers: &[Record<'static>], authorities: Vec<Record<'static>>, rcode| {
+                            let reply = reply(Q, qtype, rcode, answers.to_vec(), authorities);
+                            is_referral(&reply, &reply.questions[0])
+                        };
+                    let delegated = || vec![ns("sub.example.net")];
+                    let case = format!("{qtype} after {shape:?}");
+
+                    for (authorities, rcode) in [
+                        (vec![], Rcode::NOERROR),
+                        (
+                            vec![ns("sub.example.net"), soa("example.net")],
+                            Rcode::NOERROR,
+                        ),
+                        (delegated(), Rcode::NXDOMAIN),
+                    ] {
+                        assert!(!read(&chain, authorities, rcode), "{case}");
+                    }
+
+                    let base = read(&chain, delegated(), Rcode::NOERROR);
+                    assert_eq!(base, !answered, "{case}");
+                    let decoys = ["old.example.com", "x.example.com"]
+                        .into_iter()
+                        .chain(walked.iter().copied().filter(|walked| *walked != end));
+                    for at in decoys {
+                        let mut with = chain.clone();
+                        with.push(of_type(at, decoy));
+                        assert_eq!(
+                            read(&with, delegated(), Rcode::NOERROR),
+                            base,
+                            "{case}, decoy at {at}"
+                        );
+                    }
+
+                    let mut with = chain.clone();
+                    with.push(of_type(end, answer));
+                    let reached = read(&with, delegated(), Rcode::NOERROR);
+                    assert_eq!(reached, only_query(qtype), "{case}, answer at {end}");
+                    if base && !reached {
+                        changed += 1;
+                    }
+                }
+            }
+            assert!(changed > 20, "{changed}");
+        }
     }
 }

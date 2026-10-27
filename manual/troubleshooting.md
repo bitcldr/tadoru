@@ -2494,6 +2494,32 @@ To tell a resolution problem from a listener problem, ask for a name one of your
 A zone answers with no upstream at all, so an answer there means the listener is fine.
 [Local Zones](zones.md) has the two files a zone needs.
 
+## SERVFAIL, and the upstream failures say `referral`
+
+An upstream in `forwarders` sent a referral: NS records for a zone in the authority section, no SOA
+record, and no answer to the question. The answer is a record of the type you asked for, at the
+name where the chain of aliases ends. An authoritative server that holds the delegation but not
+the data sends a referral. So that upstream is not a recursive resolver.
+
+The server does not pass a referral on to the client. It asks the next upstream. If every upstream
+sends a referral, the client gets SERVFAIL. Each referral adds one to `dns_upstream_failures_total`
+with `reason="referral"`. Where every upstream failed, `dns_forward_failures_total` goes up with
+the reason of the last upstream that failed, so `referral` where that one sent a referral. If an
+upstream answered with a failure code, such as SERVFAIL, the client gets that code. Then
+`dns_upstream_rejections_total` counts the code, and `dns_forward_failures_total` goes up with
+`reason="rejected"`.
+
+A reply can look like an answer and still be a referral. The answer section can hold a DNAME and
+the CNAME it makes, or a record at a name off the chain. If the target of the chain is in a
+delegated zone that the reply does not answer for, the reply is a referral.
+
+Point `forwarders` at recursive resolvers, or set `resolution = "recurse"`. To see what an upstream
+sends, ask it yourself:
+
+```
+dig @ADDRESS www.example.com A
+```
+
 ## A certificate of a forwarder that is refused
 
 An encrypted forwarder fails, and the log has a warning such as:

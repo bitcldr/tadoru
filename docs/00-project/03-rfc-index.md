@@ -57,7 +57,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [6303](https://datatracker.ietf.org/doc/html/rfc6303)                                              | Locally Served DNS Zones                               | 04         | partial |
 | [6594](https://datatracker.ietf.org/doc/html/rfc6594)                                              | SHA-256/ECDSA in SSHFP                                 | 09         | partial |
 | [6605](https://datatracker.ietf.org/doc/html/rfc6605)                                              | ECDSA for DNSSEC                                       | 07, 13     | partial |
-| [6672](https://datatracker.ietf.org/doc/html/rfc6672)                                              | DNAME Redirection                                      | 04, 05, 09 | partial |
+| [6672](https://datatracker.ietf.org/doc/html/rfc6672)                                              | DNAME Redirection                                      | 02, 04, 05, 09 | partial |
 | [6698](https://datatracker.ietf.org/doc/html/rfc6698)                                              | DANE TLSA                                              | 09         | partial |
 | [6761](https://datatracker.ietf.org/doc/html/rfc6761)                                              | Special-Use Domain Names                               | 04         | partial |
 | [6762](https://datatracker.ietf.org/doc/html/rfc6762)                                              | Multicast DNS, which owns `local`                      | 04         | partial |
