@@ -11,7 +11,18 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { textOf } from "@/lib/phrase"
-import { CAA_TAGS, type FormErrors, type RecordForm, type TxtForm, withSplit } from "@/lib/zones/record-forms"
+import {
+  CAA_TAGS,
+  type Choice,
+  DIGEST_TYPES,
+  DS_ALGORITHMS,
+  FINGERPRINT_TYPES,
+  type FormErrors,
+  type RecordForm,
+  SSHFP_ALGORITHMS,
+  type TxtForm,
+  withSplit,
+} from "@/lib/zones/record-forms"
 import { nameHint } from "@/lib/zones/records-draft"
 import { withoutFinalDot } from "@/lib/zones/view"
 
@@ -235,6 +246,72 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
       )
     case "CAA":
       return <CaaFields form={form} errors={errors} onChange={onChange} />
+    case "DS":
+      return (
+        <>
+          <RecordInput
+            field="form.keyTag"
+            label={t("zones.fields.keyTag")}
+            value={form.keyTag}
+            onChange={(keyTag) => onChange({ ...form, keyTag })}
+            error={error("keyTag")}
+            numeric
+          />
+          <RecordSelect
+            field="form.algorithm"
+            label={t("zones.fields.algorithm")}
+            choices={DS_ALGORITHMS}
+            value={form.algorithm}
+            onChange={(algorithm) => onChange({ ...form, algorithm })}
+            error={error("algorithm")}
+          />
+          <RecordSelect
+            field="form.digestType"
+            label={t("zones.fields.digestType")}
+            choices={DIGEST_TYPES}
+            value={form.digestType}
+            onChange={(digestType) => onChange({ ...form, digestType })}
+            error={null}
+          />
+          <HexInput
+            field="form.digest"
+            label={t("zones.fields.digest")}
+            help={t("zones.fields.digestHelp")}
+            value={form.digest}
+            onChange={(digest) => onChange({ ...form, digest })}
+            error={error("digest")}
+          />
+        </>
+      )
+    case "SSHFP":
+      return (
+        <>
+          <RecordSelect
+            field="form.algorithm"
+            label={t("zones.fields.algorithm")}
+            choices={SSHFP_ALGORITHMS}
+            value={form.algorithm}
+            onChange={(algorithm) => onChange({ ...form, algorithm })}
+            error={error("algorithm")}
+          />
+          <RecordSelect
+            field="form.fingerprintType"
+            label={t("zones.fields.fingerprintType")}
+            choices={FINGERPRINT_TYPES}
+            value={form.fingerprintType}
+            onChange={(fingerprintType) => onChange({ ...form, fingerprintType })}
+            error={null}
+          />
+          <HexInput
+            field="form.fingerprint"
+            label={t("zones.fields.fingerprint")}
+            help={t("zones.fields.fingerprintHelp")}
+            value={form.fingerprint}
+            onChange={(fingerprint) => onChange({ ...form, fingerprint })}
+            error={error("fingerprint")}
+          />
+        </>
+      )
     default: {
       const label = form.type === "NS" ? t("zones.fields.nameServer") : t("zones.fields.target")
       const help = {
@@ -462,6 +539,80 @@ function TxtStrings({ form, errors, onChange }: TxtStringsProps) {
         {t("zones.fields.addString")}
       </Button>
     </div>
+  )
+}
+
+type RecordSelectProps = {
+  field: string
+  label: string
+  choices: Choice[]
+  value: string
+  onChange: (value: string) => void
+  error: string | null
+}
+
+// A native select of the numbers of a registry, each shown with its name,
+// such as ECDSAP256SHA256 (13). While no value is picked, it shows
+// "Pick one".
+function RecordSelect({ field, label, choices, value, onChange, error }: RecordSelectProps) {
+  const { t } = useTranslation()
+  const id = useId()
+  return (
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <NativeSelect
+        id={id}
+        data-record-field={field}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-error` : undefined}
+      >
+        {value === "" ? <NativeSelectOption value="">{t("zones.fields.pick")}</NativeSelectOption> : null}
+        {choices.map((choice) => (
+          <NativeSelectOption key={choice.value} value={choice.value}>
+            {`${choice.name} (${choice.value})`}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+    </Field>
+  )
+}
+
+type HexInputProps = Omit<RecordInputProps, "hint" | "numeric"> & { help: string }
+
+// A text box of hex. It wraps a long value rather than scroll the dialog
+// sideways. Pasted hex can hold line ends, which the line leaves out.
+function HexInput({ field, label, help, value, onChange, error }: HexInputProps) {
+  const id = useId()
+  const described = [`${id}-help`, error ? `${id}-error` : null].filter(Boolean).join(" ")
+  return (
+    <Field data-invalid={error ? true : undefined}>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Textarea
+        id={id}
+        data-record-field={field}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        // Enter adds the record, as in the other fields. A line end in
+        // pasted hex stays, and the line leaves it out.
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          event.currentTarget.form?.requestSubmit()
+        }}
+        rows={2}
+        autoComplete="off"
+        spellCheck={false}
+        className="min-h-9 font-mono wrap-anywhere"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={described}
+      />
+      <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
+      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
+    </Field>
   )
 }
 

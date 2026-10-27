@@ -147,8 +147,12 @@ Some fields need more than the table says:
 - CAA: the tags `issue`, `issuewild` and `issuemail` name the Value "Authority". The tag `iodef`
   names it "Report address". "Another tag" names it "Value". Flags other than 0 and 128 open as
   text.
-- DS, SSHFP and TLSA: a hex field takes spaces, colons and new lines, and leaves them out. The
-  line writes the hex in capitals, as the server does.
+- DS, SSHFP and TLSA: a hex field takes spaces, tabs, colons and line ends, and leaves them out.
+  The line writes the hex in capitals, as the server does. Hex that the text splits into words
+  reads into one field, because the server joins the words. An algorithm written by its name, such
+  as `ECDSAP256SHA256`, opens as text, because the server writes the number.
+- DS and SSHFP: the digest types and the fingerprint types of the select each fix a length, so an
+  empty digest or fingerprint gets `zones.fields.empty`.
 - DHCID: the help says that a DHCP server writes this record, and that a user changes it only to
   fix such a record.
 
@@ -431,6 +435,18 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.value`           | Value                                                                                                                |
 | `zones.fields.uri`             | URI                                                                                                                  |
 | `zones.fields.uriBad`          | A URI starts with a scheme and a colon, such as https:.                                                              |
+| `zones.fields.pick`            | Pick one                                                                                                             |
+| `zones.fields.pickEmpty`       | Pick a value.                                                                                                        |
+| `zones.fields.keyTag`          | Key tag                                                                                                              |
+| `zones.fields.algorithm`       | Algorithm                                                                                                            |
+| `zones.fields.digestType`      | Digest type                                                                                                          |
+| `zones.fields.digest`          | Digest                                                                                                               |
+| `zones.fields.digestHelp`      | The hash of the DNSKEY of the delegated zone, in hex.                                                                |
+| `zones.fields.hexBad`          | Enter hex: the digits 0 to 9 and the letters A to F, two for each byte.                                              |
+| `zones.fields.hexLength`       | This needs {{bytes}} bytes, which is {{digits}} hex digits. It has {{entered}}.                                      |
+| `zones.fields.fingerprintType` | Fingerprint type                                                                                                     |
+| `zones.fields.fingerprint`     | Fingerprint                                                                                                          |
+| `zones.fields.fingerprintHelp` | In hex. On the SSH server, ssh-keygen -r and the host name print the records of its keys.                            |
 
 ### What this feature does not do
 
@@ -465,8 +481,10 @@ fields". Each task adds its words to the table above.
       `manual/zones.md`. About 490 lines.
 - [x] Add the forms of NAPTR and CAA, with their tests. Update `manual/zones.md`. About 610
       lines.
-- [ ] Add the forms of DS, SSHFP, APL and DHCID, with the hex and base64 checks and the rows of
-      networks, with their tests. Update `manual/zones.md`. About 380 lines.
+- [x] Add the forms of DS and SSHFP, with the selects of their registries, the hex check and its
+      length by type, with their tests. Update `manual/zones.md`. About 350 lines.
+- [ ] Add the forms of APL and DHCID, with the rows of networks and the base64 check, with their
+      tests. Update `manual/zones.md`. About 350 lines.
 - [ ] Add the form of TLSA with data in hex, and its length checks, with their tests. Update
       `manual/zones.md`. About 250 lines.
 - [ ] Write `lib/zones/certificate.ts` (`pemBlocks`, `spkiOf`, `associationData`) with a test
