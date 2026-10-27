@@ -2609,7 +2609,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2664,7 +2664,7 @@ Role: `operator` or `admin`.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running. Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -2704,7 +2704,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -2746,7 +2746,7 @@ Role: any role.
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`) |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -4893,7 +4893,7 @@ A value the log still holds after the setting that writes it was turned off.
 | --- | --- | --- | --- |
 | `clear_with` | string | yes | What to call to clear them. Keeping them is the default, and this is the other choice. |
 | `column` | string | yes | `name` or `client`. |
-| `rows` | integer | no | How many rows still carry it. Absent for a count that failed. Absent is not zero. A column nobody can count is still a column with something in it. |
+| `rows` | integer | no | How many rows still carry it. Absent where the count is not known: the query log is still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with something in it. |
 
 <a id="schema-stubkind"></a>
 
