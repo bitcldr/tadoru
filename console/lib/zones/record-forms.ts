@@ -14,6 +14,9 @@ export type RecordForm =
   | { type: "MX"; preference: string; exchange: string }
   | TxtForm
   | { type: "HINFO"; hardware: string; system: string }
+  | { type: "RP"; mailbox: string; textName: string }
+  | { type: "SRV"; priority: string; weight: string; port: string; target: string }
+  | { type: "URI"; priority: string; weight: string; uri: string }
 
 // The strings of a TXT record, one for each row, in the order of the rows.
 export type TxtForm = { type: "TXT"; strings: string[] }
@@ -30,7 +33,7 @@ export type Entry = {
 }
 
 // The types with fields. A type without fields takes its data as text.
-const FORM_TYPES = ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO"] as const
+const FORM_TYPES = ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "URI"] as const
 
 type FormType = (typeof FORM_TYPES)[number]
 
@@ -53,6 +56,12 @@ export function emptyForm(type: string): RecordForm | null {
       return { type, strings: [""] }
     case "HINFO":
       return { type, hardware: "", system: "" }
+    case "RP":
+      return { type, mailbox: "", textName: "" }
+    case "SRV":
+      return { type, priority: "0", weight: "0", port: "", target: "" }
+    case "URI":
+      return { type, priority: "10", weight: "1", uri: "" }
     default:
       return { type, target: "" }
   }
@@ -72,6 +81,16 @@ export function formData(form: RecordForm, apex: string): string {
       return form.strings.map(quoted).join(" ")
     case "HINFO":
       return `${quoted(form.hardware)} ${quoted(form.system)}`
+    case "RP":
+      return `${mailboxName(form.mailbox, apex)} ${dataName(form.textName, apex) || "."}`
+    case "SRV":
+      return [form.priority, form.weight, form.port]
+        .map((number) => number.trim())
+        .concat(dataName(form.target, apex))
+        .filter(Boolean)
+        .join(" ")
+    case "URI":
+      return [form.priority.trim(), form.weight.trim(), quoted(form.uri)].filter(Boolean).join(" ")
     default:
       return dataName(form.target, apex)
   }
@@ -92,6 +111,7 @@ export function formOf(type: string, data: string, apex: string): RecordForm | n
     const [hardware, system] = strings
     return strings.length === 2 && hardware !== undefined && system !== undefined ? { type, hardware, system } : null
   }
+  if (type === "URI") return mixedFormOf(type, words)
   if (words.some((word) => word.quoted)) return null
   const raw = words.map((word) => word.raw)
   switch (type) {
@@ -107,6 +127,20 @@ export function formOf(type: string, data: string, apex: string): RecordForm | n
       if (numberError(preference, MAX_U16) !== null) return null
       const relative = relativeName(exchange, apex)
       return relative === null ? null : { type, preference, exchange: relative }
+    }
+    case "SRV": {
+      const [priority, weight, port, target] = raw
+      if (raw.length !== 4 || priority === undefined || weight === undefined || port === undefined) return null
+      if ([priority, weight, port].some((number) => numberError(number, MAX_U16) !== null)) return null
+      const relative = relativeName(target ?? "", apex)
+      return relative === null ? null : { type, priority, weight, port, target: relative }
+    }
+    case "RP": {
+      const [mailbox, textName] = raw
+      if (raw.length !== 2 || mailbox === undefined || textName === undefined) return null
+      const address = mailboxOf(mailbox, apex)
+      const text = textName === "." ? "" : relativeName(textName, apex)
+      return address === null || text === null ? null : { type, mailbox: address, textName: text }
     }
     default: {
       const [target] = raw
@@ -143,6 +177,29 @@ export function formErrors(form: RecordForm): FormErrors {
     case "HINFO":
       add("hardware", stringError(form.hardware))
       add("system", stringError(form.system))
+      break
+    case "RP":
+      add("mailbox", mailboxError(form.mailbox))
+      add("textName", optionalNameError(form.textName))
+      break
+    case "SRV":
+      add("priority", numberError(form.priority, MAX_U16))
+      add("weight", numberError(form.weight, MAX_U16))
+      add("port", numberError(form.port, MAX_U16))
+      add("target", nameError(form.target))
+      break
+    case "URI":
+      add("priority", numberError(form.priority, MAX_U16))
+      add("weight", numberError(form.weight, MAX_U16))
+      // A URI starts with a scheme and a colon (RFC 3986 section 3.1).
+      add(
+        "uri",
+        form.uri === ""
+          ? phrase("zones.fields.empty")
+          : /^[A-Za-z][A-Za-z0-9+.-]*:/.test(form.uri)
+            ? null
+            : phrase("zones.fields.uriBad"),
+      )
       break
     default:
       add("target", nameError(form.target))
@@ -221,6 +278,53 @@ function relativeName(name: string, apex: string): string | null {
   return relative !== name && oddBackslashes(relative) ? null : relative
 }
 
+// The fields of URI, whose data mixes numbers and a string. A number is a
+// plain word, and the string is quoted or plain.
+function mixedFormOf(type: "URI", words: DataWord[]): RecordForm | null {
+  const number = (word: DataWord | undefined, max: number) =>
+    word !== undefined && !word.quoted && numberError(word.raw, max) === null ? word.raw : null
+  const string = (word: DataWord | undefined) => (word === undefined ? null : (stringsOf([word])?.[0] ?? null))
+  const [first, second, third] = words
+  const [priority, weight, uri] = [number(first, MAX_U16), number(second, MAX_U16), string(third)]
+  if (words.length !== 3 || priority === null || weight === null || uri === null) return null
+  return { type, priority, weight, uri }
+}
+
+// The mailbox of RP as a name. An email address becomes a name: the part
+// before the @ is the first label, with each byte escaped that the server
+// escapes in a label (fmt_label): . \ " ( ) ; @ $. The part after the @ is
+// the rest, a whole domain. Text with no
+// @ is a name, and empty text is the root.
+// The bytes that the server escapes in a label, other than those outside
+// printable ASCII.
+const LABEL_ESCAPED = /[\\."();@$]/g
+
+function mailboxName(mailbox: string, apex: string): string {
+  const text = mailbox.trim()
+  const at = text.lastIndexOf("@")
+  if (at < 0) return dataName(text, apex) || "."
+  const local = text.slice(0, at).replace(LABEL_ESCAPED, (char) => `\\${char}`)
+  const domain = text.slice(at + 1)
+  return `${local}.${domain}${domain.endsWith(".") ? "" : "."}`
+}
+
+// The mailbox of RP as an email address, or null where the fields cannot
+// show it exactly. The root is empty. A first label with another escape, or
+// with a byte of that set that is not escaped, stays a name, as does a name
+// of one label. A name with an @ that the address cannot hold opens as text.
+function mailboxOf(name: string, apex: string): string | null {
+  if (name === ".") return ""
+  const label = /^(?:[^\\.]|\\.)+/.exec(name)?.[0]
+  const rest = label === undefined ? "" : name.slice(label.length + 1)
+  const plain = label !== undefined && /^(?:[^\\."();@$]|\\[\\."();@$])+$/.test(label)
+  if (!plain || rest === "" || rest.includes("@") || !name.endsWith(".")) {
+    const relative = relativeName(name, apex)
+    return relative === null || relative.includes("@") ? null : relative
+  }
+  if (label === undefined || oddBackslashes(rest.slice(0, -1))) return null
+  return `${label.replace(/\\(.)/g, "$1")}@${rest.slice(0, -1)}`
+}
+
 // The text of each word, or null where a text box cannot show a word: bytes
 // that are not UTF-8, a control character such as a tab or a line end, or a
 // format character such as a zero-width space or a mark of text direction,
@@ -242,6 +346,20 @@ function stringsOf(words: DataWord[]): string[] | null {
 function stringError(text: string): Phrase | null {
   const bytes = stringBytes(text)
   return bytes > MAX_STRING_BYTES ? { key: "zones.fields.stringLong", values: { bytes } } : null
+}
+
+// The mailbox of RP: an email address needs both sides of its @.
+function mailboxError(mailbox: string): Phrase | null {
+  const text = mailbox.trim()
+  const at = text.lastIndexOf("@")
+  if (at >= 0 && (text.slice(0, at).trim() === "" || text.slice(at + 1).trim() === ""))
+    return phrase("zones.fields.empty")
+  return optionalNameError(mailbox)
+}
+
+// A name that can be empty, which writes the root.
+function optionalNameError(name: string): Phrase | null {
+  return name.trim() === "" ? null : nameError(name)
 }
 
 function nameError(name: string): Phrase | null {

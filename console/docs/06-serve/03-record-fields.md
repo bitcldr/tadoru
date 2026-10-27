@@ -140,8 +140,10 @@ Some fields need more than the table says:
   Mail server says so. SRV with the target `.` is a service that this name does not offer.
 - RP: a Mailbox with `@` becomes a name. The part before `@` is the first label, with each dot in
   it written `\.`, and the part after it is the rest. So `first.last@home.arpa` writes
-  `first\.last.home.arpa.`. A Mailbox with no `@` reads as a name. The read back writes the
-  mailbox as an email address.
+  `first\.last.home.arpa.`. The part after `@` is a whole domain, so it needs no final dot. A
+  Mailbox with no `@` reads as a name. The read back writes the mailbox as an email address. A
+  mailbox of one label, or whose first label holds an escape other than `\.` and `\\`, shows as a
+  name.
 - CAA: the tags `issue`, `issuewild` and `issuemail` name the Value "Authority". The tag `iodef`
   names it "Report address". "Another tag" names it "Value". Flags other than 0 and 128 open as
   text.
@@ -388,6 +390,21 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.split`          | Split into strings of 255 bytes                                                                                      |
 | `zones.fields.hardware`       | Hardware                                                                                                             |
 | `zones.fields.system`         | Operating system                                                                                                     |
+| `zones.fields.nameSrv`        | Write the service and the protocol, such as _sip._udp, or a whole name with a final dot.                             |
+| `zones.fields.nameTlsa`       | Write the port, the protocol and the host, such as _443._tcp.www, or a whole name with a final dot.                  |
+| `zones.fields.nameSvcb`       | Write @ or a name in the zone. For a port other than the default, write it first, such as _8443._https.www.          |
+| `zones.fields.nameDs`         | Write the name of a delegated zone, such as lab.                                                                     |
+| `zones.fields.mailbox`        | Mailbox                                                                                                              |
+| `zones.fields.mailboxHelp`    | An email address, such as admin@home.arpa. The part after the @ is a whole domain. Leave it empty for none.          |
+| `zones.fields.textName`       | Text name                                                                                                            |
+| `zones.fields.textNameHelp`   | A name with TXT records about the person. Leave it empty for none.                                                   |
+| `zones.fields.priority`       | Priority                                                                                                             |
+| `zones.fields.weight`         | Weight                                                                                                               |
+| `zones.fields.weightHelp`     | Among records of the same priority, a higher weight gets more of the clients.                                        |
+| `zones.fields.port`           | Port                                                                                                                 |
+| `zones.fields.srvTargetHelp`  | The host of the service. Write "." to say that this name does not offer the service.                                 |
+| `zones.fields.uri`            | URI                                                                                                                  |
+| `zones.fields.uriBad`         | A URI starts with a scheme and a colon, such as https:.                                                              |
 
 ### What this feature does not do
 
@@ -418,8 +435,10 @@ fields". Each task adds its words to the table above.
       HINFO, with the rows of strings, the error of a long string and
       "Split into strings of 255 bytes", with their tests. Update `manual/zones.md`. About 350
       lines.
-- [ ] Add the forms of SRV, URI, NAPTR, CAA and RP, and the help of Name by type, with their tests.
-      Update `manual/zones.md`. About 400 lines.
+- [x] Add the forms of SRV, URI and RP, and the help of Name by type, with their tests. Update
+      `manual/zones.md`. About 490 lines.
+- [ ] Add the forms of NAPTR and CAA, with their tests. Update `manual/zones.md`. About 610
+      lines.
 - [ ] Add the forms of DS, SSHFP, APL and DHCID, with the hex and base64 checks and the rows of
       networks, with their tests. Update `manual/zones.md`. About 380 lines.
 - [ ] Add the form of TLSA with data in hex, and its length checks, with their tests. Update

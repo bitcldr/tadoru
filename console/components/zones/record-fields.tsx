@@ -93,6 +93,90 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
           />
         </>
       )
+    case "RP":
+      return (
+        <>
+          <RecordInput
+            field="form.mailbox"
+            label={t("zones.fields.mailbox")}
+            help={nameHelp(t("zones.fields.mailboxHelp"))}
+            hint={form.mailbox.includes("@") ? null : hintOf(form.mailbox)}
+            value={form.mailbox}
+            onChange={(mailbox) => onChange({ ...form, mailbox })}
+            error={error("mailbox")}
+          />
+          <RecordInput
+            field="form.textName"
+            label={t("zones.fields.textName")}
+            help={nameHelp(t("zones.fields.textNameHelp"))}
+            hint={hintOf(form.textName)}
+            value={form.textName}
+            onChange={(textName) => onChange({ ...form, textName })}
+            error={error("textName")}
+          />
+        </>
+      )
+    case "SRV":
+    case "URI": {
+      const numbers = (
+        <>
+          <RecordInput
+            field="form.priority"
+            label={t("zones.fields.priority")}
+            help={t("zones.fields.preferenceHelp")}
+            value={form.priority}
+            onChange={(priority) => onChange({ ...form, priority })}
+            error={error("priority")}
+            numeric
+          />
+          <RecordInput
+            field="form.weight"
+            label={t("zones.fields.weight")}
+            help={t("zones.fields.weightHelp")}
+            value={form.weight}
+            onChange={(weight) => onChange({ ...form, weight })}
+            error={error("weight")}
+            numeric
+          />
+        </>
+      )
+      if (form.type === "URI") {
+        return (
+          <>
+            {numbers}
+            <RecordInput
+              field="form.uri"
+              label={t("zones.fields.uri")}
+              value={form.uri}
+              onChange={(uri) => onChange({ ...form, uri })}
+              error={error("uri")}
+            />
+          </>
+        )
+      }
+      return (
+        <>
+          {numbers}
+          <RecordInput
+            field="form.port"
+            label={t("zones.fields.port")}
+            value={form.port}
+            onChange={(port) => onChange({ ...form, port })}
+            error={error("port")}
+            numeric
+          />
+          <RecordInput
+            field="form.target"
+            label={t("zones.fields.target")}
+            help={nameHelp(t("zones.fields.srvTargetHelp"))}
+            hint={hintOf(form.target)}
+            value={form.target}
+            onChange={(target) => onChange({ ...form, target })}
+            error={error("target")}
+          />
+        </>
+      )
+    }
     default: {
       const label = form.type === "NS" ? t("zones.fields.nameServer") : t("zones.fields.target")
       const help = {

@@ -261,6 +261,20 @@ test("the page and the table use the keys of the table", () => {
     "zones.fields.split",
     "zones.fields.hardware",
     "zones.fields.system",
+    "zones.fields.nameSrv",
+    "zones.fields.nameTlsa",
+    "zones.fields.nameSvcb",
+    "zones.fields.nameDs",
+    "zones.fields.mailbox",
+    "zones.fields.mailboxHelp",
+    "zones.fields.textName",
+    "zones.fields.textNameHelp",
+    "zones.fields.priority",
+    "zones.fields.weight",
+    "zones.fields.weightHelp",
+    "zones.fields.port",
+    "zones.fields.srvTargetHelp",
+    "zones.fields.uri",
   ]
   for (const key of used) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
@@ -337,8 +351,9 @@ test("each key that the checks of the record fields give has a text", () => {
     formErrors({ type: "PTR", target: "nas\\" }),
     formErrors({ type: "MX", preference: "x", exchange: "" }),
     formErrors({ type: "TXT", strings: ["x".repeat(256)] }),
+    formErrors({ type: "URI", priority: "1", weight: "1", uri: "x" }),
   ]
   const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
-  assert.equal(new Set(keys).size, 7)
+  assert.equal(new Set(keys).size, 8)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
