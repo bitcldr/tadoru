@@ -51,12 +51,14 @@ export function Blocklists() {
 
   // The server runs one pass at a time, and answers a second one with a 409.
   // So while "Refresh all" or the pass of one row runs, the other actions
-  // wait for it. Each holds the id of the source that its pass refreshes. A
-  // read and a pass never run at once either, so an older read never
-  // overwrites the row of a newer pass.
-  const [allRunning, setAllRunning] = useState<string | null>(null)
+  // wait for it. The pass of a row holds the id of its source. A read of the
+  // page and the pass of a row never run at once, so an older read never
+  // overwrites the row of a newer pass. "Refresh all" is the one exception:
+  // it reads the list while its pass runs, and fills the table with each
+  // read. So "Read again", the rows and the save wait for it.
+  const [allRunning, setAllRunning] = useState(false)
   const [rowRunning, setRowRunning] = useState<string | null>(null)
-  const passing = allRunning !== null || rowRunning !== null
+  const passing = allRunning || rowRunning !== null
   // The rows when a pass ends. The answer comes after the render that
   // started the pass, so it reads the rows here.
   const latest = useRef(panel.data)
@@ -123,7 +125,7 @@ export function Blocklists() {
         {report ? (
           <RowActions
             source={report}
-            waiting={reading || allRunning !== null || (rowRunning !== null && rowRunning !== report.id)}
+            waiting={reading || allRunning || (rowRunning !== null && rowRunning !== report.id)}
             onRunning={setRowRunning}
             onPass={onPass}
           />
@@ -159,7 +161,7 @@ export function Blocklists() {
         rows={rows}
         stateKnown={sources !== null}
         refusal={state.refusal}
-        busy={rowRunning ?? allRunning}
+        busy={rowRunning}
         actions={writer ? actions : undefined}
       />
     )
@@ -178,9 +180,10 @@ export function Blocklists() {
           </Button>
           {writer && sources && sources.length > 0 ? (
             <RefreshAll
-              ids={sources.map((source) => source.id)}
-              waiting={reading || rowRunning !== null}
+              sources={sources}
+              waiting={reading || rowRunning !== null || edit.saving}
               onRunning={setAllRunning}
+              onRead={(data) => setPanel({ data, problem: null })}
               onDone={readAgain}
             />
           ) : null}
@@ -222,36 +225,46 @@ export function Blocklists() {
           count={edit.count}
           waiting={0}
           onDiscard={edit.discard}
-          line={draft.theirs !== null ? { text: t("blocklists.pickFirst"), tone: "ochre" } : undefined}
+          line={
+            draft.theirs !== null
+              ? { text: t("blocklists.pickFirst"), tone: "ochre" }
+              : allRunning
+                ? { text: t("blocklists.saveWaits"), tone: "ochre" }
+                : undefined
+          }
           review={
-            <ListsReview
-              groups={[{ changes }]}
-              about={t("blocklists.reviewAbout")}
-              pickFirst={t("blocklists.pickFirst")}
-              ready={state.etag !== undefined}
-              conflict={draft.theirs !== null}
-              stale={state.stale}
-              saving={edit.saving}
-              unknown={state.unknown}
-              refusal={state.refusal}
-              check={edit.check}
-              onOpen={() => void edit.runCheck()}
-              onClose={() => {
-                // A refusal of the check that names an entry goes to its row.
-                afterReview.current = edit.closeCheck()
-              }}
-              finalFocus={() => {
-                const key = afterReview.current
-                afterReview.current = null
-                return key === null ? true : (control(key, "menu") ?? true)
-              }}
-              onSave={() =>
-                edit.save((revision) => ({
-                  label: t("settings.showInHistory"),
-                  onClick: () => leave(() => router.push(historyHref(revision))),
-                }))
-              }
-            />
+            allRunning ? (
+              <Button disabled>{t("settings.review")}</Button>
+            ) : (
+              <ListsReview
+                groups={[{ changes }]}
+                about={t("blocklists.reviewAbout")}
+                pickFirst={t("blocklists.pickFirst")}
+                ready={state.etag !== undefined}
+                conflict={draft.theirs !== null}
+                stale={state.stale}
+                saving={edit.saving}
+                unknown={state.unknown}
+                refusal={state.refusal}
+                check={edit.check}
+                onOpen={() => void edit.runCheck()}
+                onClose={() => {
+                  // A refusal of the check that names an entry goes to its row.
+                  afterReview.current = edit.closeCheck()
+                }}
+                finalFocus={() => {
+                  const key = afterReview.current
+                  afterReview.current = null
+                  return key === null ? true : (control(key, "menu") ?? true)
+                }}
+                onSave={() =>
+                  edit.save((revision) => ({
+                    label: t("settings.showInHistory"),
+                    onClick: () => leave(() => router.push(historyHref(revision))),
+                  }))
+                }
+              />
+            )
           }
         />
       ) : null}

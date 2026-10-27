@@ -7,7 +7,7 @@ import { test } from "node:test"
 import i18next from "i18next"
 
 import type { SourceReport } from "../../lib/api/blocklists.ts"
-import { refreshAllSummary } from "../../lib/blocklists/refresh-all.ts"
+import { refreshAllSummary, type RunOutcome } from "../../lib/blocklists/refresh-run.ts"
 import { passPhrase } from "../../lib/blocklists/view.ts"
 import { pickFirstPhrase } from "../../lib/settings/conflicts.ts"
 import { restartPhrase } from "../../lib/settings/draft.ts"
@@ -70,12 +70,19 @@ test("the actions of the blocklists page use the form for one with a count of on
       },
     },
   })
-  const stopped = { kind: "problem" as const, id: "far-away", problem: { type: "x", title: "x", status: 500 } }
+  const fault = { type: "/problems/pass-failed", title: "x", status: 500 }
+  const phrase = (outcome: RunOutcome) => {
+    const summary = refreshAllSummary(outcome)
+    return summary && "key" in summary ? summary : null
+  }
   const cases: [{ key: string; values: Record<string, unknown> } | null, string][] = [
-    [refreshAllSummary({ done: [] }, 1), "1 list refreshed"],
-    [refreshAllSummary({ done: [] }, 3), "3 lists refreshed"],
-    [refreshAllSummary({ done: [], stopped }, 1), "0 of 1 list refreshed. far-away stopped the run."],
-    [refreshAllSummary({ done: [], stopped }, 3), "0 of 3 lists refreshed. far-away stopped the run."],
+    [phrase({ kind: "ended", refreshed: 1 }), "1 list refreshed"],
+    [phrase({ kind: "ended", refreshed: 3 }), "3 lists refreshed"],
+    [phrase({ kind: "done", sources: [{ id: "a", outcome: "removed" }] }), "0 of 1 list refreshed"],
+    [
+      phrase({ kind: "failed", refreshed: 0, count: 3, problem: fault }),
+      "0 of 3 lists refreshed. A fault ended the run. Read the log of the server.",
+    ],
     [passPhrase("tiny", { kind: "done", source: report(1) }), "tiny serves 1 rule"],
     [passPhrase("tiny", { kind: "done", source: report(1200) }), "tiny serves 1,200 rules"],
     [{ key: "blocklists.refreshing", values: { current: 2, total: 3 } }, "Refreshing 2 of 3"],

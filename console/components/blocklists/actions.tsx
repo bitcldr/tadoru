@@ -6,65 +6,83 @@ import { useTranslation } from "react-i18next"
 import { Ask } from "@/components/feedback/ask"
 import { Button } from "@/components/ui/button"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { acceptBlocklist, type PassAnswer, refreshBlocklist, type SourceReport } from "@/lib/api/blocklists"
+import {
+  acceptBlocklist,
+  type PassAnswer,
+  readBlocklists,
+  refreshAllBlocklists,
+  refreshBlocklist,
+  type SourceReport,
+} from "@/lib/api/blocklists"
 import type { Result } from "@/lib/api/client"
-import { refreshAll, type RefreshAllOutcome, refreshAllSummary } from "@/lib/blocklists/refresh-all"
+import { refreshAll, refreshAllSummary, type RunOutcome } from "@/lib/blocklists/refresh-run"
 import { acceptOf, acceptQuestion, type PassToast, passPhrase } from "@/lib/blocklists/view"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { failed, info, saved, stopped } from "@/lib/feedback/toast"
 
 type RefreshAllProps = {
-  // The ids of the sources, in the order of the page.
-  ids: string[]
+  // The sources of the page, whose last passes the run compares.
+  sources: SourceReport[]
   // A pass of one row or a read of the list runs. The server runs one pass
   // at a time.
   waiting: boolean
-  // Gets the id of the source that the run refreshes now, and null at the
-  // end of the run, also when the button has gone.
-  onRunning: (id: string | null) => void
+  // Gets true while the run goes on, and false at its end, also when the
+  // button has gone.
+  onRunning: (running: boolean) => void
+  // Gets each list that the run reads.
+  onRead: (sources: SourceReport[]) => void
   // Reads the whole list again at the end of the run.
   onDone: () => void
 }
 
-// "Refresh all": one refresh after the other, in the order of the page
-// (ADR-021). The button counts the run, such as "Refreshing 2 of 3". At the
-// end, one toast says what the run did, and the page reads the list again.
-// Leaving the page stops the run before the next source, with no toast.
-export function RefreshAll({ ids, waiting, onRunning, onDone }: RefreshAllProps) {
+// "Refresh all": one request that reads every source on the server (ADR-044).
+// A run that goes on after 20 seconds gives a toast, and the page reads the
+// list every 5 seconds until each source shows a newer pass. The button then
+// counts the run, such as "Refreshing 2 of 3". At the end, one toast says
+// what the run did, and the page reads the list again. Leaving the page
+// stops the reads, with no toast. The run goes on on the server.
+export function RefreshAll({ sources, waiting, onRunning, onRead, onDone }: RefreshAllProps) {
   const { t } = useTranslation()
+  const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState<{ current: number; total: number } | null>(null)
   const alive = useUnmountSignal()
 
   const run = async () => {
     const signal = alive()
-    let outcome: RefreshAllOutcome
+    setRunning(true)
+    onRunning(true)
+    let outcome: RunOutcome
     try {
-      outcome = await refreshAll(
-        ids,
-        (id) => refreshBlocklist(id),
+      outcome = await refreshAll(sources, {
+        refresh: () => refreshAllBlocklists(),
+        read: (read) => readBlocklists(read),
         signal,
-        (id, current, total) => {
-          setProgress({ current, total })
-          onRunning(id)
-        },
-      )
+        onRead,
+        onGoesOn: () => info(t("blocklists.runGoesOn")),
+        onProgress: (refreshed, total) => setProgress({ current: Math.min(refreshed + 1, total), total }),
+      })
     } finally {
       // The page clears its wait even when this button has gone, so no
       // other button stays disabled.
-      onRunning(null)
-      if (!signal.aborted) setProgress(null)
+      onRunning(false)
+      if (!signal.aborted) {
+        setRunning(false)
+        setProgress(null)
+      }
     }
     if (signal.aborted) return
-    const summary = refreshAllSummary(outcome, ids.length)
-    if (summary) showToast(summary, t)
+    const summary = refreshAllSummary(outcome)
+    if (summary?.toast === "problem") failed(summary.problem, t)
+    else if (summary) showToast(summary, t)
     onDone()
   }
 
+  let label = t("blocklists.refreshAll")
+  if (progress) label = t("blocklists.refreshing", { ...progress })
+  else if (running) label = t("blocklists.refreshingAll")
   return (
-    <Button variant="outline" size="sm" disabled={waiting || progress !== null} onClick={() => void run()}>
-      <span aria-live="polite">
-        {progress ? t("blocklists.refreshing", { ...progress }) : t("blocklists.refreshAll")}
-      </span>
+    <Button variant="outline" size="sm" disabled={waiting || running} onClick={() => void run()}>
+      <span aria-live="polite">{label}</span>
     </Button>
   )
 }
