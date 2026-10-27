@@ -297,7 +297,7 @@ These alerts catch what goes wrong most often:
 | `dns_blocklist_check_age_seconds > 172800`                         | A source has not been read for two days, with the default refresh of 24 hours, and its list grows old |
 | `dns_tls_certificate_expiry_seconds - time() < 7 * 86400`          | The certificate of DNS over TLS expires within a week          |
 | `time() - dns_cache_snapshot_last_write_timestamp_seconds > 7200`  | The cache snapshot, written every 15 minutes by default, has not been written for two hours. That is most often a full disk |
-| `rate(dns_querylog_dropped_total[15m]) > 0`                        | The query log loses rows                                       |
+| `rate(dns_querylog_dropped_total[15m]) > 0`                        | The query log loses rows. Its label `reason` says why, and so do the error lines of the query log in the server log |
 | `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
 | `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned blocking off and did not turn it back on       |
 | `rate(dns_listener_errors_total[5m]) > 0`                          | A listener fails to read or accept, which is most often a machine out of file descriptors |
@@ -519,7 +519,7 @@ that commits starts the hour again, also when it changed no row.
 | Metric                         | Type    | Labels | What it counts                                                  |
 | ------------------------------ | ------- | ------ | --------------------------------------------------------------- |
 | `dns_querylog_rows_total`      | counter |        | Rows written to the query log                                   |
-| `dns_querylog_dropped_total`   | counter |        | Rows lost, because the queue was full or the write failed       |
+| `dns_querylog_dropped_total`   | counter | `reason` | Rows lost: `queue_full` for a full queue, `write_failed` for a batch that did not commit, and `log_off` for a query log whose writer has ended |
 | `dns_querylog_bytes`           | gauge   |        | The disk space that the query log takes                         |
 | `dns_config_running_revision`  | gauge   |        | The revision of the configuration that the server answers under |
 

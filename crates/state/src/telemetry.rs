@@ -26,6 +26,22 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod gate;
+
+/// Outside the tests and the feature `test-support`, a gate does nothing.
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod gate {
+    /// Where a gate holds the writer, in a build that has none.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) enum Point {
+        BeforeOpen,
+        InStep,
+    }
+
+    pub(crate) fn reach(_: Point, _: &std::path::Path) {}
+}
+
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";
 
@@ -907,12 +923,16 @@ impl QueryLog {
         }
 
         let at = row.at;
-        if self.rows.try_send(Work::Row(row)).is_err() {
-            // The row's own moment, so the gap is recorded against the interval
-            // it fell in rather than the moment the writer noticed.
-            self.dropped.record(at);
-            metrics::counter!(names::DROPPED).increment(1);
-        }
+        let lost = match self.rows.try_send(Work::Row(row)) {
+            Ok(()) => return,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => Loss::QueueFull,
+            // The writer thread has ended, so nothing will write the row.
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Loss::LogOff,
+        };
+        // The row's own moment, so the gap is recorded against the interval
+        // it fell in rather than the moment the writer noticed.
+        self.dropped.record(at);
+        lost.count(1);
     }
 
     /// How many rows have been dropped and not yet written down.
@@ -964,6 +984,38 @@ impl QueryLog {
         answer
             .recv()
             .map_err(|_| StoreError::failed("waiting for a redaction", &Gone))?
+    }
+}
+
+/// Why a row was lost, the label `reason` of [`names::DROPPED`].
+///
+/// The cause decides what an operator does: a full queue is load, a failed write is the disk, and
+/// a writer that has ended is a log that records nothing more (`10-web-console/06-query-log.md`).
+///
+/// The counter is looked up at each drop rather than held. The server installs its recorder at
+/// the first commit, after the query log opens, and a later revision can install it then, so a
+/// handle taken at the open would count into nothing for the life of the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Loss {
+    /// The queue was full.
+    QueueFull,
+    /// The writer of the query log has ended, so nothing writes the row.
+    LogOff,
+    /// A batch did not commit.
+    WriteFailed,
+}
+
+impl Loss {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::QueueFull => names::QUEUE_FULL,
+            Self::LogOff => names::LOG_OFF,
+            Self::WriteFailed => names::WRITE_FAILED,
+        }
+    }
+
+    fn count(self, rows: u64) {
+        metrics::counter!(names::DROPPED, names::REASON => self.label()).increment(rows);
     }
 }
 
@@ -1095,6 +1147,7 @@ impl TelemetryStore {
     /// (`08-state-stores.md`): losing the log is not worth losing DNS.
     pub fn open(state_root: &Path, retention: Retention) -> Result<Telemetry, StoreError> {
         let path = state_root.join(FILE);
+        gate::reach(gate::Point::BeforeOpen, &path);
         let connection = open(&path, Durability::Relaxed, MIGRATIONS)?;
 
         let (rows, waiting) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
@@ -1519,7 +1572,7 @@ fn write_and_clear(
         Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
         Err(error) => {
             tracing::error!(%error, rows = count, "could not write query log rows");
-            metrics::counter!(names::DROPPED).increment(count as u64);
+            Loss::WriteFailed.count(count as u64);
             // Recorded against the interval the rows were about, which is what a
             // reader asking about that interval needs to know.
             for row in batch.iter() {
@@ -1688,7 +1741,7 @@ fn drain(
             Ok(()) => metrics::counter!(names::ROWS).increment(count as u64),
             Err(error) => {
                 tracing::error!(%error, rows = count, "could not write query log rows at shutdown");
-                metrics::counter!(names::DROPPED).increment(count as u64);
+                Loss::WriteFailed.count(count as u64);
                 for row in &batch {
                     dropped.record(row.at);
                 }
@@ -2100,8 +2153,16 @@ fn codes_of(text: &str) -> Option<Vec<u16>> {
 pub mod names {
     /// Rows written to the query log.
     pub const ROWS: &str = "dns_querylog_rows_total";
-    /// Rows the query path could not queue, or the writer could not write.
+    /// Rows the query path could not queue, or the writer could not write, by [`REASON`].
     pub const DROPPED: &str = "dns_querylog_dropped_total";
+    /// The label of [`DROPPED`] that says why a row was lost.
+    pub const REASON: &str = "reason";
+    /// The queue was full.
+    pub const QUEUE_FULL: &str = "queue_full";
+    /// The writer of the query log has ended.
+    pub const LOG_OFF: &str = "log_off";
+    /// A batch did not commit.
+    pub const WRITE_FAILED: &str = "write_failed";
     /// How much disk the query log takes.
     pub const BYTES: &str = "dns_querylog_bytes";
 }
@@ -3092,6 +3153,155 @@ mod tests {
             .between(0, 2_000, None, 10)
             .expect_err("the codes are unreadable");
         assert!(error.to_string().contains("6;stale"), "{error}");
+    }
+
+    /// The counters a test reads, by name and labels, for a recorder installed on its thread.
+    #[derive(Default)]
+    struct Tally {
+        counts: std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicU64>>>,
+    }
+
+    impl Tally {
+        fn of(&self, key: &str) -> u64 {
+            self.counts
+                .lock()
+                .unwrap()
+                .get(key)
+                .map_or(0, |count| count.load(Ordering::Relaxed))
+        }
+    }
+
+    impl metrics::Recorder for Tally {
+        fn describe_counter(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+
+        fn describe_gauge(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+
+        fn describe_histogram(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+
+        fn register_counter(
+            &self,
+            key: &metrics::Key,
+            _: &metrics::Metadata<'_>,
+        ) -> metrics::Counter {
+            let labels: Vec<String> = key
+                .labels()
+                .map(|label| format!("{}={}", label.key(), label.value()))
+                .collect();
+            let name = format!("{}{{{}}}", key.name(), labels.join(","));
+            let mut counts = self.counts.lock().unwrap();
+            metrics::Counter::from_arc(Arc::clone(counts.entry(name).or_default()))
+        }
+
+        fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+            metrics::Gauge::noop()
+        }
+
+        fn register_histogram(
+            &self,
+            _: &metrics::Key,
+            _: &metrics::Metadata<'_>,
+        ) -> metrics::Histogram {
+            metrics::Histogram::noop()
+        }
+    }
+
+    /// Each lost row counts under the reason it was lost for: a full queue, a writer that has
+    /// ended, and a batch that did not commit (`10-web-console/06-query-log.md`, Q3 and Q6).
+    /// Breaks: one reason for two causes, or no label.
+    #[test]
+    fn each_lost_row_counts_under_its_reason() {
+        let tally = Tally::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+        // A table gone under the writer, so a batch cannot commit.
+        connection.execute_batch("DROP TABLE queries").unwrap();
+
+        metrics::with_local_recorder(&tally, || {
+            let (rows, waiting) = std::sync::mpsc::sync_channel(1);
+            let log = QueryLog {
+                rows,
+                dropped: Arc::default(),
+            };
+            // The first fills the queue, and the next two find it full.
+            for at in [1, 2, 3] {
+                log.record(QueryRow::new(at, 1, 0, Source::Forwarded));
+            }
+            // The writer has ended, so the next one has nothing to go to.
+            drop(waiting);
+            log.record(QueryRow::new(4, 1, 0, Source::Forwarded));
+
+            let mut batch = vec![
+                QueryRow::new(5, 1, 0, Source::Forwarded),
+                QueryRow::new(6, 1, 0, Source::Forwarded),
+                QueryRow::new(7, 1, 0, Source::Forwarded),
+            ];
+            write_and_clear(
+                &connection,
+                &mut batch,
+                &Arc::default(),
+                &Privacy::default(),
+            );
+            assert!(batch.is_empty(), "the batch is spent either way");
+        });
+
+        let of = |reason: &str| tally.of(&format!("dns_querylog_dropped_total{{reason={reason}}}"));
+        assert_eq!(of("queue_full"), 2);
+        assert_eq!(of("log_off"), 1);
+        assert_eq!(of("write_failed"), 3);
+        assert_eq!(
+            tally.of("dns_querylog_dropped_total{}"),
+            0,
+            "no drop without a reason"
+        );
+    }
+
+    /// A batch that does not commit in the drain of the stop counts under `write_failed`, and
+    /// never without a reason. Break: the drain counting with no label, or as `queue_full`.
+    #[test]
+    fn a_batch_that_fails_at_the_stop_counts_as_write_failed() {
+        let tally = Tally::default();
+        let dir = tempfile::tempdir().unwrap();
+        let connection = open(&dir.path().join(FILE), Durability::Relaxed, MIGRATIONS).unwrap();
+        connection.execute_batch("DROP TABLE queries").unwrap();
+        let (rows, waiting) = std::sync::mpsc::sync_channel(4);
+        for at in [1, 2] {
+            rows.send(Work::Row(QueryRow::new(at, 1, 0, Source::Forwarded)))
+                .unwrap();
+        }
+
+        metrics::with_local_recorder(&tally, || {
+            drain(&connection, &waiting, &Arc::default(), &Privacy::default());
+        });
+
+        assert_eq!(
+            tally.of("dns_querylog_dropped_total{reason=write_failed}"),
+            2
+        );
+        assert_eq!(tally.of("dns_querylog_dropped_total{reason=queue_full}"), 0);
+        assert_eq!(
+            tally.of("dns_querylog_dropped_total{}"),
+            0,
+            "no drop without a reason"
+        );
     }
 
     /// The names follow the rule `pipeline::telemetry` sets, which this crate
