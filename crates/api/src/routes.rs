@@ -2983,7 +2983,14 @@ async fn still_carried(
                     clear_with: clear_with.clone(),
                 }),
                 Err(error) => {
-                    tracing::warn!(%error, "could not count what the query log still carries");
+                    // A log that opens, or that is off, has a count nobody knows yet. That is not
+                    // a fault of the count, and the open logs its own failure, so no warning
+                    // here (`10-web-console/06-query-log.md`).
+                    if matches!(error, state::StoreError::Starting | state::StoreError::Off) {
+                        tracing::debug!(%error, "the query log cannot count what it carries now");
+                    } else {
+                        tracing::warn!(%error, "could not count what the query log still carries");
+                    }
                     Some(StillStored {
                         column: column.label().to_string(),
                         rows: None,
@@ -4377,7 +4384,7 @@ pub const MAX_QUERY_ROWS: usize = 1000;
         (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a client this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -4395,11 +4402,7 @@ async fn queries(
     }
 
     let Some(store) = state.queries.clone() else {
-        return Problem::unavailable(
-            "the query log is not running, so there is nothing to read. Its database \
-             could not be opened, and the log says why",
-        )
-        .into_response();
+        return Problem::unavailable(NOTHING_TO_READ).into_response();
     };
 
     let to = asked
@@ -4464,7 +4467,8 @@ async fn queries(
         })
         .into_response(),
         Ok(Err(error)) => {
-            Problem::storage("The query log could not be read", error).into_response()
+            Problem::query_log("The query log could not be read", NOTHING_TO_READ, &error)
+                .into_response()
         }
         Err(error) => Problem::storage("The query log could not be read", error).into_response(),
     }
@@ -4516,7 +4520,7 @@ pub struct Redacted {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A column this build does not know"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change anything, or a session cookie without its forgery token"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -4548,8 +4552,7 @@ async fn redact(
         .into_response();
     };
     let (Some(log), Some(store)) = (state.query_log.clone(), state.queries.clone()) else {
-        return Problem::unavailable("the query log is not running, so there is nothing to clear")
-            .into_response();
+        return Problem::unavailable(NOTHING_TO_CLEAR).into_response();
     };
 
     let who = caller.name.clone();
@@ -4600,7 +4603,8 @@ async fn redact(
             .into_response()
         }
         Ok(Err(error)) => {
-            Problem::storage("The column could not be cleared", error).into_response()
+            Problem::query_log("The column could not be cleared", NOTHING_TO_CLEAR, &error)
+                .into_response()
         }
         Err(error) => Problem::storage("The column could not be cleared", error).into_response(),
     }
@@ -4708,7 +4712,7 @@ pub const MAX_RANKED: usize = 1000;
         (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -4748,7 +4752,12 @@ async fn hourly(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Ok(Err(error)) => Problem::storage("The buckets could not be read", error).into_response(),
+        Ok(Err(error)) => Problem::query_log(
+            "The buckets could not be read",
+            NOTHING_TO_AGGREGATE,
+            &error,
+        )
+        .into_response(),
         Err(error) => Problem::storage("The buckets could not be read", error).into_response(),
     }
 }
@@ -4765,7 +4774,7 @@ async fn hourly(
         (status = 200, body = Vec<Rank>, description = "The busiest first", example = json!([{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A kind or a range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
     ),
@@ -4810,7 +4819,12 @@ async fn top(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Ok(Err(error)) => Problem::storage("The top list could not be read", error).into_response(),
+        Ok(Err(error)) => Problem::query_log(
+            "The top list could not be read",
+            NOTHING_TO_AGGREGATE,
+            &error,
+        )
+        .into_response(),
         Err(error) => Problem::storage("The top list could not be read", error).into_response(),
     }
 }
@@ -4829,11 +4843,17 @@ fn window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Problem> {
 
 /// The one answer when there is no query log to aggregate.
 fn no_stats() -> Problem {
-    Problem::unavailable(
-        "the query log is not running, so there is nothing to aggregate. Its database \
-         could not be opened, and the log says why",
-    )
+    Problem::unavailable(NOTHING_TO_AGGREGATE)
 }
+
+/// What the query log routes say when the log is not running: there is no log in this build, or
+/// its database did not open.
+const NOTHING_TO_READ: &str = "the query log is not running, so there is nothing to read. Its \
+                               database could not be opened, and the log says why";
+const NOTHING_TO_CLEAR: &str = "the query log is not running, so there is nothing to clear";
+const NOTHING_TO_AGGREGATE: &str = "the query log is not running, so there is nothing to \
+                                    aggregate. Its database could not be opened, and the log \
+                                    says why";
 
 /// What a password change is asked for.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
@@ -5617,8 +5637,8 @@ pub(crate) fn waits_for_restart(state: &ApiState, node: &config::Node) -> Vec<St
 pub struct StillStored {
     /// `name` or `client`.
     pub column: String,
-    /// How many rows still carry it. Absent for a count that failed.
-    /// Absent is not zero. A column nobody can count is still a column with
+    /// How many rows still carry it. Absent where the count is not known: the query log is
+    /// still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with
     /// something in it.
     // Found by review, which was right that reporting zero for "we do not know" is the
     // one answer nobody can act on.
@@ -12573,6 +12593,197 @@ mod tests {
 
         let (status, body) = call(&router, get("/api/queries")).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    }
+
+    /// How long a test of the query log routes waits for a signal. Only a hung test meets it.
+    const LOG_OUTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// A query log started the way the server starts it, in a state root of its own, put in
+    /// place of the one the test server holds. The writer is the caller's to keep.
+    fn with_started_log(
+        state: &mut ApiState,
+        state_root: &std::path::Path,
+    ) -> state::telemetry::Telemetry {
+        let telemetry =
+            state::TelemetryStore::start(state_root, state::telemetry::Retention::default());
+        telemetry
+            .store
+            .reload(state::telemetry::Retention::default(), true, true);
+        state.queries = Some(std::sync::Arc::new(telemetry.store.clone()));
+        state.query_log = Some(telemetry.log.clone());
+        telemetry
+    }
+
+    /// Wait until the log has left `Opening`, and say where it is.
+    async fn settled(store: &state::TelemetryStore) -> state::telemetry::Lifecycle {
+        let began = std::time::Instant::now();
+        while store.lifecycle() == state::telemetry::Lifecycle::Opening
+            && began.elapsed() < LOG_OUTER
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        store.lifecycle()
+    }
+
+    /// A redaction of the names, as the console sends it.
+    fn redaction() -> Request<Body> {
+        signed()
+            .method("POST")
+            .uri("/api/queries/redact")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"column":"name"}"#))
+            .unwrap()
+    }
+
+    /// The status and the `type` of what each route of the query log answers.
+    async fn log_answers(router: &Router) -> Vec<(StatusCode, String)> {
+        let mut answers = Vec::new();
+        for request in [
+            get("/api/queries"),
+            redaction(),
+            get("/api/stats/hourly"),
+            get("/api/stats/top?kind=domains"),
+        ] {
+            let (status, body) = call(router, request).await;
+            let kind = serde_json::from_str::<serde_json::Value>(&body).unwrap_or_default()["type"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            answers.push((status, kind));
+        }
+        answers
+    }
+
+    /// While the query log opens its database, each of its routes answers 503
+    /// `query-log-starting` and does not wait for the open: the gate still holds it when they
+    /// answer (`10-web-console/06-query-log.md`). Break: a route that answers the error of the
+    /// store as `storage`, and 500.
+    #[tokio::test]
+    async fn the_query_log_routes_answer_starting_while_the_log_opens() {
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        let root = tempfile::tempdir().unwrap();
+        let gate = state::telemetry::gate::Gate::hold(
+            root.path(),
+            state::telemetry::gate::Point::BeforeOpen,
+        )
+        .unwrap();
+        let telemetry = with_started_log(&mut state, root.path());
+        assert!(gate.reached(LOG_OUTER));
+        let router = crate::testing::router(state, crate::Door::Socket);
+
+        for (status, kind) in log_answers(&router).await {
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(kind, "/problems/query-log-starting");
+        }
+        assert_eq!(
+            telemetry.store.lifecycle(),
+            state::telemetry::Lifecycle::Opening
+        );
+        gate.release();
+        drop((telemetry, writer));
+    }
+
+    /// A redaction asked while the log opens clears nothing: the rows of the start keep their
+    /// names once it is open. Break: a route that waits on the queue, which answers after the
+    /// open and clears the names.
+    #[tokio::test]
+    async fn a_redaction_while_the_log_opens_clears_nothing() {
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        let root = tempfile::tempdir().unwrap();
+        let gate = state::telemetry::gate::Gate::hold(
+            root.path(),
+            state::telemetry::gate::Point::BeforeOpen,
+        )
+        .unwrap();
+        let telemetry = with_started_log(&mut state, root.path());
+        assert!(gate.reached(LOG_OUTER));
+        for at in [1_000, 2_000] {
+            telemetry.log.record(state::QueryRow {
+                name: Some(String::from("www.example.com.")),
+                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+            });
+        }
+        let router = crate::testing::router(state, crate::Door::Socket);
+
+        let (status, body) = call(&router, redaction()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        let refused: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(refused["type"], "/problems/query-log-starting", "{body}");
+        gate.release();
+        assert_eq!(
+            settled(&telemetry.store).await,
+            state::telemetry::Lifecycle::Ready
+        );
+        wait_for_rows(&router, 2).await;
+        let (_, body) = call(&router, get("/api/queries")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = answered["rows"].as_array().expect("rows");
+        assert!(
+            rows.iter().all(|row| row["name"] == "www.example.com."),
+            "{body}"
+        );
+        drop((telemetry, writer));
+    }
+
+    /// After an open that failed, each route of the query log answers the 503 of a log that is
+    /// not running, and not a 500. The control is the same routes on a log that opened. Break:
+    /// `Off` answered as `storage`, and 500.
+    #[tokio::test]
+    async fn the_query_log_routes_answer_unavailable_after_a_failed_open() {
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        let opened = crate::testing::router(state.clone(), crate::Door::Socket);
+        for (status, _) in log_answers(&opened).await {
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join(state::telemetry::FILE),
+            b"not a database, not at all",
+        )
+        .unwrap();
+        let telemetry = with_started_log(&mut state, root.path());
+        assert_eq!(
+            settled(&telemetry.store).await,
+            state::telemetry::Lifecycle::Failed
+        );
+        let router = crate::testing::router(state, crate::Door::Socket);
+        for (status, kind) in log_answers(&router).await {
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(kind, "/problems/unavailable");
+        }
+        drop((telemetry, writer));
+    }
+
+    /// Turning the names off while the log opens still says that the log may carry them, with
+    /// no count: the count is not known, which is not zero. Break: `Starting` counted as zero,
+    /// and the row is missing.
+    #[tokio::test]
+    async fn turning_names_off_while_the_log_opens_reports_an_unknown_count() {
+        let (_dir, mut state, _manager, _, writer) =
+            crate::testing::served_with_writer(Role::Admin);
+        let root = tempfile::tempdir().unwrap();
+        let gate = state::telemetry::gate::Gate::hold(
+            root.path(),
+            state::telemetry::gate::Point::BeforeOpen,
+        )
+        .unwrap();
+        let telemetry = with_started_log(&mut state, root.path());
+        assert!(gate.reached(LOG_OUTER));
+        let router = crate::testing::router(state, crate::Door::Socket);
+
+        let (status, body) = call(&router, patch(r#"{"store_names":false}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let still = applied["still_stored"].as_array().expect("a list");
+        assert_eq!(still.len(), 1, "{body}");
+        assert_eq!(still[0]["column"], "name");
+        assert!(still[0].get("rows").is_none(), "{body}");
+        gate.release();
+        drop((telemetry, writer));
     }
 
     /// Turning a privacy setting off says how many rows still carry the value, and

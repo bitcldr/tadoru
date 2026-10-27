@@ -93,9 +93,10 @@ pub struct ApiState {
     pub comparing: Arc<tokio::sync::Semaphore>,
     /// The two budgets of request bodies in flight (`guard::Budgets`).
     pub bodies: Arc<guard::Budgets>,
-    /// The query log's reader, when there is one. `None` means the log is off or
-    /// could not be opened, and the endpoints that read it say so rather than
-    /// failing as though the server were broken.
+    /// The query log's reader, when there is one. `None` is a build with no query log, such as
+    /// a test. A log that still opens, or whose database did not open, is `Some`, and the
+    /// endpoints that read it answer 503 `query-log-starting` or `unavailable` rather than
+    /// failing as though the server were broken (`10-web-console/06-query-log.md`).
     pub queries: Option<Arc<state::TelemetryStore>>,
     /// The query log's writer, for a redaction. Two handles for one database
     /// because they are two different rights: this one changes rows, and it goes
