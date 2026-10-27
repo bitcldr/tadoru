@@ -231,25 +231,43 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 
 ### Refresh all
 
-- `refreshAll(ids, refresh, signal, onProgress)` in `lib/blocklists/refresh-all.ts` sends
-  `refresh(id)` for each id, in the order of the page, one after the other. The server runs one
-  pass at a time, so two refreshes at once give a 409. It takes `refresh` as a parameter, so a test
-  gives a stub. `onProgress(id, current, total)` runs before each refresh.
-- It gives `{ done: SourceReport[]; stopped?: RefreshStop }`:
-  - Each 200 adds its report to `done`, and the next id goes.
-  - The first failure stops the run with `{ kind: "problem", id, problem }`. A 409
-    `pass-running` from the timer of the server stops it too.
-  - A 202 stops the run with `{ kind: "running", id }`. The next refresh gets a 409 while that
-    pass goes on.
-  - An aborted `signal` stops the run before the next id, with `{ kind: "aborted" }`. Leaving the
-    page aborts it. A signal that stops during the last refresh gives `aborted` too.
-- `refreshAllSummary(outcome, count)` gives the toast at the end. An aborted run gives no toast.
-- The button shows "Refreshing 2 of 3" while the run goes on. The row that the run refreshes now
-  fades and is busy for screen readers. While the run goes on, the "Refresh" and "Accept this
-  copy" of each row wait for it.
-- At the end, one toast: "3 lists refreshed", or "2 of 3 lists refreshed. far-away stopped the
-  run.", with the problem. Then the page reads the list again.
-- ADR-021 records this sequence.
+- `refreshAllBlocklists(send?)` in `lib/api/blocklists.ts` gives `Result<RunAnswer>`:
+  `{ kind: "done"; sources }` for a 200, and `{ kind: "running" }` for a 202. A body that is
+  neither gives a problem of the console of type `console/bad-body`.
+- `refreshAll(page, options)` in `lib/blocklists/refresh-run.ts` runs "Refresh all". The page
+  gives the refresh, the read, a signal and callbacks, so a test gives stubs and no timer:
+  1. It reads the list, so it has the time of the last pass of each source. If the read fails, it
+     takes the list of the page.
+  2. It sends the refresh once.
+  3. A 202 gives the `info` toast "The run goes on. The page reads the lists again until it
+     ends." Then it reads the list every 5 seconds, 120 times at most. Each read fills the table.
+     The run ends when each source of the first read shows a newer pass, or is not in the list
+     any more. `runProgress(before, now)` counts them. A read that fails for good ends the
+     reads, with `refused` and `started`: a 503 `blocking-not-running`, a 401 or a 403. Another
+     failed read, such as no network or a 429, waits for the next one.
+  4. A 500 `pass-failed` reads the list once, and counts the sources with a newer pass.
+- It gives a `RunOutcome`: `done` with the rows of a 200, `ended` or `late` after a 202, `failed`
+  for a 500, `refused` for every other failure, and `aborted` when the signal stopped it.
+- `refreshAllSummary(outcome)` gives the toast at the end:
+  - Every source `ran`, or a run that ended after a 202: "3 lists refreshed", the `saved` toast.
+  - A source `superseded` or `removed`: "2 of 3 lists refreshed", the `info` toast, with the line
+    "Changed or removed during the run, so nothing was kept: far-away."
+  - Reads that stopped before the run ended: "The run still goes on. Read again in a minute."
+  - A 500: "1 of 3 lists refreshed. A fault ended the run. Read the log of the server.", with
+    the problem. If the read after it failed, or if it counts every source: "A fault ended the run.
+    The lists before it keep what they read. Read the log of the server."
+  - A 409: "No list was refreshed. Try again in a moment." A 503: "No list was refreshed." Each
+    has the problem. Another failure, such as a 403 or no network, and a read that fails for good
+    after a 202, give the words of the problem alone.
+  - An aborted run gives no toast.
+- The button shows "Refreshing all lists" while the request waits. After a 202 and a read, it
+  gives the place of the next source: one more than the sources with a newer pass, and at most
+  their count, such as "Refreshing 2 of 3" after one source.
+- While the run goes on, "Read again", the "Refresh" and "Accept this copy" of each row, and the
+  save wait for it. The save bar then says "The save waits until "Refresh all" ends." "Refresh
+  all" waits for a save too. At the end, the page reads the list again.
+- Leaving the page stops the reads, with no toast. The run goes on in the server.
+- ADR-044 records this design. It supersedes ADR-021, the sequence of one refresh per source.
 
 ### Change the sources
 
@@ -403,7 +421,6 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 | `blocklists.keepsOld`                            | {{id}} still serves its last good copy                                                                    |
 | `blocklists.running`                             | The read of {{id}} goes on. Read again in a minute.                                                       |
 | `blocklists.refreshed`                           | {{count, number}} lists refreshed                                                                         |
-| `blocklists.refreshStopped`                      | {{done, number}} of {{count, number}} lists refreshed. {{id}} stopped the run.                            |
 | `blocklists.refreshingAll`                       | Refreshing all lists                                                                                      |
 | `blocklists.refreshPartly`                       | {{done, number}} of {{count, number}} lists refreshed                                                     |
 | `blocklists.notKept`                             | Changed or removed during the run, so nothing was kept: {{ids}}.                                          |
@@ -516,6 +533,9 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
       lines and gives no conflict, and that "Take the list of revision N" gives the entries the keys
       of the new read. Move the words of the edits into "Words on the screen". Update
       `manual/blocklists.md`. About 400 lines.
+- [x] Send "Refresh all" as one `POST /api/blocking/refresh`, with the reads after a 202, the
+      toasts of 200, 202, 409, 500 and 503, and their tests. Write ADR-044, which supersedes
+      ADR-021. Remove the row of `server-requests.md`. Update `manual/blocklists.md`.
 - [ ] Show the `file` and the `setting` of a refusal in the review, such as `clients.toml` and
       `group.kids.sources`. Then a user who removes a source sees which group still names it.
       The `detail` of the server names no group. About 50 lines.
@@ -531,8 +551,13 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
   lines under a row, the interval in hours or minutes, `unreadParts`, `acceptOf` of a serving and
   an unreachable source, `acceptQuestion`, `passPhrase` and `isNotRunning`. The tests of a time
   run inside `withZone("America/New_York", ...)`.
-- `tests/lib/blocklists/refresh-all.test.ts`: three reports in order and never two at once, a 409
-  on the second id, a 202, an aborted signal, a signal aborted during the last refresh, and the
+- `tests/lib/api/blocklists.test.ts` also holds `refreshAllBlocklists`: the path, the forgery
+  token, no body, `done` with the rows, `running` for a 202, a problem of the console for a body
+  with no rows, and the problem of a 403, a 409, a 500 and a 503.
+- `tests/lib/blocklists/refresh-run.test.ts`: `runProgress` of a newer pass, a source that left
+  and a source that lost its pass. A 200, a failed first read, a 202 with reads until each source
+  has a newer pass, a 202 that outlasts the reads, a signal that stops during the reads and during
+  the refresh, a 500 with and without its read, and a 409, a 503 and a network failure. The
   summary of each outcome.
 - `tests/lib/blocklists/words.test.ts`: holds `common.json` to the table above.
 - `tests/lib/blocklists/sources.test.ts`: the members against `BlockingSource` of the fixture, the

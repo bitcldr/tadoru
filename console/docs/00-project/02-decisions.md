@@ -302,7 +302,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The overview reads the state twice in each cycle: once in `/api/health`, and once in the
     switch poll. The console does not compare the times of the two reads.
 
-## ADR-021: "Refresh all" is a sequence of refreshes in the console
+## ADR-021: "Refresh all" is a sequence of refreshes in the console (superseded by ADR-044)
 
 - **Context:** An `operator` or an `admin` can refresh one blocklist with
   `POST /api/blocking/sources/{id}/refresh`, and accept a refused copy with
@@ -1098,3 +1098,47 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The Blocklists page is the case of one list, and behaves as before. Where its conflict ends
     with no pick, it now takes the newer read and its tag, so the next save does not answer 409.
   - The Devices page can use the same draft for the lists of `clients.toml`.
+
+## ADR-044: "Refresh all" is one request to the server, with reads after a 202 (supersedes ADR-021)
+
+- **Context:** The server now has `POST /api/blocking/refresh`, for an `operator` or an `admin`. It
+  reads every source, one after the other, in the order of `blocking.toml`, under one permit. A 200
+  gives one `SourceRun` for each source, with the `outcome` `ran`, `superseded` or `removed`. After
+  20 seconds the server answers 202 `pass-running`, and the run goes on. A 409 `pass-running` means
+  that a pass runs already and the request started nothing. A 500 `pass-failed` means that a pass
+  panicked: the sources before it keep what they read. ADR-021 sent one refresh per source, and a
+  pass of the timer could stop that run between two sources. On 2026-10-26, the maintainer accepted
+  that after a 202 the console says that the run goes on and reads the list until it ends.
+- **Decision:**
+  1. "Refresh all" sends one `POST /api/blocking/refresh`. The rule is `refreshAll` in
+     `lib/blocklists/refresh-run.ts`. The page gives it the refresh, the read and an abort signal.
+  2. It reads the list first, so it knows the time of the last pass of each source.
+  3. After a 202, it shows that the run goes on, and reads the list every 5 seconds, 120 times at
+     most. The run ends when each source shows a newer pass or is gone. Each read fills the table.
+     A read that fails for good ends the reads with the words of the server: a 503
+     `blocking-not-running`, a 401 or a 403. A network failure or a 429 can pass, so the reads go
+     on. These reads are no poll of ADR-009: they end with the run, and the page polls no more
+     after.
+  4. After a 500, it reads the list once, and the toast counts the sources with a newer pass. A
+     count of every source gives the words with no count, because a pass of the timer can have
+     read one after the fault.
+  5. A 409 says "No list was refreshed. Try again in a moment.", and a 503 says "No list was
+     refreshed.", each with the words of the server.
+  6. At the end, one toast says what the run did, and the page reads the list again. Leaving the
+     page stops the reads with no toast. The run goes on in the server.
+  7. While the run goes on, "Read again", the actions of each row and the save of the page wait
+     for it.
+  8. "Accept this copy" still asks first with `Ask`, as ADR-021.6 said.
+- **Consequences:**
+  - A pass of the timer cannot stop a run in its middle any more.
+  - The page cannot say which source the server reads now. After a 202, the button gives the
+    place of the next source: one more than the sources with a newer pass, and at most their
+    count. After one source, it says "Refreshing 2 of 3".
+  - The read of the list does not say that a pass runs. So the page guesses the end of a run from
+    the times of the last passes. A field of the server that says that a pass runs, such as
+    `running` in `GET /api/blocking/sources`, would end the reads at once. It is a row of
+    `docs/99-reference/server-requests.md`.
+  - A pass of the timer between the first read and the run can count as a pass of the run. The
+    toast can then come before the run ends, and "Read again" shows the rest.
+  - A run that takes more than 10 minutes ends the reads with "The run still goes on. Read again
+    in a minute."

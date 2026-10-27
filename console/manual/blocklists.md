@@ -93,17 +93,25 @@ but no button that changes them.
   serves nothing, the message says "far-away serves no rules", with the words of the server. If
   the server refused the new copy, or did not reach its address, the list keeps its old copy. The
   message then says "ours still serves its last good copy", with the words of the server.
-- "Refresh all" is next to "Read again". Click it to read each list again, one after the other,
-  in the order of the page. While it runs, the button counts the lists, for example "Refreshing 2
-  of 3". The row that it reads now is gray. At the end, one message says "3 lists refreshed", and
-  the page reads the lists again.
+- "Refresh all" is next to "Read again". Click it to make the server read every list again, one
+  after the other, in the order of the saved file. While the server reads them, the button says
+  "Refreshing all lists". At the end, one message says "3 lists refreshed", and the page reads the
+  lists again.
 - The server reads one list at a time. So while one read runs, "Refresh", "Refresh all" and
   "Accept this copy" wait for it. "Read again" also waits, and while the page reads the lists,
-  the other buttons wait.
-- If one list fails, "Refresh all" stops at that list. The message then says, for example, "1 of
-  3 lists refreshed. tiny stopped the run.", with the words of the server.
-- If you leave the page, "Refresh all" stops before the next list. The read of the current list
-  goes on in the server.
+  the other buttons wait. While "Refresh all" runs, "Review and save" waits too, and the bar at the
+  bottom says "The save waits until "Refresh all" ends."
+- A list that the server could not reach still counts as refreshed. Its row shows why.
+- If a list changed or left `blocking.toml` while the server read it, the server keeps nothing for
+  it. The message then says, for example, "2 of 3 lists refreshed", and under it "Changed or
+  removed during the run, so nothing was kept: far-away."
+- If the server takes longer than 20 seconds, it goes on with the run. A message says "The run
+  goes on. The page reads the lists again until it ends." The page then reads the lists every 5
+  seconds. The button gives the place of the list that the server reads next: one more than the
+  lists with a new read. For example, it says "Refreshing 2 of 3" after one list has a new read.
+  When every list has a new read, one message says "3 lists refreshed". After 10 minutes, the page
+  stops and says "The run still goes on. Read again in a minute."
+- If you leave the page, the page stops reading the lists. The run goes on in the server.
 
 ## Accept a refused copy
 
@@ -194,15 +202,22 @@ the screen and shows the error above the table.
 
 If a read takes longer than 20 seconds, the server goes on with it. A message then says
 "The read of ... goes on. Read again in a minute.", and the page reads the lists again. Click "Read
-again" after a minute to see the result. If this happens during "Refresh all", the run stops at
-that list. The message then says, for example, "2 of 3 lists refreshed. ours stopped the run.",
-and under it "The read of ours goes on. Read again in a minute."
+again" after a minute to see the result. "Refresh all" says "The run goes on" instead, as
+[Refresh a list](#refresh-a-list) tells.
 
 When "Refresh", "Refresh all" or "Accept this copy" fails, an error message gives the words of
 the server, and the page reads the lists again:
 
 - The server runs another read: the server reads one list at a time, and its timer also starts
-  reads. Wait a moment, then try again.
+  reads. Wait a moment, then try again. For "Refresh all", the message says "No list was
+  refreshed. Try again in a moment." first.
+- Nothing keeps the lists current: the server does not read its lists. For "Refresh all", the
+  message says "No list was refreshed." first. Read the log of the server, and restart it.
+- A fault of the server stopped "Refresh all": the message says, for example, "1 of 3 lists
+  refreshed. A fault ended the run. Read the log of the server." The lists before the fault
+  keep what they read, and the server did not read the rest.
+- If the server stops reading its lists while "Refresh all" goes on, or your session ends, the page
+  stops reading the lists, and the message gives the words of the server.
 - The server read another copy: the list changed after the page showed it. Look at the row again
   before you accept a copy.
 - Nothing is refused: the server serves the list already, or it refused nothing.

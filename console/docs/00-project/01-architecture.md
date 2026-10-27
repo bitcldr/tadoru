@@ -141,7 +141,8 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
   `lib/overview/health.ts`. Its time is the later of `useNow` and the time of the read. So a clock
   that stopped never moves the days left of a certificate back.
 - The blocklists page and the devices page do not poll. Each page reads on open and on "Read
-  again". The blocklists page also reads after each refresh or accept.
+  again". The blocklists page also reads after each refresh or accept, and after a 202 of
+  "Refresh all" it reads until the run ends (ADR-044).
 
 ## A pass of a blocklist
 
@@ -155,10 +156,10 @@ answers 202, so `request` stays the same for every route.
 - `afterPass` in `lib/blocklists/view.ts` gives the list after a pass. A done pass replaces its
   row with the report of the answer. A failure, a 202 or an unknown id gives `null`, and the page
   reads the whole list again.
-- "Refresh all" is a sequence of refreshes in the console (ADR-021). `refreshAll` in
-  `lib/blocklists/refresh-all.ts` sends one refresh after the other. It stops at the first
-  failure, at a 202 or at an abort. The page gives it the refresh function, an abort signal and a
-  progress callback. `refreshAllSummary` gives the toast at the end.
+- "Refresh all" is one `POST /api/blocking/refresh` (ADR-044). `refreshAll` in
+  `lib/blocklists/refresh-run.ts` sends it. After a 202, it reads the list again until each source
+  shows a newer pass. The page gives it the refresh, the read, an abort signal and callbacks.
+  `refreshAllSummary` gives the toast at the end.
 
 ## The settings forms
 

@@ -132,7 +132,7 @@ do not.
   `lib/overview/health.ts` for the health line, and `afterPass` in `lib/blocklists/view.ts` for
   the blocklists page.
 - A sequence of requests takes the request function as a parameter, so a test gives a stub.
-  Example: `refreshAll(ids, refresh, signal, onProgress)` in `lib/blocklists/refresh-all.ts`.
+  Example: `refreshAll(page, { refresh, read, signal, ... })` in `lib/blocklists/refresh-run.ts`.
   A sequence that waits or has a deadline takes those as options too, so a test runs with no
   timer. Example: `sendGuarded(change, etag, key, { signal, wait, deadline })` in
   `lib/settings/save.ts`.

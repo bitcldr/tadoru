@@ -14,7 +14,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | What a rollback changes: History uses it, and waits for the release        | C8      | The question of a History rollback    |
 | Paging of the account history: the page uses it, and waits for the release | E14     | The Accounts page                     |
 | Reads and writes of `clients.toml`                                         | C1, C11 | The devices page                      |
-| A route that refreshes every blocklist source in one request (ADR-021)     | none    | Refresh all of the blocklists page    |
+| A field that says a pass runs, in `GET /api/blocking/sources` (ADR-044)    | none    | Refresh all after a 202               |
 | The addresses that pick each device, in `GET /api/clients`                 | none    | A link from a device to the query log |
 | Query log filters by name, type, response and group, and a cursor          | D4, D5  | The query log                         |
 | The servers that recursion asked, in each row of the query log             | none    | The path of one answer                |
@@ -84,10 +84,10 @@ or its waiting chip. A change of the console follows each server change.
 
 ## What phase 03 learned
 
-The server has no route that refreshes every source of a blocklist in one request. So "Refresh
-all" sends one refresh after the other. A pass of the timer of the server can stop the run with a
-409 (ADR-021). A route of the server that refreshes every source ends this sequence, and
-then a new ADR supersedes ADR-021.
+The server had no route that refreshes every source of a blocklist in one request. So "Refresh
+all" sent one refresh after the other, and a pass of the timer of the server could stop the run
+with a 409 (ADR-021). The server then added `POST /api/blocking/refresh`, and ADR-044 superseded
+ADR-021.
 
 `GET /api/clients` gives the name and the group of each device, but not the addresses that pick
 it. The query log filters by address. So the devices page cannot link a device to its queries.
