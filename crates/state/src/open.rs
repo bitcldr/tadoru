@@ -293,6 +293,9 @@ fn apply_steps(
                 "INSERT INTO schema_version (version) VALUES (?1)",
                 [migration.version],
             )?;
+            // A test can hold the query log here, inside the step, to show what a stop while it
+            // opens leaves behind. Nothing outside a test holds it (`telemetry::gate`).
+            crate::telemetry::gate::reach(crate::telemetry::gate::Point::InStep, path);
             connection.execute_batch("COMMIT")
         };
         // A step can read every row of a table, so a first start after an upgrade can take a

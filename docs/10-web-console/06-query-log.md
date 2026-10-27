@@ -471,12 +471,19 @@ a parameter or a field writes `manual/api.md` again, in the same commit:
 `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. It changes `manual/query-log.md` for
 what it adds too.
 
+- [x] The gates of the open of the query log for tests, under `test-support`: before the open and
+      inside a migration step, in process and across processes. `dns_querylog_dropped_total` gets
+      the label `reason`: `queue_full`, `log_off` and `write_failed`.
 - [ ] The open in the writer thread: `TelemetryStore::start`, `Lifecycle`, `StoreError::Starting`
-      and `StoreError::Off` from the reader, `carrying`, `fold` and `redact`, and the drops of the
-      start recorded once the log is ready.
+      and `StoreError::Off` from the reader, `carrying`, `fold` and `redact`, the drops of the start
+      recorded once the log is ready, a log that did not open counting each row as `log_off` until
+      the stop, and a stop while it opens that waits 5 s and leaves the rest to the exit. `open`
+      keeps opening before it returns.
 - [ ] The routes map `Starting` to 503 `query-log-starting` and `Off` to the 503 of a log that is
-      not running: the query log, the redaction, the three statistics routes and the count of `PATCH
+      not running: the query log, the redaction, the two statistics routes and the count of `PATCH
       /api/server`. Tests of each route while the log opens and after an open that failed.
+- [ ] The binary starts the log with `start`. Tests of the server answering while the log opens,
+      and of a stop while it opens leaving the log at a whole step.
 - [ ] Migration 10: `queries` rebuilt with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with the
       identifiers kept and `lower(name)`. The sequence is set to the larger of `MAX(id)` and the
       watermark, and a watermark past every row is repaired. The check of free space. The folding
@@ -510,6 +517,8 @@ what it adds too.
       (#341)
 - [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
+- [ ] The health report says the state of the query log: `opening`, `ready` or `off`, from
+      `TelemetryStore::lifecycle`, in `GET /api/health` and in `tadoru health`.
 
 ## Testing
 
