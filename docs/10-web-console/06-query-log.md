@@ -482,7 +482,7 @@ what it adds too.
 - [x] The routes map `Starting` to 503 `query-log-starting` and `Off` to the 503 of a log that is
       not running: the query log, the redaction, the two statistics routes and the count of `PATCH
       /api/server`. Tests of each route while the log opens and after an open that failed.
-- [ ] The binary starts the log with `start`. Tests of the server answering while the log opens,
+- [x] The binary starts the log with `start`. Tests of the server answering while the log opens,
       and of a stop while it opens leaving the log at a whole step.
 - [ ] Migration 10: `queries` rebuilt with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with the
       identifiers kept and `lower(name)`. The sequence is set to the larger of `MAX(id)` and the

@@ -8,6 +8,16 @@ Writing is batched through a bounded queue, so a burst larger than the queue dro
 rather than slowing the answers down. The read says how many it dropped inside the range
 you asked for.
 
+## While the log opens
+
+The server opens the query log beside its start, and answers DNS before the log is open. On most
+starts that takes a moment. After an upgrade, the server brings the database up to date first,
+and for a large log that can take minutes. Until it ends, the routes of the log answer 503
+`query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
+that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
+the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query
+log answers query-log-starting".
+
 ## What a row holds
 
 When the query arrived, which client asked, what was asked for, what was answered, how

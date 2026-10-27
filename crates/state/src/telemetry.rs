@@ -1156,8 +1156,9 @@ impl QueryLog {
 /// a writer that has ended is a log that records nothing more (`10-web-console/06-query-log.md`).
 ///
 /// The counter is looked up at each drop rather than held. The server installs its recorder at
-/// the first commit, after the query log opens, and a later revision can install it then, so a
-/// handle taken at the open would count into nothing for the life of the process.
+/// the first commit, which can come before or after the query log opens, and a later revision can
+/// install it then, so a handle taken at the open would count into nothing for the life of the
+/// process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Loss {
     /// The queue was full.
@@ -1326,9 +1327,9 @@ impl Writer {
 impl TelemetryStore {
     /// Open the database, start the writer, and hand back both ends.
     ///
-    /// The open runs here, before this returns, and its error is the error of the file. A caller
-    /// that cannot open this runs without a query log
-    /// (`08-state-stores.md`): losing the log is not worth losing DNS.
+    /// The open runs here, before this returns, and its error is the error of the file. The
+    /// command line and the tests use it. The server uses [`TelemetryStore::start`], so a long
+    /// upgrade does not hold DNS (`08-state-stores.md`): losing the log is not worth losing DNS.
     pub fn open(state_root: &Path, retention: Retention) -> Result<Telemetry, StoreError> {
         let path = state_root.join(FILE);
         gate::reach(gate::Point::BeforeOpen, &path);
@@ -1344,7 +1345,8 @@ impl TelemetryStore {
     /// The log is [`Lifecycle::Opening`] until the open ends. Rows wait in the queue meanwhile,
     /// and a read answers [`StoreError::Starting`]. A database that does not open leaves the log
     /// [`Lifecycle::Failed`]: the writer logs why and counts each row as lost, and a read answers
-    /// [`StoreError::Off`] (`10-web-console/06-query-log.md`).
+    /// [`StoreError::Off`]. The server answers DNS in every state
+    /// (`10-web-console/06-query-log.md`).
     pub fn start(state_root: &Path, retention: Retention) -> Telemetry {
         let (telemetry, spawned) = Self::spawn(state_root.join(FILE), retention, Opened::InThread);
         if let Err(error) = spawned {
