@@ -2,8 +2,7 @@
   "app": {
     "name": "Tadoru",
     "description": "The console of a Tadoru DNS and DHCP server",
-    "tagline": "DNS server",
-    "node": "DNS server {{node}}"
+    "tagline": "<ja>辿る</ja>, to trace a path to its end"
   },
   "login": {
     "title": "Log in to Tadoru",
@@ -70,6 +69,7 @@
   },
   "shell": {
     "toggleSidebar": "Show or hide the sidebar",
+    "node": "Node {{node}}",
     "unreachable": "Tadoru does not answer",
     "unreachableHelp": "The console did not get your session from the server. The session can still be open. When the server answers, try again."
   },

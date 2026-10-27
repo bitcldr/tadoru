@@ -17,7 +17,7 @@ import {
 } from "@remixicon/react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { useTranslation } from "react-i18next"
+import { Trans, useTranslation } from "react-i18next"
 
 import {
   Sidebar,
@@ -34,7 +34,6 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { useLeaveGuard } from "@/contexts/unsaved"
-import { useNodeName } from "@/hooks/use-node-name"
 import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
 
@@ -59,7 +58,7 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
   "/settings/history/": RiHistoryLine,
 }
 
-// The sidebar: the name of the console and of the node at the top, the
+// The sidebar: the name of the console and its tagline at the top, the
 // groups and pages that the role can see, and the user menu at the bottom. On a wide screen it
 // folds to a row of icons, and each icon shows its page name on hover. On a
 // narrow screen it opens as a sheet, and a click on a page closes the sheet.
@@ -68,7 +67,6 @@ export function ShellSidebar({ session }: { session: Session }) {
   const { identity } = session
   const { t } = useTranslation()
   const pathname = usePathname()
-  const node = useNodeName(pathname)
   const { isMobile, setOpenMobile } = useSidebar()
   const { guardLink } = useLeaveGuard()
 
@@ -90,7 +88,10 @@ export function ShellSidebar({ session }: { session: Session }) {
               <span className="grid flex-1 text-left leading-tight">
                 <span className="truncate font-semibold">{t("app.name")}</span>
                 <span className="text-muted-foreground truncate text-xs">
-                  {node === null ? t("app.tagline") : t("app.node", { node })}
+                  {/* The word in Japanese carries its language, so a screen
+                      reader says it right, and the browser picks a Japanese
+                      font for it. */}
+                  <Trans i18nKey="app.tagline" components={{ ja: <span lang="ja" /> }} />
                 </span>
               </span>
             </SidebarMenuButton>

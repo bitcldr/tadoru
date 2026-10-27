@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation"
 import { useTranslation } from "react-i18next"
 
 import { BlockingSwitch } from "@/components/shell/blocking-switch"
+import { NodeName } from "@/components/shell/node-name"
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -18,8 +19,9 @@ import { useSidebar } from "@/components/ui/sidebar"
 import { ACCOUNT_PATH, findPage, isCurrentPage } from "@/lib/navigation"
 
 // The bar at the top of each page. It holds the button that shows or hides
-// the sidebar, the group and name of the current page, and the blocking
-// switch at the right end. The node selector arrives in phase 05.
+// the sidebar, the group and name of the current page, and at the right end
+// the name of the node and the blocking switch. The node selector arrives in
+// phase 05, in the place of the name.
 export function TopBar() {
   const { t } = useTranslation()
   const { toggleSidebar } = useSidebar()
@@ -39,8 +41,8 @@ export function TopBar() {
             <>
               <BreadcrumbItem className="hidden md:block">{t(page.group.label)}</BreadcrumbItem>
               <BreadcrumbSeparator className="hidden md:block" />
-              <BreadcrumbItem>
-                <BreadcrumbPage>{t(page.item.label)}</BreadcrumbPage>
+              <BreadcrumbItem className="min-w-0">
+                <BreadcrumbPage className="truncate">{t(page.item.label)}</BreadcrumbPage>
               </BreadcrumbItem>
             </>
           ) : isCurrentPage(ACCOUNT_PATH, pathname) ? (
@@ -50,6 +52,9 @@ export function TopBar() {
           ) : null}
         </BreadcrumbList>
       </Breadcrumb>
+      {/* The name takes the free space, so the switch stays at the right
+          end. Without a name, the ml-auto of the switch does it. */}
+      <NodeName />
       <BlockingSwitch />
     </header>
   )

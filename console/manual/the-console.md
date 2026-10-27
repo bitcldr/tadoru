@@ -5,9 +5,8 @@ top bar is above the page. Use the sidebar to open a page, change the theme and 
 
 ## The sidebar
 
-The top of the sidebar shows "Tadoru" and "DNS server", with the name of the node, such as "DNS
-server dns1". After you save a new name on the This node page, the new name shows at once.
-Click it to open the overview.
+The top of the sidebar shows "Tadoru" and "辿る, to trace a path to its end". Tadoru (辿る) is
+Japanese for following a path to its end. Click it to open the overview.
 
 The pages are in four groups:
 
@@ -41,6 +40,11 @@ over the page. Click a page, or press Escape, to close it.
 
 The top bar shows where you are, such as "Settings > DNS". On a narrow screen, it shows only the
 name of the page.
+
+At the right end, before the blocking switch, the top bar shows the name of the node, such as
+"Node dns1". After you save a new name on the This node page, the new name shows at once. A node
+with no name shows no name there. A long name ends in "...". To see the whole name, put the
+pointer on it, tap it, or move to it with the Tab key.
 
 ### The blocking switch
 

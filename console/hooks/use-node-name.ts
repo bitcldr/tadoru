@@ -4,11 +4,11 @@ import { useEffect, useState } from "react"
 
 import { readInfo } from "@/lib/api/info"
 
-// The event that a save of node.toml sends, so the sidebar reads the name
+// The event that a save of node.toml sends, so the top bar reads the name
 // again at once.
 const NODE_SAVED = "tadoru:node-saved"
 
-// Tells the sidebar that node.toml changed. The settings form calls it after
+// Tells the top bar that node.toml changed. The settings form calls it after
 // a save of node.toml.
 export function nodeSaved(): void {
   window.dispatchEvent(new Event(NODE_SAVED))
