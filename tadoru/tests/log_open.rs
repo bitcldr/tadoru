@@ -1,0 +1,328 @@
+//! The query log opens beside the start, through the built binary
+//! (`10-web-console/06-query-log.md`).
+//!
+//! A gate of `state::telemetry::gate` holds the writer of the query log inside the first step of
+//! its upgrade, for as long as the test keeps a file. A server that opened the log before it
+//! served would not answer at all while the gate holds.
+
+// The gate across processes reads its variables in a build with `debug_assertions` only, and is
+// a no-op in a release build (`state::telemetry::gate`). There these tests could not hold the open.
+#![cfg(debug_assertions)]
+// A test panics where a program would answer, and that is the point of `expect` here: the message
+// says which step of the setup failed.
+#![allow(clippy::expect_used)]
+
+use std::io::{Read as _, Write as _};
+use std::net::UdpSocket;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use state::telemetry::gate;
+
+mod common;
+use common::port;
+
+/// The binary this test built.
+const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
+
+/// The outer limit of each wait. It only stops a test that hangs: no test asserts that a step was
+/// quick.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// The account that reads the query log.
+const USER: &str = "alice";
+const PASSWORD: &str = "a long enough passphrase";
+
+/// A server this test started, killed when the test ends if it still runs.
+struct Server {
+    process: Child,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// The roots of one test, and the file that holds the gate.
+struct Roots {
+    dir: PathBuf,
+    runtime: PathBuf,
+    gate: PathBuf,
+}
+
+impl Roots {
+    fn new(test: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tadoru-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let runtime = dir.join("run");
+        std::fs::create_dir_all(dir.join("config")).expect("the config root can be made");
+        std::fs::create_dir_all(&runtime).expect("the runtime root can be made");
+        let roots = Self {
+            gate: dir.join("gate"),
+            dir,
+            runtime,
+        };
+        let passphrase = roots.dir.join("passphrase");
+        std::fs::write(&passphrase, PASSWORD).expect("the passphrase");
+        let added = Command::new(BINARY)
+            .args([
+                "accounts",
+                "add",
+                USER,
+                "--role",
+                "viewer",
+                "--password-file",
+            ])
+            .arg(&passphrase)
+            .arg("--data-dir")
+            .arg(&roots.dir)
+            .arg("--runtime-dir")
+            .arg(&roots.runtime)
+            .output()
+            .expect("the command runs");
+        assert!(added.status.success(), "{added:?}");
+        roots
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("server.log")).unwrap_or_default()
+    }
+
+    /// Start the server, with the gate inside a step of the upgrade where `gated`, and wait for
+    /// its socket. Gives the server and the address it answers DNS on.
+    fn start(&self, gated: bool) -> (Server, String) {
+        let listen = format!("127.0.0.1:{}", port());
+        std::fs::write(
+            self.dir.join("config").join("node.toml"),
+            format!("listen = [\"{listen}\"]\nmetrics_listen = \"\"\nclock_grace_minutes = 0\n"),
+        )
+        .expect("node.toml can be written");
+        let log = std::fs::File::create(self.dir.join("server.log")).expect("the log can be made");
+        let mut command = Command::new(BINARY);
+        command
+            .arg("--data-dir")
+            .arg(&self.dir)
+            .arg("--runtime-dir")
+            .arg(&self.runtime)
+            .stdout(Stdio::from(log.try_clone().expect("the log twice")))
+            .stderr(log);
+        if gated {
+            std::fs::write(&self.gate, b"").expect("the gate can be made");
+            let mut asked = std::ffi::OsString::from("in-step:");
+            asked.push(&self.gate);
+            command
+                .env(gate::VARIABLE, asked)
+                .env(gate::ROOT, self.dir.join("state"));
+        }
+        let mut server = Server {
+            process: command.spawn().expect("the server starts"),
+        };
+        let socket = self.runtime.join("api.sock");
+        self.wait("its socket", || {
+            if let Some(status) = server.process.try_wait().expect("a status") {
+                panic!("the server ended with {status}:\n{}", self.log());
+            }
+            std::os::unix::net::UnixStream::connect(&socket).is_ok()
+        });
+        (server, listen)
+    }
+
+    /// Wait until `done`, up to [`LIMIT`].
+    fn wait(&self, what: &str, mut done: impl FnMut() -> bool) {
+        let began = Instant::now();
+        while !done() {
+            assert!(
+                began.elapsed() < LIMIT,
+                "no {what} in {LIMIT:?}:\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn reached(&self) {
+        let marker = gate::reached_marker(&self.gate);
+        self.wait("writer at the gate", || marker.exists());
+    }
+
+    /// One request over the API socket, as HTTP/1.0 so the answer is not chunked: the status,
+    /// the head and the body.
+    fn request(&self, line: &str, cookie: &str, body: &str) -> (u16, String, String) {
+        let mut stream = std::os::unix::net::UnixStream::connect(self.runtime.join("api.sock"))
+            .expect("the socket answers");
+        write!(
+            stream,
+            "{line} HTTP/1.0\r\nHost: localhost\r\ncookie: {cookie}\r\n\
+             content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("the request goes");
+        let mut answer = String::new();
+        stream
+            .read_to_string(&mut answer)
+            .expect("the answer reads");
+        let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
+        let status = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status");
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    /// Log the viewer in, and give the cookie of its session.
+    fn log_in(&self) -> String {
+        let (status, head, body) = self.request(
+            "POST /api/session",
+            "",
+            &format!(r#"{{"user":"{USER}","password":"{PASSWORD}"}}"#),
+        );
+        assert_eq!(status, 200, "{body}");
+        head.lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("set-cookie").then(|| {
+                    value
+                        .split(';')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned()
+                })
+            })
+            .expect("a session cookie")
+    }
+
+    /// `GET /api/queries` with the cookie of a session: the status and the body.
+    fn queries(&self, cookie: &str) -> (u16, String) {
+        let (status, _, body) = self.request("GET /api/queries", cookie, "");
+        (status, body)
+    }
+}
+
+impl Drop for Roots {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Ask for `test.`, which the server answers NXDOMAIN itself (RFC 6761), until an answer with the
+/// ID of the query comes, up to [`LIMIT`]. Gives the code of the answer.
+///
+/// UDP can lose a datagram, so one lost query or answer only means another try.
+fn ask(listen: &str) -> u8 {
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("a read timeout");
+    let query = [
+        0x4a, 0x21, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 4, b't', b'e', b's', b't', 0, 0, 1, 0, 1,
+    ];
+    let began = Instant::now();
+    while began.elapsed() < LIMIT {
+        socket.send_to(&query, listen).expect("the query goes out");
+        let mut reply = [0u8; 512];
+        // Each read waits a second at most, and the deadline is checked after each one, so a
+        // stream of other packets cannot hold the test past its limit.
+        while began.elapsed() < LIMIT {
+            let Ok((read, _)) = socket.recv_from(&mut reply) else {
+                break;
+            };
+            if read >= 12 && reply[..2] == query[..2] {
+                return reply[3] & 0x0f;
+            }
+        }
+    }
+    panic!("no answer to test. from {listen} in {LIMIT:?}");
+}
+
+/// The server answers DNS and its API while the gate holds the upgrade of the query log, and the
+/// routes of the log answer `query-log-starting` until the gate lets go.
+///
+/// Breaks with the open on the start path, as before: the gate then holds the start itself, and
+/// the socket never answers.
+#[test]
+fn the_server_answers_while_the_query_log_opens() {
+    let roots = Roots::new("log-open-answers");
+    let (server, listen) = roots.start(true);
+    roots.reached();
+
+    assert_eq!(ask(&listen), 3, "the server answers while the log opens");
+    assert!(
+        gate::reached_marker(&roots.gate).exists() && roots.gate.exists(),
+        "the gate still holds the open"
+    );
+    let cookie = roots.log_in();
+    let (status, body) = roots.queries(&cookie);
+    assert_eq!(status, 503, "{body}");
+    assert!(body.contains("/problems/query-log-starting"), "{body}");
+
+    std::fs::remove_file(&roots.gate).expect("the gate lets go");
+    roots.wait("open query log", || roots.queries(&cookie).0 == 200);
+    roots.wait("row of the query asked while the log opened", || {
+        roots.queries(&cookie).1.contains("\"test.\"")
+    });
+    drop(server);
+}
+
+/// A stop while the gate holds the first step of the upgrade ends the process after its wait,
+/// with that step not committed. The next start runs the upgrade again.
+///
+/// Breaks with a stop that joins the writer always, which does not end while the gate holds, and
+/// with a step that commits without its transaction.
+#[test]
+fn a_stop_while_the_query_log_opens_leaves_it_at_a_whole_step() {
+    let roots = Roots::new("log-open-stop");
+    let (mut server, _) = roots.start(true);
+    roots.reached();
+
+    // The clock starts before the signal, so the measured stop holds the whole wait.
+    let stopped = Instant::now();
+    let sent = Command::new("kill")
+        .arg("-TERM")
+        .arg(server.process.id().to_string())
+        .status()
+        .expect("kill runs");
+    assert!(sent.success(), "SIGTERM was not sent");
+    let mut ended = None;
+    roots.wait("exit after the stop", || {
+        ended = server.process.try_wait().expect("a status");
+        ended.is_some()
+    });
+    let took = stopped.elapsed();
+    assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
+    // The stop waits 5 seconds for the open, and then the process exits. An exit sooner did not
+    // wait. The upper bound only says the stop did not wait for the gate itself.
+    assert!(
+        took >= Duration::from_secs(5) && took < Duration::from_secs(60),
+        "the stop took {took:?}"
+    );
+    assert!(
+        roots.gate.exists(),
+        "the gate held the open through the stop"
+    );
+    let log = roots.log();
+    assert!(
+        log.contains("the query log was still opening at the stop"),
+        "{log}"
+    );
+    assert_eq!(
+        gate::version(&roots.dir.join("state")).expect("the version reads"),
+        0,
+        "the step held at the stop committed"
+    );
+
+    std::fs::remove_file(&roots.gate).expect("the gate goes");
+    let (server, _) = roots.start(false);
+    let cookie = roots.log_in();
+    roots.wait("open query log", || roots.queries(&cookie).0 == 200);
+    assert!(
+        roots.log().contains("the query log is open"),
+        "{}",
+        roots.log()
+    );
+    drop(server);
+}

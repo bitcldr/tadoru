@@ -2002,7 +2002,7 @@ Until the step ends, `control.sqlite` stays at version 14.
 | 413    | The body passes the limit of the route (`body-too-large`)                                                                                                                                                                                                                                                                                                                                                         | Send a smaller body. The answer names the limit                                                                                                                                                                                                                                          |
 | 422    | A setting the server cannot use                                                                                                                                                                                                                                                                                                                                                                                   | Read the `setting` and `line` in the problem document                                                                                                                                                                                                                                    |
 | 429    | Too many failed attempts with this credential, or too many attempts at once (`too-many-in-flight`)                                                                                                                                                                                                                                                                                                                | Wait the seconds the answer names. For `too-many-in-flight`, try again after a second                                                                                                                                                                                                    |
-| 503    | The query log is off, a change did not settle in time (`still-writing`), a check of a change did not finish in time (`still-checking`), too many changes or checks wait (`too-many-changes`: at most four checks wait at once, so a save keeps at least four places), the server is stopping (`stopping`), too many bodies arrive at once (`busy`), two comparisons of revisions run already (`busy-comparing`), the request ran out of time with nothing recorded (`out-of-time`), the ledger did not answer for a key (`ledger-unread`), or a proxy left `api_trust` and its connection closes (no body, `Connection: close`) | For `still-writing` or `ledger-unread`, send it again with the same Idempotency-Key, or read `GET /api/revisions`. After `still-checking`, send the check again: a check writes nothing. After `stopping`, send it again once the server is back. After a proxy left `api_trust`, its next connection is served as one client. Otherwise try again in a moment |
+| 503    | The query log is off (`unavailable`), the query log is still opening its database (`query-log-starting`), a change did not settle in time (`still-writing`), a check of a change did not finish in time (`still-checking`), too many changes or checks wait (`too-many-changes`: at most four checks wait at once, so a save keeps at least four places), the server is stopping (`stopping`), too many bodies arrive at once (`busy`), two comparisons of revisions run already (`busy-comparing`), the request ran out of time with nothing recorded (`out-of-time`), the ledger did not answer for a key (`ledger-unread`), or a proxy left `api_trust` and its connection closes (no body, `Connection: close`) | For `still-writing` or `ledger-unread`, send it again with the same Idempotency-Key, or read `GET /api/revisions`. After `still-checking`, send the check again: a check writes nothing. After `stopping`, send it again once the server is back. After a proxy left `api_trust`, its next connection is served as one client. Otherwise, and after `query-log-starting`, try again in a moment |
 
 A change of records has answers of its own, which
 [A change of records that the API refuses](#a-change-of-records-that-the-api-refuses) lists.
@@ -2067,6 +2067,25 @@ A body past the limit of its route is a 413 problem document, and a body the ser
 finish reading is a 400 one, such as a connection that closed halfway. One answer is the
 framework's own, with a bare status and no problem document: a request that outlives the timeout
 of 35 seconds answers 503.
+
+## The query log answers query-log-starting
+
+`GET /api/queries`, `POST /api/queries/redact`, `GET /api/stats/hourly` and `GET /api/stats/top`
+answer 503 `query-log-starting` while the query log opens its database. After an upgrade, the
+server brings that database up to date in the background, and that can take minutes for a large
+log. The server answers DNS meanwhile. The rows of those queries wait in memory until the log is
+open, 4096 of them at most. Past that, a row is lost, and `dns_querylog_dropped_total` counts it
+with `reason="queue_full"`. A redaction asked in that time clears nothing, so ask for it again
+once the log is open.
+
+The server log says `the query log is open` once it is, and `took_ms` says how long the open took.
+Try again in a moment. Where the open failed, the routes answer 503 `unavailable` instead, and the
+error line `the query log could not be opened` says why. Every query then counts as a lost row,
+with `reason="log_off"`.
+
+A stop while the log opens waits 5 seconds for it. Past them, the server exits, the step of the
+upgrade that ran does not commit, and the rows that waited in memory are lost. The next start runs
+the upgrade again from the last step that committed.
 
 ## The command line refuses
 
