@@ -1,0 +1,444 @@
+# Fields for Each Record Type
+
+> This design is a draft for the review of the maintainer. It extends the dialog of "Add record"
+> and "Edit" of `01-zones.md`, and it reuses its code.
+
+## What
+
+The dialog of "Add record" and "Edit" gives fields for the data of each of its 21 types. They
+replace the one Data field of free text. An MX record gets Preference and Mail server. An SRV
+record gets Priority, Weight, Port and Target. An HTTPS record gets its parameters as rows. The form builds
+the same line of text that the dialog sends today, so the server needs no change. An edit reads the
+text of the record back into the fields. Where the fields cannot hold a value, the dialog opens the
+data as text, and the user can always switch to the text.
+
+## Why
+
+A user who adds a record now must know the text form of its type, such as `0 issue
+"letsencrypt.org"` for CAA or `1 . alpn=h3,h2` for HTTPS. One wrong word gives a refusal of the
+server, after the review. Fields name each part, give its range, and find most mistakes before the
+review. A TLSA record also needs a hash of a certificate, which a user now makes outside the
+console.
+
+## Routes
+
+No new route. The dialog puts a line in the draft of the page. The review sends the draft with
+`POST /api/zones/{id}/records`, as `01-zones.md` says under "Change the records". The server reads
+the text form of every type of the dialog. `manual/zones.md` of the server lists them under "The
+types you can write". The server checks every rule of each type again.
+
+Two needs of this feature wait for the server. Each has a row in
+`docs/99-reference/server-requests.md`:
+
+- "A comment, an expiry time and a replace flag of a record (11.01)". The dialog gets no Comment
+  field until that feature lands.
+- "ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target". The dialog offers no automatic hints. The user writes each hint as a parameter.
+
+## Design
+
+### The dialog
+
+The dialog keeps Name, Type and TTL as they are. Under them, the data part shows the fields of the
+type. Under the fields, two things follow:
+
+- The line that the dialog puts in the draft, in the mono face, under the words "The line of this
+  record:". It changes as the user types, and it shows once Name has a value. The user sees the
+  text form, and learns it.
+- The button "Write the data as text". It replaces the fields with the Data field of today, filled
+  with the data that the fields build. In the text, the button reads "Use the fields".
+
+```
++---------------------------------------------------+
+| Add a record                                      |
+|                                                   |
+| Name      [ _443._tcp.www                       ] |
+| Type      [ TLSA                              v ] |
+| TTL       [                                     ] |
+|                                                   |
+| Certificate usage [ DANE-EE (3): the certif... v] |
+| Selector          [ SPKI (1): the public key  v ] |
+| Matching type     [ SHA2-256 (1): a SHA-256   v ] |
+| Certificate data                                  |
+| [ -----BEGIN CERTIFICATE-----                   ] |
+| [ MIIDdzCCAl+gAwIBAgIE...                       ] |
+| The console makes this data from the certificate: |
+| 2BB183AF...4A3C                                   |
+|                                                   |
+| The line of this record:                          |
+| _443._tcp.www.home.arpa. IN TLSA 3 1 1 2BB1...3C  |
+| [Write the data as text]                          |
+|                                   [Cancel] [Add to changes] |
++---------------------------------------------------+
+```
+
+The state of the dialog is `Entry` of `lib/zones/record-forms.ts`: the fields,
+`{ kind: "fields"; form: RecordForm }`, or the text, `{ kind: "text" }`, and a note. `RecordFields`
+keeps `name`, `type`, `ttl` and `data`, and in the text the Data field edits `data` as today. Three
+pure functions give each change of the entry, so a test reaches every path:
+
+- `entryOnOpen`: "Add record" opens in the fields, with the empty form of A. "Edit" reads the data
+  of the row with `formOf`. If it reads, the dialog opens in the fields. Else it opens in the
+  text, with the note `zones.fields.openedAsText`.
+- `entryAfterType`: a new type in the fields starts the empty form of that type, and what the user
+  typed for the old type goes. Text that a type without fields left, and empty text, also start
+  the empty form of the new type. So A, then TXT, then MX ends in the fields of MX. Other text
+  stays, as today. A new type clears the note.
+- `entryAfterSwitch`: "Write the data as text" puts `formData(form)` in `data`, also for a form
+  with errors, and switches to the text. "Use the fields" reads `data` with `formOf`, and empty
+  text gives the empty form. If it reads, the dialog switches to the fields. If it does not, the
+  dialog stays in the text, with the note "The fields cannot hold this data. Change it as text."
+- "Add to changes" takes the data from `formData(form)` in the fields, and from `data` in the
+  text. The rest of the path stays: `newRecordLine`, `onRowEdit`, `editOfRow` and `sameData`.
+
+### The fields of each type
+
+Each field shows its name, its help text and its error, in that order (`03-design-system.md`). A
+number field takes digits only, and starts empty unless the table gives a value. A select of
+numbers shows the name of the registry and the number, such as `ECDSAP256SHA256 (13)`. A name of a
+registry is data, as a record type is, so it is not a key of `common.json`. A select with "Pick
+one" starts on it, and "Add to changes" asks for a value. A name field reads as the Name field
+does. `@` is the zone, and a name with no final dot goes under the zone. Where a name already ends
+with the zone, the note `zones.form.nameDoubled` shows. An optional name field that is empty writes `.`.
+The help of each name field in the data ends with `zones.fields.dataNameHelp`, which says this
+rule. A name that ends with one backslash, which escapes nothing, gets the error
+`zones.fields.nameEscape`. The maintainer chose it on 2026-10-26.
+
+| Type  | Fields, in order                                                                                                                                                                                                                                                           | The data that the fields build                            |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| A     | IPv4 address                                                                                                                                                                                                                                                               | `192.168.1.10`                                            |
+| AAAA  | IPv6 address                                                                                                                                                                                                                                                               | `2001:db8::10`                                            |
+| CNAME | Target, a name                                                                                                                                                                                                                                                             | `nas.home.arpa.`                                          |
+| DNAME | Target, a name                                                                                                                                                                                                                                                             | `lab.example.`                                            |
+| PTR   | Target, a name                                                                                                                                                                                                                                                             | `nas.home.arpa.`                                          |
+| NS    | Name server, a name                                                                                                                                                                                                                                                        | `ns.home.arpa.`                                           |
+| MX    | Preference, 0 to 65535, starts at 10. Mail server, a name                                                                                                                                                                                                                  | `10 mail.home.arpa.`                                      |
+| TXT   | Rows of strings, one row to start, a text box each. "Add a string". With two or more rows, each row has a remove button                                                                                                                                                    | `"v=spf1 -all"`, each string quoted, in the order of rows |
+| HINFO | Hardware, a string. Operating system, a string                                                                                                                                                                                                                             | `"ARM" "Linux"`                                           |
+| RP    | Mailbox, an email address or a name, optional. Text name, a name, optional                                                                                                                                                                                                 | `admin.home.arpa. info.home.arpa.`                        |
+| SRV   | Priority, 0 to 65535, starts at 0. Weight, 0 to 65535, starts at 0. Port, 0 to 65535. Target, a name                                                                                                                                                                       | `0 5 5060 sip.home.arpa.`                                 |
+| NAPTR | Order, 0 to 65535, starts at 100. Preference, 0 to 65535, starts at 10. Flags, Service and Regular expression, strings, optional. Replacement, a name, optional                                                                                                            | `100 10 "S" "SIP+D2U" "" _sip._udp.home.arpa.`            |
+| APL   | Rows of networks, one row to start: Network, such as `192.168.0.0/16`, and the check box "Leave this network out". "Add a network". With two or more rows, each row has a remove button                                                                                    | `1:192.168.0.0/16 !1:192.168.1.0/24`                      |
+| CAA   | The check box "Critical", off. Tag, a select of `issue`, `issuewild`, `iodef`, `issuemail` and "Another tag", which adds Tag name. Value, a string, whose name and help follow the tag                                                                                     | `0 issue "letsencrypt.org"`, with 128 for "Critical"      |
+| DS    | Key tag, 0 to 65535. Algorithm, a select of the DNSSEC algorithms 1, 3, 5, 6, 7, 8, 10, 12, 13, 14, 15, 16, 17 and 23, with "Pick one". Digest type, a select of 1 SHA-1, 2 SHA-256, 3 GOST R 34.11-94, 4 SHA-384, 5 GOST R 34.11-2012 and 6 SM3, starts at 2. Digest, hex | `12345 13 2 3E8A...5566`                                  |
+| SSHFP | Algorithm, a select of 1 RSA, 2 DSA, 3 ECDSA, 4 Ed25519 and 6 Ed448, with "Pick one". Fingerprint type, a select of 1 SHA-1 and 2 SHA-256, starts at 2. Fingerprint, hex                                                                                                   | `4 2 9D3E11F6...B2E1`                                     |
+| TLSA  | Certificate usage, a select of 0 to 3, starts at 3. Selector, a select of 0 and 1, starts at 1. Matching type, a select of 0 to 2, starts at 1. Certificate data, a text box of hex or PEM                                                                                 | `3 1 1 2BB183AF...4A3C`                                   |
+| SVCB  | Priority, 0 to 65535, starts at 1. Target, a name, where `.` is the name of the record itself. Parameters, rows of a key and a value, none to start, with "Add a parameter"                                                                                                | `1 svc.example.com. alpn=h2 port=8443`                    |
+| HTTPS | The fields of SVCB                                                                                                                                                                                                                                                         | `1 . alpn=h3,h2 ipv4hint=192.0.2.1`                       |
+| URI   | Priority, 0 to 65535, starts at 10. Weight, 0 to 65535, starts at 1. URI, a string                                                                                                                                                                                         | `10 1 "ftp://ftp1.example.com/public"`                    |
+| DHCID | DHCP identity, a text box of base64                                                                                                                                                                                                                                        | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=`        |
+
+The maintainer chose the starting values on 2026-10-26. TLSA starts at 3 1 1, the DS digest
+type at 2, and the SSHFP fingerprint type at 2. The algorithms of DS and SSHFP start on "Pick one". A wrong algorithm
+breaks the record with no error, so the user picks it.
+
+Some fields need more than the table says:
+
+- The help of Name follows the type. SRV gets `zones.fields.nameSrv`, TLSA gets
+  `zones.fields.nameTlsa`, SVCB and HTTPS get `zones.fields.nameSvcb`, and DS gets
+  `zones.fields.nameDs`. The other types keep `zones.form.nameHelp`.
+- MX with preference 0 and the mail server `.` is a null MX, a name that takes no mail. The help of
+  Mail server says so. SRV with the target `.` is a service that this name does not offer.
+- RP: a Mailbox with `@` becomes a name. The part before `@` is the first label, with each dot in
+  it written `\.`, and the part after it is the rest. So `first.last@home.arpa` writes
+  `first\.last.home.arpa.`. A Mailbox with no `@` reads as a name. The read back writes the
+  mailbox as an email address.
+- CAA: the tags `issue`, `issuewild` and `issuemail` name the Value "Authority". The tag `iodef`
+  names it "Report address". "Another tag" names it "Value". Flags other than 0 and 128 open as
+  text.
+- DS, SSHFP and TLSA: a hex field takes spaces, colons and new lines, and leaves them out. The
+  line writes the hex in capitals, as the server does.
+- DHCID: the help says that a DHCP server writes this record, and that a user changes it only to
+  fix such a record.
+
+### The parameters of SVCB and HTTPS
+
+Each row of Parameters has Key, a select, and Value, a text box, with a remove button. The rows
+follow the pattern of the servers of a static stub (`components/zones/stub-servers.tsx`). Key
+offers the eight keys that the server reads by name, and "Another key", which adds Key number.
+
+| Key               | Value                                                                    | Written as                     |
+| ----------------- | ------------------------------------------------------------------------ | ------------------------------ |
+| `mandatory`       | Keys with a comma between them, by name or as `keyNNNNN`                 | `mandatory=alpn,port`          |
+| `alpn`            | Protocols with a comma between them, such as `h3,h2`                     | `alpn=h3,h2`                   |
+| `no-default-alpn` | No value. The row shows the line "This key takes no value." in its place | `no-default-alpn`              |
+| `port`            | A port, 0 to 65535                                                       | `port=8443`                    |
+| `ipv4hint`        | IPv4 addresses with a comma between them                                 | `ipv4hint=192.0.2.1,192.0.2.2` |
+| `ech`             | The configuration of Encrypted Client Hello, in base64                   | `ech=AEj+DQBE...`              |
+| `ipv6hint`        | IPv6 addresses with a comma between them                                 | `ipv6hint=2001:db8::1`         |
+| `dohpath`         | A URI template, such as `/dns-query{?dns}`                               | `dohpath="/dns-query{?dns}"`   |
+| Another key       | Key number, 8 to 65534, and a text value, which can be empty             | `key65000="value"`             |
+
+The rules are those of `crates/dns-proto/src/svcb.rs` of the server:
+
+- The line writes the parameters in the order of their key numbers, as the server writes them
+  back. So an edit with no change gives the same line, and `sameData` finds no change.
+- Each key stands once. A second row of a key gets the error `zones.fields.keyTwice`.
+- A priority of 1 or more is a service. Then each key that `mandatory` names needs its own row,
+  `mandatory` cannot name itself, and `no-default-alpn` needs `alpn`.
+- A priority of 0 is an alias. Clients ignore its parameters, and the server serves them with a
+  warning in its log. With a row, the dialog shows the note `zones.fields.aliasParams` in ochre.
+  It does not refuse the row, because the server takes it.
+- A protocol of `alpn` with a comma, a backslash, a quote or a space cannot be written in the
+  field. Such a record opens as text.
+- `port`, `ipv4hint`, `ipv6hint` and `mandatory` take no escape, so their fields take no backslash.
+- A `dohpath` starts with `/`, closes each `{` with a `}`, and holds the variable `dns`, as the
+  server checks.
+- The value of another key is written in quotes, with the escapes of the server. A value of bytes
+  that are not UTF-8 text opens as text.
+
+### Strings, names and the escapes of the server
+
+`lib/zones/record-text.ts` holds the text form, as the server writes it. Task 1 adds
+`dataWords`, and task 2 adds `quoted` and `stringBytes`, with the first type that writes a string:
+
+- `quoted(text)` writes a string in quotes. It takes the UTF-8 bytes of the text. It writes `"` as
+  `\"` and `\` as `\\`, keeps each printable ASCII byte and the space, and writes each other byte
+  as `\DDD`. This is the `write_quoted` of the server, so a line built here is the line that the
+  server writes back.
+- `stringBytes(text)` counts the UTF-8 bytes of a string. A string holds 255 bytes at most.
+- `dataWords(data)` splits data into words. It reads a quoted string as one word, reads its
+  escapes, and gives each word as text, or null where the bytes are not UTF-8.
+- A name in the data is absolute in the line, by `absoluteName`. The read back shows it relative to
+  the zone, by `relativeOwner`, so `mail.home.arpa.` shows as `mail`.
+
+A TXT string of more than 255 bytes gets the error `zones.fields.stringLong`, with the button
+"Split into strings of 255 bytes". The button replaces the row with rows of 255 bytes at most. It
+never cuts a UTF-8 character in two. A DKIM key, a long value of TXT, needs this split.
+
+### The line and its read back
+
+`lib/zones/record-forms.ts` holds one form type for each record type, as a union with a tag:
+
+```ts
+export type RecordForm =
+  | { type: "A" | "AAAA"; address: string }
+  | { type: "CNAME" | "DNAME" | "PTR" | "NS"; target: string }
+  | { type: "MX"; preference: string; exchange: string }
+  | { type: "TXT"; strings: string[] }
+// and one member for each other type
+```
+
+Four functions work on it:
+
+- `emptyForm(type)` gives the form of a new record, with the starting values of the table.
+- `formData(form, apex)` gives the data of the line, in the form that the server writes back.
+- `formOf(type, data, apex)` reads the data of a line into a form, or gives null.
+- `formErrors(form)` gives a `Phrase` for each field with an error, by the path of the
+  field, such as `strings.2` or `params.1.value`.
+
+`formOf` gives null where the form cannot hold the data exactly:
+
+- The generic form of RFC 3597, such as `\# 4 C0A8010A`.
+- A number that a select does not offer, such as a TLSA usage of 4, or CAA flags of 1.
+- A string whose bytes are not UTF-8 text.
+- A string with a control byte, 0x00 to 0x1F or 0x7F, such as a tab or a line end. A text box can
+  change such a byte, or hide it, so the record opens as text.
+- A name with no final dot. The server writes every name in full, so such data comes only from
+  the text of the user, where the rule of the final dot holds.
+- A name whose final dot, or whose last label before the zone, follows a backslash that escapes
+  it, such as `a\.home.arpa.`. That name is not under the zone.
+- A protocol of `alpn` that the field cannot write.
+- Data with more words or fewer words than its type has.
+
+The rule that holds the two functions together: for each line that the server writes,
+`formData(formOf(type, data, apex), apex)` gives `data` back, up to the case of names. A test
+holds it, byte for byte, for an example of each type in small letters, and holds `sameData` for an
+example with capitals.
+
+The case of names matters, because `relativeOwner` writes the zone part of a name in the case of
+the zone. `sameData` compares the names of NS, CNAME, DNAME, PTR, MX and SRV without regard to
+case. So an unchanged edit of these types stays no change. Each later task that adds a type with
+names in its data adds the places of those names to `sameData`, with a test. These types are RP,
+NAPTR, SVCB and HTTPS.
+
+### Checks in the browser and on the server
+
+The server checks every rule of each type, and its 400 or 422 names the line, as today. The browser
+checks a field only by a rule that the server applies too. So the browser never refuses a record
+that the server takes. The browser checks these rules:
+
+- A required field has a value, and a select is not on "Pick one".
+- A number is a whole number in the range of its field.
+- An IPv4 address, an IPv6 address, a name with no space, hex, and base64 read. An IPv4 address
+  has no number with a leading zero, as the server reads it (`strictIpv4`).
+- A string holds at most 255 bytes.
+- A DS digest, a TLSA hash and an SSHFP fingerprint have the length that their type fixes, by
+  `digest_len` and `rule_broken` of the server.
+- The flags of NAPTR hold letters and digits. NAPTR has a regular expression or a replacement, not
+  both.
+- An APL network has no bits set past its prefix. The error gives the network to write, such as
+  `192.168.1.0/24`.
+- A CAA tag holds letters and digits. The value of `iodef` is a `mailto:`, `http:` or `https:`
+  URL. A URI starts with a scheme and a colon.
+- The parameters of SVCB and HTTPS follow the rules of the section above.
+
+The server alone checks the rest, such as the value of `issue`, a CNAME beside other data, and a
+null MX beside another MX. The first field with an error takes the focus, as today.
+
+In the text, the checks of today stay: `recordFieldErrors` asks for data, and for the final dot of
+a name in the data of NS, CNAME, DNAME, PTR, MX and SRV. In the fields, a name with no final dot
+goes under the zone instead, with the note of `nameHint`.
+
+### A TLSA record from a certificate
+
+Certificate data takes hex, or a certificate in PEM form, or a public key in PEM form. The PEM text
+never leaves the browser. Only the data that the console makes from it goes in the line.
+`lib/zones/certificate.ts` makes the data:
+
+1. `pemBlocks(text)` finds each block between `-----BEGIN` and `-----END`, and reads its base64
+   into DER bytes.
+2. A block of `CERTIFICATE` is a certificate. A block of `PUBLIC KEY` is a SubjectPublicKeyInfo
+   (SPKI), the public key with the name of its algorithm. A block of `PRIVATE KEY`, or of any key
+   with `PRIVATE` in its label, is refused. Nothing of it goes anywhere.
+3. With the selector 1, `spkiOf(der)` walks the DER of the certificate to its SubjectPublicKeyInfo,
+   the seventh part of `tbsCertificate`, or the sixth where the certificate has no version. The
+   walk reads short and long lengths, and gives null for bytes that do not have that shape. With a
+   public key in PEM form, the block is the SPKI already.
+4. With the matching type 0, Full, the data is the DER of the certificate or of the SPKI, in hex.
+   With 1 it is the SHA-256 of those bytes, and with 2 the SHA-512, through
+   `crypto.subtle.digest`.
+
+`associationData(text, selector, matching, digest)` gives `{ kind: "data"; hex }` or
+`{ kind: "problem"; phrase }`. `digest` is `globalThis.crypto?.subtle`, so a test gives its own.
+The field runs it in the callback of a change of the text, the selector or the matching type, not
+in an effect. The result shows under the field, after "The console makes this data from the
+certificate:". A newer result replaces an older one only where its inputs are still the inputs of
+the field. "Add to changes" waits for a result that is still to come.
+
+Web Crypto gives `crypto.subtle` only in a secure context: a page over HTTPS, or on `localhost`.
+The server serves the console over plain HTTP until it gets TLS (the first row of
+`server-requests.md`). Over plain HTTP, Full still works, because it needs no hash. A hash from a
+PEM gets the error `zones.fields.noHash`. It says that a hash needs HTTPS, and it points to the hex
+data and to `tadoru zone tlsa`, which prints the record on the server. The console has no hash code
+of its own and adds no library for it. The maintainer chose this on 2026-10-26.
+
+A text of two or more certificates, such as a chain, is refused with `zones.fields.pemMany`,
+because the record needs one. The user picks the certificate of the server for usage 1 and 3, and
+the certificate of the authority for 0 and 2. A public key with the selector 0 is refused with
+`zones.fields.pemKey`, because a key has no whole certificate.
+
+### Layout at 360 px
+
+- The form is one column, in the order of the table. A number field is narrow (`max-w-32`), and
+  left-aligned. A name, a string, hex, base64 and PEM fill the width, in the mono face.
+- Hex, PEM, base64 and a TXT string use a text box that wraps with `wrap-anywhere`. A long value
+  never scrolls the dialog sideways.
+- A row of TXT, APL or Parameters is a group, as a server of a stub is. Under the `sm` width, Key
+  sits on its own line beside the remove button, and Value under it. From `sm`, Key, Value and the
+  button share one line.
+- The line of the record wraps with `wrap-anywhere`. The dialog keeps its height limit and scrolls
+  inside, as today.
+
+### Accessibility
+
+- Each field has a label. Its help and its error are in `aria-describedby`, as `RecordInput`
+  does.
+- Each row is a group with a name, such as "Parameter 2". Its remove button has a name with the
+  number, such as "Remove parameter 2". After an add or a remove, the focus goes to the first field
+  of a row, as in the servers of a stub.
+- "Write the data as text" and "Use the fields" move the focus to the first field of the new view.
+  The notes under the switch and under a name field are in an element with `role="status"`. It
+  stays mounted, and it is empty while there is no note, so a screen reader reads each new note.
+- The data that the console makes from a certificate, and its problem, are in an element with
+  `aria-live="polite"`, because the result comes after the user types. The line of the record is
+  not live, because it changes with each key.
+- A select is the native select, so the keyboard and the screen reader of the system work.
+
+### Words on the screen
+
+Each task adds the keys that its fields use to this table, in the commit of its code. The words
+test holds `common.json` to the table, so a key comes with its first use. The keys of
+`01-zones.md` stay as they are. Name, Type and TTL keep their keys. A name field reuses
+`zones.form.nameSpace` and `zones.form.nameDoubled`. The names of registries in the selects, such
+as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
+
+### What this feature does not do
+
+- No Comment field, no expiry time and no replace flag of a record. They wait for server feature
+  11.01, and the row "A comment, an expiry time and a replace flag of a record (11.01)".
+- No automatic `ipv4hint` and `ipv6hint`. The server cannot fill or update them yet. The row
+  "ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target" asks for it. It waits for a decision of the server.
+- No PTR record that an A or AAAA record adds by itself, and no reverse zone that it makes.
+- No DS record from a DNSKEY, and no SSHFP record from a public key of SSH.
+- No field for the SOA, an ANAME, or the types that signing makes, because the route refuses them
+  (ADR-038).
+- No change of the name or the type in "Edit", as ADR-038 point 4 says.
+
+## Tasks
+
+Each task is about 400 changed lines, tests included, in one commit or a few. Each one leaves a
+dialog that works: a type without its fields yet opens in the text, as today, and has no "Use the
+fields". Each task adds its words to the table above.
+
+- [ ] Write `lib/zones/record-text.ts` (`dataWords`) and `lib/zones/record-forms.ts` with the
+      forms of A, AAAA, CNAME, DNAME, PTR, NS and MX, `strictIpv4` and the three entry functions,
+      with their tests. Add the fields and the text to the dialog in
+      `components/zones/record-dialog.tsx` and `components/zones/record-fields.tsx`: the switch,
+      the line of the record, and the read back of an edit. Add the words and extend
+      `tests/lib/zones/words.test.ts` to this table. Update the dialog in `01-zones.md` and
+      `manual/zones.md`. About 700 lines, in three commits: the design, the lib, the dialog.
+- [ ] Add `quoted` and `stringBytes` to `lib/zones/record-text.ts`, and the forms of TXT and
+      HINFO, with the rows of strings, the error of a long string and
+      "Split into strings of 255 bytes", with their tests. Update `manual/zones.md`. About 350
+      lines.
+- [ ] Add the forms of SRV, URI, NAPTR, CAA and RP, and the help of Name by type, with their tests.
+      Update `manual/zones.md`. About 400 lines.
+- [ ] Add the forms of DS, SSHFP, APL and DHCID, with the hex and base64 checks and the rows of
+      networks, with their tests. Update `manual/zones.md`. About 380 lines.
+- [ ] Add the form of TLSA with data in hex, and its length checks, with their tests. Update
+      `manual/zones.md`. About 250 lines.
+- [ ] Write `lib/zones/certificate.ts` (`pemBlocks`, `spkiOf`, `associationData`) with a test
+      certificate and the hashes that `openssl` gives for it, and a test with no Web Crypto. Add
+      the PEM path to the TLSA field. Update `manual/zones.md`. About 350 lines.
+- [ ] Add the forms of SVCB and HTTPS: Priority, Target, and Parameters with `mandatory`, `alpn`,
+      `no-default-alpn` and `port`, with the rules of a service and the note of an alias, with their
+      tests. A record with another key opens in the text. Update `manual/zones.md`. About 400
+      lines.
+- [ ] Add `ipv4hint`, `ipv6hint`, `ech`, `dohpath` and "Another key" to Parameters, with their
+      tests. Update `manual/zones.md`. About 300 lines.
+- [ ] Check the dialog in Chrome against a scratch Tadoru, with screenshots before and after in
+      both themes and at 360 px. Read `manual/zones.md` whole against the screens, and write what
+      the check found under Testing. About 80 lines.
+
+## Testing
+
+- `tests/lib/zones/record-text.test.ts`: `quoted` of a plain word, of a space, of `"` and `\`, of
+  a tab, and of `café`, which writes `caf\195\169`. `dataWords` reads each of them back.
+  `dataWords` of a word with an escape of a byte that is not UTF-8 gives null. `stringBytes` of
+  ASCII and of text with two-byte and four-byte characters.
+- `tests/lib/zones/record-forms.test.ts`, for each type:
+  - `emptyForm` gives the starting values of the table.
+  - `formData` of a filled form gives the line of the table.
+  - The round trip: for the example of each type in "The types you can write" of the server
+    manual, `formData(formOf(type, data, apex), apex)` gives `data`. The examples are copied into
+    the test with their source named.
+  - `formOf` gives null for the generic form, for a number that a select does not offer, for CAA
+    flags of 1, and for too many or too few words. It gives null for a name with no final dot,
+    and for a name whose zone follows an escaping backslash. A TXT, HINFO, NAPTR or URI string with a tab, a line end or
+    another control byte gives null too.
+  - A mixed-case example reads back to data that `sameData` takes as the same.
+  - `entryOnOpen`, `entryAfterType` and `entryAfterSwitch`: A, then TXT, then MX ends in the fields
+    of MX. "Use the fields" on empty text gives the empty form. Text that the fields cannot hold
+    stays, with the note, and a new type clears the note.
+  - `strictIpv4` refuses `192.168.01.10`.
+  - `formErrors` gives each error of the section on checks, and none for a form that the server
+    takes. A name with no final dot goes under the zone.
+  - TXT: a string of 256 bytes has an error, and the split gives strings of 255 bytes at most, with
+    no character cut in two.
+  - RP: `first.last@home.arpa` writes `first\.last.home.arpa.`, and reads back as the same address.
+  - SVCB and HTTPS: the parameters write in the order of their keys, a key twice has an error, a
+    service needs the keys that `mandatory` names, `no-default-alpn` needs `alpn`, and an alias
+    with a parameter has the note and no error. Each `dohpath` rule.
+- `tests/lib/zones/certificate.test.ts`: a test certificate in PEM form gives the hex of Full, and
+  the SHA-256 and the SHA-512 of the certificate and of its SPKI, each equal to the value that
+  `openssl` gives. A certificate with no version field gives its SPKI. A public key in PEM form
+  with the selector 1 works, and with 0 gives `pemKey`. Two certificates give `pemMany`, a private
+  key gives `pemPrivate`, and broken base64 or DER gives `pemBad`. With no `digest`, Full works and
+  a hash gives `noHash`.
+- `tests/lib/zones/words.test.ts`: holds `common.json` to the table of this file, and finds no key
+  in two tables.
+- By hand, against a scratch Tadoru: add a record of each type through the fields, and save. Edit
+  each one, and see that an edit with no change adds nothing to the draft. Edit a record that the
+  server writes in the generic form, and see it open in the text. Make a TLSA record from a
+  certificate on `localhost`, and see the error of a hash over plain HTTP. Each type at 360 px and
+  wide, in both themes, and with the keyboard only.

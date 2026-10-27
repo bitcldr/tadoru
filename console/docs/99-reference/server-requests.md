@@ -32,6 +32,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | A read of `dnssec` and `rebind_protection` of a stub                       | none    | The Add zone dialog, a stub page      |
 | The current hour in `GET /api/stats/hourly` and `GET /api/stats/top`       | none    | The overview                          |
 | A comment, an expiry time and a replace flag of a record (11.01)           | none    | Phase 06                              |
+| ipv4hint and ipv6hint of SVCB and HTTPS from the A and AAAA of the target  | none    | The record dialog                     |
 | An upload of a list file (11.02)                                           | C10     | The Blocklists page                   |
 | An add or a removal of one `[[block]]` or `[[allow]]` name, by its name    | none    | The Rules page and the query log      |
 | The place of an entry, such as `source[2].url`, in each of its refusals    | none    | The three blocking screens            |
