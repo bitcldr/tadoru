@@ -160,6 +160,10 @@ Some fields need more than the table says:
   as `ECDSAP256SHA256`, opens as text, because the server writes the number.
 - DS and SSHFP: the digest types and the fingerprint types of the select each fix a length, so an
   empty digest or fingerprint gets `zones.fields.empty`.
+- TLSA: the matching types SHA2-256 and SHA2-512 fix 32 and 64 bytes. Full holds the data itself,
+  of any length but none, so empty data gets `zones.fields.empty` for each matching type. A usage,
+  a selector or a matching type that the selects lack, such as 255, opens as text, as does a name
+  such as `DANE-EE`. The server takes both.
 - APL: each row needs a network, so an APL record with no networks opens as text. The family
   follows the address: 2 for an address with a colon, else 1. The line writes the network as the
   user typed it, after the family, with `!` for a network left out. A family written in another
@@ -271,7 +275,10 @@ The case of names matters, because `relativeOwner` writes the zone part of a nam
 the zone. `sameData` compares the names of NS, CNAME, DNAME, PTR, MX and SRV without regard to
 case. So an unchanged edit of these types stays no change. Each later task that adds a type with
 names in its data adds the places of those names to `sameData`, with a test. These types are RP,
-NAPTR, SVCB and HTTPS.
+NAPTR, SVCB and HTTPS. `sameData` compares the hex of DS, SSHFP and TLSA joined across its words
+and without regard to case, as the server reads it, and their numbers by value, so `03` is `3`. A
+number written as a name, such as `DANE-EE`, compares as written. Only text that the user typed
+holds a name, because the server writes the number, so such an edit shows as a change.
 
 ### Checks in the browser and on the server
 
@@ -475,6 +482,11 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.dhcidHelp`       | In base64. A DHCP server writes this record, so change it only to fix such a record.                                 |
 | `zones.fields.base64Bad`       | Enter base64: groups of four of the letters, the digits, + and /, with = only at the end.                            |
 | `zones.fields.base64Pad`       | The last character before = is not one that an encoder writes.                                                       |
+| `zones.fields.usage`           | Certificate usage                                                                                                    |
+| `zones.fields.selector`        | Selector                                                                                                             |
+| `zones.fields.matching`        | Matching type                                                                                                        |
+| `zones.fields.association`     | Certificate data                                                                                                     |
+| `zones.fields.associationHelp` | In hex: the certificate or its public key, in full or as a hash. SHA2-256 makes 32 bytes, SHA2-512 makes 64.         |
 
 ### What this feature does not do
 
@@ -513,7 +525,7 @@ fields". Each task adds its words to the table above.
       length by type, with their tests. Update `manual/zones.md`. About 350 lines.
 - [x] Add the forms of APL and DHCID, with the rows of networks and the base64 check, with their
       tests. Update `manual/zones.md`. About 350 lines.
-- [ ] Add the form of TLSA with data in hex, and its length checks, with their tests. Update
+- [x] Add the form of TLSA with data in hex, and its length checks, with their tests. Update
       `manual/zones.md`. About 250 lines.
 - [ ] Write `lib/zones/certificate.ts` (`pemBlocks`, `spkiOf`, `associationData`) with a test
       certificate and the hashes that `openssl` gives for it, and a test with no Web Crypto. Add

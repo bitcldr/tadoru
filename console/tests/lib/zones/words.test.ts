@@ -396,6 +396,7 @@ test("each key that the checks of the record fields give has a text", () => {
     }),
     formErrors({ type: "DHCID", identity: "x" }),
     formErrors({ type: "DHCID", identity: "Zh==" }),
+    formErrors({ type: "TLSA", usage: "3", selector: "1", matching: "1", association: "AB" }),
   ]
   const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
   assert.equal(new Set(keys).size, 20)

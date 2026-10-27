@@ -41,6 +41,8 @@ const EXAMPLES: [string, string][] = [
   ["SSHFP", "4 2 9D3E11F6A0B1C2D3E4F5061728394A5B6C7D8E9FA0B1C2D3E4F506172839B2E1"],
   ["APL", "1:192.168.0.0/16 !1:192.168.1.0/24"],
   ["DHCID", "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA="],
+  // From manual/cli.md of the server, the record that tadoru zone tlsa prints.
+  ["TLSA", "3 1 1 DD6D23ED338B24A325764C9639D762089DC276A9E83FEF2D74E9042BCADA9A77"],
 ]
 
 test("the data of each example reads into the fields and back, byte for byte", () => {
@@ -80,7 +82,7 @@ test("data that the fields cannot hold gives null", () => {
   assert.equal(formOf("CNAME", "", APEX), null)
   assert.equal(formOf("MX", "mail.home.arpa.", APEX), null)
   assert.equal(formOf("MX", "70000 mail.home.arpa.", APEX), null)
-  assert.equal(formOf("TLSA", "3 1 1 3E8A", APEX), null)
+  assert.equal(formOf("SVCB", "1 . alpn=h2", APEX), null)
 })
 
 test("a name with no final dot gives null, so the text keeps its rule", () => {
@@ -131,6 +133,7 @@ test("the types with fields, and the empty form of each", () => {
       "APL",
       "DHCID",
       "TLSA",
+      "SVCB",
     ].filter(hasForm),
     [
       "A",
@@ -150,6 +153,7 @@ test("the types with fields, and the empty form of each", () => {
       "DS",
       "APL",
       "DHCID",
+      "TLSA",
     ],
   )
   assert.deepEqual(emptyForm("A"), { type: "A", address: "" })
@@ -160,7 +164,7 @@ test("the types with fields, and the empty form of each", () => {
   assert.deepEqual(emptyForm("RP"), { type: "RP", mailbox: "", textName: "" })
   assert.deepEqual(emptyForm("SRV"), { type: "SRV", priority: "0", weight: "0", port: "", target: "" })
   assert.deepEqual(emptyForm("URI"), { type: "URI", priority: "10", weight: "1", uri: "" })
-  assert.equal(emptyForm("TLSA"), null)
+  assert.equal(emptyForm("SVCB"), null)
 })
 
 test("formErrors finds an empty field, a bad address, a bad number and a space in a name", () => {
@@ -206,14 +210,14 @@ function fields(entry: Entry): RecordForm | null {
 
 test("an add opens in the fields, and an edit reads its data or opens as text", () => {
   assert.deepEqual(fields(entryOnOpen("A", "", APEX, false)), { type: "A", address: "" })
-  assert.deepEqual(entryOnOpen("TLSA", "", APEX, false), TEXT)
+  assert.deepEqual(entryOnOpen("SVCB", "", APEX, false), TEXT)
   assert.deepEqual(fields(entryOnOpen("MX", "10 mail.home.arpa.", APEX, true)), {
     type: "MX",
     preference: "10",
     exchange: "mail",
   })
   assert.deepEqual(entryOnOpen("A", "\\# 4 C0A8010A", APEX, true), { ...TEXT, note: "openedAsText" })
-  assert.deepEqual(entryOnOpen("TLSA", "3 1 1 3E8A", APEX, true), TEXT)
+  assert.deepEqual(entryOnOpen("SVCB", "1 . alpn=h2", APEX, true), TEXT)
   assert.deepEqual(fields(entryOnOpen("TXT", '"hi" "there"', APEX, true)), { type: "TXT", strings: ["hi", "there"] })
   assert.deepEqual(entryOnOpen("TXT", '"a\\009b"', APEX, true), { ...TEXT, note: "openedAsText" })
 })
@@ -227,11 +231,11 @@ test("the type list from A through TXT to MX ends in the fields of MX", () => {
 })
 
 test("text that a type without fields left gives way to the fields of the new type", () => {
-  const tlsa = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "TLSA", "")
-  assert.deepEqual(tlsa, { entry: TEXT, data: "" })
-  const typed = entryAfterType(tlsa.entry, "TLSA", "MX", "3 1 1 3E8A")
+  const svcb = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "SVCB", "")
+  assert.deepEqual(svcb, { entry: TEXT, data: "" })
+  const typed = entryAfterType(svcb.entry, "SVCB", "MX", "1 . alpn=h2")
   assert.deepEqual(fields(typed.entry), { type: "MX", preference: "10", exchange: "" })
-  assert.equal(typed.data, "3 1 1 3E8A")
+  assert.equal(typed.data, "1 . alpn=h2")
 })
 
 test("a new type keeps text that the user chose for a type with fields, and clears the note", () => {
@@ -797,4 +801,92 @@ test("two texts of one APL record are the same data, so an unchanged edit adds n
   for (const other of ["1:10.0.0.0/8 2:2001:db8::/32", "2:2001:db8::/32 !1:10.0.0.0/8", "2:2001:db8::/32 1:10.0.0.0/9"])
     assert.ok(!sameData("APL", "2:2001:db8::/32 1:10.0.0.0/8", other), other)
   assert.ok(!sameData("APL", "1:x/8", "1:X/8"))
+})
+
+// A SHA-256 hash of TLSA, 32 bytes, as the server writes it.
+const HASH = "DD6D23ED338B24A325764C9639D762089DC276A9E83FEF2D74E9042BCADA9A77"
+
+const tlsa = (association: string, matching = "1"): RecordForm => ({
+  type: "TLSA",
+  usage: "3",
+  selector: "1",
+  matching,
+  association,
+})
+
+test("TLSA starts at 3 1 1, and writes its data in capitals with no separator", () => {
+  assert.deepEqual(emptyForm("TLSA"), tlsa(""))
+  assert.equal(formData(tlsa(HASH.toLowerCase()), APEX), `3 1 1 ${HASH}`)
+  assert.equal(formData(tlsa("dd:6d 23\ned\t33"), APEX), "3 1 1 DD6D23ED33")
+  assert.equal(formData(tlsa(" "), APEX), "3 1 1")
+  assert.deepEqual(formOf("TLSA", `3 1 1 ${HASH}`, APEX), tlsa(HASH))
+  // RFC 6698 section 2.2 lets the data stand in several words, and the server joins them.
+  assert.deepEqual(formOf("TLSA", `3 1 1 ${HASH.slice(0, 28)} ${HASH.slice(28).toLowerCase()}`, APEX), {
+    ...tlsa(HASH.slice(0, 28) + HASH.slice(28).toLowerCase()),
+  })
+  assert.deepEqual(formOf("TLSA", "2 0 0 30820122", APEX), {
+    type: "TLSA",
+    usage: "2",
+    selector: "0",
+    matching: "0",
+    association: "30820122",
+  })
+  assert.deepEqual(formOf("TLSA", "3 1 1", APEX), tlsa(""))
+})
+
+test("TLSA data that the fields cannot hold gives null", () => {
+  for (const data of [
+    `DANE-EE SPKI SHA2-256 ${HASH}`,
+    `dane-ee 1 1 ${HASH}`,
+    `4 1 1 ${HASH}`,
+    `3 2 1 ${HASH}`,
+    `3 1 3 ${HASH}`,
+    "255 255 255",
+    `03 1 1 ${HASH}`,
+    `3 1 1 "${HASH}"`,
+    "3 1 1 DD:6D",
+    "3 1 1 DD\\065",
+    "3 1",
+    "\\# 3 030101",
+  ])
+    assert.equal(formOf("TLSA", data, APEX), null, data)
+})
+
+test("formErrors of TLSA: hex, and the length that the matching type fixes", () => {
+  assert.deepEqual(keysOf(tlsa(HASH)), {})
+  assert.deepEqual(keysOf(tlsa("")), { association: "zones.fields.empty" })
+  assert.deepEqual(keysOf(tlsa("", "0")), { association: "zones.fields.empty" })
+  assert.deepEqual(keysOf(tlsa(`${HASH}G`)), { association: "zones.fields.hexBad" })
+  assert.deepEqual(keysOf(tlsa(`${HASH}A`)), { association: "zones.fields.hexBad" })
+  assert.deepEqual(formErrors(tlsa("ABCD")).association, {
+    key: "zones.fields.hexLength",
+    values: { bytes: 32, digits: 64, entered: 4 },
+  })
+  assert.deepEqual(formErrors(tlsa(HASH, "2")).association, {
+    key: "zones.fields.hexLength",
+    values: { bytes: 64, digits: 128, entered: 64 },
+  })
+  assert.deepEqual(keysOf(tlsa(HASH.repeat(2), "2")), {})
+  // Full holds the certificate or the key itself, of any length but none.
+  for (const association of ["AB", HASH, HASH.repeat(30)])
+    assert.deepEqual(keysOf(tlsa(association, "0")), {}, association)
+  assert.deepEqual(keysOf(tlsa(HASH.replace(/(..)/g, "$1:"))), {})
+})
+
+test("hex that differs only in case or in its words is the same data", () => {
+  assertSameUpToCase("TLSA", `3 1 1 ${HASH.toLowerCase()}`)
+  assert.ok(sameData("TLSA", `3 1 1 ${HASH.slice(0, 28)} ${HASH.slice(28)}`, `3 1 1 ${HASH.toLowerCase()}`))
+  assert.ok(sameData("DS", `12345 13 2 ${DIGEST.toLowerCase()}`, `12345 13 2 ${DIGEST}`))
+  assert.ok(sameData("SSHFP", `4 2 ${DIGEST.toLowerCase()}`, `4 2 ${DIGEST}`))
+  const old = `_443._tcp.www.home.arpa. 300 IN TLSA 3 1 1 ${HASH}`
+  assert.equal(editOfRow(old, `3 1 1 ${HASH.toLowerCase()}`), null)
+  // A number compares by its value, and a name as written.
+  assert.ok(sameData("TLSA", `03 1 1 ${HASH}`, `3 1 1 ${HASH.toLowerCase()}`))
+  assert.ok(sameData("DS", `012345 013 02 ${DIGEST}`, `12345 13 2 ${DIGEST}`))
+  assert.ok(!sameData("TLSA", `DANE-EE 1 1 ${HASH}`, `3 1 1 ${HASH}`))
+  assert.ok(!sameData("TLSA", `0256 1 1 ${HASH}`, `256 1 1 ${HASH}`))
+  for (const other of [`2 1 1 ${HASH}`, `3 1 2 ${HASH}`, `3 1 1 ${HASH.slice(2)}AA`, "3 1 1"])
+    assert.ok(!sameData("TLSA", `3 1 1 ${HASH}`, other), other)
+  assert.ok(!sameData("SSHFP", "4 2 AB", "4 2 AB 12"))
+  assert.ok(!sameData("TLSA", '3 1 1 "ab"', '3 1 1 "AB"'))
 })

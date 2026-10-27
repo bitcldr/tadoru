@@ -12,6 +12,7 @@ import { NaptrFields } from "@/components/zones/fields/naptr"
 import { RpFields } from "@/components/zones/fields/rp"
 import { SrvFields } from "@/components/zones/fields/srv"
 import { SshfpFields } from "@/components/zones/fields/sshfp"
+import { TlsaFields } from "@/components/zones/fields/tlsa"
 import { TxtFields } from "@/components/zones/fields/txt"
 import { UriFields } from "@/components/zones/fields/uri"
 import type { FormErrors, RecordForm } from "@/lib/zones/record-forms"
@@ -57,6 +58,8 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
       return <DsFields form={form} errors={errors} onChange={onChange} />
     case "SSHFP":
       return <SshfpFields form={form} errors={errors} onChange={onChange} />
+    case "TLSA":
+      return <TlsaFields form={form} errors={errors} onChange={onChange} />
     case "APL":
       return <AplFields form={form} errors={errors} onChange={onChange} />
     case "DHCID":

@@ -29,6 +29,7 @@ export type RecordForm =
   | { type: "URI"; priority: string; weight: string; uri: string }
   | { type: "DS"; keyTag: string; algorithm: string; digestType: string; digest: string }
   | { type: "SSHFP"; algorithm: string; fingerprintType: string; fingerprint: string }
+  | { type: "TLSA"; usage: string; selector: string; matching: string; association: string }
   | AplForm
   | { type: "DHCID"; identity: string }
 
@@ -81,6 +82,28 @@ export const FINGERPRINT_TYPES: Choice[] = [
   { value: "2", name: "SHA-256", bytes: 32 },
 ]
 
+// The certificate usages of TLSA, the selectors and the matching types, by
+// their names of RFC 7218. A matching type of a hash has the length that the
+// zone holds the data to (rule_broken of the server). Full holds the data
+// itself, of any length but none.
+export const TLSA_USAGES: Choice[] = [
+  { value: "0", name: "PKIX-TA" },
+  { value: "1", name: "PKIX-EE" },
+  { value: "2", name: "DANE-TA" },
+  { value: "3", name: "DANE-EE" },
+]
+
+export const TLSA_SELECTORS: Choice[] = [
+  { value: "0", name: "Cert" },
+  { value: "1", name: "SPKI" },
+]
+
+export const TLSA_MATCHING: Choice[] = [
+  { value: "0", name: "Full" },
+  { value: "1", name: "SHA2-256", bytes: 32 },
+  { value: "2", name: "SHA2-512", bytes: 64 },
+]
+
 // The tags that the select of CAA offers. "other" is "Another tag", which
 // takes its name from Tag name.
 export const CAA_TAGS = ["issue", "issuewild", "iodef", "issuemail", "other"] as const
@@ -130,6 +153,7 @@ const FORM_TYPES = [
   "SSHFP",
   "APL",
   "DHCID",
+  "TLSA",
 ] as const
 
 type FormType = (typeof FORM_TYPES)[number]
@@ -167,6 +191,8 @@ export function emptyForm(type: string): RecordForm | null {
       return { type, keyTag: "", algorithm: "", digestType: "2", digest: "" }
     case "SSHFP":
       return { type, algorithm: "", fingerprintType: "2", fingerprint: "" }
+    case "TLSA":
+      return { type, usage: "3", selector: "1", matching: "1", association: "" }
     case "APL":
       return { type, networks: [{ network: "", leaveOut: false }] }
     case "DHCID":
@@ -208,6 +234,8 @@ export function formData(form: RecordForm, apex: string): string {
       return leading([form.keyTag.trim(), form.algorithm, form.digestType, hexData(form.digest)])
     case "SSHFP":
       return leading([form.algorithm, form.fingerprintType, hexData(form.fingerprint)])
+    case "TLSA":
+      return leading([form.usage, form.selector, form.matching, hexData(form.association)])
     case "APL":
       return leading(form.networks.map(aplItem))
     case "DHCID":
@@ -253,6 +281,17 @@ export function formOf(type: string, data: string, apex: string): RecordForm | n
       const fingerprint = hexOf(hex)
       if (picked === null || kind === null || fingerprint === null) return null
       return { type, algorithm: picked, fingerprintType: kind, fingerprint }
+    }
+    case "TLSA": {
+      // A number written as a name, such as DANE-EE, opens as text, because
+      // the server writes the number.
+      const [first, second, third, ...hex] = raw
+      const usage = choiceOf(first, TLSA_USAGES)
+      const selector = choiceOf(second, TLSA_SELECTORS)
+      const matching = choiceOf(third, TLSA_MATCHING)
+      const association = hexOf(hex)
+      if (usage === null || selector === null || matching === null || association === null) return null
+      return { type, usage, selector, matching, association }
     }
     case "APL": {
       // A record with no networks opens as text, because each row needs a
@@ -387,6 +426,9 @@ export function formErrors(form: RecordForm): FormErrors {
     case "SSHFP":
       add("algorithm", pickError(form.algorithm))
       add("fingerprint", hexError(form.fingerprint, FINGERPRINT_TYPES, form.fingerprintType))
+      break
+    case "TLSA":
+      add("association", hexError(form.association, TLSA_MATCHING, form.matching))
       break
     case "APL":
       form.networks.forEach((row, index) => add(`networks.${index}`, networkError(row.network)))
