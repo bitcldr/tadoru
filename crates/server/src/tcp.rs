@@ -1319,10 +1319,8 @@ mod tests {
     ///
     /// This does not prove answers can arrive out of order. Sorting the
     /// identifiers hides the order, and every query here takes the same time, so
-    /// no answer has the chance to overtake another. The mechanism is in place:
-    /// each query is spawned and sends when it finishes. Proving it needs a
-    /// pipeline that can be slow, which arrives with upstream queries in
-    /// phase 02.
+    /// no answer has the chance to overtake another.
+    /// `a_fast_answer_overtakes_a_slow_one_on_the_same_connection` proves that.
     #[tokio::test]
     async fn every_pipelined_query_is_answered_once() {
         let (mut client, _task) = connected();
@@ -1345,6 +1343,50 @@ mod tests {
 
         seen.sort_unstable();
         assert_eq!(seen, (1..=count).collect::<Vec<_>>());
+    }
+
+    /// An answer does not wait for the slower query sent before it (RFC 7766 section 7). The
+    /// first query goes to an upstream that takes 600 milliseconds. The other two are answered
+    /// from the local zone, and their answers must arrive first. A connection that read, answered
+    /// and wrote one query at a time would return the slow one first.
+    ///
+    /// The ids are compared in the order they arrive. `every_pipelined_query_is_answered_once`
+    /// sorts them, which hides the order.
+    #[tokio::test]
+    async fn a_fast_answer_overtakes_a_slow_one_on_the_same_connection() {
+        let upstream = crate::testing::slow_upstream(Duration::from_millis(600)).await;
+        let service = crate::testing::forwarding(upstream, Duration::from_millis(3000));
+        let (mut client, task) = connected_to(service);
+
+        write_message(
+            &mut client,
+            &query_bytes(1, b"\x04slow\x07example\x03net\x00"),
+        )
+        .await
+        .unwrap();
+        for id in [2, 3] {
+            write_message(&mut client, &query_bytes(id, b"\x07example\x04test\x00"))
+                .await
+                .unwrap();
+        }
+
+        let mut arrived = Vec::new();
+        for _ in 0..3 {
+            let answer = tokio::time::timeout(Duration::from_secs(5), read_message(&mut client))
+                .await
+                .expect("answered in time")
+                .unwrap();
+            let message = Message::parse(&answer).unwrap();
+            assert_eq!(message.rcode(), Rcode::NOERROR, "query {}", message.id);
+            arrived.push(message.id);
+        }
+
+        // The two local answers leave in either order, and the slow one comes last.
+        assert_eq!(arrived[2], 1, "the slow answer came in order {arrived:?}");
+        arrived.sort_unstable();
+        assert_eq!(arrived, [1, 2, 3], "an identifier came back twice or never");
+        drop(client);
+        task.await.unwrap();
     }
 
     /// A query we cannot read gets no answer, and the connection carries on.
