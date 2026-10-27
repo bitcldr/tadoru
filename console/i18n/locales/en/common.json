@@ -1785,7 +1785,12 @@
       "dhcid": "DHCP identity",
       "dhcidHelp": "In base64. A DHCP server writes this record, so change it only to fix such a record.",
       "base64Bad": "Enter base64: groups of four of the letters, the digits, + and /, with = only at the end.",
-      "base64Pad": "The last character before = is not one that an encoder writes."
+      "base64Pad": "The last character before = is not one that an encoder writes.",
+      "usage": "Certificate usage",
+      "selector": "Selector",
+      "matching": "Matching type",
+      "association": "Certificate data",
+      "associationHelp": "In hex: the certificate or its public key, in full or as a hash. SHA2-256 makes 32 bytes, SHA2-512 makes 64."
     }
   },
   "settingsTableMembers": {

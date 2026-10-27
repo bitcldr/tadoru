@@ -291,7 +291,7 @@ To add a record:
    that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
-A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA, URI, DS, SSHFP, APL and DHCID have fields. The other
+A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA, URI, DS, SSHFP, TLSA, APL and DHCID have fields. The other
 types have one "Data" field. Write their data as in a zone file, with a final dot after each name,
 such as `nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as
 text". "Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps
@@ -349,11 +349,21 @@ An SSHFP record holds the fingerprint of a key of an SSH server. It has "Algorit
 "Pick one", "Fingerprint type", which starts at SHA-256 (2), and "Fingerprint". On the SSH server,
 `ssh-keygen -r` and the host name print the records of its keys.
 
-"Digest" and "Fingerprint" take hex. The dialog leaves out spaces, tabs, colons and line ends, and
-writes the hex in capitals, as the server does. Each digest type and fingerprint type fixes a
-length: SHA-1 makes 20 bytes, SHA-384 makes 48, and the others make 32. If the hex has another
-length, the dialog says how many bytes it needs. A record opens as text if its algorithm or its
-type is not in the list, or if its algorithm is written as a name, such as `ECDSAP256SHA256`.
+A TLSA record holds the certificate of a TLS server, or its public key, for DANE. It has
+"Certificate usage", which starts at DANE-EE (3), "Selector", which starts at SPKI (1), "Matching
+type", which starts at SHA2-256 (1), and "Certificate data". The selector says if the data is the
+whole certificate or only its public key. The matching type says if the data is in full or a hash.
+DANE-EE (3) matches the certificate or key of the server itself. DANE-TA (2) matches an authority
+that signed it. PKIX-EE (1) and PKIX-TA (0) are the same, but the client also checks the certificate
+against a public authority. On the server, `tadoru zone tlsa` prints the record of a certificate.
+
+"Digest", "Fingerprint" and "Certificate data" take hex. The dialog leaves out spaces, tabs, colons
+and line ends, and writes the hex in capitals, as the server does. Each digest type, fingerprint
+type and matching type of a hash fixes a length: SHA-1 makes 20 bytes, SHA-384 makes 48, SHA2-512
+makes 64, and the others make 32. If the hex has another length, the dialog says how many bytes it
+needs. Full takes data of any length, but not none. A record opens as text if one of its numbers is
+not in the list, such as a TLSA usage of 255, or if a number is written as a name, such as
+`ECDSAP256SHA256` or `DANE-EE`. An edit that changes only the case of the hex is no change.
 
 An APL record holds a list of networks. Each network has its own row, "Network 1", "Network 2" and
 so on, with a check box "Leave this network out". Write each network with its prefix, such as

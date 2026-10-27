@@ -377,6 +377,22 @@ export function sameData(type: string, a: string, b: string): boolean {
     const [left, right] = [aplItemsOf(a), aplItemsOf(b)]
     return left !== null && right !== null && JSON.stringify(left) === JSON.stringify(right)
   }
+  const maxes = HEX_HEADS[upper]
+  if (maxes !== undefined) {
+    // The numbers by their value, then the hex joined across its words and
+    // without regard to case, as the server reads them. A number written as
+    // a name compares as written.
+    const parts = (text: string) => {
+      const words = text.trim().split(/\s+/)
+      const numbers = words
+        .slice(0, maxes.length)
+        .map((word, at) => (/^\d+$/.test(word) && Number(word) <= (maxes[at] ?? 0) ? String(Number(word)) : word))
+      const hex = words.slice(maxes.length).join("")
+      return /^[0-9A-Fa-f]*$/.test(hex) ? [...numbers, hex.toUpperCase()].join(" ") : null
+    }
+    const left = parts(a)
+    return left !== null && left === parts(b)
+  }
   const places = NAME_WORDS[upper]
   if (places !== undefined) {
     const [left, right] = [dataWords(a), dataWords(b)]
@@ -395,6 +411,14 @@ export function sameData(type: string, a: string, b: string): boolean {
 // more than one name, by the words of the data. Each other word compares as
 // it is written.
 const NAME_WORDS: Readonly<Record<string, number[]>> = { RP: [0, 1], NAPTR: [5] }
+
+// The numbers before the hex of each type whose data ends in hex, each by
+// the largest value that the server reads in its place.
+const HEX_HEADS: Readonly<Record<string, number[]>> = {
+  DS: [65535, 255, 255],
+  SSHFP: [255, 255],
+  TLSA: [255, 255, 255],
+}
 
 // The canonical form of an IPv4 address, or null.
 export function ipv4(text: string): string | null {
