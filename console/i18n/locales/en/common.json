@@ -1773,7 +1773,19 @@
       "hexLength": "This needs {{bytes}} bytes, which is {{digits}} hex digits. It has {{entered}}.",
       "fingerprintType": "Fingerprint type",
       "fingerprint": "Fingerprint",
-      "fingerprintHelp": "In hex. On the SSH server, ssh-keygen -r and the host name print the records of its keys."
+      "fingerprintHelp": "In hex. On the SSH server, ssh-keygen -r and the host name print the records of its keys.",
+      "network": "Network {{number}}",
+      "networkHelp": "An IPv4 or IPv6 network with its prefix, such as 192.168.0.0/16 or 2001:db8::/32.",
+      "networkBad": "Enter a network with its prefix, such as 192.168.0.0/16.",
+      "prefixLong": "The prefix of this address is at most {{max}}.",
+      "networkBits": "The address has bits set past the prefix. Write {{network}}.",
+      "leaveOut": "Leave this network out",
+      "addNetwork": "Add a network",
+      "removeNetwork": "Remove network {{number}}",
+      "dhcid": "DHCP identity",
+      "dhcidHelp": "In base64. A DHCP server writes this record, so change it only to fix such a record.",
+      "base64Bad": "Enter base64: groups of four of the letters, the digits, + and /, with = only at the end.",
+      "base64Pad": "The last character before = is not one that an encoder writes."
     }
   },
   "settingsTableMembers": {

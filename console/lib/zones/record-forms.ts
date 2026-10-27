@@ -29,6 +29,8 @@ export type RecordForm =
   | { type: "URI"; priority: string; weight: string; uri: string }
   | { type: "DS"; keyTag: string; algorithm: string; digestType: string; digest: string }
   | { type: "SSHFP"; algorithm: string; fingerprintType: string; fingerprint: string }
+  | AplForm
+  | { type: "DHCID"; identity: string }
 
 // The numbers that a select offers, each with the name of its registry and,
 // for a hash, the bytes that it makes. An empty value is "Pick one".
@@ -91,6 +93,12 @@ const CAA_CRITICAL = 128
 // The strings of a TXT record, one for each row, in the order of the rows.
 export type TxtForm = { type: "TXT"; strings: string[] }
 
+// The networks of an APL record, one for each row, in the order of the rows.
+// A network left out is written with a "!".
+export type AplForm = { type: "APL"; networks: AplNetwork[] }
+
+export type AplNetwork = { network: string; leaveOut: boolean }
+
 // The error of each field, by the name of the field.
 export type FormErrors = Partial<Record<string, Phrase>>
 
@@ -120,6 +128,8 @@ const FORM_TYPES = [
   "URI",
   "DS",
   "SSHFP",
+  "APL",
+  "DHCID",
 ] as const
 
 type FormType = (typeof FORM_TYPES)[number]
@@ -157,6 +167,10 @@ export function emptyForm(type: string): RecordForm | null {
       return { type, keyTag: "", algorithm: "", digestType: "2", digest: "" }
     case "SSHFP":
       return { type, algorithm: "", fingerprintType: "2", fingerprint: "" }
+    case "APL":
+      return { type, networks: [{ network: "", leaveOut: false }] }
+    case "DHCID":
+      return { type, identity: "" }
     default:
       return { type, target: "" }
   }
@@ -194,6 +208,10 @@ export function formData(form: RecordForm, apex: string): string {
       return leading([form.keyTag.trim(), form.algorithm, form.digestType, hexData(form.digest)])
     case "SSHFP":
       return leading([form.algorithm, form.fingerprintType, hexData(form.fingerprint)])
+    case "APL":
+      return leading(form.networks.map(aplItem))
+    case "DHCID":
+      return form.identity.replace(/[ \t\r\n]/g, "")
     default:
       return dataName(form.target, apex)
   }
@@ -235,6 +253,20 @@ export function formOf(type: string, data: string, apex: string): RecordForm | n
       const fingerprint = hexOf(hex)
       if (picked === null || kind === null || fingerprint === null) return null
       return { type, algorithm: picked, fingerprintType: kind, fingerprint }
+    }
+    case "APL": {
+      // A record with no networks opens as text, because each row needs a
+      // network.
+      const networks = raw.map(aplNetworkOf)
+      if (networks.length === 0 || networks.some((network) => network === null)) return null
+      return { type, networks: networks.filter((network) => network !== null) }
+    }
+    case "DHCID": {
+      // The server joins the words of the base64 before it reads them.
+      const identity = raw.join("")
+      return raw.length > 0 && raw.every((word) => /^[A-Za-z0-9+/=]+$/.test(word)) && base64Error(identity) === null
+        ? { type, identity }
+        : null
     }
     case "A":
     case "AAAA": {
@@ -356,6 +388,14 @@ export function formErrors(form: RecordForm): FormErrors {
       add("algorithm", pickError(form.algorithm))
       add("fingerprint", hexError(form.fingerprint, FINGERPRINT_TYPES, form.fingerprintType))
       break
+    case "APL":
+      form.networks.forEach((row, index) => add(`networks.${index}`, networkError(row.network)))
+      break
+    case "DHCID": {
+      const identity = formData(form, "")
+      add("identity", identity === "" ? phrase("zones.fields.empty") : base64Error(identity))
+      break
+    }
     default:
       add("target", nameError(form.target))
   }
@@ -470,6 +510,108 @@ function hexError(text: string, types: Choice[], type: string): Phrase | null {
   const bytes = types.find((choice) => choice.value === type)?.bytes
   if (bytes === undefined || hex.length === bytes * 2) return null
   return { key: "zones.fields.hexLength", values: { bytes, digits: bytes * 2, entered: hex.length } }
+}
+
+// One item of APL, `[!]family:address/prefix`, as the server writes it. The
+// family follows the address: 2 where it holds a colon, else 1. An empty row
+// gives nothing.
+function aplItem({ network, leaveOut }: AplNetwork): string {
+  const bare = network.trim()
+  if (bare === "") return ""
+  return `${leaveOut ? "!" : ""}${bare.includes(":") ? 2 : 1}:${bare}`
+}
+
+// The row of an item of APL, or null where the fields cannot hold it: a
+// family other than 1 and 2, written in another way, or that does not fit
+// its address, and an address or a prefix that the server does not read.
+function aplNetworkOf(word: string): AplNetwork | null {
+  const match = /^(!?)([12]):(.+)$/.exec(word)
+  const network = match?.[3] ?? ""
+  const read = networkOf(network)
+  if (match === null || read === null || String(read.family) !== match[2]) return null
+  return { network, leaveOut: match[1] === "!" }
+}
+
+type Network = { family: 1 | 2; bytes: number[]; prefix: number }
+
+// An item of APL as the server reads it, so two texts of one item compare
+// equal: the family as a number, the prefix as a number, and the bytes of
+// the address.
+export type AplItem = Network & { leaveOut: boolean }
+
+// The items of the data of an APL record, or null where a word does not
+// read. sameData compares them.
+export function aplItemsOf(data: string): AplItem[] | null {
+  const words = dataWords(data)
+  if (words === null || words.some((word) => word.quoted)) return null
+  const items: AplItem[] = []
+  for (const { raw } of words) {
+    const match = /^(!?)(\d+):(.+)$/.exec(raw)
+    const read = networkOf(match?.[3] ?? "")
+    if (match === null || read === null || Number(match[2]) !== read.family) return null
+    items.push({ ...read, leaveOut: match[1] === "!" })
+  }
+  return items
+}
+
+// A network as the server reads it: an address, a slash, and a prefix in
+// digits. An address with a colon is IPv6.
+function networkOf(text: string): Network | null {
+  const slash = text.lastIndexOf("/")
+  const [address, prefix] = [text.slice(0, slash), text.slice(slash + 1)]
+  if (slash < 0 || !/^\d+$/.test(prefix)) return null
+  const family = address.includes(":") ? 2 : 1
+  const bytes = family === 1 ? ipv4Bytes(address) : ipv6Bytes(address)
+  return bytes === null ? null : { family, bytes, prefix: Number(prefix) }
+}
+
+function ipv4Bytes(address: string): number[] | null {
+  return strictIpv4(address) === null ? null : address.split(".").map(Number)
+}
+
+// The 16 bytes of an IPv6 address, from the form that ipv6 gives, in which
+// each group is hex and "::" stands for the groups of zero.
+function ipv6Bytes(address: string): number[] | null {
+  const canonical = ipv6(address)?.replace(/^\[|\]$/g, "")
+  if (canonical === undefined) return null
+  const [head = "", tail] = canonical.split("::")
+  const groups = (text: string) => (text === "" ? [] : text.split(":").map((group) => Number.parseInt(group, 16)))
+  const [left, right] = [groups(head), groups(tail ?? "")]
+  const all = tail === undefined ? left : [...left, ...Array<number>(8 - left.length - right.length).fill(0), ...right]
+  return all.flatMap((group) => [group >> 8, group & 0xff])
+}
+
+// A network has a prefix of at most the bits of its address, and no bit set
+// past its prefix. The error gives the network to write.
+function networkError(text: string): Phrase | null {
+  const bare = text.trim()
+  if (bare === "") return phrase("zones.fields.empty")
+  const read = networkOf(bare)
+  if (read === null) return phrase("zones.fields.networkBad")
+  const max = read.bytes.length * 8
+  if (read.prefix > max) return { key: "zones.fields.prefixLong", values: { max } }
+  const kept = read.bytes.map((byte, at) => byte & ((0xff00 >> Math.min(8, Math.max(0, read.prefix - at * 8))) & 0xff))
+  if (kept.every((byte, at) => byte === read.bytes[at])) return null
+  const address =
+    read.family === 1
+      ? kept.join(".")
+      : (ipv6(
+          kept
+            .flatMap((byte, at) => (at % 2 === 0 ? [((byte << 8) | (kept[at + 1] ?? 0)).toString(16)] : []))
+            .join(":"),
+        )?.replace(/^\[|\]$/g, "") ?? "")
+  return { key: "zones.fields.networkBits", values: { network: `${address}/${read.prefix}` } }
+}
+
+// Base64 as the server reads it (base64::read): whole groups of four, at
+// most two "=" and only at the end, and zero in the bits that the "=" pad.
+// The last rule has its own error, because an encoder never breaks it.
+function base64Error(text: string): Phrase | null {
+  const padding = /=*$/.exec(text)?.[0].length ?? 0
+  const body = text.slice(0, text.length - padding)
+  if (text.length % 4 !== 0 || padding > 2 || !/^[A-Za-z0-9+/]*$/.test(body)) return phrase("zones.fields.base64Bad")
+  const last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".indexOf(body.slice(-1))
+  return padding === 0 || (last & (padding === 1 ? 0b11 : 0b1111)) === 0 ? null : phrase("zones.fields.base64Pad")
 }
 
 function pickError(value: string): Phrase | null {

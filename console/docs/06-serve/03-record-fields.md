@@ -153,8 +153,17 @@ Some fields need more than the table says:
   as `ECDSAP256SHA256`, opens as text, because the server writes the number.
 - DS and SSHFP: the digest types and the fingerprint types of the select each fix a length, so an
   empty digest or fingerprint gets `zones.fields.empty`.
+- APL: each row needs a network, so an APL record with no networks opens as text. The family
+  follows the address: 2 for an address with a colon, else 1. The line writes the network as the
+  user typed it, after the family, with `!` for a network left out. A family written in another
+  way, such as `01`, opens as text. This was decided on 2026-10-27, because the dialog cannot send
+  an APL record with no networks.
 - DHCID: the help says that a DHCP server writes this record, and that a user changes it only to
-  fix such a record.
+  fix such a record. The field takes spaces, tabs and line ends, and leaves them out. Base64 that
+  the text splits into words reads into one field, because the server joins the words. The check
+  is that of the server: whole groups of four, at most two `=` and only at the end, and zero in the
+  bits that the `=` pad. The last rule has its own error, `zones.fields.base64Pad`, such as for
+  `Zh==`.
 
 ### The parameters of SVCB and HTTPS
 
@@ -447,6 +456,18 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.fingerprintType` | Fingerprint type                                                                                                     |
 | `zones.fields.fingerprint`     | Fingerprint                                                                                                          |
 | `zones.fields.fingerprintHelp` | In hex. On the SSH server, ssh-keygen -r and the host name print the records of its keys.                            |
+| `zones.fields.network`         | Network {{number}}                                                                                                   |
+| `zones.fields.networkHelp`     | An IPv4 or IPv6 network with its prefix, such as 192.168.0.0/16 or 2001:db8::/32.                                    |
+| `zones.fields.networkBad`      | Enter a network with its prefix, such as 192.168.0.0/16.                                                             |
+| `zones.fields.prefixLong`      | The prefix of this address is at most {{max}}.                                                                       |
+| `zones.fields.networkBits`     | The address has bits set past the prefix. Write {{network}}.                                                         |
+| `zones.fields.leaveOut`        | Leave this network out                                                                                               |
+| `zones.fields.addNetwork`      | Add a network                                                                                                        |
+| `zones.fields.removeNetwork`   | Remove network {{number}}                                                                                            |
+| `zones.fields.dhcid`           | DHCP identity                                                                                                        |
+| `zones.fields.dhcidHelp`       | In base64. A DHCP server writes this record, so change it only to fix such a record.                                 |
+| `zones.fields.base64Bad`       | Enter base64: groups of four of the letters, the digits, + and /, with = only at the end.                            |
+| `zones.fields.base64Pad`       | The last character before = is not one that an encoder writes.                                                       |
 
 ### What this feature does not do
 
@@ -483,7 +504,7 @@ fields". Each task adds its words to the table above.
       lines.
 - [x] Add the forms of DS and SSHFP, with the selects of their registries, the hex check and its
       length by type, with their tests. Update `manual/zones.md`. About 350 lines.
-- [ ] Add the forms of APL and DHCID, with the rows of networks and the base64 check, with their
+- [x] Add the forms of APL and DHCID, with the rows of networks and the base64 check, with their
       tests. Update `manual/zones.md`. About 350 lines.
 - [ ] Add the form of TLSA with data in hex, and its length checks, with their tests. Update
       `manual/zones.md`. About 250 lines.

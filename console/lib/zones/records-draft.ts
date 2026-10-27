@@ -9,6 +9,7 @@ import type { Phrase } from "../phrase.ts"
 import type { Pending } from "../settings/draft.ts"
 import { keyFor, type Random } from "../settings/key.ts"
 import { sameValue } from "../settings/values.ts"
+import { aplItemsOf } from "./record-forms.ts"
 import { dataWords } from "./record-text.ts"
 import { relativeOwner } from "./view.ts"
 
@@ -371,6 +372,11 @@ export function sameData(type: string, a: string, b: string): boolean {
   const upper = type.toUpperCase()
   if (upper === "A") return ipv4(a) !== null && ipv4(a) === ipv4(b)
   if (upper === "AAAA") return ipv6(a) !== null && ipv6(a) === ipv6(b)
+  if (upper === "APL") {
+    // Each item by its negation, family, prefix and address bytes, in order.
+    const [left, right] = [aplItemsOf(a), aplItemsOf(b)]
+    return left !== null && right !== null && JSON.stringify(left) === JSON.stringify(right)
+  }
   const places = NAME_WORDS[upper]
   if (places !== undefined) {
     const [left, right] = [dataWords(a), dataWords(b)]
