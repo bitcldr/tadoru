@@ -15,7 +15,7 @@ import {
   strictIpv4,
   withSplit,
 } from "../../../lib/zones/record-forms.ts"
-import { sameData } from "../../../lib/zones/records-draft.ts"
+import { editOfRow, sameData } from "../../../lib/zones/records-draft.ts"
 
 const APEX = "home.arpa."
 
@@ -39,6 +39,8 @@ const EXAMPLES: [string, string][] = [
   ["URI", '10 1 "ftp://ftp1.example.com/public"'],
   ["DS", "12345 13 2 3E8A1F0B2C4D6E8F00112233445566778899AABBCCDDEEFF0011223344556677"],
   ["SSHFP", "4 2 9D3E11F6A0B1C2D3E4F5061728394A5B6C7D8E9FA0B1C2D3E4F506172839B2E1"],
+  ["APL", "1:192.168.0.0/16 !1:192.168.1.0/24"],
+  ["DHCID", "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA="],
 ]
 
 test("the data of each example reads into the fields and back, byte for byte", () => {
@@ -126,9 +128,29 @@ test("the types with fields, and the empty form of each", () => {
       "CAA",
       "URI",
       "DS",
+      "APL",
+      "DHCID",
       "TLSA",
     ].filter(hasForm),
-    ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "NAPTR", "CAA", "URI", "DS"],
+    [
+      "A",
+      "AAAA",
+      "CNAME",
+      "DNAME",
+      "PTR",
+      "NS",
+      "MX",
+      "TXT",
+      "HINFO",
+      "RP",
+      "SRV",
+      "NAPTR",
+      "CAA",
+      "URI",
+      "DS",
+      "APL",
+      "DHCID",
+    ],
   )
   assert.deepEqual(emptyForm("A"), { type: "A", address: "" })
   assert.deepEqual(emptyForm("NS"), { type: "NS", target: "" })
@@ -671,4 +693,108 @@ test("an empty field ends the line, so no later part moves into its place", () =
   assert.equal(formData({ type: "DS", keyTag: "1", algorithm: "", digestType: "2", digest: "05" }, APEX), "1")
   assert.equal(formData({ type: "SRV", priority: "0", weight: "", port: "5060", target: "sip" }, APEX), "0")
   assert.equal(formData({ type: "MX", preference: "", exchange: "mail" }, APEX), "")
+})
+
+// The networks of APL, each as the server writes it (write_text). A "!"
+// marks a network left out.
+const aplOf = (...networks: string[]): RecordForm => ({
+  type: "APL",
+  networks: networks.map((network) => ({ network: network.replace(/^!/, ""), leaveOut: network.startsWith("!") })),
+})
+
+test("APL starts with one row, and writes each network with its family and its !", () => {
+  assert.deepEqual(emptyForm("APL"), { type: "APL", networks: [{ network: "", leaveOut: false }] })
+  assert.equal(formData(aplOf(" 192.168.0.0/16 ", "!2001:db8::/32"), APEX), "1:192.168.0.0/16 !2:2001:db8::/32")
+  for (const data of [
+    "1:192.168.32.0/21 !1:192.168.38.0/28",
+    "1:224.0.0.0/4 2:ff00::/8",
+    "!1:0.0.0.0/0",
+    "2:::ffff:192.0.2.0/120",
+    "1:10.0.0.0/08",
+  ]) {
+    const form = formOf("APL", data, APEX)
+    assert.notEqual(form, null, data)
+    if (form !== null) assert.equal(formData(form, APEX), data, data)
+    if (form !== null) assert.deepEqual(formErrors(form), {}, data)
+  }
+  assert.deepEqual(formOf("APL", "!2:2001:db8::/32", APEX), {
+    type: "APL",
+    networks: [{ network: "2001:db8::/32", leaveOut: true }],
+  })
+})
+
+test("APL data that the fields cannot hold gives null, and so does a record with no networks", () => {
+  for (const data of [
+    "",
+    "\\# 0",
+    "01:10.0.0.0/8",
+    "2:10.0.0.0/8",
+    "1:2001:db8::/32",
+    "3:1.2.3.4/8",
+    '"1:10.0.0.0/8"',
+    "1:10.0.0.0",
+    "1:10.0.0.0/+8",
+    "1:010.0.0.0/8",
+    "1:10.0.0/8",
+    "1:10.0.0.0/8 x",
+    "!!1:10.0.0.0/8",
+  ])
+    assert.equal(formOf("APL", data, APEX), null, data)
+})
+
+test("formErrors of APL: each row needs a network, read as the server reads it", () => {
+  assert.deepEqual(keysOf(aplOf("")), { "networks.0": "zones.fields.empty" })
+  for (const network of ["10.0.0.0", "10.0.0.0/x", "1:10.0.0.0/8", "10.0.0.0 /8", "10.0.0/8", "10.0.0.0/8/8"])
+    assert.deepEqual(keysOf(aplOf(network)), { "networks.0": "zones.fields.networkBad" }, network)
+  assert.deepEqual(formErrors(aplOf("10.0.0.0/33"))["networks.0"], {
+    key: "zones.fields.prefixLong",
+    values: { max: 32 },
+  })
+  assert.deepEqual(formErrors(aplOf("::/129"))["networks.0"], { key: "zones.fields.prefixLong", values: { max: 128 } })
+  const bits = (network: string) => formErrors(aplOf(network))["networks.0"]?.values
+  assert.deepEqual(bits("192.168.1.1/24"), { network: "192.168.1.0/24" })
+  assert.deepEqual(bits("10.1.0.0/0"), { network: "0.0.0.0/0" })
+  assert.deepEqual(bits("192.168.1.130/25"), { network: "192.168.1.128/25" })
+  assert.deepEqual(bits("2001:db8::1/32"), { network: "2001:db8::/32" })
+  assert.deepEqual(keysOf(aplOf("::ffff:192.0.2.0/120")), {})
+  assert.deepEqual(keysOf(aplOf("192.168.1.1/32")), {})
+  assert.deepEqual(keysOf(aplOf("10.0.0.0/8", "!")), { "networks.1": "zones.fields.empty" })
+  // A line ends at its first empty row.
+  assert.equal(formData(aplOf("", "10.0.0.0/8"), APEX), "")
+})
+
+// The example of RFC 4701 section 3.6.1, which the server manual gives.
+const IDENTITY = "AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA="
+
+test("DHCID leaves out spaces and line ends, and joins the words of its base64", () => {
+  assert.deepEqual(emptyForm("DHCID"), { type: "DHCID", identity: "" })
+  assert.equal(formData({ type: "DHCID", identity: " AAIBY2/A\nuCcc\tgoJb " }, APEX), "AAIBY2/AuCccgoJb")
+  assert.deepEqual(formOf("DHCID", "AAIBY2/AuCccgoJbsaxc Qc9TUapptP69lOjxfNuVAA2kjEA=", APEX), {
+    type: "DHCID",
+    identity: IDENTITY,
+  })
+  for (const data of ["", "\\# 0", '"AAIB"', "AAIB!", "AAIBY", "Zh==", "AAI\\=", "Zg=a"])
+    assert.equal(formOf("DHCID", data, APEX), null, data)
+})
+
+test("formErrors of DHCID: base64 as the server reads it", () => {
+  const dhcid = (identity: string) => ({ type: "DHCID", identity }) as const
+  assert.deepEqual(keysOf(dhcid("")), { identity: "zones.fields.empty" })
+  for (const identity of ["AAIBY", "AAIB!", "Z===", "Zg=a", "Zm8==", "Zg"])
+    assert.deepEqual(keysOf(dhcid(identity)), { identity: "zones.fields.base64Bad" }, identity)
+  // Bits that the "=" pads, which no encoder sets.
+  for (const identity of ["Zh==", "Zm9=", "AAJ="])
+    assert.deepEqual(keysOf(dhcid(identity)), { identity: "zones.fields.base64Pad" }, identity)
+  for (const identity of ["AAI=", "Zg==", "Zm8=", "Zm9v Ym Fy", "Zg= =", IDENTITY])
+    assert.deepEqual(keysOf(dhcid(identity)), {}, identity)
+})
+
+test("two texts of one APL record are the same data, so an unchanged edit adds nothing", () => {
+  assert.ok(sameData("APL", "2:2001:DB8::/32 1:10.0.0.0/08", "2:2001:db8::/32 1:10.0.0.0/8"))
+  assert.ok(sameData("APL", "!01:10.0.0.0/8", "!1:10.0.0.0/8"))
+  const old = "lists.home.arpa. 300 IN APL 2:2001:db8::/32 1:10.0.0.0/8"
+  assert.equal(editOfRow(old, "2:2001:DB8::/32 1:10.0.0.0/08"), null)
+  for (const other of ["1:10.0.0.0/8 2:2001:db8::/32", "2:2001:db8::/32 !1:10.0.0.0/8", "2:2001:db8::/32 1:10.0.0.0/9"])
+    assert.ok(!sameData("APL", "2:2001:db8::/32 1:10.0.0.0/8", other), other)
+  assert.ok(!sameData("APL", "1:x/8", "1:X/8"))
 })

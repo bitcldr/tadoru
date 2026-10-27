@@ -291,7 +291,7 @@ To add a record:
    that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
-A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA, URI, DS and SSHFP have fields. The other
+A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA, URI, DS, SSHFP, APL and DHCID have fields. The other
 types have one "Data" field. Write their data as in a zone file, with a final dot after each name,
 such as `nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as
 text". "Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps
@@ -354,6 +354,20 @@ writes the hex in capitals, as the server does. Each digest type and fingerprint
 length: SHA-1 makes 20 bytes, SHA-384 makes 48, and the others make 32. If the hex has another
 length, the dialog says how many bytes it needs. A record opens as text if its algorithm or its
 type is not in the list, or if its algorithm is written as a name, such as `ECDSAP256SHA256`.
+
+An APL record holds a list of networks. Each network has its own row, "Network 1", "Network 2" and
+so on, with a check box "Leave this network out". Write each network with its prefix, such as
+`192.168.0.0/16` or `2001:db8::/32`. The dialog writes the family, 1 for IPv4 and 2 for IPv6, and
+a `!` before a network that is left out, so the rows give `1:192.168.0.0/16 !1:192.168.1.0/24`.
+"Add a network" adds a row. With two or more rows, each row has a button that removes it. Each row
+needs a network. If the address has bits set past the prefix, the dialog gives the network to
+write, such as `192.168.1.0/24` for `192.168.1.1/24`. An APL record with no networks opens as text.
+
+A DHCID record holds what a DHCP server keeps beside a name that it set. Its one field, "DHCP
+identity", takes base64. A DHCP server writes this record, so change it only to fix such a record.
+The dialog leaves out spaces, tabs and line ends. Base64 comes in groups of four characters, with
+`=` only at the end. The last character before `=` must be one that an encoder writes, so `Zg==`
+reads, and `Zh==` gets an error.
 
 The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
 backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes

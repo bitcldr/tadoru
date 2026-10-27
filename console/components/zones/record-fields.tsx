@@ -12,6 +12,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Textarea } from "@/components/ui/textarea"
 import { textOf } from "@/lib/phrase"
 import {
+  type AplForm,
   CAA_TAGS,
   type Choice,
   DIGEST_TYPES,
@@ -312,6 +313,19 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
           />
         </>
       )
+    case "APL":
+      return <AplNetworks form={form} errors={errors} onChange={onChange} />
+    case "DHCID":
+      return (
+        <HexInput
+          field="form.identity"
+          label={t("zones.fields.dhcid")}
+          help={t("zones.fields.dhcidHelp")}
+          value={form.identity}
+          onChange={(identity) => onChange({ ...form, identity })}
+          error={error("identity")}
+        />
+      )
     default: {
       const label = form.type === "NS" ? t("zones.fields.nameServer") : t("zones.fields.target")
       const help = {
@@ -542,6 +556,106 @@ function TxtStrings({ form, errors, onChange }: TxtStringsProps) {
   )
 }
 
+type AplNetworksProps = {
+  form: AplForm
+  errors: FormErrors
+  onChange: (form: AplForm) => void
+}
+
+// The networks of an APL record, one row each, with the check box "Leave
+// this network out". After an add or a remove, the focus goes to the network
+// of a row, as in the strings of TXT.
+function AplNetworks({ form, errors, onChange }: AplNetworksProps) {
+  const { t } = useTranslation()
+  const id = useId()
+  const { networks } = form
+  const focusRow = useRef<number | null>(null)
+  useEffect(() => {
+    if (focusRow.current === null) return
+    document.getElementById(`${id}-${focusRow.current}`)?.focus()
+    focusRow.current = null
+  }, [networks, id])
+  const setRow = (index: number, row: Partial<AplForm["networks"][number]>) =>
+    onChange({ ...form, networks: networks.map((old, at) => (at === index ? { ...old, ...row } : old)) })
+
+  return (
+    <div className="flex flex-col gap-4">
+      {networks.map((row, index) => {
+        const number = index + 1
+        const rowId = `${id}-${index}`
+        const found = errors[`networks.${index}`]
+        const described = [`${id}-help`, found ? `${rowId}-error` : null].filter(Boolean).join(" ")
+        return (
+          <div key={index} role="group" aria-labelledby={`${rowId}-label`} className="flex flex-col gap-3">
+            {/* The remove button sits outside the field, so it keeps its own
+                color when the field has an error. */}
+            <div className="flex items-start gap-2">
+              <Field data-invalid={found ? true : undefined} className="min-w-0 flex-1">
+                <FieldLabel id={`${rowId}-label`} htmlFor={rowId}>
+                  {t("zones.fields.network", { number })}
+                </FieldLabel>
+                <Input
+                  id={rowId}
+                  data-record-field={`form.networks.${index}`}
+                  value={row.network}
+                  onChange={(event) => setRow(index, { network: event.target.value })}
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="font-mono"
+                  aria-invalid={found ? true : undefined}
+                  aria-describedby={described}
+                />
+                {/* The help is the same for each row, so it shows once. */}
+                {index === 0 ? (
+                  <FieldDescription id={`${id}-help`}>{t("zones.fields.networkHelp")}</FieldDescription>
+                ) : null}
+                {found ? <FieldError id={`${rowId}-error`}>{textOf(found, t)}</FieldError> : null}
+              </Field>
+              {networks.length > 1 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="mt-5.5"
+                  aria-label={t("zones.fields.removeNetwork", { number })}
+                  onClick={() => {
+                    focusRow.current = Math.min(index, networks.length - 2)
+                    onChange({ ...form, networks: networks.filter((_, at) => at !== index) })
+                  }}
+                >
+                  <RiCloseLine aria-hidden />
+                </Button>
+              ) : null}
+            </div>
+            <Field orientation="horizontal">
+              <Checkbox
+                id={`${rowId}-out`}
+                checked={row.leaveOut}
+                onCheckedChange={(leaveOut) => setRow(index, { leaveOut: leaveOut === true })}
+              />
+              <FieldLabel htmlFor={`${rowId}-out`}>{t("zones.fields.leaveOut")}</FieldLabel>
+            </Field>
+          </div>
+        )
+      })}
+      <Button
+        type="button"
+        variant="outline"
+        className="self-start"
+        onClick={() => {
+          focusRow.current = networks.length
+          onChange({ ...form, networks: [...networks, { network: "", leaveOut: false }] })
+        }}
+      >
+        <RiAddLine aria-hidden data-icon="inline-start" />
+        {t("zones.fields.addNetwork")}
+      </Button>
+    </div>
+  )
+}
+
 type RecordSelectProps = {
   field: string
   label: string
@@ -583,8 +697,8 @@ function RecordSelect({ field, label, choices, value, onChange, error }: RecordS
 
 type HexInputProps = Omit<RecordInputProps, "hint" | "numeric"> & { help: string }
 
-// A text box of hex. It wraps a long value rather than scroll the dialog
-// sideways. Pasted hex can hold line ends, which the line leaves out.
+// A text box of hex or base64. It wraps a long value rather than scroll the
+// dialog sideways. Pasted text can hold line ends, which the line leaves out.
 function HexInput({ field, label, help, value, onChange, error }: HexInputProps) {
   const id = useId()
   const described = [`${id}-help`, error ? `${id}-error` : null].filter(Boolean).join(" ")
@@ -597,7 +711,7 @@ function HexInput({ field, label, help, value, onChange, error }: HexInputProps)
         value={value}
         onChange={(event) => onChange(event.target.value)}
         // Enter adds the record, as in the other fields. A line end in
-        // pasted hex stays, and the line leaves it out.
+        // pasted text stays, and the line leaves it out.
         onKeyDown={(event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return
           event.preventDefault()
@@ -605,6 +719,8 @@ function HexInput({ field, label, help, value, onChange, error }: HexInputProps)
         }}
         rows={2}
         autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
         spellCheck={false}
         className="min-h-9 font-mono wrap-anywhere"
         aria-invalid={error ? true : undefined}

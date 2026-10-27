@@ -387,8 +387,14 @@ test("each key that the checks of the record fields give has a text", () => {
     formErrors({ type: "URI", priority: "1", weight: "1", uri: "x" }),
     formErrors({ type: "DS", keyTag: "1", algorithm: "", digestType: "2", digest: "x" }),
     formErrors({ type: "SSHFP", algorithm: "4", fingerprintType: "1", fingerprint: "AB" }),
+    formErrors({
+      type: "APL",
+      networks: ["x", "10.0.0.0/33", "10.0.0.1/8"].map((network) => ({ network, leaveOut: false })),
+    }),
+    formErrors({ type: "DHCID", identity: "x" }),
+    formErrors({ type: "DHCID", identity: "Zh==" }),
   ]
   const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
-  assert.equal(new Set(keys).size, 15)
+  assert.equal(new Set(keys).size, 20)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
