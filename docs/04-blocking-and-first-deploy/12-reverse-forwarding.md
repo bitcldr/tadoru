@@ -442,10 +442,11 @@ missing.
       parent able to fill the cache for an unprotected child's names. Three tests hold it. The protected child and the unprotected one.
       A rewrite owned by the child's own name. And the parent's own names still exempt, because the
       first two pass on a rule that exempts nothing.
-- [ ] `[[forward]]` through the JSON body of `PATCH /api/server`, which needs that body to write a
+- [x] `[[forward]]` through the JSON body of `PATCH /api/server`, which needs that body to write a
       table. Every array of tables is file text today, so this is one change for seven settings and
       not this feature's own. `03-config-store-and-api/09-http-api.md` owns the shape of that body, and
-      the task is on its list.
+      the task is on its list. Done there: a `PATCH` takes an array of tables and writes it as
+      `[[forward]]` blocks, ticked in `09-http-api.md` and in `10-web-console/03-settings-forms.md`.
 - [x] One `Forwarder` per suffix, with its own health and latency state, inside `pipeline`. A
       reload keeps the health of a suffix whose destinations did not change, matched by suffix
       rather than by place in the file.

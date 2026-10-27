@@ -413,9 +413,11 @@ is a task below rather than an assumption.
       signatures yet, so a cached answer would be an unsigned copy of a signed
       name, which a validating client has to treat as an attack. Found by
       review when the cache was wired in.
-- [ ] A `fetched_with_do` flag on the cached value, separate from `validation`.
+- [x] A `fetched_with_do` flag on the cached value, separate from `validation`.
       A DO answer serves a non-DO query with the signatures stripped; a non-DO
-      answer never serves a DO query.
+      answer never serves a DO query. Closed on 2026-10-27 with no flag: phase 07 fetches every
+      entry with DO where validation is on, and a DO query stores nothing where it is off, so the
+      flag is not needed (`07-dnssec-validation/01-chain-of-trust.md`).
 - [x] The DO bit on the answer follows the client's query (RFC 3225 section 3).
       `Message::response_to` copies it, so every answer this server composes has
       it right and no caller has to remember. Tested in `dns-proto`.
