@@ -587,6 +587,49 @@ mod tests {
         assert_eq!(kept.sets[0].rtype(), RecordType::CNAME);
     }
 
+    /// A question for a DNAME below a DNAME keeps the alias the DNAME implies and no DNAME as the
+    /// answer: the DNAME above the name is a link of the chain (RFC 6672 section 3.2), and the
+    /// answer is a DNAME at the end of the chain where there is one.
+    #[test]
+    fn a_dname_question_below_a_dname_keeps_no_ancestor_dname() {
+        const OLD: &[u8] = b"\x03old\x07example\x03com\x00";
+        const BELOW: &[u8] = b"\x03www\x03old\x07example\x03com\x00";
+        const SUB: &[u8] = b"\x03sub\x07example\x03net\x00";
+        const TARGET: &[u8] = b"\x03www\x03sub\x07example\x03net\x00";
+        let dname = |from: &[u8], to: &[u8]| {
+            Record::new(
+                name(from),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Dname(name(to)),
+            )
+        };
+        let held = |kept: &Cacheable| -> Vec<(Name<'static>, RecordType)> {
+            kept.sets
+                .iter()
+                .map(|set| (set.name().clone(), set.rtype()))
+                .collect()
+        };
+        let question = question(BELOW, RecordType::DNAME);
+
+        let unanswered = reply(&question, vec![dname(OLD, SUB), alias(BELOW, TARGET)]);
+        let kept = cacheable(&unanswered, &question);
+        assert_eq!(held(&kept), [(name(BELOW), RecordType::CNAME)]);
+
+        let answered = reply(
+            &question,
+            vec![dname(OLD, SUB), alias(BELOW, TARGET), dname(TARGET, CDN)],
+        );
+        let kept = cacheable(&answered, &question);
+        assert_eq!(
+            held(&kept),
+            [
+                (name(BELOW), RecordType::CNAME),
+                (name(TARGET), RecordType::DNAME)
+            ]
+        );
+    }
+
     #[test]
     fn a_name_that_points_at_itself_is_not_followed() {
         let question = question(WWW, RecordType::A);

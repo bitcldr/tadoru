@@ -13,6 +13,10 @@
 //! - An answer, a denial, an alias and an overflow carry records of class IN only, owned by names
 //!   inside the zone asked. A server speaks for its own zone and for nothing else.
 //! - The count of aliases followed stays inside the walk's own bound.
+//! - An answer to a question of any type but CNAME and ANY holds a record of that type owned by
+//!   the end of its chain: the target of its last CNAME, or the name asked where it has none. A
+//!   DNAME above the name is a link of the chain whatever the type (RFC 6672 section 3.2), so a
+//!   question for a DNAME is never answered by one owned above the name.
 //!
 //! The first byte chooses what went out, and the rest is the reply. Bit 0 is the kind of query.
 //! Bit 1 chooses the question: clear takes the reply's own question, so the reader's rules are
@@ -24,7 +28,7 @@
 
 use std::time::Instant;
 
-use dns_proto::{Class, Message, Name, RecordType};
+use dns_proto::{Class, Message, Name, RData, RecordType};
 use libfuzzer_sys::fuzz_target;
 use resolver::{Asked, Intermediate, Query, Signer, Step};
 
@@ -124,6 +128,22 @@ fuzz_target!(|data: &[u8]| {
         Step::Answered { records, evidence } => {
             inside(records);
             evidence_inside(evidence);
+            if qtype != RecordType::CNAME && qtype != RecordType::ANY {
+                let end = records
+                    .iter()
+                    .rev()
+                    .find_map(|record| match &record.rdata {
+                        RData::Cname(target) => Some(target),
+                        _ => None,
+                    })
+                    .unwrap_or(&name);
+                assert!(
+                    records
+                        .iter()
+                        .any(|record| record.name == *end && record.record_type() == qtype),
+                    "no {qtype} at {end} in {records:?}"
+                );
+            }
         }
         Step::TooLong { records } => inside(records),
         Step::Restart { records, .. } => inside(records),

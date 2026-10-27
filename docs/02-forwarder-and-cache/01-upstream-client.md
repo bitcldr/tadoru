@@ -460,12 +460,26 @@ is a task below rather than an assumption.
       type asked for" rather than "no records at all". A query type that matches
       many types is its own case: no record has type ANY, so for those any
       answer record at all counts as an answer (RFC 8482 section 4).
+- [x] The walk and the cache read a question for a DNAME at the end of its chain,
+      and tests hold them to it. A DNAME above the name is a link of the chain
+      whatever the type. A server substitutes the name before it looks for the
+      type (RFC 6672 section 3.2). So `Step::read` follows it, and `cacheable`
+      keeps no DNAME above the name as the answer. Both were right, and nothing
+      held them to it. The `step_read` target now checks one more rule. An
+      answer to any type but CNAME and ANY holds a record of that type at the
+      end of its chain. That target reads the walk, not the forwarder below.
+- [ ] One reader says where the alias chain of an answer ends, and the DNSSEC
+      check reads it first. The chain ends at a name with no alias. Or it loops,
+      or it forks at a name with two aliases. The order of the records decides
+      none of it. An ANY question stops at a CNAME, but not at one that a DNAME
+      above it explains: there the chain goes on (RFC 6672 section 3.2). The
+      check took the first alias of a name, and let the CNAME that a DNAME made
+      answer an ANY question. Found by review of the plan.
 - [ ] A referral can still pass as an answer for QTYPE=DNAME. An ancestor DNAME
       with its synthesized CNAME satisfies the type test while the authority
       section delegates the unresolved target (RFC 6672 section 3.2). Catching
-      it needs the end of the alias chain, which is recursion logic rather than
-      a shape test. Found by review; nobody sends that query type, so it waits
-      for the recursive resolver in phase 06.
+      it needs the end of the alias chain. Found by review. It waited for
+      recursion, which phase 05 built.
 - [x] A referral is refused rather than returned. An upstream that answers with
       a delegation is an authoritative server, not the recursive resolver it was
       configured as, and passing its answer section on would tell the client the
