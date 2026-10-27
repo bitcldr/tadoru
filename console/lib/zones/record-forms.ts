@@ -27,6 +27,57 @@ export type RecordForm =
     }
   | { type: "CAA"; critical: boolean; tag: CaaTag; tagName: string; value: string }
   | { type: "URI"; priority: string; weight: string; uri: string }
+  | { type: "DS"; keyTag: string; algorithm: string; digestType: string; digest: string }
+  | { type: "SSHFP"; algorithm: string; fingerprintType: string; fingerprint: string }
+
+// The numbers that a select offers, each with the name of its registry and,
+// for a hash, the bytes that it makes. An empty value is "Pick one".
+export type Choice = { value: string; name: string; bytes?: number }
+
+// The DNSSEC algorithms of a DS record (RFC 8624 and the IANA registry).
+export const DS_ALGORITHMS: Choice[] = [
+  [1, "RSAMD5"],
+  [3, "DSA"],
+  [5, "RSASHA1"],
+  [6, "DSA-NSEC3-SHA1"],
+  [7, "RSASHA1-NSEC3-SHA1"],
+  [8, "RSASHA256"],
+  [10, "RSASHA512"],
+  [12, "ECC-GOST"],
+  [13, "ECDSAP256SHA256"],
+  [14, "ECDSAP384SHA384"],
+  [15, "ED25519"],
+  [16, "ED448"],
+  [17, "SM2SM3"],
+  [23, "ECC-GOST12"],
+].map(([value, name]) => ({ value: String(value), name: String(name) }))
+
+// The digest types of DS, with the length that the zone holds each digest
+// to (digest_len of the server).
+export const DIGEST_TYPES: Choice[] = [
+  { value: "1", name: "SHA-1", bytes: 20 },
+  { value: "2", name: "SHA-256", bytes: 32 },
+  { value: "3", name: "GOST R 34.11-94", bytes: 32 },
+  { value: "4", name: "SHA-384", bytes: 48 },
+  { value: "5", name: "GOST R 34.11-2012", bytes: 32 },
+  { value: "6", name: "SM3", bytes: 32 },
+]
+
+// The key algorithms of SSHFP (RFC 4255, 6594, 7479 and 8709).
+export const SSHFP_ALGORITHMS: Choice[] = [
+  { value: "1", name: "RSA" },
+  { value: "2", name: "DSA" },
+  { value: "3", name: "ECDSA" },
+  { value: "4", name: "Ed25519" },
+  { value: "6", name: "Ed448" },
+]
+
+// The fingerprint types of SSHFP, with the length that the zone holds each
+// fingerprint to (rule_broken of the server).
+export const FINGERPRINT_TYPES: Choice[] = [
+  { value: "1", name: "SHA-1", bytes: 20 },
+  { value: "2", name: "SHA-256", bytes: 32 },
+]
 
 // The tags that the select of CAA offers. "other" is "Another tag", which
 // takes its name from Tag name.
@@ -67,6 +118,8 @@ const FORM_TYPES = [
   "NAPTR",
   "CAA",
   "URI",
+  "DS",
+  "SSHFP",
 ] as const
 
 type FormType = (typeof FORM_TYPES)[number]
@@ -100,6 +153,10 @@ export function emptyForm(type: string): RecordForm | null {
       return { type, critical: false, tag: "issue", tagName: "", value: "" }
     case "URI":
       return { type, priority: "10", weight: "1", uri: "" }
+    case "DS":
+      return { type, keyTag: "", algorithm: "", digestType: "2", digest: "" }
+    case "SSHFP":
+      return { type, algorithm: "", fingerprintType: "2", fingerprint: "" }
     default:
       return { type, target: "" }
   }
@@ -114,7 +171,7 @@ export function formData(form: RecordForm, apex: string): string {
     case "AAAA":
       return form.address.trim()
     case "MX":
-      return [form.preference.trim(), dataName(form.exchange, apex)].filter(Boolean).join(" ")
+      return leading([form.preference.trim(), dataName(form.exchange, apex)])
     case "TXT":
       return form.strings.map(quoted).join(" ")
     case "HINFO":
@@ -122,22 +179,21 @@ export function formData(form: RecordForm, apex: string): string {
     case "RP":
       return `${mailboxName(form.mailbox, apex)} ${dataName(form.textName, apex) || "."}`
     case "SRV":
-      return [form.priority, form.weight, form.port]
-        .map((number) => number.trim())
-        .concat(dataName(form.target, apex))
-        .filter(Boolean)
-        .join(" ")
+      return leading([form.priority.trim(), form.weight.trim(), form.port.trim(), dataName(form.target, apex)])
     case "NAPTR": {
       const strings = [form.flags, form.service, form.regexp].map(quoted)
-      const head = [form.order.trim(), form.preference.trim()].filter(Boolean)
-      return [...head, ...strings, dataName(form.replacement, apex) || "."].join(" ")
+      return leading([form.order.trim(), form.preference.trim(), ...strings, dataName(form.replacement, apex) || "."])
     }
     case "CAA": {
       const tag = form.tag === "other" ? form.tagName.trim().toLowerCase() : form.tag
-      return [form.critical ? CAA_CRITICAL : 0, tag, quoted(form.value)].filter((part) => part !== "").join(" ")
+      return leading([String(form.critical ? CAA_CRITICAL : 0), tag, quoted(form.value)])
     }
     case "URI":
-      return [form.priority.trim(), form.weight.trim(), quoted(form.uri)].filter(Boolean).join(" ")
+      return leading([form.priority.trim(), form.weight.trim(), quoted(form.uri)])
+    case "DS":
+      return leading([form.keyTag.trim(), form.algorithm, form.digestType, hexData(form.digest)])
+    case "SSHFP":
+      return leading([form.algorithm, form.fingerprintType, hexData(form.fingerprint)])
     default:
       return dataName(form.target, apex)
   }
@@ -162,6 +218,24 @@ export function formOf(type: string, data: string, apex: string): RecordForm | n
   if (words.some((word) => word.quoted)) return null
   const raw = words.map((word) => word.raw)
   switch (type) {
+    case "DS": {
+      const [keyTag, algorithm, digestType, ...hex] = raw
+      const [picked, kind, digest] = [
+        choiceOf(algorithm, DS_ALGORITHMS),
+        choiceOf(digestType, DIGEST_TYPES),
+        hexOf(hex),
+      ]
+      if (keyTag === undefined || numberError(keyTag, MAX_U16) !== null) return null
+      if (picked === null || kind === null || digest === null) return null
+      return { type, keyTag, algorithm: picked, digestType: kind, digest }
+    }
+    case "SSHFP": {
+      const [algorithm, fingerprintType, ...hex] = raw
+      const [picked, kind] = [choiceOf(algorithm, SSHFP_ALGORITHMS), choiceOf(fingerprintType, FINGERPRINT_TYPES)]
+      const fingerprint = hexOf(hex)
+      if (picked === null || kind === null || fingerprint === null) return null
+      return { type, algorithm: picked, fingerprintType: kind, fingerprint }
+    }
     case "A":
     case "AAAA": {
       const [address] = raw
@@ -273,6 +347,15 @@ export function formErrors(form: RecordForm): FormErrors {
             : phrase("zones.fields.uriBad"),
       )
       break
+    case "DS":
+      add("keyTag", numberError(form.keyTag, MAX_U16))
+      add("algorithm", pickError(form.algorithm))
+      add("digest", hexError(form.digest, DIGEST_TYPES, form.digestType))
+      break
+    case "SSHFP":
+      add("algorithm", pickError(form.algorithm))
+      add("fingerprint", hexError(form.fingerprint, FINGERPRINT_TYPES, form.fingerprintType))
+      break
     default:
       add("target", nameError(form.target))
   }
@@ -348,6 +431,49 @@ function relativeName(name: string, apex: string): string | null {
   if (!name.endsWith(".") || oddBackslashes(name.slice(0, -1))) return null
   const relative = relativeOwner(name, apex)
   return relative !== name && oddBackslashes(relative) ? null : relative
+}
+
+// The parts of a line up to the first empty one. A later part would move
+// into the place of the empty one, and the line would read as other data.
+function leading(parts: string[]): string {
+  const empty = parts.indexOf("")
+  return (empty < 0 ? parts : parts.slice(0, empty)).join(" ")
+}
+
+// The value of a select, as the server writes it and on offer in the
+// select, or null.
+function choiceOf(word: string | undefined, choices: Choice[]): string | null {
+  return choices.find((choice) => choice.value === word)?.value ?? null
+}
+
+// The characters that a hex field leaves out: those that separate words, as
+// the server reads a line, and the colons of a fingerprint that a tool prints.
+const HEX_GAPS = /[ \t\r\n:]/g
+
+// The hex of a field, in capitals, as the server writes it.
+function hexData(text: string): string {
+  return text.replace(HEX_GAPS, "").toUpperCase()
+}
+
+// The hex of the words of a line, joined, as the server joins them, or null
+// where a word holds another character.
+function hexOf(words: string[]): string | null {
+  return words.every((word) => /^[0-9A-Fa-f]+$/.test(word)) ? words.join("") : null
+}
+
+// Hex has two digits for each byte, and the length that the type of its
+// hash fixes.
+function hexError(text: string, types: Choice[], type: string): Phrase | null {
+  const hex = text.replace(HEX_GAPS, "")
+  if (hex === "") return phrase("zones.fields.empty")
+  if (!/^[0-9A-Fa-f]*$/.test(hex) || hex.length % 2 === 1) return phrase("zones.fields.hexBad")
+  const bytes = types.find((choice) => choice.value === type)?.bytes
+  if (bytes === undefined || hex.length === bytes * 2) return null
+  return { key: "zones.fields.hexLength", values: { bytes, digits: bytes * 2, entered: hex.length } }
+}
+
+function pickError(value: string): Phrase | null {
+  return value === "" ? phrase("zones.fields.pickEmpty") : null
 }
 
 // The fields of NAPTR, CAA and URI, whose data mixes numbers, strings and

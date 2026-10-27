@@ -37,6 +37,8 @@ const EXAMPLES: [string, string][] = [
   ["NAPTR", '100 10 "S" "SIP+D2U" "" _sip._udp.home.arpa.'],
   ["CAA", '0 issue "letsencrypt.org"'],
   ["URI", '10 1 "ftp://ftp1.example.com/public"'],
+  ["DS", "12345 13 2 3E8A1F0B2C4D6E8F00112233445566778899AABBCCDDEEFF0011223344556677"],
+  ["SSHFP", "4 2 9D3E11F6A0B1C2D3E4F5061728394A5B6C7D8E9FA0B1C2D3E4F506172839B2E1"],
 ]
 
 test("the data of each example reads into the fields and back, byte for byte", () => {
@@ -44,6 +46,7 @@ test("the data of each example reads into the fields and back, byte for byte", (
     const form = formOf(type, data, APEX)
     assert.notEqual(form, null, type)
     if (form !== null) assert.equal(formData(form, APEX), data, type)
+    if (form !== null) assert.deepEqual(formErrors(form), {}, type)
   }
 })
 
@@ -75,7 +78,7 @@ test("data that the fields cannot hold gives null", () => {
   assert.equal(formOf("CNAME", "", APEX), null)
   assert.equal(formOf("MX", "mail.home.arpa.", APEX), null)
   assert.equal(formOf("MX", "70000 mail.home.arpa.", APEX), null)
-  assert.equal(formOf("DS", "12345 13 2 3E8A", APEX), null)
+  assert.equal(formOf("TLSA", "3 1 1 3E8A", APEX), null)
 })
 
 test("a name with no final dot gives null, so the text keeps its rule", () => {
@@ -107,10 +110,25 @@ test("the round trip holds up to the case of names", () => {
 
 test("the types with fields, and the empty form of each", () => {
   assert.deepEqual(
-    ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "NAPTR", "CAA", "URI", "DS"].filter(
-      hasForm,
-    ),
-    ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "NAPTR", "CAA", "URI"],
+    [
+      "A",
+      "AAAA",
+      "CNAME",
+      "DNAME",
+      "PTR",
+      "NS",
+      "MX",
+      "TXT",
+      "HINFO",
+      "RP",
+      "SRV",
+      "NAPTR",
+      "CAA",
+      "URI",
+      "DS",
+      "TLSA",
+    ].filter(hasForm),
+    ["A", "AAAA", "CNAME", "DNAME", "PTR", "NS", "MX", "TXT", "HINFO", "RP", "SRV", "NAPTR", "CAA", "URI", "DS"],
   )
   assert.deepEqual(emptyForm("A"), { type: "A", address: "" })
   assert.deepEqual(emptyForm("NS"), { type: "NS", target: "" })
@@ -120,7 +138,7 @@ test("the types with fields, and the empty form of each", () => {
   assert.deepEqual(emptyForm("RP"), { type: "RP", mailbox: "", textName: "" })
   assert.deepEqual(emptyForm("SRV"), { type: "SRV", priority: "0", weight: "0", port: "", target: "" })
   assert.deepEqual(emptyForm("URI"), { type: "URI", priority: "10", weight: "1", uri: "" })
-  assert.equal(emptyForm("DS"), null)
+  assert.equal(emptyForm("TLSA"), null)
 })
 
 test("formErrors finds an empty field, a bad address, a bad number and a space in a name", () => {
@@ -166,14 +184,14 @@ function fields(entry: Entry): RecordForm | null {
 
 test("an add opens in the fields, and an edit reads its data or opens as text", () => {
   assert.deepEqual(fields(entryOnOpen("A", "", APEX, false)), { type: "A", address: "" })
-  assert.deepEqual(entryOnOpen("DS", "", APEX, false), TEXT)
+  assert.deepEqual(entryOnOpen("TLSA", "", APEX, false), TEXT)
   assert.deepEqual(fields(entryOnOpen("MX", "10 mail.home.arpa.", APEX, true)), {
     type: "MX",
     preference: "10",
     exchange: "mail",
   })
   assert.deepEqual(entryOnOpen("A", "\\# 4 C0A8010A", APEX, true), { ...TEXT, note: "openedAsText" })
-  assert.deepEqual(entryOnOpen("DS", "12345 13 2 3E8A", APEX, true), TEXT)
+  assert.deepEqual(entryOnOpen("TLSA", "3 1 1 3E8A", APEX, true), TEXT)
   assert.deepEqual(fields(entryOnOpen("TXT", '"hi" "there"', APEX, true)), { type: "TXT", strings: ["hi", "there"] })
   assert.deepEqual(entryOnOpen("TXT", '"a\\009b"', APEX, true), { ...TEXT, note: "openedAsText" })
 })
@@ -187,11 +205,11 @@ test("the type list from A through TXT to MX ends in the fields of MX", () => {
 })
 
 test("text that a type without fields left gives way to the fields of the new type", () => {
-  const ds = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "DS", "")
-  assert.deepEqual(ds, { entry: TEXT, data: "" })
-  const typed = entryAfterType(ds.entry, "DS", "MX", "12345 13 2 3E8A")
+  const tlsa = entryAfterType(entryOnOpen("A", "", APEX, false), "A", "TLSA", "")
+  assert.deepEqual(tlsa, { entry: TEXT, data: "" })
+  const typed = entryAfterType(tlsa.entry, "TLSA", "MX", "3 1 1 3E8A")
   assert.deepEqual(fields(typed.entry), { type: "MX", preference: "10", exchange: "" })
-  assert.equal(typed.data, "12345 13 2 3E8A")
+  assert.equal(typed.data, "3 1 1 3E8A")
 })
 
 test("a new type keeps text that the user chose for a type with fields, and clears the note", () => {
@@ -571,4 +589,86 @@ test("the replacement of NAPTR compares without regard to case, and its strings 
   assertSameUpToCase("NAPTR", '100 10 "S" "SIP+D2U" "" _SIP._udp.Home.Arpa.')
   assert.ok(!sameData("NAPTR", '100 10 "S" "SIP+D2U" "" .', '100 10 "s" "SIP+D2U" "" .'))
   assert.ok(sameData("NAPTR", '100 10 "S" "x y" "" A.', '100  10 "S" "x y" "" a.'))
+})
+
+// A DS digest of SHA-256, 32 bytes, as the server writes it.
+const DIGEST = "3E8A1F0B2C4D6E8F00112233445566778899AABBCCDDEEFF0011223344556677"
+
+test("DS starts on Pick one and SHA-256, and writes its digest in capitals with no separator", () => {
+  assert.deepEqual(emptyForm("DS"), { type: "DS", keyTag: "", algorithm: "", digestType: "2", digest: "" })
+  const ds = { type: "DS", keyTag: " 12345 ", algorithm: "13", digestType: "2", digest: "" } as const
+  assert.equal(formData({ ...ds, digest: DIGEST.toLowerCase() }, APEX), `12345 13 2 ${DIGEST}`)
+  assert.equal(formData({ ...ds, digest: "3e:8a 1f\n0b\t2c" }, APEX), "12345 13 2 3E8A1F0B2C")
+  assert.equal(formData(ds, APEX), "12345 13 2")
+  assert.deepEqual(formOf("DS", `12345 13 2 ${DIGEST}`, APEX), { ...ds, keyTag: "12345", digest: DIGEST })
+  // RFC 4034 section 5.3 lets the digest stand in several words, and the server joins them.
+  assert.deepEqual(formOf("DS", "12345 13 2 3e8a 1F0B", APEX), { ...ds, keyTag: "12345", digest: "3e8a1F0B" })
+  assert.deepEqual(formOf("DS", "12345 13 2", APEX), { ...ds, keyTag: "12345" })
+})
+
+test("DS data that the fields cannot hold gives null", () => {
+  for (const data of [
+    `12345 ECDSAP256SHA256 2 ${DIGEST}`,
+    `12345 2 2 ${DIGEST}`,
+    `12345 013 2 ${DIGEST}`,
+    `12345 13 7 ${DIGEST}`,
+    `70000 13 2 ${DIGEST}`,
+    `12345 13 2 "${DIGEST}"`,
+    `12345 13 2 3E:8A`,
+    `12345 13 2 3E\\065`,
+    "12345 13",
+    "\\# 4 30390D02",
+  ])
+    assert.equal(formOf("DS", data, APEX), null, data)
+})
+
+test("formErrors of DS: the picks, and the hex and its length by the digest type", () => {
+  const ds = { type: "DS", keyTag: "12345", algorithm: "13", digestType: "2", digest: DIGEST } as const
+  assert.deepEqual(keysOf(ds), {})
+  assert.deepEqual(keysOf({ ...ds, keyTag: "", algorithm: "", digest: "" }), {
+    keyTag: "zones.fields.empty",
+    algorithm: "zones.fields.pickEmpty",
+    digest: "zones.fields.empty",
+  })
+  assert.deepEqual(keysOf({ ...ds, digest: `${DIGEST}G` }), { digest: "zones.fields.hexBad" })
+  assert.deepEqual(keysOf({ ...ds, digest: `${DIGEST}A` }), { digest: "zones.fields.hexBad" })
+  assert.deepEqual(formErrors({ ...ds, digestType: "1" }).digest, {
+    key: "zones.fields.hexLength",
+    values: { bytes: 20, digits: 40, entered: 64 },
+  })
+  assert.deepEqual(keysOf({ ...ds, digestType: "4", digest: DIGEST.repeat(2).slice(0, 96) }), {})
+  for (const type of ["3", "5", "6"]) assert.deepEqual(keysOf({ ...ds, digestType: type }), {}, type)
+  assert.deepEqual(keysOf({ ...ds, digest: DIGEST.replace(/(..)/g, "$1:") }), {})
+})
+
+test("SSHFP starts on Pick one and SHA-256, and reads its fingerprint back", () => {
+  assert.deepEqual(emptyForm("SSHFP"), { type: "SSHFP", algorithm: "", fingerprintType: "2", fingerprint: "" })
+  const sshfp = { type: "SSHFP", algorithm: "4", fingerprintType: "2", fingerprint: DIGEST } as const
+  assert.equal(formData({ ...sshfp, fingerprint: "3e:8a" }, APEX), "4 2 3E8A")
+  assert.equal(formData({ ...sshfp, fingerprint: " " }, APEX), "4 2")
+  assert.deepEqual(formOf("SSHFP", `4 2 ${DIGEST}`, APEX), sshfp)
+  assert.deepEqual(formOf("SSHFP", "4 2", APEX), { ...sshfp, fingerprint: "" })
+  for (const data of [`5 2 ${DIGEST}`, `4 3 ${DIGEST}`, `04 2 ${DIGEST}`, "4", `4 2 ${DIGEST} "x"`])
+    assert.equal(formOf("SSHFP", data, APEX), null, data)
+})
+
+test("formErrors of SSHFP: the pick, and the length of the fingerprint by its type", () => {
+  const sshfp = { type: "SSHFP", algorithm: "4", fingerprintType: "2", fingerprint: DIGEST } as const
+  assert.deepEqual(keysOf(sshfp), {})
+  assert.deepEqual(keysOf({ ...sshfp, algorithm: "", fingerprint: "" }), {
+    algorithm: "zones.fields.pickEmpty",
+    fingerprint: "zones.fields.empty",
+  })
+  assert.deepEqual(keysOf({ ...sshfp, fingerprintType: "1", fingerprint: DIGEST.slice(0, 40) }), {})
+  assert.deepEqual(formErrors({ ...sshfp, fingerprintType: "1" }).fingerprint, {
+    key: "zones.fields.hexLength",
+    values: { bytes: 20, digits: 40, entered: 64 },
+  })
+})
+
+test("an empty field ends the line, so no later part moves into its place", () => {
+  assert.equal(formData({ type: "SSHFP", algorithm: "", fingerprintType: "2", fingerprint: "05" }, APEX), "")
+  assert.equal(formData({ type: "DS", keyTag: "1", algorithm: "", digestType: "2", digest: "05" }, APEX), "1")
+  assert.equal(formData({ type: "SRV", priority: "0", weight: "", port: "5060", target: "sip" }, APEX), "0")
+  assert.equal(formData({ type: "MX", preference: "", exchange: "mail" }, APEX), "")
 })

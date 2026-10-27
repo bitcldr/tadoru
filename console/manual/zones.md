@@ -291,7 +291,7 @@ To add a record:
    that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
-A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA and URI have fields. The other
+A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA, URI, DS and SSHFP have fields. The other
 types have one "Data" field. Write their data as in a zone file, with a final dot after each name,
 such as `nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as
 text". "Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps
@@ -339,6 +339,21 @@ adds "Tag name", which holds letters and digits only. For `issue`, `issuewild` a
 value is "Authority", such as `letsencrypt.org`. For `iodef` it is "Report address", a `mailto:`,
 `http://` or `https://` URL. A record with flags other than 0 and 128 opens as text. The server
 checks the authority.
+
+A DS record holds a digest of the key of a delegated zone. It has "Key tag", "Algorithm", "Digest
+type" and "Digest". "Algorithm" starts on "Pick one", because a wrong algorithm breaks the record
+with no error. "Digest type" starts at SHA-256 (2). Each choice shows its name and its number, such
+as `ECDSAP256SHA256 (13)`.
+
+An SSHFP record holds the fingerprint of a key of an SSH server. It has "Algorithm", which starts on
+"Pick one", "Fingerprint type", which starts at SHA-256 (2), and "Fingerprint". On the SSH server,
+`ssh-keygen -r` and the host name print the records of its keys.
+
+"Digest" and "Fingerprint" take hex. The dialog leaves out spaces, tabs, colons and line ends, and
+writes the hex in capitals, as the server does. Each digest type and fingerprint type fixes a
+length: SHA-1 makes 20 bytes, SHA-384 makes 48, and the others make 32. If the hex has another
+length, the dialog says how many bytes it needs. A record opens as text if its algorithm or its
+type is not in the list, or if its algorithm is written as a name, such as `ECDSAP256SHA256`.
 
 The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
 backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes

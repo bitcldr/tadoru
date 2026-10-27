@@ -1761,7 +1761,19 @@
       "reportBad": "Enter a URL that starts with mailto:, http:// or https://.",
       "value": "Value",
       "uri": "URI",
-      "uriBad": "A URI starts with a scheme and a colon, such as https:."
+      "uriBad": "A URI starts with a scheme and a colon, such as https:.",
+      "pick": "Pick one",
+      "pickEmpty": "Pick a value.",
+      "keyTag": "Key tag",
+      "algorithm": "Algorithm",
+      "digestType": "Digest type",
+      "digest": "Digest",
+      "digestHelp": "The hash of the DNSKEY of the delegated zone, in hex.",
+      "hexBad": "Enter hex: the digits 0 to 9 and the letters A to F, two for each byte.",
+      "hexLength": "This needs {{bytes}} bytes, which is {{digits}} hex digits. It has {{entered}}.",
+      "fingerprintType": "Fingerprint type",
+      "fingerprint": "Fingerprint",
+      "fingerprintHelp": "In hex. On the SSH server, ssh-keygen -r and the host name print the records of its keys."
     }
   },
   "settingsTableMembers": {
