@@ -29,9 +29,6 @@ use crate::open::{Durability, Migration, open};
 #[cfg(any(test, feature = "test-support"))]
 pub mod gate;
 
-#[cfg(test)]
-mod start_tests;
-
 /// Outside the tests and the feature `test-support`, a gate does nothing.
 #[cfg(not(any(test, feature = "test-support")))]
 pub(crate) mod gate {
@@ -40,7 +37,6 @@ pub(crate) mod gate {
     pub(crate) enum Point {
         BeforeOpen,
         InStep,
-        Commit,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -756,158 +752,6 @@ pub struct TelemetryStore {
     limits: Arc<Limits>,
     /// What the writer may write, shared for the same reason.
     privacy: Arc<Privacy>,
-    /// Whether the database is open yet. A read before it is answers `Starting`.
-    stage: Arc<Stage>,
-}
-
-/// Where the query log's database is.
-///
-/// Only the writer thread moves it, and only forward: from `Opening` to `Ready` or to `Failed`.
-/// [`TelemetryStore::start`] begins at `Opening`, so a long migration runs beside the start of
-/// the server rather than in front of it. [`TelemetryStore::open`] begins at `Ready`, because it
-/// opens before it returns (`10-web-console/06-query-log.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lifecycle {
-    /// The writer is opening the database and running its migrations. Rows wait in the queue.
-    Opening,
-    /// The database is open, and the writer writes.
-    Ready,
-    /// The database did not open. The writer counts each row as lost until the stop.
-    Failed,
-}
-
-/// The one [`Lifecycle`] behind an `Arc`, shared by the store, the log, the writer and its
-/// thread.
-///
-/// It also holds whether a stop gave up on the open. The give-up and the move to `Ready` take
-/// the same lock, so one of them comes first: a stop that gave up finds no writer that writes,
-/// and a writer that reached `Ready` is joined (`10-web-console/06-query-log.md`).
-#[derive(Debug)]
-struct Stage {
-    now: std::sync::Mutex<Lifecycle>,
-    moved: std::sync::Condvar,
-    /// Set, under the lock, by a stop that gave up while the database opened. The open reads it
-    /// under the lock too, with the `COMMIT` of each step of a migration
-    /// ([`Stage::commit_unless_given_up`]).
-    cancelled: std::sync::atomic::AtomicBool,
-}
-
-impl Stage {
-    fn new(now: Lifecycle) -> Self {
-        Self {
-            now: std::sync::Mutex::new(now),
-            moved: std::sync::Condvar::new(),
-            cancelled: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
-    fn locked(&self) -> std::sync::MutexGuard<'_, Lifecycle> {
-        self.now
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn now(&self) -> Lifecycle {
-        *self.locked()
-    }
-
-    /// Move from `Opening` to `next`, and say whether the log is `next` now. Any other move is
-    /// ignored, so the order holds whoever calls this. After a stop gave up, `Ready` is refused
-    /// and the log is `Failed` instead.
-    fn reach(&self, next: Lifecycle) -> bool {
-        let mut now = self.locked();
-        if *now == Lifecycle::Opening {
-            *now = match next {
-                Lifecycle::Ready if self.cancelled.load(Ordering::Relaxed) => Lifecycle::Failed,
-                next => next,
-            };
-            self.moved.notify_all();
-        }
-        *now == next
-    }
-
-    /// Wait while the database opens, up to `limit`, and say where it is then. For the tests.
-    #[cfg(test)]
-    fn wait_while_opening(&self, limit: Duration) -> Lifecycle {
-        *self.waited(limit)
-    }
-
-    /// Wait while the database opens, up to `limit`. Still `Opening` then, the stop gives up on
-    /// the open, under the same lock as [`Stage::reach`] and [`Stage::commit_unless_given_up`].
-    /// A commit in flight holds that lock, so the wait can pass `limit` by the length of one
-    /// commit.
-    fn give_up_after(&self, limit: Duration) -> Lifecycle {
-        let now = self.waited(limit);
-        if *now == Lifecycle::Opening {
-            self.cancelled.store(true, Ordering::Relaxed);
-        }
-        *now
-    }
-
-    fn waited(&self, limit: Duration) -> std::sync::MutexGuard<'_, Lifecycle> {
-        let now = self.locked();
-        let (now, _) = self
-            .moved
-            .wait_timeout_while(now, limit, |now| *now == Lifecycle::Opening)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        now
-    }
-
-    /// Commit a step of a migration, unless a stop gave up on the open: then the step rolls back.
-    ///
-    /// The check and the `COMMIT` hold the lock that the stop takes to give up, so a step commits
-    /// before the give-up or not at all. A check alone left a moment between it and the `COMMIT`
-    /// in which the stop gave up and the step still committed (review SB-01). Nothing else is
-    /// locked while this holds the lock: `record` takes no lock of the stage, and a reader takes
-    /// this one alone, so the wait is one commit.
-    fn commit_unless_given_up(
-        &self,
-        path: &Path,
-        commit: &dyn Fn() -> rusqlite::Result<()>,
-    ) -> rusqlite::Result<()> {
-        let _held = self.locked();
-        if self.cancelled.load(Ordering::Relaxed) {
-            return Err(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
-                Some(String::from(
-                    "the stop gave up on the open, so the step does not commit",
-                )),
-            ));
-        }
-        gate::reach(gate::Point::Commit, path);
-        commit()
-    }
-
-    /// Whether a read or a piece of work may go to the database now.
-    fn usable(&self) -> Result<(), StoreError> {
-        match self.now() {
-            Lifecycle::Ready => Ok(()),
-            Lifecycle::Opening => Err(StoreError::Starting),
-            Lifecycle::Failed => Err(StoreError::Off),
-        }
-    }
-}
-
-/// Sets `Failed` when the writer thread ends while the database still opens: a panic in the
-/// open, or a stop before it. Without it the log answers `Starting` until a restart.
-struct OpeningGuard(Arc<Stage>);
-
-impl Drop for OpeningGuard {
-    fn drop(&mut self) {
-        self.0.reach(Lifecycle::Failed);
-    }
-}
-
-/// How long a stop waits for a database that still opens. Past it, the stop gives up: the step
-/// of the migration that runs then does not commit, no row of this start is written, and the
-/// rows on the queue are counted as `log_off`. The next start runs the upgrade again
-/// (`10-web-console/06-query-log.md`).
-const OPENING_STOP_WAIT: Duration = Duration::from_secs(5);
-
-/// Whether the writer thread gets an open connection or opens one itself.
-enum Opened {
-    Now(Connection),
-    InThread,
 }
 
 /// What a caller needs to write rows, and what it needs to read them.
@@ -982,7 +826,6 @@ fn cut(field: &mut Option<String>, limit: usize) {
 pub struct QueryLog {
     rows: std::sync::mpsc::SyncSender<Work>,
     dropped: Arc<Dropped>,
-    stage: Arc<Stage>,
 }
 
 /// What a column holds, for a redaction that clears it.
@@ -1102,9 +945,6 @@ impl QueryLog {
     /// Through the writer's queue, so the writer thread stays the only writer. It
     /// waits, and it is called from a blocking thread.
     pub fn fold(&self) -> Result<Folded, StoreError> {
-        // Nothing goes to the queue while the database opens, or after it did not: the pass
-        // would wait behind a migration, or meet a writer that only counts.
-        self.stage.usable()?;
         let (done, answer) = std::sync::mpsc::channel();
         self.rows
             .send(Work::Fold { done })
@@ -1131,9 +971,6 @@ impl QueryLog {
         who: &str,
         at: i64,
     ) -> Result<usize, StoreError> {
-        // The same check as `fold`, so a redaction never waits behind a migration and never
-        // runs later behind the caller's back.
-        self.stage.usable()?;
         let (done, answer) = std::sync::mpsc::channel();
         self.rows
             .send(Work::Redact {
@@ -1156,14 +993,13 @@ impl QueryLog {
 /// a writer that has ended is a log that records nothing more (`10-web-console/06-query-log.md`).
 ///
 /// The counter is looked up at each drop rather than held. The server installs its recorder at
-/// the first commit, which can come before or after the query log opens, and a later revision can
-/// install it then, so a handle taken at the open would count into nothing for the life of the
-/// process.
+/// the first commit, after the query log opens, and a later revision can install it then, so a
+/// handle taken at the open would count into nothing for the life of the process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Loss {
     /// The queue was full.
     QueueFull,
-    /// The query log is not running: its database did not open, or its writer has ended.
+    /// The writer of the query log has ended, so nothing writes the row.
     LogOff,
     /// A batch did not commit.
     WriteFailed,
@@ -1293,32 +1129,12 @@ pub struct Writer {
     /// holds a [`QueryLog`]. Waiting for the queue to close instead meant one
     /// surviving handle held the join for ever. Found by review.
     stopping: Arc<std::sync::atomic::AtomicBool>,
-    stage: Arc<Stage>,
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.stop_within(OPENING_STOP_WAIT);
-    }
-}
-
-impl Writer {
-    /// Stop the writer once it has written what it holds.
-    ///
-    /// A database that still opens gets `limit`. Past it, the stop gives up and does not join:
-    /// the step of the migration that runs then rolls back, the writer writes no row, and it
-    /// counts what is on the queue as `log_off` and ends. A join would hold the stop for as long
-    /// as the migration takes (`10-web-console/06-query-log.md`, Q1).
-    fn stop_within(&mut self, limit: Duration) {
         self.stopping.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
-            if self.stage.give_up_after(limit) == Lifecycle::Opening {
-                tracing::warn!(
-                    "the query log was still opening at the stop. Its upgrade does not commit and \
-                     runs again at the next start, and the rows of this start are counted as lost"
-                );
-                return;
-            }
             let _ = thread.join();
         }
     }
@@ -1327,110 +1143,51 @@ impl Writer {
 impl TelemetryStore {
     /// Open the database, start the writer, and hand back both ends.
     ///
-    /// The open runs here, before this returns, and its error is the error of the file. The
-    /// command line and the tests use it. The server uses [`TelemetryStore::start`], so a long
-    /// upgrade does not hold DNS (`08-state-stores.md`): losing the log is not worth losing DNS.
+    /// A caller that cannot open this runs without a query log
+    /// (`08-state-stores.md`): losing the log is not worth losing DNS.
     pub fn open(state_root: &Path, retention: Retention) -> Result<Telemetry, StoreError> {
         let path = state_root.join(FILE);
         gate::reach(gate::Point::BeforeOpen, &path);
         let connection = open(&path, Durability::Relaxed, MIGRATIONS)?;
-        let (telemetry, spawned) = Self::spawn(path, retention, Opened::Now(connection));
-        spawned.map_err(|error| StoreError::unopenable(&telemetry.store.path, &error))?;
-        Ok(telemetry)
-    }
 
-    /// Start the writer, which opens the database and runs its migrations, and hand back both
-    /// ends at once.
-    ///
-    /// The log is [`Lifecycle::Opening`] until the open ends. Rows wait in the queue meanwhile,
-    /// and a read answers [`StoreError::Starting`]. A database that does not open leaves the log
-    /// [`Lifecycle::Failed`]: the writer logs why and counts each row as lost, and a read answers
-    /// [`StoreError::Off`]. The server answers DNS in every state
-    /// (`10-web-console/06-query-log.md`).
-    pub fn start(state_root: &Path, retention: Retention) -> Telemetry {
-        let (telemetry, spawned) = Self::spawn(state_root.join(FILE), retention, Opened::InThread);
-        if let Err(error) = spawned {
-            tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
-        }
-        telemetry
-    }
-
-    /// The queue, the shared state and the writer thread, whichever way the database opens.
-    ///
-    /// A thread that does not spawn leaves the log `Failed`, with a queue that nothing reads.
-    fn spawn(
-        path: PathBuf,
-        retention: Retention,
-        opened: Opened,
-    ) -> (Telemetry, Result<(), std::io::Error>) {
         let (rows, waiting) = std::sync::mpsc::sync_channel(QUEUE_DEPTH);
         let dropped = Arc::new(Dropped::default());
+        let counted = Arc::clone(&dropped);
+        let written_to = path.clone();
         let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told_to_stop = Arc::clone(&stopping);
         let limits = Arc::new(Limits::new(retention));
+        let held_by_the_writer = Arc::clone(&limits);
         let privacy = Arc::new(Privacy::default());
-        let stage = Arc::new(Stage::new(match opened {
-            Opened::Now(_) => Lifecycle::Ready,
-            Opened::InThread => Lifecycle::Opening,
-        }));
+        let switches = Arc::clone(&privacy);
 
-        let thread = {
-            let dropped = Arc::clone(&dropped);
-            let stopping = Arc::clone(&stopping);
-            let limits = Arc::clone(&limits);
-            let privacy = Arc::clone(&privacy);
-            let stage = Arc::clone(&stage);
-            let path = path.clone();
-            std::thread::Builder::new()
-                .name("query-log".into())
-                .spawn(move || {
-                    let _guard = OpeningGuard(Arc::clone(&stage));
-                    let connection = match opened {
-                        Opened::Now(connection) => connection,
-                        Opened::InThread => match open_in_thread(&path, &stage, &stopping) {
-                            Some(connection) => connection,
-                            None => {
-                                count_while_off(&waiting, &dropped, &stopping);
-                                return;
-                            }
-                        },
-                    };
-                    write_rows(
-                        connection, &waiting, &dropped, &limits, &privacy, &path, &stopping,
-                    );
-                })
-        };
-        let (thread, spawned) = match thread {
-            Ok(thread) => (Some(thread), Ok(())),
-            Err(error) => {
-                stage.reach(Lifecycle::Failed);
-                (None, Err(error))
-            }
-        };
+        let thread = std::thread::Builder::new()
+            .name("query-log".into())
+            .spawn(move || {
+                write_rows(
+                    connection,
+                    &waiting,
+                    &counted,
+                    &held_by_the_writer,
+                    &switches,
+                    &written_to,
+                    &told_to_stop,
+                );
+            })
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
 
-        let telemetry = Telemetry {
-            log: QueryLog {
-                rows,
-                dropped,
-                stage: Arc::clone(&stage),
-            },
+        Ok(Telemetry {
+            log: QueryLog { rows, dropped },
             store: Self {
                 path,
-                limits,
-                privacy,
-                stage: Arc::clone(&stage),
+                limits: Arc::clone(&limits),
+                privacy: Arc::clone(&privacy),
             },
             writer: Writer {
-                thread,
+                thread: Some(thread),
                 stopping,
-                stage,
             },
-        };
-        (telemetry, spawned)
-    }
-
-    /// Where the database is: opening, open, or not open.
-    pub fn lifecycle(&self) -> Lifecycle {
-        self.stage.now()
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -1503,9 +1260,6 @@ impl TelemetryStore {
     /// the statement is spelled. A month of history is a slow query and it must
     /// not stall ingestion.
     pub fn reader(&self) -> Result<Reader, StoreError> {
-        // Before the file is touched. While it opens, the file can be missing or half way
-        // through a migration, and a read of it is a 500 from a route with nothing wrong.
-        self.stage.usable()?;
         let connection = Connection::open_with_flags(
             crate::open::resolved(&self.path)?,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -1794,92 +1548,6 @@ fn write_rows(
         if !open {
             // The queue is closed and drained. Everything above ran one last
             // time, so what was in flight is on disk.
-            return;
-        }
-    }
-}
-
-/// Open the database on the writer thread, and say where it is then.
-///
-/// `None` is a database that did not open, or a stop that came first. The guard of the thread
-/// sets `Failed` for the second.
-fn open_in_thread(
-    path: &Path,
-    stage: &Stage,
-    stopping: &std::sync::atomic::AtomicBool,
-) -> Option<Connection> {
-    gate::reach(gate::Point::BeforeOpen, path);
-    if stopping.load(Ordering::Relaxed) {
-        // A stop before the open. No file is made for a log that stops anyway.
-        stage.reach(Lifecycle::Failed);
-        tracing::debug!("the stop came before the query log opened, so it is not opened");
-        return None;
-    }
-    let began = Instant::now();
-    let commit_step =
-        |commit: &dyn Fn() -> rusqlite::Result<()>| stage.commit_unless_given_up(path, commit);
-    match crate::open::open_committing_with(path, Durability::Relaxed, MIGRATIONS, &commit_step) {
-        Ok(connection) if stage.reach(Lifecycle::Ready) => {
-            tracing::info!(
-                took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
-                "the query log is open"
-            );
-            Some(connection)
-        }
-        Ok(_) => {
-            tracing::debug!("the stop gave up on the open of the query log, so nothing is written");
-            None
-        }
-        Err(error) => {
-            if stage.cancelled.load(Ordering::Relaxed) {
-                tracing::debug!(%error, "the stop gave up on the open of the query log");
-            } else {
-                tracing::error!(%error, "the query log could not be opened, so nothing is recorded");
-            }
-            stage.reach(Lifecycle::Failed);
-            None
-        }
-    }
-}
-
-/// The writer of a log whose database did not open: count each row as lost, until the stop.
-///
-/// The thread stays, and the queue with it. Closing the queue let a row go in between the last
-/// read and the close, and the close then freed it with no count: every row has to be written
-/// or counted (plan pass QP-02). A fold or a redaction that raced the move to `Failed` is
-/// answered `Off`.
-fn count_while_off(
-    waiting: &std::sync::mpsc::Receiver<Work>,
-    dropped: &Dropped,
-    stopping: &std::sync::atomic::AtomicBool,
-) {
-    let lose = |work: Work| match work {
-        Work::Row(row) => {
-            dropped.record(row.at);
-            Loss::LogOff.count(1);
-        }
-        Work::Fold { done } => {
-            let _ = done.send(Err(StoreError::Off));
-        }
-        Work::Redact { done, .. } => {
-            let _ = done.send(Err(StoreError::Off));
-        }
-    };
-    loop {
-        match waiting.recv_timeout(BATCH_WAIT) {
-            Ok(work) => lose(work),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-        }
-        if stopping.load(Ordering::Relaxed) {
-            // What is on the queue now, and no more, as `drain` does: a sender that keeps
-            // sending must not hold the stop open.
-            for _ in 0..DRAIN_PASSES * BATCH {
-                match waiting.try_recv() {
-                    Ok(work) => lose(work),
-                    Err(_) => return,
-                }
-            }
             return;
         }
     }
@@ -2491,7 +2159,7 @@ pub mod names {
     pub const REASON: &str = "reason";
     /// The queue was full.
     pub const QUEUE_FULL: &str = "queue_full";
-    /// The query log is not running: its database did not open, or its writer has ended.
+    /// The writer of the query log has ended.
     pub const LOG_OFF: &str = "log_off";
     /// A batch did not commit.
     pub const WRITE_FAILED: &str = "write_failed";
@@ -2742,7 +2410,6 @@ mod tests {
         let log = QueryLog {
             rows,
             dropped: Arc::new(Dropped::default()),
-            stage: Arc::new(Stage::new(Lifecycle::Ready)),
         };
 
         for at in 0..100 {
@@ -2888,7 +2555,6 @@ mod tests {
             path,
             limits: Arc::new(Limits::new(Retention::default())),
             privacy: Arc::new(Privacy::default()),
-            stage: Arc::new(Stage::new(Lifecycle::Ready)),
         };
         let reader = store.reader().unwrap();
         assert_eq!(reader.count().unwrap(), 50, "rows in flight were lost");
@@ -3574,7 +3240,6 @@ mod tests {
             let log = QueryLog {
                 rows,
                 dropped: Arc::default(),
-                stage: Arc::new(Stage::new(Lifecycle::Ready)),
             };
             // The first fills the queue, and the next two find it full.
             for at in [1, 2, 3] {

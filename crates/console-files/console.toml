@@ -1,0 +1,593 @@
+# A LOCAL PIN, written by scripts/fetch-console.sh --local for a console built on one machine.
+# It is not a release. Never commit this file.
+version = "0.1.0"
+url = "https://github.com/TadoruDNS/tadoru-console/releases/download/v0.1.0/tadoru-console-0.1.0.zip"
+sha256 = "c03e59885b1eb6ef581599464f12bc17ba7c4387f0bd011f34d72c84cc822a6b"
+
+[[file]]
+path = "404.html"
+sha256 = "88d157ee3c986586c9e7095b869849bae2246705af831fc2bca2befc83e536c6"
+
+[[file]]
+path = "404/index.html"
+sha256 = "88d157ee3c986586c9e7095b869849bae2246705af831fc2bca2befc83e536c6"
+
+[[file]]
+path = "__next.!KGRhc2hib2FyZCk.__PAGE__.txt"
+sha256 = "ddfb951f0f8ea0bd1725dc303e03119620f589bb7bd4f01b65e448dee681d06c"
+
+[[file]]
+path = "__next._full.txt"
+sha256 = "fbde1151cc682bccbdb95dfdec06b21fbeb0bd0461dce38bc836d3180477eba3"
+
+[[file]]
+path = "__next._tree.txt"
+sha256 = "9e19228ba8592d0318b29b38028be8a5a20377a4ce6813fe627fa30c0a886d4e"
+
+[[file]]
+path = "_next/static/3492994e6fb78cc3a18fe2b754bf1b9c3044220e/_buildManifest.js"
+sha256 = "9476e0afd3f9da68a64e6ec58631191fd3eaca62c9f5a377e7517fe9a89e59ea"
+
+[[file]]
+path = "_next/static/3492994e6fb78cc3a18fe2b754bf1b9c3044220e/_clientMiddlewareManifest.js"
+sha256 = "5483e3295dc35dfe29ea932efc85341c916f10ff78ff5b0e965e003710893a4a"
+
+[[file]]
+path = "_next/static/3492994e6fb78cc3a18fe2b754bf1b9c3044220e/_ssgManifest.js"
+sha256 = "678f6ce2cb80b1fe72fc67e7412be6e2ab6ada083111b64f7c40d35e3cba5e00"
+
+[[file]]
+path = "_next/static/chunks/03kg5dlcvxp-7.js"
+sha256 = "9e905a9b274f9041b4c48484e95e69f1f08de0c0a5ec036ce3a5318855908ce6"
+
+[[file]]
+path = "_next/static/chunks/0cz1d0mv5g_q7.js"
+sha256 = "0973c1d64c88adc8e3c950410cb58b288f72118d5965b78049438deb8f2f9683"
+
+[[file]]
+path = "_next/static/chunks/0gq257z-6rkzb.js"
+sha256 = "5cf0f7650112057250819f6e895e390f9ba3e9762177b5935af8115f04e83bbb"
+
+[[file]]
+path = "_next/static/chunks/0hhxnnn5c5uz1.js"
+sha256 = "8b6439aaaf33e77c56b0b91484d202d212f2929772beec35dc5d10b5823855d5"
+
+[[file]]
+path = "_next/static/chunks/0s8jf5la57k3s.js"
+sha256 = "f8c54b1539f3a8a83a6a2ae43fc5fd203d9f007f65cb337195de02c78c79bba5"
+
+[[file]]
+path = "_next/static/chunks/0u5o6b489-m76.js"
+sha256 = "6ab221c46cb819a8ae31f90e8627a7c5a54b67b8dc434cf5b76858b47dc1c38a"
+
+[[file]]
+path = "_next/static/chunks/0yy-z-22p24qw.js"
+sha256 = "ec67e8fa0721bd45a0a5f7b25a0a49b8ed72a595c125ee82e9ef3c95c6014a28"
+
+[[file]]
+path = "_next/static/chunks/1-4mazvwn5rfe.js"
+sha256 = "d5f0becfb143c1aab215dd927824545ed01407854f531f58f3a8436b9c0532de"
+
+[[file]]
+path = "_next/static/chunks/10ejsq4tyztfq.js"
+sha256 = "9e96a143effe2d2ffc8ae813a1b2146bb824bd1871419b8d79aa2862c0f94423"
+
+[[file]]
+path = "_next/static/chunks/182-jjonf657t.js"
+sha256 = "202aa70317784636d59cf9f5f8c02521c8e3f8b2b3e5068a177b800ba5267595"
+
+[[file]]
+path = "_next/static/chunks/1accs0g10g5ps.js"
+sha256 = "20622d27d51b90bc4f97c3ae2b9c41ecf0103c2274766d4a74b17ecf4a41779d"
+
+[[file]]
+path = "_next/static/chunks/1bxcf_txiwuc1.js"
+sha256 = "e09c8a98486210343dec40fc010881113c1fef3ecb7a30094fdf949f58c5a1d0"
+
+[[file]]
+path = "_next/static/chunks/1by-jgi4f_ol8.js"
+sha256 = "d76ef691cbfb2d220740d7cd6960e73a32a98f2b92931964c4dbc139caf0da9d"
+
+[[file]]
+path = "_next/static/chunks/1g-t0htnhbr-o.js"
+sha256 = "9e19d49934000ebfe6d8483225ceba65021c312de88a14c28ca926c7c612628f"
+
+[[file]]
+path = "_next/static/chunks/1huagzgf5x4s-.js"
+sha256 = "691de25aec084c7e061ebd3c1f67a0fd68f4609cdd015ac1b53362e1e2d3e92c"
+
+[[file]]
+path = "_next/static/chunks/1il746lug1615.js"
+sha256 = "7661c9b0a9d2d0d0994795d7f9390dce39c0338245a8c8714c2052db9a83b972"
+
+[[file]]
+path = "_next/static/chunks/1ki66uweso83t.js"
+sha256 = "e8ade8ff31a2ed841ea53e233f54dcf8c7eb8d5f79fdf62825d04d54a3049fbc"
+
+[[file]]
+path = "_next/static/chunks/1nf-k1f-w4v7a.js"
+sha256 = "5bb7b66955c28dabbbc26afce7ede9a09395e552c87c6f48678252623812ad86"
+
+[[file]]
+path = "_next/static/chunks/1onefhazkp3v1.js"
+sha256 = "d95c293bb275efb9d94363f7f59ea50a9b8af9ba9bb595a81fe56248c1aa4d7b"
+
+[[file]]
+path = "_next/static/chunks/1qbwp391au-b-.js"
+sha256 = "732def6fe6978e06b6509a1775b82d554662af826ce1a149c95340143e0598f3"
+
+[[file]]
+path = "_next/static/chunks/1rswok_s_th7b.js"
+sha256 = "751a180a653ba74bab64c632dff0e17f650109f6e1965220f8cf83a2bc45ca4e"
+
+[[file]]
+path = "_next/static/chunks/1ubqeiu_wd2kh.js"
+sha256 = "559c6ba07fa7e651a6747086b168cea6c0b1c7b172ad5ebcde9208b616a6d612"
+
+[[file]]
+path = "_next/static/chunks/1v5h34g5e7hmh.css"
+sha256 = "c047d2d20f7b12ab64ae45adcfc01c26203121ed7d91bc8777a8f3632babacd1"
+
+[[file]]
+path = "_next/static/chunks/1vy_dxru1vg5g.js"
+sha256 = "03957135b2bfc0e9224fa0d406b254be0330e9f0fdeebcecf561b291dec57741"
+
+[[file]]
+path = "_next/static/chunks/1z0m4717u04dv.js"
+sha256 = "d054ec158adbf289325f4f5a3711181bb18f0804db362f70e71cbca31867397e"
+
+[[file]]
+path = "_next/static/chunks/28ioxqapjd36j.js"
+sha256 = "08868ae4436c13885f1dc410e65638ba21a8946f4099e0da4c0f7b72e69b043a"
+
+[[file]]
+path = "_next/static/chunks/2bdzh9vf04tbs.js"
+sha256 = "5dfbbb9dcfc8cf045ac812ac9cbf6407a75eaa0f6f417743ba24255998dcf143"
+
+[[file]]
+path = "_next/static/chunks/2d_ea09pe5qh1.js"
+sha256 = "6b772e7e299473d6992f55af6356f83ca8ab8cdb0a81497911c3e22416416993"
+
+[[file]]
+path = "_next/static/chunks/2iagd94upmffl.js"
+sha256 = "2ebc67b7a7ac28e21c680edd16027b838d5fe761b387bc6becb206d4dc2f7fef"
+
+[[file]]
+path = "_next/static/chunks/2id04vlnaip42.js"
+sha256 = "0d347225b1e30f40546e943b7d51ff486ac5bbf894fa2afcb17bb151db6c0594"
+
+[[file]]
+path = "_next/static/chunks/2qq8e7tzsyc6n.js"
+sha256 = "1938316af462bc4d5a0c3e1a07fb1cb5879f6b998262d6f6c4abc79042811877"
+
+[[file]]
+path = "_next/static/chunks/2t86yue0a12d-.js"
+sha256 = "e636ba27108d017608362bd16c5169f631b6bd6352774e60d2631e759768f7b7"
+
+[[file]]
+path = "_next/static/chunks/2zqe_qierzu9f.js"
+sha256 = "9d40b6082e977727312e7bcfe08d7686e687e65d54e47ae51531acb78ac0662b"
+
+[[file]]
+path = "_next/static/chunks/36o291_rsj8mj.js"
+sha256 = "e2c119889b1af3c333aa70f5b4abfd0f3c039706c083f5a3f923f98a95836d55"
+
+[[file]]
+path = "_next/static/chunks/39949i29exdtb.js"
+sha256 = "cd3e3efde2d60e73f3b5a11ceb74be0fe4187d94af90505ded5fd380d368c416"
+
+[[file]]
+path = "_next/static/chunks/3anc9-uwt1yeg.js"
+sha256 = "3a1e5fdacd910778f1655f7ab938cdefc68ae792daecd092359c9986d6064b5f"
+
+[[file]]
+path = "_next/static/chunks/3gpwei5em0gp7.js"
+sha256 = "900aba5f13cdcf35a930566fa9626af5189b8f5bb68e28c85110455fc521c9cb"
+
+[[file]]
+path = "_next/static/chunks/3jz-ymhew_kjz.js"
+sha256 = "93714926a1515251af448b79533d7059cc03847ae04a94f63a3e49ca067d2256"
+
+[[file]]
+path = "_next/static/chunks/3knt7bxjfpl9d.js"
+sha256 = "3dcab28bdbcfd459750f58c00c627708763c9d45772d91ffdb201c59dc8791e4"
+
+[[file]]
+path = "_next/static/chunks/3no-uen560ine.js"
+sha256 = "a62c2eee6a76751cfd51c7fef1f73863e5c7551363e0519f90cf1a911b58de5a"
+
+[[file]]
+path = "_next/static/chunks/3pu-x61px258p.js"
+sha256 = "5e41b7166b3ec14fe68f2b8f707d49915944a32555ce4ca80e9600271a811930"
+
+[[file]]
+path = "_next/static/chunks/3qyh5rfp3cfln.js"
+sha256 = "35d89ef3a68d225457af9ab96c60ef90202bf8dc34215439518c58c23a6f254e"
+
+[[file]]
+path = "_next/static/chunks/3ryarhh5e3tw5.js"
+sha256 = "dc014a60c2a3d7bffc7ed5f6e7801affdd48b01cae2e1d7297cd5f65390164e9"
+
+[[file]]
+path = "_next/static/chunks/3ssvsrjuvlu3s.js"
+sha256 = "c2ca68b522c1034947911a04eacb78a0a83ff2e3cc3af0d919620f7ec93e1716"
+
+[[file]]
+path = "_next/static/chunks/3tb28fy95na8_.js"
+sha256 = "aa12e5d940a12935d8532ab26482d70eb9e8a3dda49ffedd15aef6cb0d4fe102"
+
+[[file]]
+path = "_next/static/chunks/4200a335j7_wm.js"
+sha256 = "01a63c962dfecd56917b9ac1fde774c85da79ae9f5f243c6250aabe048826ca1"
+
+[[file]]
+path = "_next/static/chunks/42atznynroqnh.js"
+sha256 = "e19ce615e190646c04ba689452e92eb6a43551964b53afeca687ca3d38537c03"
+
+[[file]]
+path = "_next/static/chunks/turbopack-3-ry682tkyiqk.js"
+sha256 = "8bbb58cbfd4633c1d828c6bc37bc32abc768a149c01b1dfc4f5131fd81274551"
+
+[[file]]
+path = "_next/static/media/apple-icon.3qcmuyhrj2ajd.png"
+sha256 = "ff99fdd8a34e6a494d95ae9c2378bfc7dcd47edd4c6b6ebce24a4768d3eeb390"
+
+[[file]]
+path = "_next/static/media/atkinson_hyperlegible_mono_latin_wght_normal-s.p.0dezz_p37j6_1.woff2"
+sha256 = "2706b1ee4f452e744ea91f7e4908cbde9c5d35521bf5ffffc71a382a2de89613"
+
+[[file]]
+path = "_next/static/media/atkinson_hyperlegible_next_latin_wght_normal-s.p.1o9o6__l__p-w.woff2"
+sha256 = "18b2a1a39a2fa298b0ba5390aca68462669826c90925656f1c1f6796e0e1bbaf"
+
+[[file]]
+path = "_next/static/media/favicon.3w15okpyz763x.ico"
+sha256 = "f08e26ad5f97b762ff99ed1e92c5806b8e2aed87d5f3638d23be307da86fa503"
+
+[[file]]
+path = "_next/static/media/icon.0xdvgtu0agt6k.svg"
+sha256 = "8b0ea4f1cfd80567e48af8b39fd04600b1b1ce7f3a74ff214fc3f3e62fb1d55d"
+
+[[file]]
+path = "_not-found/__next._full.txt"
+sha256 = "825e36856fb1100849f218ec4a524c67b76be54b41f495386f8b0527fb5caa1a"
+
+[[file]]
+path = "_not-found/__next._not-found.__PAGE__.txt"
+sha256 = "12c910a5b9ab182628b7b8345005fb7778a97b50953d6b09a0a863fd36498b2d"
+
+[[file]]
+path = "_not-found/__next._tree.txt"
+sha256 = "2e019b073846181cc17e69e878c0eb30fb2658217849d14ff8920376f4dda163"
+
+[[file]]
+path = "_not-found/index.html"
+sha256 = "88d157ee3c986586c9e7095b869849bae2246705af831fc2bca2befc83e536c6"
+
+[[file]]
+path = "_not-found/index.txt"
+sha256 = "825e36856fb1100849f218ec4a524c67b76be54b41f495386f8b0527fb5caa1a"
+
+[[file]]
+path = "account/__next.!KGRhc2hib2FyZCk.account.__PAGE__.txt"
+sha256 = "f7c5a7e8fb48f7378d5f063e5c9b07b94b472d79e6fcee71c88e6ea606674892"
+
+[[file]]
+path = "account/__next._full.txt"
+sha256 = "74e6527f325795858c32bc72b6713ccef088f2ace28db66926854e460d717891"
+
+[[file]]
+path = "account/__next._tree.txt"
+sha256 = "015f2aa4397b678b57909a469609851dd4c0bcada128859894d6e8ffbbc5f56f"
+
+[[file]]
+path = "account/index.html"
+sha256 = "fde3294816a93cc26b6e18f82151981971aa9c7bc1ed6114f8199c94b8ab5a02"
+
+[[file]]
+path = "account/index.txt"
+sha256 = "74e6527f325795858c32bc72b6713ccef088f2ace28db66926854e460d717891"
+
+[[file]]
+path = "apple-icon.png"
+sha256 = "ff99fdd8a34e6a494d95ae9c2378bfc7dcd47edd4c6b6ebce24a4768d3eeb390"
+
+[[file]]
+path = "blocklists/__next.!KGRhc2hib2FyZCk.blocklists.__PAGE__.txt"
+sha256 = "6cabccb96ef87b71457f91ecdcbe0d503338525b94762eab2a38fd2ab24f7cd1"
+
+[[file]]
+path = "blocklists/__next._full.txt"
+sha256 = "e88fa93ef5f25fcd198b53f6b6ad95449a92b6017c0e0becc0ea2c1b99dd72af"
+
+[[file]]
+path = "blocklists/__next._tree.txt"
+sha256 = "5381ceec3a84030f7c6e5be63bf75dfb84a9a22109981aec9280f34974a81372"
+
+[[file]]
+path = "blocklists/index.html"
+sha256 = "5681484f97810597b79b319e939477a8f681ee8a8eab865acaf554c44a396982"
+
+[[file]]
+path = "blocklists/index.txt"
+sha256 = "e88fa93ef5f25fcd198b53f6b6ad95449a92b6017c0e0becc0ea2c1b99dd72af"
+
+[[file]]
+path = "cache/__next.!KGRhc2hib2FyZCk.cache.__PAGE__.txt"
+sha256 = "8d1e4f335c6ad8a0e8fab102df1728bd76cb2fccfb7bf7b49eca63caf0488152"
+
+[[file]]
+path = "cache/__next._full.txt"
+sha256 = "fa6d796432afe9cb067a94f9787ad6599bf90443fe64a6d1431ae7ecae36e6b3"
+
+[[file]]
+path = "cache/__next._tree.txt"
+sha256 = "1c8ae0c9b0a208e44302bb85d3bc50bfb5a931fcc1ccd5ac263c3f9f1483f963"
+
+[[file]]
+path = "cache/index.html"
+sha256 = "be4388b9bc68333abf275ea7dd1e44327615e9f0a78cc9a3949d23bf54f8f62f"
+
+[[file]]
+path = "cache/index.txt"
+sha256 = "fa6d796432afe9cb067a94f9787ad6599bf90443fe64a6d1431ae7ecae36e6b3"
+
+[[file]]
+path = "csp-hashes.json"
+sha256 = "4bf32830159d52cdd6330fd74563e00eae81d904d82d267fab685a8c3aefb2cc"
+
+[[file]]
+path = "devices/__next.!KGRhc2hib2FyZCk.devices.__PAGE__.txt"
+sha256 = "37db192b112d6709dc288db295e0c23ace4eb2613c69ecc872ae8422d4b6e17b"
+
+[[file]]
+path = "devices/__next._full.txt"
+sha256 = "0153644c6e135b39eab72655004116d8e3e0de9463e85f720d8b36fb4b3ac966"
+
+[[file]]
+path = "devices/__next._tree.txt"
+sha256 = "cc2299dbb813e26da161060b8effcd9bb999e21dfa72ed1b3a58b802bf057b18"
+
+[[file]]
+path = "devices/index.html"
+sha256 = "ed58e4ff60f3e5195869e9fdb50f50fb1f0b765c65238ff83d3886c60e0691d8"
+
+[[file]]
+path = "devices/index.txt"
+sha256 = "0153644c6e135b39eab72655004116d8e3e0de9463e85f720d8b36fb4b3ac966"
+
+[[file]]
+path = "favicon.ico"
+sha256 = "f08e26ad5f97b762ff99ed1e92c5806b8e2aed87d5f3638d23be307da86fa503"
+
+[[file]]
+path = "icon.svg"
+sha256 = "8b0ea4f1cfd80567e48af8b39fd04600b1b1ce7f3a74ff214fc3f3e62fb1d55d"
+
+[[file]]
+path = "index.html"
+sha256 = "3b7ac2ad4996c511c5386c7c56efa0c9984e6cccf6e7c37ceb3361e9f1d5f70c"
+
+[[file]]
+path = "index.txt"
+sha256 = "fbde1151cc682bccbdb95dfdec06b21fbeb0bd0461dce38bc836d3180477eba3"
+
+[[file]]
+path = "login/__next.!KGF1dGgp.login.__PAGE__.txt"
+sha256 = "4ba92eb57620e715d567b3879aa0b01eb4a324626a08fae316c539da4cc7584f"
+
+[[file]]
+path = "login/__next._full.txt"
+sha256 = "143e2c87b8177effc6703778bc8b446ca900b0b012ae97b16d7e9a23d4b21347"
+
+[[file]]
+path = "login/__next._tree.txt"
+sha256 = "279fa5d6e7273005cfd2bf4fe1de172033b8cca0db3253399162b82e1e7369d3"
+
+[[file]]
+path = "login/index.html"
+sha256 = "30b06fcecc1e90e92575fc71b5de92a56469bc6e9c0078315f5c2421d96e6a98"
+
+[[file]]
+path = "login/index.txt"
+sha256 = "143e2c87b8177effc6703778bc8b446ca900b0b012ae97b16d7e9a23d4b21347"
+
+[[file]]
+path = "queries/__next.!KGRhc2hib2FyZCk.queries.__PAGE__.txt"
+sha256 = "e7bd4ef7d81ae44668e6d87dfb9f6634e7d56f7259f2634c378522318445dc35"
+
+[[file]]
+path = "queries/__next._full.txt"
+sha256 = "39b193b07df68d491188aa07fe5f44e3eb352a152fb727daed82ee6ab82c9a8c"
+
+[[file]]
+path = "queries/__next._tree.txt"
+sha256 = "726c9597374c632433761f59766eadd70cb0a998c8fa8c4b31aa8967c5fe0114"
+
+[[file]]
+path = "queries/index.html"
+sha256 = "07a5fa95b5969760462757475c613cc71c0813d13a58e5f0d49880ca3604867d"
+
+[[file]]
+path = "queries/index.txt"
+sha256 = "39b193b07df68d491188aa07fe5f44e3eb352a152fb727daed82ee6ab82c9a8c"
+
+[[file]]
+path = "rules/__next.!KGRhc2hib2FyZCk.rules.__PAGE__.txt"
+sha256 = "9fcf81054fc2ae0a0306d08ac58426729d7cc820082455682ac4c65ca015667f"
+
+[[file]]
+path = "rules/__next._full.txt"
+sha256 = "f36ec126d01dfab920cdeea36e28f20b8fd5390b196c9ff0b7499109851e2f47"
+
+[[file]]
+path = "rules/__next._tree.txt"
+sha256 = "2cf657b316ae444f805f7c9661af21214b346f87f027a107525200b9025fa8ea"
+
+[[file]]
+path = "rules/index.html"
+sha256 = "c07a9ea5fa89fffd68afe09f217da2f57b898972691dcad570e0d606eeb6cfbf"
+
+[[file]]
+path = "rules/index.txt"
+sha256 = "f36ec126d01dfab920cdeea36e28f20b8fd5390b196c9ff0b7499109851e2f47"
+
+[[file]]
+path = "settings/accounts/__next.!KGRhc2hib2FyZCk.settings.accounts.__PAGE__.txt"
+sha256 = "7c49c48b616ddef72109cf558ef4c62f7ecf00d35e7dd5b2a8226ecee1e0f383"
+
+[[file]]
+path = "settings/accounts/__next._full.txt"
+sha256 = "3e0596ebddeff866f3c5a819f4a054cf571f5ff803fcb8c1355a4b0b9adacc58"
+
+[[file]]
+path = "settings/accounts/__next._tree.txt"
+sha256 = "44ddea0bacbc25bcd6d90d4a1740cdd64b1c64807013271c74b9978e4ea33d7e"
+
+[[file]]
+path = "settings/accounts/index.html"
+sha256 = "fb57ea823b6151f6c7737152f53204e320dfac47852c65cfd6ea7e977e36e662"
+
+[[file]]
+path = "settings/accounts/index.txt"
+sha256 = "3e0596ebddeff866f3c5a819f4a054cf571f5ff803fcb8c1355a4b0b9adacc58"
+
+[[file]]
+path = "settings/blocking/__next.!KGRhc2hib2FyZCk.settings.blocking.__PAGE__.txt"
+sha256 = "1789d61d404bdded5238307b9720096852631de0d3e7eddf69cc3ced67e57c69"
+
+[[file]]
+path = "settings/blocking/__next._full.txt"
+sha256 = "07c1925c665d72a221e55dfbbd82498713e5ede1a860e1a2354b8eb83fade9bc"
+
+[[file]]
+path = "settings/blocking/__next._tree.txt"
+sha256 = "80569c99d99b8686a34aae4a4c415eb8605c9939aeb9a788925a04eb7d731fb8"
+
+[[file]]
+path = "settings/blocking/index.html"
+sha256 = "1f9b1e5bf5fa5ff351ad40ef61ce5ac7b36c419be521b7e09855c668002a3ba7"
+
+[[file]]
+path = "settings/blocking/index.txt"
+sha256 = "07c1925c665d72a221e55dfbbd82498713e5ede1a860e1a2354b8eb83fade9bc"
+
+[[file]]
+path = "settings/dns/__next.!KGRhc2hib2FyZCk.settings.dns.__PAGE__.txt"
+sha256 = "392ffe9cc892714255e5ffa42558affd6f18037f06b29283abbf0c74534df4c1"
+
+[[file]]
+path = "settings/dns/__next._full.txt"
+sha256 = "b319577f28536ab8394988084b5ecc2c35399eee3e5fe9d2ac4b72c96da6c4df"
+
+[[file]]
+path = "settings/dns/__next._tree.txt"
+sha256 = "754470a357a24c7446718097fa011e4b434f5bde2ffaef6175d8dde5844cad35"
+
+[[file]]
+path = "settings/dns/index.html"
+sha256 = "9072788d12774fef24d69be24de22090aefdd56f377bb02a7e612c1316ee9b12"
+
+[[file]]
+path = "settings/dns/index.txt"
+sha256 = "b319577f28536ab8394988084b5ecc2c35399eee3e5fe9d2ac4b72c96da6c4df"
+
+[[file]]
+path = "settings/history/__next.!KGRhc2hib2FyZCk.settings.history.__PAGE__.txt"
+sha256 = "912d04ebf1ea817e109dddee5bfb59d7a8058b149edae42317d0958bbabda705"
+
+[[file]]
+path = "settings/history/__next._full.txt"
+sha256 = "144b11d97ec5f5bba873a27798c97052456f3e5eb909b22e9fe369f64c29ebb1"
+
+[[file]]
+path = "settings/history/__next._tree.txt"
+sha256 = "077e71414330ae0388633b77b7271324a6345d2e045182e9e4c5515c5dbedfb6"
+
+[[file]]
+path = "settings/history/index.html"
+sha256 = "ac059bfbbda8843e35382276d62f9db7a56d8fe3d024197a4a9168c26ef638b5"
+
+[[file]]
+path = "settings/history/index.txt"
+sha256 = "144b11d97ec5f5bba873a27798c97052456f3e5eb909b22e9fe369f64c29ebb1"
+
+[[file]]
+path = "settings/node/__next.!KGRhc2hib2FyZCk.settings.node.__PAGE__.txt"
+sha256 = "293a41032682405abd2cc9856623ba152b4a551f59a47af146938118f0120162"
+
+[[file]]
+path = "settings/node/__next._full.txt"
+sha256 = "252b62224e49df32b87a8e135e84cdd2db28dd843c9c009399b46de8533cb5fe"
+
+[[file]]
+path = "settings/node/__next._tree.txt"
+sha256 = "5ad01e8878b634c281134ae8b52f6ed284fa0b09dbbbf5422b1d84d4eceb62e1"
+
+[[file]]
+path = "settings/node/index.html"
+sha256 = "8639714dd58a0698e93637638989c08639102a8def0846d03b4ef1cc7ec43d72"
+
+[[file]]
+path = "settings/node/index.txt"
+sha256 = "252b62224e49df32b87a8e135e84cdd2db28dd843c9c009399b46de8533cb5fe"
+
+[[file]]
+path = "setup/__next.!KGF1dGgp.setup.__PAGE__.txt"
+sha256 = "8476f8b474337d2adde0d8d1c6a5ae387dabc7ebf0d10855d73bcd29338dac08"
+
+[[file]]
+path = "setup/__next._full.txt"
+sha256 = "fa4d840729cc2815866ce5bfffcdc5627bd6d0f6a204c42f1aa93e55b7da888c"
+
+[[file]]
+path = "setup/__next._tree.txt"
+sha256 = "dbc0e8833baf2aa908382ccf635a251fbfb9a8faf65a89d2a0e7093be5b66acf"
+
+[[file]]
+path = "setup/index.html"
+sha256 = "e2fe8bac5ea09affb382446786fa71cd3ffcd813b036d6b262e32fc67fafdc90"
+
+[[file]]
+path = "setup/index.txt"
+sha256 = "fa4d840729cc2815866ce5bfffcdc5627bd6d0f6a204c42f1aa93e55b7da888c"
+
+[[file]]
+path = "zones/__next.!KGRhc2hib2FyZCk.zones.__PAGE__.txt"
+sha256 = "feec94711d6184e5c7489c0b4e8a37580c00779d0878658c1e51c131829a50d1"
+
+[[file]]
+path = "zones/__next._full.txt"
+sha256 = "8f63ba699ceef1c56245a5273f46d06efa0dafea1d056ab3d0160e1b27de4a8a"
+
+[[file]]
+path = "zones/__next._tree.txt"
+sha256 = "02f741ac3142412bb892b3b5e40d78858de199fa6c0312463237d1d588c4543a"
+
+[[file]]
+path = "zones/index.html"
+sha256 = "19f5581a0b79f99c7bda3e6def823170ff983af39bbb9777a459d3dc481cc1d9"
+
+[[file]]
+path = "zones/index.txt"
+sha256 = "8f63ba699ceef1c56245a5273f46d06efa0dafea1d056ab3d0160e1b27de4a8a"
+
+[[file]]
+path = "zones/zone/__next.!KGRhc2hib2FyZCk.zones.zone.__PAGE__.txt"
+sha256 = "4cbc59181d8781c5dbf8ce42179c9f32f4a1ef7da4222211341ea8a82d37bc0e"
+
+[[file]]
+path = "zones/zone/__next._full.txt"
+sha256 = "e2e2acd9b8c2c02da5becadb164dccbf8f722ad80ee6ea5291518d6549fddc21"
+
+[[file]]
+path = "zones/zone/__next._tree.txt"
+sha256 = "0fdbd057b3564ae45a8aba82ea6828517405a8243f01dff3f1b158c54e3736b4"
+
+[[file]]
+path = "zones/zone/index.html"
+sha256 = "ab90efdb9ecf0ec612c3eb67cefa514f7dbfaf29dfe8eb3d9a10b8ad7920693c"
+
+[[file]]
+path = "zones/zone/index.txt"
+sha256 = "e2e2acd9b8c2c02da5becadb164dccbf8f722ad80ee6ea5291518d6549fddc21"
