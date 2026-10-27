@@ -105,6 +105,34 @@ Each failure increments `dns_listener_errors_total` with a `transport` label of
 `tcp`. The connection cap is what an attacker reaches first, and that has its own
 counter, so the two numbers say which limit the server met.
 
+### Timeouts are counted
+
+`dns_tcp_timeouts_total` counts the connections that the clock ended, with a `transport`
+label of `tcp` or `tls` and a `kind` label. A connection that ends because the peer
+closed it counts nowhere, so a connection that ended badly no longer looks like one that
+ended well.
+
+- `idle`: no complete length prefix arrived within the idle timeout. That is 10 seconds
+  for TCP and 30 for DNS over TLS. A connection that never sent a query counts here too.
+  So does a plain TCP source outside `proxy_protocol_from` that sends nothing, or one octet
+  that could start a PROXY header, because the check before the loop ends it first, in
+  the same 10 seconds.
+- `read`: the length arrived and the body did not, within 10 seconds. A peer that sends
+  one octet a second ends here.
+- `write`: an answer did not leave within 10 seconds, because the peer stopped reading.
+
+The handshake timeout of DNS over TLS and the timeout of a PROXY header have counters of
+their own, and a connection that waits for the drain after a close is not counted. A
+timeout is counted where the clock fires, in the three places of the connection loop and in
+the check that runs before it.
+
+One connection counts one timeout at most, so the counter is a count of connections. The
+reader and the writer run their own clocks, and both can fire in the same turn: a peer that
+stops reading and sends nothing more runs out the write timeout and the idle timeout
+together. A flag that the two halves share lets the first timeout count. The writer's
+timeout also wakes the reader, so the connection ends when the write timeout fires, even
+where the idle timeout is longer, as it is for DNS over TLS. Review found both.
+
 ## Tasks
 
 - [x] Framing over the two-byte length prefix. `read_message` and `write_message`
@@ -143,9 +171,10 @@ counter, so the two numbers say which limit the server met.
       A client that resets every connection costs the accept loop nothing.
 - [x] `dns_listener_errors_total` with a `transport` label, beside the counter for
       refused connections.
-- [ ] Count the timeouts. An idle close, a read that ran out, and a peer that
-      stopped reading are all invisible today, so a connection that ends badly
-      looks like one that ended well.
+- [x] Count the timeouts. An idle close, a read that ran out, and a peer that
+      stopped reading were all invisible, so a connection that ended badly
+      looked like one that ended well. `dns_tcp_timeouts_total` has them under
+      `kind`: `idle`, `read` and `write`.
 
 ## Testing
 

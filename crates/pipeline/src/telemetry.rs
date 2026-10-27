@@ -175,6 +175,17 @@ pub const PROXY_HEADER_FAILURES: &str = "dns_proxy_header_failures_total";
 /// server about to answer nothing (`01-wire-format-and-transports/05-udp-transport.md`).
 pub const LISTENER_ERRORS: &str = "dns_listener_errors_total";
 
+/// Connections that a timeout ended, by `transport` (`tcp` or `tls`) and by `kind`
+/// (`01-wire-format-and-transports/06-tcp-transport.md`).
+///
+/// `idle` is a connection that sent no query for the idle timeout, one that sent none at all
+/// included. `read` is a message whose body did not arrive within the read timeout. `write` is a
+/// peer that stopped reading, so an answer could not leave within the write timeout. A peer that
+/// closes its side is no timeout and counts nowhere. A connection counts one timeout at most, the
+/// first to fire. The handshake timeout of DNS over TLS counts
+/// in [`TLS_HANDSHAKE_FAILURES`], and the timeout of a PROXY header in [`PROXY_HEADER_FAILURES`].
+pub const TCP_TIMEOUTS: &str = "dns_tcp_timeouts_total";
+
 /// Datagrams that a UDP worker read from its socket, by `address` of the listener and by `worker`,
 /// its number from 0 among the workers of that address. It counts each datagram once, before
 /// anything is checked, so the drops are a share of it
@@ -365,6 +376,7 @@ mod tests {
         QUIC_HANDSHAKE_FAILURES,
         QUIC_PROTOCOL_ERRORS,
         LISTENER_ERRORS,
+        TCP_TIMEOUTS,
         UDP_DATAGRAMS,
         UDP_DROPPED,
         UDP_KERNEL_DROPS,
@@ -415,6 +427,7 @@ mod tests {
         QUIC_HANDSHAKE_FAILURES,
         QUIC_PROTOCOL_ERRORS,
         LISTENER_ERRORS,
+        TCP_TIMEOUTS,
         UDP_DATAGRAMS,
         UDP_DROPPED,
         UDP_KERNEL_DROPS,

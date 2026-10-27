@@ -14,6 +14,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use metrics::{counter, gauge};
@@ -55,6 +56,51 @@ pub const MAX_CONNECTIONS: usize = 1000;
 /// stops reading, and TCP then stops the peer from sending. That is the
 /// backpressure: no queue grows without bound.
 const MAX_IN_FLIGHT: usize = 100;
+
+/// A timeout that ends a connection, which `dns_tcp_timeouts_total` counts under its `kind`.
+///
+/// A connection that ends badly must not look like one that ended well, and the peer closing its
+/// side is no timeout. So each of the three ends of a connection that the clock decides has a
+/// word. A connection ends once, so it counts one timeout at most (see [`Timeout::count_first`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Timeout {
+    /// No query arrived within the idle timeout of the profile.
+    Idle,
+    /// The body of a message did not arrive within [`READ_TIMEOUT`].
+    Read,
+    /// An answer did not leave within [`WRITE_TIMEOUT`], because the peer stopped reading.
+    Write,
+}
+
+impl Timeout {
+    /// Count this timeout for a connection of `transport` unless `counted` says it counted one
+    /// already, and say that it did.
+    ///
+    /// The reader and the writer of a connection run their own clocks, and both can fire in the
+    /// same turn: a peer that stops reading, and sends nothing more, runs out the write timeout and
+    /// the idle timeout together. One connection then counted two timeouts. The first to fire
+    /// counts, and the other finds the flag set.
+    fn count_first(self, transport: Transport, counted: &AtomicBool) {
+        if !counted.swap(true, Ordering::AcqRel) {
+            self.count(transport);
+        }
+    }
+
+    /// Count one connection of `transport` that this timeout ended.
+    fn count(self, transport: Transport) {
+        let kind = match self {
+            Self::Idle => "idle",
+            Self::Read => "read",
+            Self::Write => "write",
+        };
+        counter!(
+            telemetry::TCP_TIMEOUTS,
+            "transport" => transport.label(),
+            "kind" => kind
+        )
+        .increment(1);
+    }
+}
 
 /// What one transport changes in the connection loop.
 ///
@@ -230,12 +276,19 @@ async fn starts_as_dns(stream: &tokio::net::TcpStream, client: SocketAddr) -> bo
         // The clock first: `peek` stays ready while octets wait, so a timeout around it alone
         // would never fire for a client that sends one octet and stops. Found by review.
         if tokio::time::Instant::now() >= deadline {
+            Timeout::Idle.count(Transport::Tcp);
             return false;
         }
         let read = match tokio::time::timeout_at(deadline, stream.peek(&mut seen)).await {
             Ok(Ok(read)) if read > 0 => read,
-            // A connection that closed, failed or stayed silent has nothing to serve.
-            _ => return false,
+            // The connection stayed silent until the idle timeout, which the loop would have
+            // counted had the wait been its own.
+            Err(_) => {
+                Timeout::Idle.count(Transport::Tcp);
+                return false;
+            }
+            // A connection that closed or failed has nothing to serve.
+            Ok(_) => return false,
         };
         match crate::proxy::start(&seen[..read]) {
             crate::proxy::Start::Header => {
@@ -605,6 +658,13 @@ async fn serve_connection<S, C, F>(
     // escape the connection limit.
     let mut queries = tokio::task::JoinSet::new();
 
+    // Told by a query whose answer ends the connection, which is a client over its rate limit,
+    // and by the writer when its timeout fires. The read below waits on it beside the socket, so
+    // the loop stops reading at once.
+    let closing = std::sync::Arc::new(tokio::sync::Notify::new());
+    // Set by the first timeout this connection counts, whichever half it fires in.
+    let counted = std::sync::Arc::new(AtomicBool::new(false));
+
     // The writer gives its half back when it ends in order, which is what the close needs. A
     // writer that failed gives nothing back, and the connection is dropped.
     //
@@ -612,6 +672,10 @@ async fn serve_connection<S, C, F>(
     // kept the socket for up to the write timeout after the admission gave its permits back.
     // Found by review.
     let mut write_side = tokio::task::JoinSet::new();
+    let (writer_closing, writer_counted) = (
+        std::sync::Arc::clone(&closing),
+        std::sync::Arc::clone(&counted),
+    );
     write_side.spawn(async move {
         while let Some((answer, last)) = pending.recv().await {
             let Some(framed) = frame(&answer) else {
@@ -641,6 +705,10 @@ async fn serve_connection<S, C, F>(
                 Ok(Err(_)) => return None,
                 Err(_) => {
                     debug!(%client, "closing a connection that stopped reading");
+                    Timeout::Write.count_first(transport, &writer_counted);
+                    // The reader may wait in a read with a longer timeout than this one, and the
+                    // connection is over. The socket closes now, not when that read ends.
+                    writer_closing.notify_one();
                     return None;
                 }
             }
@@ -648,9 +716,6 @@ async fn serve_connection<S, C, F>(
         Some(writer)
     });
 
-    // Told by a query whose answer ends the connection, which is a client over its rate limit.
-    // The read below waits on it beside the socket, so the loop stops reading at once.
-    let closing = std::sync::Arc::new(tokio::sync::Notify::new());
     // The one point of admission for the queries of this connection. `handle` admits each query
     // through it, and closes it on a claim the policy no longer trusts or on an answer that ends
     // the connection (`08-encrypted-transports/07-proxy-protocol.md`).
@@ -680,9 +745,13 @@ async fn serve_connection<S, C, F>(
         tokio::select! {
             read = tokio::time::timeout(idle_timeout, reader.read_exact(&mut length)) => match read {
                 Ok(Ok(_)) => {}
-                // A closed connection and an idle one both end the loop. Neither is
-                // an error worth reporting.
-                Ok(Err(_)) | Err(_) => break,
+                // A closed connection and an idle one both end the loop. Neither is an error worth
+                // reporting in the log, and only the idle one is a timeout.
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    Timeout::Idle.count_first(transport, &counted);
+                    break;
+                }
             },
             () = closing.notified() => break,
         }
@@ -702,7 +771,11 @@ async fn serve_connection<S, C, F>(
         tokio::select! {
             read = tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut query)) => match read {
                 Ok(Ok(_)) => {}
-                Ok(Err(_)) | Err(_) => break,
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    Timeout::Read.count_first(transport, &counted);
+                    break;
+                }
             },
             () = closing.notified() => break,
         }
@@ -1467,6 +1540,308 @@ mod tests {
             .await
             .expect("the connection task ended")
             .expect("and did not panic");
+    }
+
+    /// Run `test` on a runtime whose clock is paused, under a recorder of its metrics. The clock
+    /// moves to the next timer whenever nothing else can run, so a test of a 10 second timeout
+    /// takes no time.
+    fn timed(test: impl Future<Output = ()>) -> crate::testing::Tally {
+        let tally = crate::testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || runtime.block_on(test));
+        tally
+    }
+
+    /// Serve one connection of `transport` over an in-memory stream, with a 10 second idle
+    /// timeout. The server half is served in a task, and the client half is returned.
+    fn served_as(
+        transport: Transport,
+        service: DnsService,
+        capacity: usize,
+    ) -> (DuplexStream, tokio::task::JoinHandle<()>) {
+        served_with_idle(transport, service, capacity, IDLE_TIMEOUT)
+    }
+
+    /// The same, with the idle timeout the caller names.
+    fn served_with_idle(
+        transport: Transport,
+        service: DnsService,
+        capacity: usize,
+        idle_timeout: Duration,
+    ) -> (DuplexStream, tokio::task::JoinHandle<()>) {
+        let (client, server) = tokio::io::duplex(capacity);
+        let profile = Profile {
+            transport,
+            idle_timeout,
+            close: |stream: DuplexStream| async move { drop(stream) },
+        };
+        let task = tokio::spawn(serve_connection(
+            server,
+            "192.0.2.1:53535".parse().unwrap(),
+            "192.0.2.53:53".parse().unwrap(),
+            service,
+            1232,
+            profile,
+            Relayed::default(),
+        ));
+        (client, task)
+    }
+
+    /// A connection that sends no query is closed at the idle timeout and counted as `idle`, and
+    /// as nothing else. One client sent nothing at all, and one sent a query and then went quiet.
+    #[test]
+    fn a_connection_that_goes_quiet_is_counted_as_idle() {
+        let tally = timed(async {
+            for ask_first in [false, true] {
+                let (mut client, task) = served_as(
+                    Transport::Tcp,
+                    DnsService::new().with_zones(zones()),
+                    64 * 1024,
+                );
+                if ask_first {
+                    write_message(&mut client, &query_bytes(1, b"\x07example\x04test\x00"))
+                        .await
+                        .unwrap();
+                    read_message(&mut client).await.unwrap();
+                }
+                let start = tokio::time::Instant::now();
+                task.await.unwrap();
+                assert_eq!(start.elapsed(), IDLE_TIMEOUT);
+                drop(client);
+            }
+        });
+        assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "idle"), 2);
+        assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "transport", "tcp"), 2);
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 2, "another kind");
+    }
+
+    /// DNS over TLS runs the same loop and counts under its own transport.
+    #[test]
+    fn a_quiet_tls_connection_is_counted_under_tls() {
+        let tally = timed(async {
+            let (client, task) = served_as(
+                Transport::Tls,
+                DnsService::new().with_zones(zones()),
+                64 * 1024,
+            );
+            task.await.unwrap();
+            drop(client);
+        });
+        assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "transport", "tls"), 1);
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 1);
+    }
+
+    /// A message whose length arrived and whose body did not is closed at the read timeout and
+    /// counted as `read`. The idle timeout does not apply once the length is in.
+    #[test]
+    fn a_message_that_stops_short_is_counted_as_read() {
+        let tally = timed(async {
+            let (mut client, task) = served_as(
+                Transport::Tcp,
+                DnsService::new().with_zones(zones()),
+                64 * 1024,
+            );
+            client.write_all(&100u16.to_be_bytes()).await.unwrap();
+            client.write_all(b"only a few bytes").await.unwrap();
+            let start = tokio::time::Instant::now();
+            task.await.unwrap();
+            assert_eq!(start.elapsed(), READ_TIMEOUT);
+            drop(client);
+        });
+        assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "read"), 1);
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 1, "another kind");
+    }
+
+    /// A peer that sends queries and does not read the answers is closed at the write timeout and
+    /// counted as `write`. The small stream fills after a few answers.
+    #[test]
+    fn a_peer_that_stops_reading_is_counted_as_write() {
+        let tally = timed(async {
+            let (mut client, task) =
+                served_as(Transport::Tcp, DnsService::new().with_zones(zones()), 64);
+            for id in 1..=MAX_IN_FLIGHT as u16 + 10 {
+                if write_message(&mut client, &query_bytes(id, b"\x07example\x04test\x00"))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            task.await.unwrap();
+        });
+        assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "write"), 1);
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 1, "another kind");
+    }
+
+    /// Send three queries and read nothing. The stream holds 64 bytes, and an answer takes 48 with
+    /// its length, so the writer is stuck in the second answer while the reader waits for a fourth
+    /// query that never comes. The caller keeps the client, so the end is the clock's.
+    async fn asked_three_and_went_silent(
+        idle: Duration,
+    ) -> (DuplexStream, tokio::task::JoinHandle<()>) {
+        let (mut client, task) = served_with_idle(
+            Transport::Tcp,
+            DnsService::new().with_zones(zones()),
+            64,
+            idle,
+        );
+        for id in 1..=3 {
+            write_message(&mut client, &query_bytes(id, b"\x07example\x04test\x00"))
+                .await
+                .unwrap();
+        }
+        (client, task)
+    }
+
+    /// The writer and the reader both run out of time in the same turn: the writer's write
+    /// timeout and the reader's idle timeout are both 10 seconds from the same moment. One
+    /// connection counts one timeout.
+    #[test]
+    fn a_connection_whose_two_halves_time_out_together_counts_one() {
+        let tally = timed(async {
+            let (_client, task) = asked_three_and_went_silent(IDLE_TIMEOUT).await;
+            task.await.unwrap();
+        });
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 1);
+    }
+
+    /// The first timeout of a connection counts, in either order, and the second counts nothing.
+    /// The test above cannot hold this alone: when the wake of the writer and the idle timeout
+    /// are both ready, the reader can take the wake and never reach its own count. This one calls
+    /// the rule directly, with each timeout first.
+    #[test]
+    fn the_first_timeout_of_a_connection_counts_in_either_order() {
+        for (first, second) in [
+            (Timeout::Idle, Timeout::Write),
+            (Timeout::Write, Timeout::Idle),
+            (Timeout::Read, Timeout::Write),
+            (Timeout::Write, Timeout::Read),
+        ] {
+            let tally = crate::testing::Tally::default();
+            metrics::with_local_recorder(&tally, || {
+                let counted = AtomicBool::new(false);
+                first.count_first(Transport::Tcp, &counted);
+                second.count_first(Transport::Tcp, &counted);
+            });
+            let kind = |timeout: Timeout| match timeout {
+                Timeout::Idle => "idle",
+                Timeout::Read => "read",
+                Timeout::Write => "write",
+            };
+            assert_eq!(
+                tally.total(telemetry::TCP_TIMEOUTS),
+                1,
+                "{first:?} {second:?}"
+            );
+            assert_eq!(
+                tally.of(telemetry::TCP_TIMEOUTS, "kind", kind(first)),
+                1,
+                "{first:?} then {second:?} counted the wrong one"
+            );
+        }
+    }
+
+    /// The write timeout ends the connection when it fires, even when the idle timeout is longer.
+    /// The idle timeout here is 30 seconds, as DNS over TLS has it. The reader waits in that
+    /// read, and the writer's timeout must wake it: the connection ends at 10 seconds, counted
+    /// once as `write`.
+    #[test]
+    fn the_write_timeout_ends_the_connection_before_a_longer_idle_timeout() {
+        let tally = timed(async {
+            let (_client, task) = asked_three_and_went_silent(Duration::from_secs(30)).await;
+            let start = tokio::time::Instant::now();
+            task.await.unwrap();
+            assert_eq!(start.elapsed(), WRITE_TIMEOUT);
+        });
+        assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "write"), 1);
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 1);
+    }
+
+    /// A peer that closes its side is no timeout, whenever it does so. The control of the three
+    /// tests above: the same connections, ended by the peer instead of the clock.
+    #[test]
+    fn a_peer_that_closes_is_no_timeout() {
+        let tally = timed(async {
+            // It sends nothing and closes.
+            let (client, task) = served_as(
+                Transport::Tcp,
+                DnsService::new().with_zones(zones()),
+                64 * 1024,
+            );
+            drop(client);
+            task.await.unwrap();
+
+            // It closes in the middle of a message.
+            let (mut client, task) = served_as(
+                Transport::Tcp,
+                DnsService::new().with_zones(zones()),
+                64 * 1024,
+            );
+            client.write_all(&100u16.to_be_bytes()).await.unwrap();
+            client.write_all(b"only a few bytes").await.unwrap();
+            drop(client);
+            task.await.unwrap();
+
+            // It asks, reads the answer, and closes.
+            let (mut client, task) = served_as(
+                Transport::Tcp,
+                DnsService::new().with_zones(zones()),
+                64 * 1024,
+            );
+            write_message(&mut client, &query_bytes(1, b"\x07example\x04test\x00"))
+                .await
+                .unwrap();
+            read_message(&mut client).await.unwrap();
+            drop(client);
+            task.await.unwrap();
+        });
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 0);
+    }
+
+    /// A pair of connected sockets on loopback, as the accept loop sees them: the server half and
+    /// the client half.
+    async fn socket_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        (server, client)
+    }
+
+    /// A source outside `proxy_protocol_from` that sends nothing for the idle timeout, or one octet
+    /// that could start a PROXY header and then nothing, is closed before the connection loop
+    /// reads it. The loop would have counted it as idle, so the check does. A source that sends a
+    /// length field, and one that closes, is no timeout.
+    #[test]
+    fn a_source_that_stays_silent_before_the_loop_is_counted_as_idle() {
+        let tally = timed(async {
+            let client: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+            // Nothing at all, which ends in the wait of the peek.
+            let (server, _silent) = socket_pair().await;
+            assert!(!starts_as_dns(&server, client).await);
+            // One octet that might begin a header, which ends at the clock check.
+            let (server, mut client_half) = socket_pair().await;
+            client_half.write_all(b"P").await.unwrap();
+            assert!(!starts_as_dns(&server, client).await);
+        });
+        assert_eq!(tally.of(telemetry::TCP_TIMEOUTS, "kind", "idle"), 2);
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 2, "another kind");
+
+        let tally = timed(async {
+            let client: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+            let (server, mut client_half) = socket_pair().await;
+            client_half.write_all(&[0x00, 0x1d]).await.unwrap();
+            assert!(starts_as_dns(&server, client).await, "a length field");
+            let (server, client_half) = socket_pair().await;
+            drop(client_half);
+            assert!(!starts_as_dns(&server, client).await, "a closed peer");
+        });
+        assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 0);
     }
 
     /// A stream that records every write that its inner stream accepted, one entry per call.
