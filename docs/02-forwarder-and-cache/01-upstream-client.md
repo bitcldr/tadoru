@@ -476,7 +476,7 @@ is a task below rather than an assumption.
       CNAME, as `Step::read` reads it. An ANY question stops at a CNAME, but not
       at one that a DNAME makes: there the chain goes on (RFC 6672 section 3.2).
       Each step reads the answer section once.
-- [ ] The DNSSEC check and the route of a stub read the end of a chain from
+- [x] The DNSSEC check and the route of a stub read the end of a chain from
       `ChainEnd`. The check took the first alias of a name, and did not follow a
       DNAME without its CNAME. It let the CNAME that a DNAME made answer an ANY
       question. The stub route stopped every ANY question at its name, so a

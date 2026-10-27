@@ -653,12 +653,28 @@ Each set is judged on its own:
   `03-denial-of-existence.md` proves that no closer name exists. Both are needed for Secure.
 - **A question of type ANY.** Every set at the name is judged, and the answer is Secure only where
   all of them are (RFC 6840 section 4.2). Nothing of it is cached, as today. A CNAME at the name
-  answers it, as in `Step::read`, so no denial is added at the CNAME's target.
+  answers it, as in `Step::read`, so no denial is added at the CNAME's target. A CNAME that a DNAME
+  above the name explains does not answer it. The server made that CNAME on its way to the target,
+  so the chain goes on there (RFC 6672 section 3.2). Review found the first version taking it as
+  the answer. Take an upstream that answers ANY below a DNAME with the DNAME and its CNAME alone.
+  With no proof for the target, that answer now reads Bogus in a signed zone, where it was Secure. The RFC is on
+  the side of the new reading (section 3.2 step 3.C). How each resolver answers such a question
+  was not tested.
 - **A question of type RRSIG.** Nobody signs a signature record, so Chase judges nothing. The answer
   goes to the client with AD clear, as `Unchecked`. It is not cached. `resolver::cacheable` refuses
   it as it refuses ANY. Review found that the first version kept it as a set of the RRSIG type.
 - **A denial.** A reply with no set of the question's type at the name its aliases end at is a
-  denial of that name: `Claim::NoName` for NXDOMAIN and `Claim::NoData` otherwise. The deepest SOA
+  denial of that name: `Claim::NoName` for NXDOMAIN and `Claim::NoData` otherwise. One reader,
+  `ChainEnd`, says where the aliases end, for this check, for the forwarder and for the route of a
+  stub. It reads the records of the question's class alone, and the check judges the sets of
+  that class alone. A link is a CNAME at the name, or a DNAME above it with or without its CNAME,
+  by the rules of `Step::read`. The walk keeps its own
+  reader of the same rules, and the chase of aliases across routes keeps `alias_step`. A chain that
+  loops, runs past 16 aliases, or cannot be read at a name answers nothing. Two aliases of one
+  name, two DNAMEs above it, or a CNAME that disagrees with its DNAME cannot be read. The denial of
+  such a chain is about the name it stopped at. That name owns an alias, so no NSEC or NSEC3
+  proves the denial. The order of the records decides none of it. The first reader took the first
+  alias of a name, and it did not follow a DNAME without its CNAME. The deepest SOA
   above the name is the one read. The SOA of the proof's zone
   is checked with the same keys, and its RFC 2308 lifetime caps the denial's. A denial that nothing
   signed takes the state of the zone of its name, found as for an unsigned set.

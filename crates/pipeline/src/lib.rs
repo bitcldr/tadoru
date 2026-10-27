@@ -2750,31 +2750,29 @@ fn addresses_in(zone: &zone::Zone, server: &Name<'_>) -> Vec<std::net::IpAddr> {
 }
 
 /// The name outside the stub at `apex` that the chain of `records` ends at, where the chain for
-/// `question` leaves the stub and holds no record of the type asked at its end. The walk of a stub
-/// gives such a chain, and the rest is chased on the route of the name it ends at
-/// (`09-authoritative-zones/07-zone-types.md`). A question for the alias itself is left as it is:
-/// an alias is followed only where the type asked does not match it, and ANY matches every type
-/// (RFC 1034 section 4.3.2).
+/// `question` leaves the stub and holds no answer at its end. The walk of a stub gives such a
+/// chain, and the rest is chased on the route of the name it ends at
+/// (`09-authoritative-zones/07-zone-types.md`).
+///
+/// `resolver::ChainEnd` says where the chain ends, so this route reads it as the DNSSEC check
+/// does. A question for the alias itself ends at its own name. An ANY question stops at an
+/// ordinary CNAME, and goes on through one that a DNAME implies (RFC 6672 section 3.2). The first
+/// version stopped every ANY question at its own name. Then the check judged a chain below a DNAME
+/// that leaves the stub as a denial of a name of another route. Found by review. A chain that
+/// loops, runs past the bound or cannot be read leaves nothing, and the check judges it whole.
 fn chain_exit_outside(
     records: &[Record<'_>],
     question: &Question<'_>,
     apex: &Name<'_>,
 ) -> Option<Name<'static>> {
-    if matches!(question.qtype, RecordType::CNAME | RecordType::ANY) {
+    let end = resolver::ChainEnd::of(records, question);
+    let resolver::ChainEnd::Terminal(name) = &end else {
         return None;
-    }
-    let mut name = question.name.clone().into_owned();
-    // Each step takes one record, so a chain ends within as many steps as there are records.
-    for _ in 0..records.len() {
-        match alias_step(records, &name) {
-            Some((next, _)) if next != name => name = next,
-            _ => break,
-        }
-    }
-    let held = records
-        .iter()
-        .any(|record| record.name == name && record.record_type() == question.qtype);
-    (name != question.name && !name.is_subdomain_of(apex) && !held).then_some(name)
+    };
+    (*name != question.name
+        && !name.is_subdomain_of(apex)
+        && !end.is_answered_in(records, question))
+    .then(|| name.clone())
 }
 
 /// The next name of a chain of aliases after `name` in `records`, and the places of the records
@@ -40216,8 +40214,8 @@ mod tests {
 
         /// The end of a chain that leaves a stub is the name to chase: past every alias of the
         /// answer, outside the apex, and with no record of the type asked. A chain that stays in the
-        /// stub, one that holds its target, a question for the alias itself or for ANY, and a loop
-        /// are left as they are (RFC 1034 section 4.3.2).
+        /// stub, one that holds its target, a question for the alias itself, ANY at an ordinary
+        /// CNAME, and a loop are left as they are (RFC 1034 section 4.3.2).
         #[test]
         fn the_end_of_a_chain_that_leaves_a_stub_is_chased() {
             let apex = name("corp.example");
@@ -40244,6 +40242,18 @@ mod tests {
             assert_eq!(exit(&whole, RecordType::A), None);
             assert_eq!(exit(&out, RecordType::CNAME), None);
             assert_eq!(exit(&out, RecordType::ANY), None);
+            // An ANY question goes on through the alias a DNAME implies, to a name outside the
+            // stub, with or without the CNAME sent. Review found it stopped at the asked name.
+            let implied = [
+                record("corp.example", RData::Dname(name("corp.example.net"))),
+                alias("www.corp.example", "www.corp.example.net"),
+            ];
+            for records in [&implied[..], &implied[..1]] {
+                assert_eq!(
+                    exit(records, RecordType::ANY),
+                    Some(name("www.corp.example.net"))
+                );
+            }
             let looping = vec![alias("www.corp.example", "www.corp.example")];
             assert_eq!(exit(&looping, RecordType::A), None);
             // A bare DNAME maps out of the stub too.
