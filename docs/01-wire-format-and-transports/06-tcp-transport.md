@@ -115,11 +115,13 @@ counter, so the two numbers say which limit the server met.
       the socket, so no two answers interleave their bytes.
 - [x] Out-of-order answers. Each query is spawned, and whichever finishes first
       sends first.
-- [ ] Prove it. The test pipelines twenty queries and checks that every
+- [x] Prove it. The test pipelines twenty queries and checks that every
       identifier returns exactly once, which a strictly ordered server also
-      passes. Every query takes the same time here, so no answer has the chance
-      to overtake another. This needs a pipeline that can be slow, which arrives
-      with upstream queries in phase 02.
+      passes. Every query takes the same time there, so no answer has the chance
+      to overtake another. `a_fast_answer_overtakes_a_slow_one_on_the_same_connection`
+      does it with the forwarding pipeline of phase 02: the first query goes to an
+      upstream that waits 600 milliseconds, the next two are local, and the slow
+      answer must arrive last.
 - [x] Idle, read, and write timeouts, a connection cap, and an in-flight cap. The
       reader reserves a channel slot before it reads the body, so a peer cannot
       hold one buffer per outstanding query, and TCP stops it sending.
@@ -148,8 +150,9 @@ counter, so the two numbers say which limit the server met.
 ## Testing
 
 - `dig +tcp`, and `dig` retry-over-TCP after a forced truncation (exit criterion).
-- Pipelining test: send 3 queries where the first is artificially slow (test-only
-  pipeline hook); assert responses arrive out of order.
+- Pipelining test: send 3 queries where the first goes to a slow upstream
+  (`testing::slow_upstream`, no hook in the pipeline); assert the slow answer arrives
+  last.
 - Idle timeout, half-open (client vanishes mid-message), and slow-loris (1 byte per
   second) tests.
 - 1000+1 connections: the extra one is closed, metric increments.
