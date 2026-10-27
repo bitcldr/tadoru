@@ -46,6 +46,9 @@ pub enum Point {
     /// Inside the transaction of a migration step, after its statements and its row in
     /// `schema_version`, and before its `COMMIT`.
     InStep,
+    /// Inside the commit of a step of the query log: under the lock of its stage, after the check
+    /// of a stop that gave up and before the `COMMIT`. A stop and a reader wait here.
+    Commit,
 }
 
 impl Point {
@@ -53,6 +56,7 @@ impl Point {
         match self {
             Self::BeforeOpen => "before-open",
             Self::InStep => "in-step",
+            Self::Commit => "commit",
         }
     }
 
@@ -61,6 +65,7 @@ impl Point {
         match label {
             "before-open" => Some(Self::BeforeOpen),
             "in-step" => Some(Self::InStep),
+            "commit" => Some(Self::Commit),
             _ => None,
         }
     }
