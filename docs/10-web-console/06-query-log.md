@@ -479,7 +479,7 @@ what it adds too.
       recorded once the log is ready, a log that did not open counting each row as `log_off` until
       the stop, and a stop while it opens that waits 5 s and leaves the rest to the exit. `open`
       keeps opening before it returns.
-- [ ] The routes map `Starting` to 503 `query-log-starting` and `Off` to the 503 of a log that is
+- [x] The routes map `Starting` to 503 `query-log-starting` and `Off` to the 503 of a log that is
       not running: the query log, the redaction, the two statistics routes and the count of `PATCH
       /api/server`. Tests of each route while the log opens and after an open that failed.
 - [ ] The binary starts the log with `start`. Tests of the server answering while the log opens,

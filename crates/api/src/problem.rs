@@ -124,6 +124,26 @@ impl Problem {
         }
     }
 
+    /// A failure of the query log, as the answer it deserves.
+    ///
+    /// A log that still opens its database is 503 `query-log-starting`, and a log whose database
+    /// did not open is the 503 of a part that is not running, with `off` as its detail. Neither
+    /// is a broken store. No `Retry-After`: an upgrade takes as long as it takes, and the open
+    /// can fail (`10-web-console/06-query-log.md`).
+    pub fn query_log(title: &str, off: &str, error: &state::StoreError) -> Self {
+        match error {
+            state::StoreError::Starting => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "query-log-starting",
+                "The query log is opening",
+                "the query log is still opening its database, which takes minutes after a large \
+                 upgrade. The server answers DNS meanwhile. Try again in a moment",
+            ),
+            state::StoreError::Off => Self::unavailable(off),
+            other => Self::storage(title, other),
+        }
+    }
+
     pub fn unavailable(detail: impl Into<String>) -> Self {
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
