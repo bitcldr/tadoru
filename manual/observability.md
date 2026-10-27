@@ -301,6 +301,7 @@ These alerts catch what goes wrong most often:
 | `rate(dns_upstream_mismatched_replies_total[5m]) > 0`              | Replies that match no query arrive, which can be a spoofing attempt |
 | `dns_blocking_disabled == 1` for more than an hour                 | Somebody turned blocking off and did not turn it back on       |
 | `rate(dns_listener_errors_total[5m]) > 0`                          | A listener fails to read or accept, which is most often a machine out of file descriptors |
+| `rate(dns_udp_kernel_drops_total[5m]) > 0`                         | The kernel drops queries because a UDP socket is full, so clients see timeouts that no log line explains. Linux only |
 
 [Blocking](blocking.md) says more about the blocklist numbers, and [Encrypted DNS](encrypted-dns.md)
 about the numbers of the encrypted transports.
@@ -335,6 +336,28 @@ seconds.
 | `dns_ecs_ignored_total`          | counter   |                       | EDNS Client Subnet options that the server read and did not use |
 | `dns_designation_answers_total`  | counter   | `transport`           | Answers at `_dns.resolver.arpa` that name the encrypted endpoints of this server |
 | `dns_listener_errors_total`      | counter   | `transport`           | Reads and accepts of a listener that failed                     |
+
+### The UDP workers
+
+A listener on one address runs several workers, and each has a socket of its own. These metrics
+count per worker. The label `address` is the address of the listener, and `worker` is the number
+of the worker among those of that address, from 0.
+
+| Metric                             | Type    | Labels                          | What it counts                                                   |
+| ---------------------------------- | ------- | ------------------------------- | ---------------------------------------------------------------- |
+| `dns_udp_datagrams_received_total` | counter | `address`, `worker`             | Datagrams the worker read from its socket                        |
+| `dns_udp_datagrams_dropped_total`  | counter | `address`, `worker`, `reason`   | Datagrams the worker read and dropped: `oversized` for one past 4096 bytes, `proxy_header` for one whose PROXY header was refused, and `silent` for one the server answered with silence |
+| `dns_udp_kernel_drops_total`       | counter | `address`, `worker`             | Datagrams the kernel dropped for the socket of the worker before the worker saw them, nearly always because its receive queue was full |
+
+A `silent` datagram is most often one that does not read, or one from a client over a rate limit.
+`dns_malformed_packets_total` and `dns_rate_limited_total` say which. A datagram that the kernel
+dropped never reaches a worker, so it is in the third metric alone. The server reads that number
+from `/proc/net/udp` every ten seconds, so it trails the kernel by up to ten seconds. **Only Linux
+has it.** On another system the metric has no series, which means unknown, not zero. When the
+number rises, most often the queue of a socket filled faster than the worker read it, and the first
+thing to check is whether the host is short of CPU. The kernel also counts here a datagram with a
+bad checksum, and one that a socket filter refused. A listener that ends, for example when a new
+revision removes its address, loses what the kernel dropped since the last read, up to ten seconds.
 
 ### Connections and encrypted transports
 

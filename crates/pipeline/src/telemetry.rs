@@ -175,6 +175,27 @@ pub const PROXY_HEADER_FAILURES: &str = "dns_proxy_header_failures_total";
 /// server about to answer nothing (`01-wire-format-and-transports/05-udp-transport.md`).
 pub const LISTENER_ERRORS: &str = "dns_listener_errors_total";
 
+/// Datagrams that a UDP worker read from its socket, by `address` of the listener and by `worker`,
+/// its number from 0 among the workers of that address. It counts each datagram once, before
+/// anything is checked, so the drops are a share of it
+/// (`01-wire-format-and-transports/05-udp-transport.md`).
+pub const UDP_DATAGRAMS: &str = "dns_udp_datagrams_received_total";
+
+/// Datagrams that a UDP worker read and then dropped, by `address`, `worker` and `reason`:
+/// `oversized` for a datagram past the size limit, `proxy_header` for one whose PROXY header the
+/// worker refused or whose client address no rule can name, and `silent` for one that the
+/// pipeline answered with silence, such as a packet that does not read or a client over its rate
+/// limit. A datagram that the kernel dropped before the worker read it is in [`UDP_KERNEL_DROPS`].
+pub const UDP_DROPPED: &str = "dns_udp_datagrams_dropped_total";
+
+/// Datagrams that the kernel dropped for a socket of a UDP worker before the worker saw them, by
+/// `address` and `worker`. Nearly always the receive queue was full, and the kernel counts a
+/// datagram with a bad checksum or one that a socket filter refused too. It is the drop counter of
+/// the socket in `/proc/net/udp`, read every ten seconds, so it trails the kernel by up to ten
+/// seconds. Only Linux reports it. On another system, and for a socket with no row, the series
+/// does not exist.
+pub const UDP_KERNEL_DROPS: &str = "dns_udp_kernel_drops_total";
+
 /// The configuration generation the server is answering under.
 ///
 /// A gauge rather than a counter: it is a number to read, not one to add up. It
@@ -344,6 +365,9 @@ mod tests {
         QUIC_HANDSHAKE_FAILURES,
         QUIC_PROTOCOL_ERRORS,
         LISTENER_ERRORS,
+        UDP_DATAGRAMS,
+        UDP_DROPPED,
+        UDP_KERNEL_DROPS,
         REFUSED,
         FORWARD_FAILURES,
         RUNNING_REVISION,
@@ -391,6 +415,9 @@ mod tests {
         QUIC_HANDSHAKE_FAILURES,
         QUIC_PROTOCOL_ERRORS,
         LISTENER_ERRORS,
+        UDP_DATAGRAMS,
+        UDP_DROPPED,
+        UDP_KERNEL_DROPS,
         REFUSED,
         FORWARD_FAILURES,
         DNSSEC_VALIDATIONS,

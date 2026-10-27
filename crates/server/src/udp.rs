@@ -11,6 +11,8 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use metrics::{Counter, counter};
+use pipeline::telemetry;
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
@@ -46,6 +48,56 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// size of. At the bound the worker stops reading and the pressure stays in the
 /// kernel's receive queue, where it belongs.
 const MAX_IN_FLIGHT: usize = 256;
+
+/// How often the drop counter of the kernel is read for each socket.
+///
+/// The counter moves when a receive queue is full, which is a slow trouble, not a per-query event.
+/// A read of the tables of the kernel walks every UDP socket on the host, so a few seconds is
+/// often enough.
+#[cfg(target_os = "linux")]
+const KERNEL_DROPS_EVERY: Duration = Duration::from_secs(10);
+
+/// What one worker counts about the datagrams it reads.
+///
+/// The handles are made once, when the worker starts, so a datagram costs an atomic add and no
+/// lookup of a name or a label. The labels are the address of the listener and the number of the
+/// worker among those of that address, so two workers of one address, and two addresses with a
+/// worker 0 each, are four series.
+struct Counters {
+    /// Every datagram the worker read, before it checked anything.
+    received: Counter,
+    /// A datagram past [`MAX_DATAGRAM`].
+    oversized: Counter,
+    /// A datagram whose PROXY header was refused, or whose client no rule can name.
+    proxy_header: Counter,
+    /// A datagram the pipeline answered with silence.
+    silent: Counter,
+}
+
+impl Counters {
+    fn new(address: SocketAddr, worker: usize) -> Self {
+        let address = address.to_string();
+        let worker = worker.to_string();
+        let dropped = |reason: &'static str| {
+            counter!(
+                telemetry::UDP_DROPPED,
+                "address" => address.clone(),
+                "worker" => worker.clone(),
+                "reason" => reason
+            )
+        };
+        Self {
+            received: counter!(
+                telemetry::UDP_DATAGRAMS,
+                "address" => address.clone(),
+                "worker" => worker.clone()
+            ),
+            oversized: dropped("oversized"),
+            proxy_header: dropped("proxy_header"),
+            silent: dropped("silent"),
+        }
+    }
+}
 
 /// Run the UDP listener until the task is cancelled.
 ///
@@ -129,13 +181,24 @@ pub async fn serve_bound(
     let workers = sockets.len();
 
     let mut running = tokio::task::JoinSet::new();
-    for socket in sockets {
+    #[cfg(target_os = "linux")]
+    let kernel = kernel_drops::inodes(&sockets);
+    for (number, socket) in sockets.into_iter().enumerate() {
         // Registered with the reactor here, inside the runtime, which is the
         // reason `Bound` holds the standard library's socket.
         let socket = UdpSocket::from_std(socket)?;
         let service = service.clone();
-        running.spawn(async move { worker(socket, service, max_udp_payload).await });
+        running.spawn(async move { worker(socket, service, max_udp_payload, number).await });
     }
+
+    // Held until this function ends, and a `JoinSet` aborts what it holds when it drops. The
+    // sampler is not a worker: it ends no listener, and the loop below waits for a worker alone.
+    #[cfg(target_os = "linux")]
+    let _sampler = {
+        let mut sampler = tokio::task::JoinSet::new();
+        sampler.spawn(sample_kernel_drops(address, kernel));
+        sampler
+    };
 
     debug!(%address, workers, "UDP listener started");
 
@@ -280,12 +343,55 @@ fn unwrap_relay<'a>(
     None
 }
 
-async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) -> io::Result<()> {
+/// Publish the drop counter of the kernel for each worker socket, now and every
+/// [`KERNEL_DROPS_EVERY`] after.
+///
+/// `sockets` pairs the number of each worker with the inode of its socket. The number of the
+/// kernel is 32 bits wide and wraps, so the metric adds what it grew by since the last read and
+/// does not take the number itself (`/proc/net/udp`, Linux only). A series exists only for a
+/// socket whose row was found. A listener that ends loses what the kernel dropped since the last
+/// read, which is up to [`KERNEL_DROPS_EVERY`].
+#[cfg(target_os = "linux")]
+async fn sample_kernel_drops(address: SocketAddr, sockets: Vec<(usize, u64)>) {
+    let address = address.to_string();
+    let mut watched: Vec<kernel_drops::Watched> = sockets
+        .into_iter()
+        .map(|(number, inode)| kernel_drops::Watched::new(number, inode))
+        .collect();
+    if watched.is_empty() {
+        return;
+    }
+    let mut unreadable_said = false;
+    let mut tick = tokio::time::interval(KERNEL_DROPS_EVERY);
+    loop {
+        tick.tick().await;
+        // The files are small and held in memory by the kernel, but a read of them is a blocking
+        // call that walks every UDP socket of the host. It does not run on a worker thread of the
+        // runtime.
+        let Ok(tables) = tokio::task::spawn_blocking(kernel_drops::read_tables).await else {
+            return;
+        };
+        if tables.is_empty() && !std::mem::replace(&mut unreadable_said, true) {
+            debug!(%address, "no table of UDP sockets reads, so there is no drop counter of the kernel");
+        }
+        for socket in &mut watched {
+            socket.publish(&address, &tables);
+        }
+    }
+}
+
+async fn worker(
+    socket: UdpSocket,
+    service: DnsService,
+    max_udp_payload: u16,
+    number: usize,
+) -> io::Result<()> {
     // The same for every datagram this worker reads, because the socket is bound
     // to one address and a wildcard bind is refused. A wildcard socket would need
     // the destination address of each datagram from the kernel, which nothing here
     // reads (`05-client-identity.md`).
     let arrived_on = socket.local_addr()?;
+    let counters = Counters::new(arrived_on, number);
     // One byte more than the limit, so a datagram that fills the buffer is
     // recognized as oversized rather than silently cut. A datagram from a load balancer carries a
     // PROXY header in front of its DNS message, so the buffer has room for the largest header too
@@ -313,6 +419,7 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
         let (len, client) = match socket.recv_from(&mut query).await {
             Ok(received) => {
                 failures.cleared();
+                counters.received.increment(1);
                 received
             }
             // The socket stays open, whatever the error was. ICMP from an earlier
@@ -329,10 +436,12 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
         // A source in `proxy_protocol_from` puts a PROXY header in front of each datagram, and a
         // source outside it never has one read (`08-encrypted-transports/07-proxy-protocol.md`).
         let Some((dns, relayed)) = unwrap_relay(&query[..len], client, &service) else {
+            counters.proxy_header.increment(1);
             continue;
         };
         if dns.len() > MAX_DATAGRAM {
             debug!(%client, len, "dropped an oversized datagram");
+            counters.oversized.increment(1);
             continue;
         }
 
@@ -352,6 +461,7 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
         // The reader refused a source that no client rule can name, so this holds.
         if let Some(address) = relayed.client_address {
             let Some(claimed) = context.with_client_address(address) else {
+                counters.proxy_header.increment(1);
                 continue;
             };
             context = claimed;
@@ -364,6 +474,7 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
         let bytes = dns.to_vec();
         let socket = Arc::clone(&socket);
         let service = service.clone();
+        let silent = counters.silent.clone();
 
         // A span, not a log line. One line per query is a denial of service this
         // server performs on itself, so the detail sits at trace level and the
@@ -386,6 +497,7 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
                 // connection to close (`08-encrypted-transports/07-proxy-protocol.md`).
                 if matches!(outcome, Response::Drop | Response::Close) {
                     debug!(%client, "dropped a datagram");
+                    silent.increment(1);
                     return;
                 }
 
@@ -402,6 +514,237 @@ async fn worker(socket: UdpSocket, service: DnsService, max_udp_payload: u16) ->
             }
             .instrument(trace_span!("query", %client, transport = "udp")),
         );
+    }
+}
+
+/// The drop counter of the kernel for a socket, read from `/proc/net/udp` and `/proc/net/udp6`.
+///
+/// A socket whose receive queue is full makes the kernel drop the next datagram before any worker
+/// sees it, so no counter of the worker can show it. The kernel keeps the number for each socket
+/// in the last column of its table. Several workers share one address, so the address does not
+/// name a socket, and the inode does. The inode of a socket is what `stat` reports for its file
+/// descriptor under `/proc/self/fd`, and it is the column of the same name in the table.
+///
+/// Linux alone. Other systems keep no such table that a program can read without `unsafe`, which
+/// the workspace denies, so they publish no series.
+#[cfg(target_os = "linux")]
+mod kernel_drops {
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    use metrics::{Counter, counter};
+    use pipeline::telemetry;
+    use tracing::debug;
+
+    /// The tables to read: UDP over IPv4, and UDP over IPv6.
+    const TABLES: [&str; 2] = ["/proc/net/udp", "/proc/net/udp6"];
+
+    /// The inode of `socket`.
+    fn inode(socket: &impl AsRawFd) -> io::Result<u64> {
+        Ok(std::fs::metadata(format!("/proc/self/fd/{}", socket.as_raw_fd()))?.ino())
+    }
+
+    /// The number of each worker with the inode of its socket, in the order of `sockets`. A socket
+    /// whose inode does not read is left out, and its worker publishes no number.
+    pub(super) fn inodes(sockets: &[std::net::UdpSocket]) -> Vec<(usize, u64)> {
+        sockets
+            .iter()
+            .enumerate()
+            .filter_map(|(number, socket)| match inode(socket) {
+                Ok(inode) => Some((number, inode)),
+                Err(error) => {
+                    debug!(number, %error, "no drop counter of the kernel for a worker");
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// The text of each table that reads. A table that does not read is left out, so a host
+    /// without IPv6 still reports the IPv4 sockets.
+    pub(super) fn read_tables() -> Vec<String> {
+        TABLES
+            .iter()
+            .filter_map(|path| std::fs::read_to_string(path).ok())
+            .collect()
+    }
+
+    /// How much the drops of a socket grew since the read before, which was `last`. Moves `last`
+    /// up to `now`.
+    ///
+    /// The kernel keeps the number in 32 bits and it wraps, so a number below `last` is a wrap and
+    /// adds the distance across it.
+    pub(super) fn grew_by(last: &mut u32, now: u32) -> u64 {
+        let grew = now.wrapping_sub(*last);
+        *last = now;
+        u64::from(grew)
+    }
+
+    /// One worker socket, and what is known of its drops.
+    pub(super) struct Watched {
+        number: usize,
+        inode: u64,
+        /// The number of the kernel at the last read.
+        last: u32,
+        /// Made at the first read that found the row, so a socket with no row has no series.
+        counter: Option<Counter>,
+    }
+
+    impl Watched {
+        pub(super) fn new(number: usize, inode: u64) -> Self {
+            Self {
+                number,
+                inode,
+                last: 0,
+                counter: None,
+            }
+        }
+
+        /// Add what the drops of this socket grew by since the last read, as `tables` show them.
+        /// A socket with no row in them changes nothing.
+        pub(super) fn publish(&mut self, address: &str, tables: &[String]) {
+            let Some(drops) = of_inode(tables, self.inode) else {
+                return;
+            };
+            let number = self.number;
+            let counter = self.counter.get_or_insert_with(|| {
+                counter!(
+                    telemetry::UDP_KERNEL_DROPS,
+                    "address" => address.to_string(),
+                    "worker" => number.to_string()
+                )
+            });
+            counter.increment(grew_by(&mut self.last, drops));
+        }
+    }
+
+    /// The drops of the socket with this inode, from the first table that holds it.
+    fn of_inode(tables: &[String], inode: u64) -> Option<u32> {
+        tables.iter().find_map(|table| in_table(table, inode))
+    }
+
+    /// The drops of the socket with this inode in one table, or `None` where it has no row.
+    ///
+    /// A row reads, split at white space: the slot, the local and remote address, the state, the
+    /// two queues, the timer, the retransmits, the user, the timeout, the inode, the reference
+    /// count, the pointer, and the drops. The first line names the columns and is skipped. A row
+    /// that does not read as a number in those two columns is skipped too, so a later kernel that
+    /// adds a column at the end changes nothing.
+    ///
+    /// The kernel writes the drops as a signed number, so a count past 2 to the power of 31 reads
+    /// as negative. The bits are the same, and this returns them as an unsigned number.
+    fn in_table(table: &str, inode: u64) -> Option<u32> {
+        table.lines().skip(1).find_map(|row| {
+            let mut columns = row.split_whitespace();
+            let row_inode: u64 = columns.nth(9)?.parse().ok()?;
+            if row_inode != inode {
+                return None;
+            }
+            // After the inode: the reference count, the pointer, and then the drops.
+            let drops: i32 = columns.nth(2)?.parse().ok()?;
+            Some(u32::from_ne_bytes(drops.to_ne_bytes()))
+        })
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    mod tests {
+        use super::*;
+
+        /// A table as the kernel writes it. The three sockets have drops of 0, 7 and 123, and
+        /// inodes 31001, 31002 and 31003. The last row is IPv6 text in the shape of `udp6`.
+        const TABLE: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops
+  120: 0100007F:14E5 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 31001 2 0000000000000000 0
+  121: 0100007F:14E5 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 31002 2 0000000000000000 7
+  122: 00000000000000000000000001000000:14E5 00000000000000000000000000000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 31003 2 0000000000000000 123
+";
+
+        /// The drops are the last column of the row with the inode asked for. Each socket has its
+        /// own number, so a read of the wrong row or the wrong column gives another one.
+        #[test]
+        fn the_drops_are_the_column_of_the_row_of_the_inode() {
+            assert_eq!(in_table(TABLE, 31001), Some(0));
+            assert_eq!(in_table(TABLE, 31002), Some(7));
+            assert_eq!(in_table(TABLE, 31003), Some(123));
+        }
+
+        /// A socket with no row has no number. Zero would claim that nothing was dropped.
+        #[test]
+        fn a_socket_with_no_row_has_no_number() {
+            assert_eq!(in_table(TABLE, 99999), None);
+            assert_eq!(in_table("", 31001), None);
+        }
+
+        /// The first line names the columns and never counts as a row.
+        #[test]
+        fn the_line_of_names_is_not_a_row() {
+            let only_names = TABLE.lines().next().unwrap();
+            assert_eq!(in_table(only_names, 0), None);
+        }
+
+        /// A row that is cut short, or has words where numbers belong, is skipped rather than
+        /// read wrong, and the rows after it still read.
+        #[test]
+        fn a_broken_row_is_skipped() {
+            let table = format!(
+                "names\n  1: 0100007F:14E5 00000000:0000 07\n  2: a b c d e f g h i 31002 x y z\n{}",
+                TABLE.lines().nth(2).unwrap()
+            );
+            assert_eq!(in_table(&table, 31002), Some(7));
+        }
+
+        /// The metric adds the growth of the kernel's number, so two reads of 5 and 8 add 5 and
+        /// then 3, and a read that has not moved adds nothing. Adding the number itself would
+        /// count 13. The number is 32 bits wide and wraps: a read of 2 after 8 is the distance
+        /// across the wrap, 4294967290, and not nothing.
+        #[test]
+        fn the_metric_adds_what_the_number_grew_by() {
+            let mut last = 0;
+            let added: Vec<u64> = [5, 8, 8, 2, 9]
+                .into_iter()
+                .map(|now| grew_by(&mut last, now))
+                .collect();
+            assert_eq!(added, [5, 3, 0, 4_294_967_290, 7]);
+            assert_eq!(last, 9);
+        }
+
+        /// The kernel writes the drops as a signed number. A count past 2 to the power of 31 reads
+        /// as negative, and its bits are the unsigned count: -2 is 4294967294.
+        #[test]
+        fn a_count_that_reads_as_negative_is_the_wrapped_count() {
+            let table = "names\n  1: 0100007F:14E5 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 31001 2 0000000000000000 -2\n";
+            assert_eq!(in_table(table, 31001), Some(4_294_967_294));
+        }
+
+        /// A socket with a row gets a series that adds what its count grew by, and a socket with
+        /// no row gets no series at all, which says unknown where a series at 0 says no drops.
+        #[test]
+        fn only_a_socket_with_a_row_gets_a_series() {
+            let tally = crate::testing::Tally::default();
+            metrics::with_local_recorder(&tally, || {
+                let mut found = Watched::new(1, 31002);
+                let mut missing = Watched::new(0, 55555);
+                let tables = vec![TABLE.to_string()];
+                found.publish("127.0.0.1:5300", &tables);
+                missing.publish("127.0.0.1:5300", &tables);
+                // The same read again adds nothing.
+                found.publish("127.0.0.1:5300", &tables);
+                missing.publish("127.0.0.1:5300", &tables);
+            });
+            let name = pipeline::telemetry::UDP_KERNEL_DROPS;
+            assert_eq!(tally.series(name), 1, "a socket with no row got a series");
+            assert_eq!(tally.of(name, "worker", "1"), 7);
+            assert_eq!(tally.of(name, "address", "127.0.0.1:5300"), 7);
+        }
+
+        /// A socket is found in the second table when the first has no row for it.
+        #[test]
+        fn the_second_table_is_searched_after_the_first() {
+            let tables = vec![String::from("names\n"), TABLE.to_string()];
+            assert_eq!(of_inode(&tables, 31003), Some(123));
+            assert_eq!(of_inode(&tables, 5), None);
+        }
     }
 }
 
@@ -460,6 +803,131 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
+    /// Run `test` on a runtime of this thread, under a recorder of its metrics.
+    fn counted(test: impl std::future::Future<Output = ()>) -> crate::testing::Tally {
+        let tally = crate::testing::Tally::default();
+        counted_by(&tally, test);
+        tally
+    }
+
+    /// The same, into a recorder the caller made, so the test itself can read it while it runs.
+    fn counted_by(tally: &crate::testing::Tally, test: impl std::future::Future<Output = ()>) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(tally, || runtime.block_on(test));
+    }
+
+    /// Wait until `done` holds, for up to five seconds. A worker counts a datagram after it
+    /// reads it, and a test reads the count from outside, so the test waits on the count rather
+    /// than on a pause.
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// A worker counts each datagram it reads, and each one it drops under the reason it dropped
+    /// it, on series named for its address and its number. The four datagrams are a query, bytes
+    /// that do not read, a datagram past the size limit, and a second query.
+    #[test]
+    fn a_worker_counts_what_it_reads_and_what_it_drops() {
+        let tally = crate::testing::Tally::default();
+        let mut address = None;
+        counted_by(&tally, async {
+            let (client, server, _running) =
+                worker_with(DnsService::new().with_zones(zones())).await;
+            address = Some(server.to_string());
+            let mut oversized = query_bytes(b"\x07example\x04test\x00");
+            oversized.resize(MAX_DATAGRAM + 500, 0);
+            let query = query_bytes(b"\x07example\x04test\x00");
+            let garbage = b"not dns".to_vec();
+            for datagram in [&query, &garbage, &oversized, &query] {
+                client.send_to(datagram, server).await.unwrap();
+            }
+            let mut buffer = [0u8; MAX_DATAGRAM];
+            for _ in 0..2 {
+                tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buffer))
+                    .await
+                    .expect("a query was answered")
+                    .unwrap();
+            }
+            until("the worker counted the garbage", || {
+                tally.of(telemetry::UDP_DROPPED, "reason", "silent") == 1
+            })
+            .await;
+        });
+        let address = address.unwrap();
+        assert_eq!(tally.of(telemetry::UDP_DATAGRAMS, "address", &address), 4);
+        assert_eq!(tally.of(telemetry::UDP_DATAGRAMS, "worker", "0"), 4);
+        assert_eq!(tally.of(telemetry::UDP_DROPPED, "reason", "silent"), 1);
+        assert_eq!(tally.of(telemetry::UDP_DROPPED, "reason", "oversized"), 1);
+        assert_eq!(
+            tally.of(telemetry::UDP_DROPPED, "reason", "proxy_header"),
+            0
+        );
+        assert_eq!(tally.of(telemetry::UDP_DROPPED, "address", &address), 2);
+        assert_eq!(tally.of(telemetry::UDP_DROPPED, "worker", "0"), 2);
+    }
+
+    /// Every datagram sent is read by a worker or dropped by the kernel, and the kernel's count
+    /// lands on the worker whose socket dropped it. The flood goes to sockets that nobody reads
+    /// yet, with a receive queue cut to the least the kernel allows, so most of it is dropped
+    /// before any worker runs. One client sends from one port, so the kernel hashes the whole
+    /// flood to one of the two sockets.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_kernel_drops_of_a_full_queue_land_on_the_worker_that_lost_them() {
+        const SENT: u64 = 200;
+        let bound = bind_all("127.0.0.1:0".parse().unwrap(), 2).unwrap();
+        let address = bound.address();
+        for socket in &bound.sockets {
+            socket2::SockRef::from(socket)
+                .set_recv_buffer_size(1)
+                .unwrap();
+        }
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        for _ in 0..SENT {
+            client.send_to(&[7u8; 1000], address).unwrap();
+        }
+
+        let tally = crate::testing::Tally::default();
+        counted_by(&tally, async {
+            let serving = tokio::spawn(serve_bound(
+                bound,
+                DnsService::new().with_zones(zones()),
+                1232,
+            ));
+            // The workers read what the queues kept, and the sampler reads the kernel's number
+            // as it starts. Together they account for every datagram.
+            until("the datagrams were not all accounted for", || {
+                tally.total(telemetry::UDP_DATAGRAMS) + tally.total(telemetry::UDP_KERNEL_DROPS)
+                    == SENT
+            })
+            .await;
+            serving.abort();
+        });
+
+        let kernel = tally.total(telemetry::UDP_KERNEL_DROPS);
+        assert!(kernel > 0, "a queue of one datagram dropped nothing");
+        // One socket took the whole flood, so one worker holds all of it and the other holds
+        // nothing, whichever socket the kernel chose.
+        let mut busy = 0;
+        for worker in ["0", "1"] {
+            let read = tally.of(telemetry::UDP_DATAGRAMS, "worker", worker);
+            let dropped = tally.of(telemetry::UDP_KERNEL_DROPS, "worker", worker);
+            match read + dropped {
+                0 => {}
+                SENT => busy += 1,
+                other => panic!("worker {worker} accounts for {other} of {SENT}"),
+            }
+        }
+        assert_eq!(busy, 1, "the flood was not on one socket");
+    }
+
     fn query_bytes(name: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0x12, 0x34, 0x01, 0x00];
         bytes.extend_from_slice(&1u16.to_be_bytes());
@@ -483,7 +951,7 @@ mod tests {
         let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = server.local_addr().unwrap();
         let running = tokio::spawn(async move {
-            let _ = worker(server, service, 1232).await;
+            let _ = worker(server, service, 1232, 0).await;
         });
         (
             UdpSocket::bind("127.0.0.1:0").await.unwrap(),
@@ -755,17 +1223,6 @@ mod tests {
             Some(buffer[..received.0].to_vec())
         }
 
-        /// Run `test` on a runtime of this thread, under a recorder of its metrics.
-        fn counted(test: impl std::future::Future<Output = ()>) -> crate::testing::Tally {
-            let tally = crate::testing::Tally::default();
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            metrics::with_local_recorder(&tally, || runtime.block_on(test));
-            tally
-        }
-
         /// A version 2 header for `DGRAM` gets an answer, sent back to the load balancer with no
         /// header. A version 1 header and a version 2 header for `STREAM` are dropped and counted
         /// under `unsupported`.
@@ -811,6 +1268,13 @@ mod tests {
                 ),
                 1
             );
+            // Four datagrams came in. One was answered, and the worker counts the other three as
+            // dropped for their header.
+            assert_eq!(tally.total(telemetry::UDP_DATAGRAMS), 4);
+            assert_eq!(
+                tally.of(telemetry::UDP_DROPPED, "reason", "proxy_header"),
+                3
+            );
         }
 
         /// A datagram that starts with a header, from a source outside the list, is dropped and
@@ -838,6 +1302,12 @@ mod tests {
                 ),
                 1
             );
+            assert_eq!(tally.total(telemetry::UDP_DATAGRAMS), 2);
+            assert_eq!(
+                tally.of(telemetry::UDP_DROPPED, "reason", "proxy_header"),
+                1
+            );
+            assert_eq!(tally.total(telemetry::UDP_DROPPED), 1);
         }
     }
 }

@@ -139,6 +139,16 @@ impl Tally {
         self.sum(name, |labels| labels.split(',').any(|one| one == label))
     }
 
+    /// How many series `name` has, one for each set of labels, whether or not any is above 0.
+    pub(crate) fn series(&self, name: &str) -> usize {
+        let counts = match self.counts.lock() {
+            Ok(counts) => counts,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let prefix = format!("{name}{{");
+        counts.keys().filter(|key| key.starts_with(&prefix)).count()
+    }
+
     /// The count of `name` over every set of labels.
     pub(crate) fn total(&self, name: &str) -> u64 {
         self.sum(name, |_| true)
