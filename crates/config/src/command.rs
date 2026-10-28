@@ -75,6 +75,36 @@ pub fn record_tag_of(row: &Recorded) -> Option<RecordTag> {
     (generation.revision == revision).then(|| RecordTag::of(revision, &generation.identity(bytes)))
 }
 
+/// The refusal of a rollback to the revision that `generation` records, where its record names a
+/// file under a name that the walk of the config root skips (`watcher::skipped`), which a build
+/// before the write path refused such a name could write. The rollback refuses it, and the list of
+/// revisions and the difference of the revision say so too. The file is named under the state
+/// root, as `generations/<revision>/<path>`, so the words show no directory of the machine.
+pub(crate) fn skipped_in_record(generation: &ConfigGeneration) -> Option<ConfigError> {
+    generation.manifest.iter().find_map(|entry| {
+        let skipped = crate::watcher::skipped(&entry.path)?;
+        Some(ConfigError::invalid(
+            &Path::new("generations")
+                .join(generation.revision.to_string())
+                .join(&entry.path),
+            "generation",
+            format!(
+                "{skipped}, and the walk of the config root skips such a name. Revision {} was \
+                 recorded with the file, so a rollback cannot put back all that it held. Choose \
+                 another revision",
+                generation.revision
+            ),
+        ))
+    })
+}
+
+/// The refusal of a rollback to the revision of `row` for a file under a skipped name in its record
+/// ([`skipped_in_record`]), or `None` where the record names none or does not read.
+pub fn skipped_record_refusal(row: &Recorded) -> Option<ConfigError> {
+    let generation = ConfigGeneration::from_bytes(row.generation.as_ref()?).ok()?;
+    skipped_in_record(&generation)
+}
+
 /// Whether `row` holds a record of a generation that reads and names the revision of the row: what
 /// a rollback to that revision reads first ([`ConfigManager::recorded_generation`]). For the
 /// `restorable` of a list of revisions, with no filter of the state, which the caller applies.
@@ -206,6 +236,15 @@ pub enum Payload {
     /// writes the journal of its zone, as an update does, makes no revision, and goes through
     /// `submit_record_change` alone (Decision 1).
     RecordChange(record_change::RecordChange),
+}
+
+/// The files of one revision under a name that the walk of the config root skips
+/// ([`ConfigManager::skipped_in_current`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedFiles {
+    pub revision: u64,
+    /// Each path, from the config root, in the order of the record.
+    pub paths: Vec<PathBuf>,
 }
 
 /// What one command in a batch did.
@@ -467,6 +506,10 @@ pub struct ConfigManager {
     /// preflight that binds nothing (`10-web-console/03-settings-forms.md`). The save never runs
     /// it, because the preflight runs each of those refusals itself.
     check: Option<Check>,
+    /// Write a file under a name the walk skips, as a build before that refusal did, so a test can
+    /// make the revision such a build left behind ([`ConfigManager::older_build_for_tests`]).
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+    older_build: std::sync::atomic::AtomicBool,
     /// What makes the new generation the one being served.
     ///
     /// Called with the lock still held, **before** the publish. That is what makes
@@ -665,6 +708,8 @@ impl ConfigManager {
             live: None,
             preflight: None,
             check: None,
+            #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+            older_build: std::sync::atomic::AtomicBool::new(false),
             commit: None,
             zones_commit: None,
             updates_waiting: None,
@@ -707,6 +752,16 @@ impl ConfigManager {
     pub fn with_check(mut self, check: Check) -> Self {
         self.check = Some(check);
         self
+    }
+
+    /// Write a file under a name the walk skips while `on`, as a build before that refusal did, so
+    /// a test can make the revision such a build left behind. Only in a test build with debug
+    /// assertions: `cargo build --release --all-targets` turns `test-support` on for the binary as
+    /// well, and the release binary must not hold a way past the refusal.
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+    pub fn older_build_for_tests(&self, on: bool) {
+        self.older_build
+            .store(on, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Read this gate before a new or changed negative trust anchor is written.
@@ -859,6 +914,38 @@ impl ConfigManager {
             .into_iter()
             .map(|entry| (entry.path, entry.digest))
             .collect())
+    }
+
+    /// The files that the record of the running revision names under a name that the walk of the
+    /// config root skips (`watcher::skipped`), with that revision, or `None` where it names none. A
+    /// build before the write path refused such a name could write one. The walk never reads it,
+    /// so the next change leaves it out and a rollback to the revision is refused. The start and
+    /// the restore say so, before they adopt anything.
+    pub fn skipped_in_current(&self) -> Result<Option<SkippedFiles>, CommandError> {
+        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+            return Ok(None);
+        };
+        let Some(record) = self.recorded_generation(revision)? else {
+            return Ok(None);
+        };
+        let paths: Vec<PathBuf> = record
+            .manifest
+            .iter()
+            .filter(|entry| crate::watcher::skipped(&entry.path).is_some())
+            .map(|entry| entry.path.clone())
+            .collect();
+        Ok((!paths.is_empty()).then_some(SkippedFiles { revision, paths }))
+    }
+
+    /// The refusal of a rollback to `revision` where its record names a file under a name that
+    /// the walk of the config root skips ([`skipped_record_refusal`]), or `None` where it names
+    /// none or no record of the revision reads. For a backup, which carries such a revision with
+    /// its history and says that a restore of it cannot roll back to it.
+    pub fn skipped_refusal(&self, revision: u64) -> Result<Option<ConfigError>, CommandError> {
+        Ok(self
+            .control
+            .by_revision(revision)?
+            .and_then(|row| skipped_record_refusal(&row)))
     }
 
     /// What one revision holds, as a file set.
@@ -2413,6 +2500,13 @@ impl ConfigManager {
                 )));
             }
             let generation = self.rollback_target(to)?;
+            // A name the walk skips, which a build before the write path refused one could write,
+            // before the directory is read or held to the record. The rollback is refused whatever
+            // the directory holds, so it says this first, as the difference of the revision does,
+            // which reads no directory: an extra file there would otherwise answer first here.
+            if let Some(refused) = skipped_in_record(&generation) {
+                return Err(CommandError::Invalid(refused));
+            }
             let files = self.files_of(to)?;
             verify_against(&generation, &files, &self.generations.directory(to))?;
             // The serial of each zone goes forward from the serials that it served, so a secondary
@@ -2423,7 +2517,13 @@ impl ConfigManager {
         // A name that the walk of the config root skips, before the base is read: the stage would
         // write it and the manifest record it, and the next command, which reads the set by the
         // walk, would drop it (`04-command-write-path.md`).
-        refuse_skipped_names(&command.payload, &self.roots)?;
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+        let older_build = self.older_build.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
+        let older_build = false;
+        if !older_build {
+            refuse_skipped_names(&command.payload, &self.roots)?;
+        }
 
         // This command's content is the current generation's content plus a change, so
         // the current one has to be what was recorded for it. Without this check, a
@@ -5509,9 +5609,11 @@ impl ConfigManager {
     /// restore checks a generation against its record, so carrying one that does not
     /// match is carrying something a restore will refuse.
     ///
-    /// Sorted, oldest first, and every one of them can be rolled back to after a
-    /// restore. A revision this leaves out is one a rollback cannot reach, which is why
-    /// the caller says how many it left.
+    /// Sorted, oldest first. A revision this leaves out is one a rollback cannot reach,
+    /// which is why the caller says how many it left. One whose record names a file
+    /// under a name the walk of the config root skips verifies and is carried with its
+    /// history, and a rollback to it is still refused ([`ConfigManager::skipped_refusal`]),
+    /// so the caller says that of it too.
     pub fn verified_revisions(&self) -> Result<Vec<u64>, CommandError> {
         let mut carried = Vec::new();
         for revision in self.generations.revisions() {

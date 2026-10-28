@@ -5455,7 +5455,13 @@ async fn revisions(
     let read = tokio::task::spawn_blocking(move || {
         let rows = config.revisions(before, limit).map(|rows| {
             rows.into_iter()
-                .map(|row| (config::record_tag_of(&row), config::holds_record(&row), row))
+                // A record that names a file under a name the walk skips is one a rollback
+                // refuses, so the row is not restorable (`04-command-write-path.md`).
+                .map(|row| {
+                    let reached = config::holds_record(&row)
+                        && config::skipped_record_refusal(&row).is_none();
+                    (config::record_tag_of(&row), reached, row)
+                })
                 .collect::<Vec<_>>()
         });
         rows.map(|rows| (rows, config.kept()))
@@ -5558,7 +5564,7 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "generations/4", "setting": "payload"})),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "generations/4", "setting": "payload"})),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),

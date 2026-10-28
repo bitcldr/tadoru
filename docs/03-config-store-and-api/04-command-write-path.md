@@ -202,6 +202,22 @@ any other change that does not validate. `tadoru config apply` and `edit` make t
 same check first, before they look for a server on the socket, read the file or look
 up the editor, so they spend no revision number on it.
 
+A build before this refusal could write such a file, so a revision can record one.
+Its generation verifies, and the walk never reads the file. A start serves it, and
+says so once per path after the recovery and before it adopts or reconciles: a copy
+may remain in the config root. A restore reads it before its adoption, which reads by
+the walk and so leaves the file out, and says so with the revision that the adoption
+records; a file at that path in the config root is left as it is. The next change
+leaves it out too. A rollback to that revision is refused, with words that name the
+cause and the file as `generations/<revision>/<path>`, because a rollback holds the
+new revision to all that the old one recorded (ADR-019). The rollback says so before
+it reads the directory of the revision, so a file there that the record does not name
+does not change the answer. The list of revisions says that it is not restorable, and
+its difference answers the same refusal, so the three agree. A backup carries such a
+revision with its history, beside a running server too, and says that a rollback to it
+is refused, with the same words, which a restore of the archive does not change.
+Nothing deletes a file in the config root, which a person can own.
+
 ```rust
 /// The one writer of every config file.
 pub struct ConfigManager {

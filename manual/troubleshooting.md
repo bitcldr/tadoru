@@ -63,6 +63,11 @@ tadoru config: ./data/config/notes~, setting payload: has a name that ends with 
 | has a name that ends with `.tmp`         | Any part of the path ends with `.tmp`                       |
 | is bootstrap.toml or a path inside it    | `bootstrap.toml` at the top, which says where the roots are |
 
+A start says on a line of its own when the running revision records such a file, which an older
+build could write. The next change leaves the file out, and a rollback to that revision is
+refused. A copy of the file may remain in the config root, outside every revision; nothing deletes
+it.
+
 Choose another name. `tadoru config apply` and `tadoru config edit` say this before they look for a
 server on the socket, read the file or look up the editor, so no revision number is spent. The API
 has no route today that takes a file name from a request. Where a change names such a file another
@@ -1725,6 +1730,7 @@ a revision whose record and configuration are kept, that does not run, and whose
 | `revision N is already running`                            | Revision N runs now, so there is nothing to go back to                                                                                                            |
 | `there is no revision N in the command log`                | No record of revision N is kept, so nothing says what its files held                                                                                              |
 | `was recorded as holding`                                  | A file in the directory of revision N, under `generations/`, changed, went or came after the revision was made                                                    |
+| `Revision N was recorded with the file`                    | An older build wrote revision N with a file under a name that the config root skips, such as `.notes`. No rollback can put that file back. Choose another revision |
 | An error that reads `generations/N` and finds no directory | The server keeps only the 10 configurations before the one that runs, and it deleted the older ones                                                               |
 
 `GET /api/revisions` says which revisions a rollback can reach: the rows with `restorable` set to

@@ -219,3 +219,49 @@ fn a_batch_names_its_first_skipped_member() {
     let error = refusal(&manager, "order", batch);
     assert_eq!(error.file, manager.roots.config.path.join("z~"));
 }
+
+/// A revision that a build before this refusal wrote, with `.notes` in its record: the scan of the
+/// running record names it, the next change leaves it out, a rollback to it is refused with words
+/// that say why and a path under the state root, and the copy that the projection wrote stays in
+/// the config root, which nothing deletes. The switch of an older build needs debug assertions.
+#[cfg(debug_assertions)]
+#[test]
+fn a_revision_an_older_build_wrote_with_such_a_file() {
+    let (_dir, manager) = manager();
+    manager.older_build_for_tests(true);
+    assert_eq!(manager.adopt(100).unwrap(), Some(1));
+    let legacy = manager
+        .submit(command("legacy", create(".notes")), 200)
+        .unwrap();
+    assert_eq!(legacy.revision, 2);
+    assert_eq!(
+        manager.skipped_in_current().unwrap(),
+        Some(SkippedFiles {
+            revision: 2,
+            paths: vec![PathBuf::from(".notes")],
+        })
+    );
+
+    manager
+        .submit(command("next", replace("server.toml", "# next\n")), 300)
+        .unwrap();
+    assert_eq!(manager.skipped_in_current().unwrap(), None);
+    assert!(
+        !manager
+            .files_of(3)
+            .unwrap()
+            .contains_key(Path::new(".notes"))
+    );
+    assert!(manager.roots.config.path.join(".notes").exists());
+
+    let rollback = Payload::Rollback { to: 2 };
+    let error = refusal(&manager, "back", rollback);
+    // Under the state root, so the words show no directory of the machine.
+    assert_eq!(error.file, PathBuf::from("generations/2/.notes"));
+    assert_eq!(
+        error.problem,
+        "has a name that starts with `.`, and the walk of the config root skips such a name. \
+         Revision 2 was recorded with the file, so a rollback cannot put back all that it held. \
+         Choose another revision"
+    );
+}

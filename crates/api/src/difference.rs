@@ -182,7 +182,7 @@ impl DifferencePage {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A credential that may not read"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The revision is not kept: no record of it, or its configuration is gone. The server keeps the 10 configurations before the one that runs"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The row of the revision says `failed`: the refusal of a rollback to it, `revision N failed, so a rollback cannot reach it`, with the same type and fields"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The refusal of a rollback to the revision, with the same type and fields: the row says `failed` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`)"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Two comparisons run already and none ended within 5 seconds (`busy-comparing`), or the running revision changed and went while this one read it (`unavailable`). Try again"),
@@ -268,6 +268,12 @@ fn compare(
     }
     if !row.as_ref().is_some_and(config::holds_record) {
         return Err(not_kept());
+    }
+    // A record that names a file under a name the walk skips, which the rollback refuses before it
+    // compares anything: the same answer here, rather than a difference that lists the file as one
+    // the rollback would add (`04-command-write-path.md`).
+    if let Some(refused) = row.as_ref().and_then(config::skipped_record_refusal) {
+        return Err(Problem::invalid(&refused));
     }
     let unread = |error: Option<CommandError>| {
         tracing::error!(
