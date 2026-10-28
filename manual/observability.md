@@ -395,8 +395,8 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_upstream_handshakes_total`          | counter   | `protocol`, `resumed`  | Handshakes with an encrypted upstream, and whether each resumed an earlier session |
 | `dns_upstream_connections_open`          | gauge     | `protocol`             | Connections to encrypted upstreams open now              |
 | `dns_coalesced_queries_total`            | counter   |                        | Queries that joined the same question already in flight  |
-| `dns_coalesced_answers_total`            | counter   |                        | Waiting clients that one answer went to                  |
-| `dns_coalesced_abandoned_total`          | counter   |                        | Answers that arrived after every client stopped waiting  |
+| `dns_coalesced_answers_total`            | counter   |                        | Times a client read the shared answer of a question in flight, the client that started it included. A lookup of the server itself, a prefetch, and a client that found the answer in the cache do not count |
+| `dns_coalesced_abandoned_total`          | counter   |                        | Shared answers that a client waited for and no client read, such as when every waiting client gave up first |
 | `dns_inflight_questions`                 | gauge     |                        | Different questions in flight now                        |
 | `dns_inflight_refused_total`             | counter   |                        | Questions refused because too many were in flight        |
 

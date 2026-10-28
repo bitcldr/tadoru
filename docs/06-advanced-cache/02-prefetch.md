@@ -625,7 +625,9 @@ one sentence: a refresh writes no row, so the upstream sees more queries than th
       admission charges what `start_resolution` charges, under the same lock.
 - [x] `Trigger::Prefetch { client }` in the refresh of `01-serve-stale.md`, with the permits of the
       table above and the five requirements. A leader nobody waits on finishes through
-      `Leader::finish_unwatched`, so it is not counted as abandoned.
+      `Leader::finish_unwatched`, so it is not counted as abandoned. Since
+      `04-request-coalescing.md` counts the reads of clients alone, a prefetch reads nothing and
+      every leader finishes through `Leader::finish`.
 - [ ] `Trigger::Auto`, with the auto list below (waits for the week of measurement).
 - [x] The hit trigger in `DnsService::resolve`, after a hit in the plain cache. It calls
       `refresh` with `Trigger::Prefetch` and the client, and drops the receiver.

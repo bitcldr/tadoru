@@ -7131,7 +7131,7 @@ impl DnsService {
                 Origin::Server => Trigger::Background,
             },
         ) {
-            Refresh::Leader(mut answer) => received(answer.recv().await),
+            Refresh::Leader(mut answer) => received(heard(&mut answer, origin).await),
             Refresh::Waiter(mut answer) => {
                 // The cache again, after joining and before waiting. The leader writes the cache
                 // before it sends, so a waiter that joined late reads the answer here at once. A
@@ -7159,7 +7159,7 @@ impl DnsService {
                     }
                     return read_answer(found);
                 }
-                received(answer.recv().await)
+                received(heard(&mut answer, origin).await)
             }
             // The server's own lookup asked nothing, because the cap or the table of questions in
             // flight was full, and no client waits on it: no refusal is counted, and the task tries
@@ -7270,7 +7270,7 @@ impl DnsService {
                 return served("refused");
             }
         };
-        match tokio::time::timeout_at(until, answer.recv()).await {
+        match tokio::time::timeout_at(until, answer.recv_for_client()).await {
             Ok(Some(fetched)) if refreshes(&fetched) => {
                 counter!(cache::telemetry::MISSES).increment(1);
                 (*fetched).clone()
@@ -7456,11 +7456,9 @@ impl DnsService {
                     }
                     // The cache is written before the answer is sent, so a query that arrives after
                     // the question is forgotten finds the answer there rather than asking again. A
-                    // waiter that joined before then reads it off the flight.
-                    match trigger.waited_on() {
-                        true => leader.finish(Arc::new(fetched)),
-                        false => leader.finish_unwatched(Arc::new(fetched)),
-                    }
+                    // waiter that joined before then reads it off the flight. A prefetch reads
+                    // nothing, so its answer counts for the clients that joined it alone.
+                    leader.finish(Arc::new(fetched));
                     // The client's place among its resolutions in flight comes back when the
                     // resolution ends, whether or not that client is still waiting.
                     drop(resolving);
@@ -9442,6 +9440,19 @@ fn refreshes(answer: &Answer<'_>) -> bool {
 }
 
 /// What a query waiting with no bound is told, from what its resolution sent.
+/// The answer of a flight, read as a client's where a client asked. The coalescing counters count
+/// the reads of clients alone, so the server's own lookup moves neither
+/// (`02-forwarder-and-cache/04-request-coalescing.md`).
+async fn heard(
+    answer: &mut resolver::Waiting<Arc<Answer<'static>>>,
+    origin: Origin,
+) -> Option<Arc<Answer<'static>>> {
+    match origin {
+        Origin::Client { .. } => answer.recv_for_client().await,
+        Origin::Server => answer.recv().await,
+    }
+}
+
 fn received(answer: Option<Arc<Answer<'static>>>) -> Answer<'static> {
     match answer {
         Some(answer) => (*answer).clone(),

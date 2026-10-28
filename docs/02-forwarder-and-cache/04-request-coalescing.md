@@ -164,14 +164,29 @@ the leader left.
 A waiter that goes away drops its receiver. That is not a failure to propagate:
 the query's other job, filling the cache, is already done by step 1.
 
-The leader counts at the send, from the receivers that hold the channel at that
-moment. Each is an answer handed out. Where there is none, the answer counts as
-abandoned, unless it was a prefetch, which no client waits on. The first version
-read the same two numbers from what `broadcast::send` returned.
+Two counters say how the answer went, and they count clients alone. A client
+reads through `Waiting::recv_for_client`, and anybody else through
+`Waiting::recv`. The lookup of the server itself, for an ANAME, is no client,
+and neither is a prefetch, which reads nothing. An answer counts as handed out
+each time a client reads it, the client that started the query included. An
+answer counts as abandoned where a client waited for it and no client read it,
+such as a client that joined a prefetch and gave up first. That is decided when
+the last holder of the question lets go, so a client that joins after the send
+counts like any other.
+
+The first version counted at the send, from what `broadcast::send` returned:
+the number of receivers, or an error where none was left. A waiter that joined
+after the send was then not counted, and its answer counted as abandoned
+although it went out. A waiter that dropped its receiver unread counted as
+answered.
 
 The handed-out count against the upstream queries is the coalescing ratio this
 feature exists to produce. A climbing abandoned count means our resolution
-latency is passing client timeouts, which is visible no other way.
+latency is passing client timeouts, which is visible no other way. A leader
+that goes away without an answer counts neither.
+
+A waiter that finds the answer in the cache on its second look reads nothing
+from the channel, so it is not counted as handed out.
 
 The leader is not a task of its own. It is the caller that happened to be first,
 which means a client disconnecting can cancel a query several other clients are
@@ -202,7 +217,8 @@ distinct question and removes a whole class of surprise.
       the rule necessary, which is that a late subscriber hears nothing. The
       later task below replaced that behaviour, and a hook now forces the window.
 - [x] Match on the result of `send`: count waiters on `Ok`, count an abandoned
-      answer on `Err`.
+      answer on `Err`. A later task below moved the count to where a waiter
+      reads the answer.
 - [x] Bound the number of distinct questions in flight, refusing past it with
       SERVFAIL. A question already in flight still joins at the bound, because
       it costs nothing new and turning those away would punish the clients this
@@ -218,6 +234,11 @@ distinct question and removes a whole class of surprise.
       leader leaves. Review of the recursive mode found it, and it predates that mode. The
       channel is a watch channel now, which keeps the answer, so a plain waiter whose answer the
       leader did not store is saved too.
+- [x] Count an answer as handed out where a client reads it, and as abandoned where a client
+      waited for it and no client read it. The count at the send missed a waiter that joined
+      after the send, and called its answer abandoned. The plan review of the task above found
+      it. The first version of this counted the server's own lookups, and missed a client that
+      gave up on a prefetch. Review found that.
 
 ## Testing
 
@@ -240,6 +261,10 @@ distinct question and removes a whole class of surprise.
   `InFlight` runs inside the leader's finish, after the send and before the
   leader leaves, so a test joins at that moment with no timing. The joiner
   reads the answer.
+- **The counters count what a client read.** A table written by hand covers
+  the server's own lookup, a client that leads and reads or gives up, a prefetch
+  alone, a client that joins a prefetch and reads or gives up, a client that
+  joins after the send, and a leader that leaves with no answer.
 - **A waiter waits for the end before it joins again.** In the walk, a waiter of
   a root priming reads the failure of the leader's spent budget while the hook
   holds the leader. It joins once in that time, and it primes when the leader
