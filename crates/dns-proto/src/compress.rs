@@ -657,6 +657,142 @@ mod measure {
         assert!(Targets::find(&real, &real_out, present.wire()).is_some());
     }
 
+    /// What the scan of the table does for one candidate: the labels it compares, the root of an
+    /// entry counted as one, and the pointers it follows.
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    struct Work {
+        labels: usize,
+        jumps: usize,
+    }
+
+    /// The walk of [`matches_at`] with a count. It is a copy, so it is held to the original: the
+    /// caller checks that both give the same answer for every entry.
+    fn counted_match(message: &[u8], mut at: usize, suffix: &[u8], work: &mut Work) -> bool {
+        let mut want = 0;
+        loop {
+            let Some(&byte) = message.get(at) else {
+                return false;
+            };
+            match byte & wire::KIND_MASK {
+                wire::POINTER => {
+                    let Some(&low) = message.get(at + 1) else {
+                        return false;
+                    };
+                    let target = usize::from(u16::from_be_bytes([byte & wire::OFFSET_MASK, low]));
+                    if target >= at {
+                        return false;
+                    }
+                    work.jumps += 1;
+                    at = target;
+                }
+                wire::PLAIN => {
+                    work.labels += 1;
+                    let len = usize::from(byte);
+                    let (Some(written), Some(candidate)) = (
+                        message.get(at..at + 1 + len),
+                        suffix.get(want..want + 1 + len),
+                    ) else {
+                        return false;
+                    };
+                    if written != candidate {
+                        return false;
+                    }
+                    if len == 0 {
+                        return want + 1 == suffix.len();
+                    }
+                    at += 1 + len;
+                    want += 1 + len;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// The work of looking up `suffix` where nothing matches: every entry the lookup offers.
+    fn scan_work(table: &NameOffsets, out: &[u8], suffix: &[u8]) -> Work {
+        let message = &out[table.origin..];
+        let mut work = Work::default();
+        for entry in table.entries.iter().filter(|entry| entry.chain < MAX_CHAIN) {
+            let at = usize::from(entry.offset);
+            let counted = counted_match(message, at, suffix, &mut work);
+            assert_eq!(counted, matches_at(message, at, suffix));
+            assert!(!counted, "the candidate was to miss every entry");
+        }
+        work
+    }
+
+    /// The work of writing a name that misses at every label: one lookup for each suffix.
+    fn write_work(table: &NameOffsets, out: &[u8], name: &Name<'_>) -> Work {
+        let wire = name.wire();
+        let (mut work, mut pos) = (Work::default(), 0);
+        while wire[pos] != 0 {
+            let each = scan_work(table, out, &wire[pos..]);
+            work.labels += each.labels;
+            work.jumps += each.jumps;
+            pos += 1 + usize::from(wire[pos]);
+        }
+        work
+    }
+
+    /// The cost of a miss on names of many labels, counted in the comparisons it makes, which do
+    /// not move with the load of the machine. The table holds the two runs of `a` of 127 labels,
+    /// one ending in `a` and one in `b`, and the candidate is a run of `a` that ends in `z`.
+    ///
+    /// Each entry costs one comparison for each label it shares with the candidate, and one more
+    /// where it ends or differs. The entries are the suffixes of two names, so their lengths run
+    /// from 127 down to 1, and a table of 256 entries cannot do much better than half of the
+    /// bound of 256 entries of 127 labels, which is 32,512.
+    #[test]
+    fn a_miss_on_names_of_many_labels_compares_up_to_every_label_of_every_entry() {
+        let candidate = long("a", 126, "z");
+        let (plain, plain_out) = filled(NameOffsets::new(0), &long_names());
+        let (chained, chained_out) = filled(NameOffsets::new(0), &long_chain_names());
+        assert_eq!(plain.len(), MAX_ENTRIES);
+        assert_eq!(chained.len(), MAX_ENTRIES);
+
+        // The entry `a` x m ends in `a`: m labels and the root. The entry `a` x (m - 1) then `b`:
+        // m labels, the last of them a difference. At 127 labels both end at the `z`. The two
+        // single labels differ at once. Their sum is 8,254 + 8,128 + 2.
+        let lookup = Work {
+            labels: 16_384,
+            jumps: 0,
+        };
+        assert_eq!(scan_work(&plain, &plain_out, candidate.wire()), lookup);
+        // The same names written as a label and a pointer cost the same comparisons, and a jump
+        // for each pointer: 1 to 7 for the seven longest names of each run.
+        let chain = Work {
+            jumps: 2 * (1 + 2 + 3 + 4 + 5 + 6 + 7),
+            ..lookup
+        };
+        assert_eq!(scan_work(&chained, &chained_out, candidate.wire()), chain);
+
+        // The count is of a copy of the walk, so the copy is held to the original on a hit too:
+        // the one name of the table that is the candidate, and no other, matches in both.
+        let message = &plain_out[plain.origin..];
+        let hits = |walk: fn(&[u8], usize, &[u8]) -> bool| {
+            let present = long("a", 126, "a");
+            let at = plain.entries.iter().map(|entry| usize::from(entry.offset));
+            at.filter(|at| walk(message, *at, present.wire())).count()
+        };
+        let counting = |message: &[u8], at: usize, suffix: &[u8]| {
+            counted_match(message, at, suffix, &mut Work::default())
+        };
+        assert_eq!(hits(matches_at), 1);
+        assert_eq!(hits(counting), 1);
+
+        // A name of 127 labels that ends in `p` misses at each of its 127 suffixes, and a suffix
+        // of `l` labels costs each entry `min(m, l)` comparisons, one more for an `a` run that
+        // ends first. That is 1,390,015 for the name, against a bound of 256 x (1 + ... + 127).
+        let late = long("a", 126, "p");
+        let work = write_work(&plain, &plain_out, &late);
+        assert_eq!(work.labels, 1_390_015);
+        assert!(work.labels <= MAX_ENTRIES * (127 * 128 / 2));
+        assert_eq!(
+            write_work(&chained, &chained_out, &late).labels,
+            work.labels
+        );
+    }
+
     /// Nanoseconds for one `find` of `wire`, over `lookups` calls a run.
     fn lookup_cost(table: &impl Targets, out: &[u8], wire: &[u8], lookups: usize) -> f64 {
         median_ns(lookups, || {
