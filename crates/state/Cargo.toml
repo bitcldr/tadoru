@@ -3,7 +3,7 @@ name = "state"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The SQLite stores, one concrete type per concern and no shared trait: the command log, the accounts and what proves them, and the query log. The DHCP leases join it in phase 15."
+description = "The SQLite stores, one concrete type per concern and no shared trait: the command log, the accounts and what proves them, the query log, and the serial witness of the zones of this node. The DHCP leases join it in phase 15."
 
 # Rule: the SQLite stores, one concrete type per concern. It persists domain
 # types from `tadoru-core` and knows nothing about DNS or about the shape of a

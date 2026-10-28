@@ -27,6 +27,7 @@ mod open;
 pub mod owner;
 pub mod prune_lock;
 pub mod telemetry;
+pub mod witness;
 
 pub use auth::{
     Account, AccountChange, Actor, AuthStore, Change, Changed, Removed, Replaced, Session, SetUp,
@@ -51,4 +52,7 @@ pub use open::DATABASE_MODE;
 pub use owner::Owner;
 pub use telemetry::{
     Answered, Folded, Hourly, QueryLog, QueryRow, Ranked, Retention, Source, TelemetryStore, Top,
+};
+pub use witness::{
+    PastBoundRow, SerialWitness, WitnessFile, WitnessOpened, WitnessRow, WitnessRows, WitnessState,
 };
