@@ -94,17 +94,34 @@ pub enum StoreError {
 
     /// A row of the serial witness holds a last serial at or past 2^31 from its first serial
     /// (ADR-194). No write makes such a row, so the file is damaged. It never reads as a row that
-    /// is absent, which would let the apex start a new history. `config` stops the zone of the
-    /// apex with `witness-bound`.
+    /// is absent, which would let the apex start a new history. A read gives such a row apart, and
+    /// a write over it fails with this.
     #[error(
         "the serial witness of {apex} holds serial {serial}, at or past 2^31 from its first \
          serial {first}, which no write of this server makes"
     )]
     WitnessPastBound {
+        /// The apex as text.
         apex: String,
+        /// The apex in lowercased wire form, the key of the row.
+        wire: Vec<u8>,
         first: u32,
         serial: u32,
     },
+
+    /// A write of the serial witness that its table of transitions does not allow, such as a
+    /// serial that goes back. The batch writes nothing.
+    #[error("the serial witness refuses the {kind} write of {apex}: {problem}")]
+    WitnessRefused {
+        apex: String,
+        kind: &'static str,
+        problem: String,
+    },
+
+    /// A batch that would leave the serial witness with more rows than its limit. The batch
+    /// writes nothing.
+    #[error("the serial witness would hold {rows} rows, past its limit of {limit}")]
+    WitnessFull { rows: usize, limit: usize },
 }
 
 impl StoreError {
