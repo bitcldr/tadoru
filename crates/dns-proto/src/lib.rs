@@ -42,6 +42,8 @@ mod update;
 
 pub use catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Sshfp, Tlsa, Uri};
 pub use class::Class;
+#[cfg(fuzzing)]
+pub use compress::fuzzing::name_offsets_for_fuzzing;
 pub use dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 pub use ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};
 pub use ede::{EXTENDED_ERROR, ExtendedError, InfoCode, MalformedExtendedError};

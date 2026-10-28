@@ -11,7 +11,9 @@
 
 use crate::Name;
 
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
+pub(crate) mod fuzzing;
+#[cfg(any(test, fuzzing))]
 mod scan;
 
 /// Wire layout of a compression pointer.
@@ -263,8 +265,9 @@ impl NameOffsets {
         self.write_name(out, name, false);
     }
 
-    /// How many suffixes the table has recorded. Only tests ask.
-    #[cfg(test)]
+    /// How many suffixes the table has recorded. Only tests and the fuzz target
+    /// ask.
+    #[cfg(any(test, fuzzing))]
     pub(crate) fn suffix_count(&self) -> usize {
         self.recorded
     }

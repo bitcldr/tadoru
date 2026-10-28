@@ -42,7 +42,16 @@ use dns_proto::{
 /// The targets that have a replay below. A regression directory for anything
 /// else would sit there untested, so `every_regression_directory_is_replayed`
 /// fails on one.
-const REPLAYED: &[&str] = &["name_parse", "rdata_parse", "message_parse", "write_within"];
+///
+/// `name_offsets` is replayed in `src/compress/fuzzing.rs`, because its driver is private to the
+/// crate outside fuzz builds.
+const REPLAYED: &[&str] = &[
+    "name_parse",
+    "rdata_parse",
+    "message_parse",
+    "write_within",
+    "name_offsets",
+];
 
 fn regressions_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
