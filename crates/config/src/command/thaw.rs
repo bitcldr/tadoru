@@ -644,7 +644,7 @@ impl ConfigManager {
         let mut on_disk: std::collections::BTreeMap<PathBuf, Vec<u8>> =
             std::collections::BTreeMap::new();
         super::walk_set(root, |path, contents, _| {
-            if path.starts_with(&directory) && !crate::watcher::ignored(&path) {
+            if path.starts_with(&directory) && !crate::watcher::skipped(&path).is_some() {
                 on_disk.insert(path, contents);
             }
             Ok(())

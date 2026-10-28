@@ -1365,9 +1365,9 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
         let path = entry.path();
         let name = entry.file_name();
         // An editor's leavings are skipped, the same as everywhere else this walks a directory a
-        // person writes into (`crate::watcher::ignored_name`). The name rather than the path,
+        // person writes into (`crate::watcher::skipped_name`). The name rather than the path,
         // because the path rule holds one file at the top of the config root.
-        if crate::watcher::ignored_name(&name) {
+        if crate::watcher::skipped_name(&name).is_some() {
             continue;
         }
         if !kind_of(&path)?.is_dir() {
@@ -1437,7 +1437,7 @@ fn parts_of(directory: &Path, total: &mut u64) -> Result<Parts<'static>, ConfigE
     for entry in entries {
         let entry = entry.map_err(|error| ConfigError::unreadable(directory, &error))?;
         let name = entry.file_name();
-        if crate::watcher::ignored_name(&name) {
+        if crate::watcher::skipped_name(&name).is_some() {
             continue;
         }
         // Judged before it is read, the same order the write path uses: a file that is not one
@@ -3322,12 +3322,12 @@ pub(crate) mod tests {
             .expect("manual/zones.md does not say which name ending is skipped");
         assert_eq!(
             spans(starts),
-            crate::watcher::IGNORED_STARTS,
+            crate::watcher::SKIPPED_STARTS,
             "manual/zones.md names the wrong name starts"
         );
         assert_eq!(
             spans(ends),
-            crate::watcher::IGNORED_ENDS,
+            crate::watcher::SKIPPED_ENDS,
             "manual/zones.md names the wrong name endings"
         );
     }

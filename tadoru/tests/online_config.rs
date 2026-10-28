@@ -521,6 +521,35 @@ fn the_same_commands_work_with_no_server() {
     assert_eq!(shown.trim(), "9", "show said: {shown}");
 }
 
+/// `config edit` of a name that the walk of the config root skips is refused with the words of
+/// the write path before `$EDITOR` is looked up: with neither `$EDITOR` nor `$VISUAL` set, the
+/// answer names the rule of the name and not the missing editor.
+#[test]
+fn a_skipped_name_is_refused_before_the_editor_is_looked_up() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (_config, runtime) = roots(dir.path());
+    let output = Command::new(BINARY)
+        .args(["config", "edit", ".server.toml", "--data-dir"])
+        .arg(dir.path())
+        .arg("--runtime-dir")
+        .arg(&runtime)
+        .env_remove("EDITOR")
+        .env_remove("VISUAL")
+        .output()
+        .expect("the command runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains(
+            ".server.toml, setting payload: has a name that starts with `.`, and the walk of the \
+             config root skips such a name, so a command cannot write this path. Choose another \
+             name"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("EDITOR"), "{said}");
+}
+
 /// Making an administrator takes the setup token away, server or no server.
 ///
 /// A start with no account writes a token, and anybody who reads it becomes an

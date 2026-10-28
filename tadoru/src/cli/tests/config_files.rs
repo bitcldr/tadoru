@@ -643,3 +643,44 @@ fn executable(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+/// `config apply` and `config edit` refuse a name that the walk of the config root skips with the
+/// words of the write path, before they probe the socket, read the file, ask the server anything,
+/// look up `$EDITOR` or open the editor. With a server on the socket, it sees nothing. With a
+/// runtime directory that is a file, the probe would fail with words of its own, and the name is
+/// refused first.
+#[test]
+fn apply_and_edit_refuse_a_name_the_walk_skips_before_the_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = fake_server(dir.path(), |_| applied_as(4));
+    let not_a_directory = dir.path().join("runtime-file");
+    std::fs::write(&not_a_directory, "").unwrap();
+    let mut probe_fails = fake_roots(dir.path());
+    probe_fails.runtime.path.clone_from(&not_a_directory);
+    let missing = dir.path().join("no-such-file");
+    for roots in [fake_roots(dir.path()), probe_fails] {
+        let apply = ConfigCommand::Apply {
+            file: missing.to_str().unwrap().to_string(),
+            as_file: Some(String::from("notes~")),
+        };
+        let refused = outcome_of(apply, &roots).problem().unwrap();
+        assert_eq!(
+            refused,
+            format!(
+                "{}, setting payload: has a name that ends with `~`, and the walk of the config \
+                 root skips such a name, so a command cannot write this path. Choose another name",
+                roots.config.path.join("notes~").display()
+            )
+        );
+        let edit = ConfigCommand::Edit {
+            file: String::from(".server.toml"),
+        };
+        let refused = outcome_of(edit, &roots).problem().unwrap();
+        assert!(refused.contains("starts with `.`"), "{refused}");
+    }
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+}

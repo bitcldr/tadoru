@@ -121,6 +121,7 @@ cat server.toml | tadoru config apply - --as-file server.toml
 
 # Open a file in $EDITOR, check what you save, and submit it.
 tadoru config edit server.toml
+# A name that the config root skips, such as notes~ or .notes, is refused by both.
 
 # Run an older revision's configuration again, as a new revision.
 tadoru config rollback 4
