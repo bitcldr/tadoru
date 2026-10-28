@@ -701,6 +701,13 @@ async fn serve_http<S>(
                     debug!(client = %peer.client, "an HTTPS connection outlived its shutdown");
                     break;
                 }
+                // A request that started and ended since the last look moved the moment the
+                // connection idles, so the sleep looks again rather than close. Without this, a
+                // client that asked every 15 seconds lost its connection 30 seconds after it
+                // opened: the connection measured age, not idleness. `api::tcp` does the same.
+                if activity.idle_at() > Instant::now() {
+                    continue;
+                }
                 if activity.in_flight.load(Ordering::SeqCst) == 0 {
                     bound = Some(drain_bound(&activity.gate));
                     connection.as_mut().graceful_shutdown();
@@ -1267,6 +1274,73 @@ mod tests {
         }
     }
 
+    /// A client of `serve_http` over an in-memory connection, with HTTP/1.1 or HTTP/2.
+    enum Asker {
+        One(hyper::client::conn::http1::SendRequest<Empty<Bytes>>),
+        Two(hyper::client::conn::http2::SendRequest<Empty<Bytes>>),
+    }
+
+    impl Asker {
+        /// Ask the test query by GET, read the whole answer, and say its status. `Err` where the
+        /// server closed the connection.
+        async fn ask(&mut self) -> Result<StatusCode, hyper::Error> {
+            let answered = match self {
+                Self::One(sender) => sender.send_request(get()).await?,
+                Self::Two(sender) => sender.send_request(get()).await?,
+            };
+            let status = answered.status();
+            answered.into_body().collect().await?;
+            Ok(status)
+        }
+    }
+
+    /// Start `serve_http` on one end of an in-memory connection, with one listener slot taken, and
+    /// connect a client to the other. The client is kept by the caller: a client with no sender
+    /// left ends the connection itself, and the server rather than the client must end it.
+    async fn connected(
+        http2: bool,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        Asker,
+        Arc<tokio::sync::Semaphore>,
+    ) {
+        let service = service();
+        let peer = Peer {
+            client: "192.0.2.1:53535".parse().unwrap(),
+            arrived_on: "192.0.2.53:443".parse().unwrap(),
+            proxy_only: false,
+            on_socket: false,
+            relay: None,
+            exempt: false,
+        };
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let admission = Admission::new(
+            service.admit_connection(peer.client.ip()).unwrap(),
+            Arc::clone(&slots).try_acquire_owned().unwrap(),
+            "https",
+        );
+        let http = Arc::new(ArcSwap::from_pointee(
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+        ));
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let served = tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
+        let asker = if http2 {
+            let (sender, connection) =
+                hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(client))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            Asker::Two(sender)
+        } else {
+            let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(client))
+                .await
+                .unwrap();
+            tokio::spawn(connection);
+            Asker::One(sender)
+        };
+        (served, asker, slots)
+    }
+
     /// A connection with no request in flight closes 30 seconds after its last answer, and not
     /// before, and it gives its listener slot back, over both versions. hyper closes an HTTP/1.1
     /// connection by its header timer, and the connection task closes an HTTP/2 one. In memory, so
@@ -1274,53 +1348,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_idle_connection_closes_at_the_idle_timeout() {
         for http2 in [false, true] {
-            let service = service();
-            let peer = Peer {
-                client: "192.0.2.1:53535".parse().unwrap(),
-                arrived_on: "192.0.2.53:443".parse().unwrap(),
-                proxy_only: false,
-                on_socket: false,
-                relay: None,
-                exempt: false,
-            };
-            let slots = Arc::new(tokio::sync::Semaphore::new(1));
-            let admission = Admission::new(
-                service.admit_connection(peer.client.ip()).unwrap(),
-                Arc::clone(&slots).try_acquire_owned().unwrap(),
-                "https",
-            );
-            let http = Arc::new(ArcSwap::from_pointee(
-                Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
-            ));
-            let (client, server) = tokio::io::duplex(64 * 1024);
-            let served = tokio::spawn(serve_http(server, admission, peer, http, service, 1232));
-
-            let answered = if http2 {
-                let (mut sender, connection) = hyper::client::conn::http2::handshake(
-                    TokioExecutor::new(),
-                    TokioIo::new(client),
-                )
-                .await
-                .unwrap();
-                tokio::spawn(connection);
-                let answered = sender.send_request(get()).await.unwrap();
-                // Kept, because an HTTP/2 client with no sender left ends the connection itself.
-                std::mem::forget(sender);
-                answered
-            } else {
-                let (mut sender, connection) =
-                    hyper::client::conn::http1::handshake(TokioIo::new(client))
-                        .await
-                        .unwrap();
-                tokio::spawn(connection);
-                let answered = sender.send_request(get()).await.unwrap();
-                // Kept alive past the end of this block, so the server rather than the client ends
-                // the connection.
-                std::mem::forget(sender);
-                answered
-            };
-            assert_eq!(answered.status(), StatusCode::OK, "http2 {http2}");
-            answered.into_body().collect().await.unwrap();
+            let (served, mut asker, slots) = connected(http2).await;
+            assert_eq!(asker.ask().await.unwrap(), StatusCode::OK, "http2 {http2}");
             let start = Instant::now();
 
             tokio::time::sleep(IDLE_TIMEOUT - Duration::from_secs(1)).await;
@@ -1342,6 +1371,61 @@ mod tests {
                 1,
                 "the slot came back, http2 {http2}"
             );
+            drop(asker);
+        }
+    }
+
+    /// The idle timeout measures idleness and not age. A client that asks every third of the
+    /// timeout keeps its connection across two timeouts, over both versions. The sleep of
+    /// `serve_http` read the moment of idleness only when it started, so it closed a connection
+    /// 30 seconds after it opened however often it was asked. Found by review.
+    ///
+    /// The close at the end is the control: the same connection ends once it has idled for a
+    /// whole timeout. Over HTTP/1.1, hyper's header timer closes the connection, so only the
+    /// HTTP/2 half tests the close of the loop of `serve_http`. With that close replaced by a
+    /// touch, the HTTP/2 half fails with "the idle connection never closed".
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_is_asked_often_stays_open_and_an_idle_one_closes() {
+        for http2 in [false, true] {
+            let (served, mut asker, slots) = connected(http2).await;
+            let opened = Instant::now();
+            for round in 1..=6 {
+                tokio::time::sleep(IDLE_TIMEOUT / 3).await;
+                assert!(
+                    !served.is_finished(),
+                    "closed {:?} after it opened, before ask {round}, http2 {http2}",
+                    opened.elapsed()
+                );
+                let status = asker.ask().await.unwrap_or_else(|error| {
+                    panic!("ask {round} found it closed: {error}, http2 {http2}")
+                });
+                assert_eq!(status, StatusCode::OK, "ask {round}, http2 {http2}");
+            }
+            assert!(opened.elapsed() >= IDLE_TIMEOUT * 2, "http2 {http2}");
+
+            // The control: no more asks, and the connection closes a whole timeout after the last
+            // answer, not before.
+            let last = Instant::now();
+            tokio::time::sleep(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+            assert!(
+                !served.is_finished(),
+                "closed before it idled for the timeout, http2 {http2}"
+            );
+            tokio::time::timeout(IDLE_TIMEOUT * 3, served)
+                .await
+                .unwrap_or_else(|_| panic!("the idle connection never closed, http2 {http2}"))
+                .unwrap();
+            let idled = last.elapsed();
+            assert!(
+                idled >= IDLE_TIMEOUT && idled < IDLE_TIMEOUT + SHUTDOWN_BOUND,
+                "closed after idling {idled:?}, http2 {http2}"
+            );
+            assert_eq!(
+                slots.available_permits(),
+                1,
+                "the slot came back, http2 {http2}"
+            );
+            drop(asker);
         }
     }
 
