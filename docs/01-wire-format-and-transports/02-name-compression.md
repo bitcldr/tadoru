@@ -278,14 +278,19 @@ Every writer has three forms:
   SRV payload is forbidden, a pointer that aims at one is not.
 
 `write` calls `write_compressed` with a disabled table, so there is one
-implementation and not two.
+implementation and not two. The walk of a name lives in the table:
+`Name::write_compressed` and `Name::write_uncompressed` hand the name to
+`NameOffsets::write_compressed` and `NameOffsets::write_uncompressed`, which take
+a `Name` and so a validated name, never loose bytes.
 
-When a record does not fit and the writer removes it, the table forgets the names
-in the removed bytes (`NameOffsets::forget_after`). Nothing is written after a
-truncation today, so in that path this guards the invariant rather than fixing a
-live bug. In `Record::write_compressed` it is load-bearing: a record whose
-payload overflows RDLENGTH is rolled back, and the next record must not point at
-the name the failed one recorded.
+A record whose payload overflows RDLENGTH is rolled back, and the next record
+must not point at a name that the failed one recorded. `Record::write_compressed`
+takes a checkpoint of the table and the buffer before it writes
+(`NameOffsets::checkpoint`), and returns to it on failure
+(`NameOffsets::rewind`). The rewind removes the bytes and the names in them
+together. A checkpoint is taken between two names, so the cut never falls inside
+one. The truncating writer of `Message` needs no rewind: each attempt starts a
+new table on an empty buffer.
 
 ## Tasks
 
@@ -309,19 +314,35 @@ the name the failed one recorded.
       a prefix and on a full table. The scan wins on a small message, and a
       prefix shared inside a label costs it nothing extra. It loses by 950 times
       on names of many labels in a full table. The measurement is an ignored test
-      in `compress.rs`, a normal test counts the comparisons of the worst case,
-      and the numbers are in `docs/99-reference/benchmarks.md`.
-- [ ] Bound the work of the offsets table on names of many labels. A full table
-      and names of 127 labels that share their leading labels with it cost 5.5
-      ms a name (1,390,015 label comparisons; the bound by arithmetic is
-      2,080,768), against 6 microseconds for a map. An answer of such names costs
-      35 ms in a datagram of 1232 bytes and 2.6 s in a stream message of 65,535
-      bytes (TCP, DoT, DoH, DoQ), which `write_within` writes twice, and padding
-      can write again. The owner of a zone, or an upstream, supplies the names;
-      any client that the server answers triggers the write. Choose between a cap
-      on the lookups for one name, and a map once the table is large. The test
+- [x] Bound the work of the offsets table on names of many labels, step 1 of 6:
+      move the walk of a name into the table, with a checkpoint and a rewind in
+      place of `forget_after`. Pin with hand-written bytes the copy that a
+      pointer aims at: the first of two copies, a copy below the chain limit,
+      the longest suffix, a name that fills the table or crosses offset 16383,
+      and case. A full table and names of 127 labels that share their leading
+      labels with it cost 5.5 ms a name (1,390,015 label comparisons; the bound
+      by arithmetic is 2,080,768), against 6 microseconds for a map. An answer
+      of such names costs 35 ms in a datagram of 1232 bytes and 2.6 s in a
+      stream message of 65,535 bytes (TCP, DoT, DoH, DoQ), which `write_within`
+      writes twice, and padding can write again. The owner of a zone, or an
+      upstream, supplies the names; any client that the server answers triggers
+      the write. The plan is a suffix index keyed by the parent name, which
+      writes the same bytes as the scan.
+- [ ] Step 2 of 6: keep the scan as a reference, and a test that compares the
+      bytes of the table with those of the scan on many sequences of names.
+- [ ] Step 3 of 6: the suffix index in place of the scan.
+- [ ] Step 4 of 6: hold the index to the rules that the scan kept by reading
+      every entry back: a node is not made twice, the node limit leaves no node
+      half made, a target that does not hold the name is refused, and a cut
+      inside a name costs compression and not the name.
+- [ ] Step 5 of 6: a test with the names of the benchmark that fails on the cost,
+      counted in compared labels and octets, not in time. The test
       `a_miss_on_names_of_many_labels_compares_up_to_every_label_of_every_entry`
-      holds the count of the worst case, and the fix has to lower it.
+      holds the count of the scan, and the index has to lower it. Measure the
+      index against the scan and the map, a message of 65,535 bytes included.
+- [ ] Step 6 of 6: a fuzz target that compares the index with the old scan, with
+      a seed for each limit: the table, offset 16383, the chain, a rewind, and
+      an origin past zero.
 - [x] Fuzz target: `Name::parse` on arbitrary buffers at every offset, asserting the
       end offset stays in the buffer and that a parsed name survives a write and
       reparse. See `08-fuzzing.md`; first run was clean over about 2.3 million

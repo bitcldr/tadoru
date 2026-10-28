@@ -146,7 +146,7 @@ impl<'a> Record<'a> {
         out: &mut Vec<u8>,
         offsets: &mut NameOffsets,
     ) -> Result<(), ProtoError> {
-        let start = out.len();
+        let checkpoint = offsets.checkpoint(out);
         self.name.write_compressed(out, offsets);
         out.extend_from_slice(&self.record_type().value().to_be_bytes());
         out.extend_from_slice(&self.class.value().to_be_bytes());
@@ -162,8 +162,7 @@ impl<'a> Record<'a> {
         let Ok(rdlength) = u16::try_from(rdlength) else {
             // Undo the partial record so the caller is not left with a mangled
             // buffer it can still send.
-            out.truncate(start);
-            offsets.forget_after(start);
+            offsets.rewind(out, checkpoint);
             return Err(ProtoError::RdataTooLong { len: rdlength });
         };
 
@@ -480,14 +479,14 @@ mod tests {
         ordinary
             .write_compressed(&mut out, &mut offsets)
             .expect("an ordinary record fits");
-        let kept = offsets.len();
+        let kept = offsets.suffix_count();
         assert!(kept > 0, "the first record recorded its name");
         let after_first = out.len();
 
         assert!(oversized.write_compressed(&mut out, &mut offsets).is_err());
         assert_eq!(out.len(), after_first, "the failed record is gone");
         assert_eq!(
-            offsets.len(),
+            offsets.suffix_count(),
             kept,
             "the failed record left an offset behind"
         );
