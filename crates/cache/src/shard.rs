@@ -786,13 +786,20 @@ impl Shard {
     /// next resize builds. Without that check, the resize doubles the map, and eviction then takes
     /// the names that the larger map has no room for. A shard at the floor fell from 43 names to
     /// 14 that way, and it stayed there.
-    fn has_room(&self, cost: usize) -> bool {
-        self.accounted_bytes().saturating_add(cost) <= self.budget && self.has_slot(cost)
+    /// Whether a newcomer that occupies `cost` fits, as it would stand if `removed` names holding `freed` bytes between
+    /// them were gone. Removing a name gives its bytes back and leaves the tables as they are.
+    fn has_room_after(&self, cost: usize, freed: usize, removed: usize) -> bool {
+        self.accounted_bytes()
+            .saturating_sub(freed)
+            .saturating_add(cost)
+            <= self.budget
+            && self.has_slot_after(cost, freed, removed)
     }
 
-    /// Whether the map takes one more name without a resize the shard cannot pay for.
-    fn has_slot(&self, cost: usize) -> bool {
-        if self.names.len() < usable(self.map_slots) {
+    /// Whether the map takes one more name without a resize the shard cannot pay for, with
+    /// `removed` names holding `freed` bytes gone.
+    fn has_slot_after(&self, cost: usize, freed: usize, removed: usize) -> bool {
+        if self.names.len().saturating_sub(removed) < usable(self.map_slots) {
             return true;
         }
         // The list grows with the map, and it doubles when it is full.
@@ -802,6 +809,7 @@ impl Shard {
         };
         let grown = self
             .entry_bytes
+            .saturating_sub(freed)
             .saturating_add(cost)
             .saturating_add(map_bytes::<Arc<CacheKey>, Held>(grown_slots(
                 self.map_slots,
@@ -853,7 +861,11 @@ impl Shard {
             kept: Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).kept,
             budget: self.budget,
             largest: self.largest_entry(),
-            slot: self.has_slot(Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).cost),
+            slot: self.has_slot_after(
+                Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).cost,
+                0,
+                0,
+            ),
         }
     }
 
@@ -861,7 +873,7 @@ impl Shard {
     /// know what a price without the tables would have let in.
     #[cfg(test)]
     pub(crate) fn has_room_for(&self, bytes: usize) -> bool {
-        self.has_room(bytes)
+        self.has_room_after(bytes, 0, 0)
     }
 
     /// The largest a single name entry may be.
@@ -895,25 +907,33 @@ impl Shard {
     /// because eviction leaves the shard just under its budget and the next
     /// newcomer always looks free.
     fn admit(&mut self, hash: u64, cost: usize, tick: u64) -> bool {
+        // The victims are chosen and judged first, and removed only when every one has lost to the
+        // newcomer. Removing each as it lost left a newcomer that beat one cold name and then
+        // lost to the next with the first gone and nothing to show for it.
+        //
         // A loop and not one comparison. A newcomer larger than the entry it
         // displaces needs more than one place cleared, and freeing the rest
         // afterwards without comparing them would let a name that beat one cold
         // entry take several warm ones with it. Found by review.
-        //
-        // No test reaches the second turn of this loop, and the reason is worth
-        // recording: a newcomer that won the first comparison beat the coldest
-        // resident, and anything colder than the newcomer has already been
-        // displaced by the same rule, so the second candidate is rarely warmer
-        // than the first. The loop is here because the cost is nothing and the
-        // alternative depends on that argument staying true.
-        while !self.has_room(cost) {
-            let Some(victim) = self.coldest(tick) else {
-                return true; // Nothing here to lose to.
+        let wanted = self.asked.estimate(hash);
+        let mut chosen: Vec<Arc<CacheKey>> = Vec::new();
+        let (mut freed, mut removed) = (0, 0);
+        while !self.has_room_after(cost, freed, removed) {
+            let Some(victim) = self.coldest_but(tick, &chosen) else {
+                break; // Nothing more here to lose to.
             };
-            if self.asked.estimate(hash) <= self.estimate(&victim) {
+            if wanted <= self.estimate(&victim) {
                 return false;
             }
-
+            freed += self
+                .names
+                .get(&victim)
+                .map_or(0, |held| held.entry.heap_size())
+                + victim.heap_size();
+            removed += 1;
+            chosen.push(victim);
+        }
+        for victim in chosen {
             self.remove(&victim);
             counter!(telemetry::EVICTIONS).increment(1);
         }
@@ -1005,6 +1025,13 @@ impl Shard {
     /// wrong, and paying for distinct draws would cost more than the accuracy
     /// is worth.
     fn coldest(&self, tick: u64) -> Option<Arc<CacheKey>> {
+        self.coldest_but(tick, &[])
+    }
+
+    /// [`Shard::coldest`] among the names that `spared` does not hold, which are those admission
+    /// has already chosen to evict. Where every draw lands on one of them, the first name in the
+    /// list that is not one is the answer, so a shard with names left still has a victim.
+    fn coldest_but(&self, tick: u64, spared: &[Arc<CacheKey>]) -> Option<Arc<CacheKey>> {
         if self.sample.is_empty() {
             return None;
         }
@@ -1013,6 +1040,9 @@ impl Shard {
         for draw in 0..SAMPLE {
             let index = self.draw(tick, draw) % self.sample.len();
             let key = &self.sample[index];
+            if spared.iter().any(|chosen| Arc::ptr_eq(chosen, key)) {
+                continue;
+            }
             let Some(held) = self.names.get(key) else {
                 continue; // Cannot happen: the two are kept in step.
             };
@@ -1023,7 +1053,21 @@ impl Shard {
             }
         }
 
-        worst.map(|(_, key)| Arc::clone(key))
+        match worst {
+            Some((_, key)) => Some(Arc::clone(key)),
+            // Every draw landed on a spared name, which takes a few of a short list.
+            None => self
+                .sample
+                .iter()
+                .find(|key| !spared.iter().any(|chosen| Arc::ptr_eq(chosen, key)))
+                .map(Arc::clone),
+        }
+    }
+
+    /// The victim eviction would pick at `tick`, for a test that has to know it.
+    #[cfg(test)]
+    pub(crate) fn coldest_at(&self, tick: u64) -> Option<Arc<CacheKey>> {
+        self.coldest(tick)
     }
 
     /// A number to index the sample list with.
