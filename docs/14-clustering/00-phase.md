@@ -82,3 +82,6 @@ caches, fast purge propagation.
 - Everything here rides the generation and command machinery built in phase 03; if
   that design is right, this phase is plumbing, not surgery.
 - Raft replaces the primary/secondary replication behind the same trait in phase 18.
+- A move of a serial past the serial witness depends on inputs of one node. So each replicated zone
+  change carries its chosen apex, serial and digest, or the witness becomes shared
+  (`12-zone-replication/01-serial-witness.md`).

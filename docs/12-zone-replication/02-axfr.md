@@ -1,0 +1,1044 @@
+# Full Zone Transfer (AXFR)
+
+## What
+
+This server sends a whole zone to another server that asks for it: a full zone transfer, AXFR
+([RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936)). The other server is a secondary, such
+as BIND, and it then answers for the zone too. A transfer goes over plain TCP, to the clients that
+the `[[transfer.allow]]` rules of the zone name, and to no client by default.
+
+This feature also builds the reader of a transfer: the part of a secondary that reads the stream of
+messages and checks it. The secondary zone itself, with its file and its timers, is
+`09-secondary-zone-types.md`.
+
+## Why
+
+The first exit criterion of the phase is a BIND secondary that stays in sync with this server. Every
+build since phase 01 answers a transfer with REFUSED, so no secondary can copy a zone of this
+server. IXFR (`03-ixfr.md`), NOTIFY (`04-notify.md`), TSIG (`05-tsig.md`) and XoT, zone transfer
+over TLS (`06-xfr-over-tls-quic.md`), each extend a transfer. All four need the full transfer first.
+
+A transfer is the first thing that follows the serial of a zone of this server. So the serial
+witness of `01-serial-witness.md` lands before this feature. Each zone that this feature sends
+already holds a serial that never went behind one it served. That rule holds inside half the serial
+space from the first serial of its apex (ADR-191, ADR-194).
+
+Inside a future cluster, zones replicate through the cluster log, and a transfer serves servers
+outside the cluster alone (ADR-007).
+
+## Spec
+
+### The query (RFC 5936 section 2.1)
+
+| Field          | Value                                                                  |
+| -------------- | ---------------------------------------------------------------------- |
+| QR             | 0                                                                      |
+| OPCODE         | 0, a standard query                                                    |
+| RCODE          | 0                                                                      |
+| QDCOUNT        | 1: the apex of the zone, type AXFR (252), class IN                     |
+| ANCOUNT        | 0. The answer section must be empty (section 2.1.3)                    |
+| NSCOUNT        | 0. The authority section must be empty (section 2.1.4)                 |
+| ARCOUNT        | 0, 1 or 2: an OPT record, and later a TSIG record (section 2.1.5)      |
+| AA, TC, RD, RA | Mean nothing in the query. The server ignores them                     |
+| Z, AD, CD      | The client sets them to 0, and the server ignores them                 |
+
+### The answer (RFC 5936 section 2.2)
+
+- The answer is a series of one or more messages.
+- The first message begins with the SOA record of the zone. The last message ends with the same SOA
+  record. No message between them holds that SOA record.
+- The first message copies the question of the query. A later message copies it or leaves the
+  question section empty.
+- The records between the two SOA records come in any order and in any grouping. A client accepts
+  every order. Each record goes once, and a client ignores a duplicate.
+- Each message holds enough records to make its overhead small, up to what fits in one message.
+- An error is one message with the code of the error and a copy of the question. It ends the
+  transfer. Messages free of an error can come before it.
+
+Each message of the answer carries these header values (section 2.2.1):
+
+| Field     | Value                                                                            |
+| --------- | -------------------------------------------------------------------------------- |
+| ID        | The ID of the query, in every message                                            |
+| QR        | 1                                                                                |
+| OPCODE    | 0                                                                                |
+| AA        | 1 where RCODE is 0                                                               |
+| TC        | 0. A transfer is never truncated, and a client never reads the bit               |
+| RD        | A copy of the query, as the RFC recommends                                       |
+| RA        | 0, as the RFC recommends. A transfer is never recursive                          |
+| Z, AD, CD | 0                                                                                |
+| RCODE     | NOERROR. The RFC recommends NOTAUTH for a zone the server does not hold          |
+| QDCOUNT   | 1 in the first message, 0 or 1 in each later one, and 1 in an error              |
+| NSCOUNT   | 0                                                                                |
+
+The size limit of a message over TCP is the two-octet length in front of it: 65,535 octets (RFC 1035
+section 4.2.2). EDNS does not change that limit. Where the query carries an OPT record, the first
+message carries one too, as the RFC recommends (section 2.2.5).
+
+### What a transfer holds (RFC 5936 section 3)
+
+- Every record of the zone at the serial of the SOA: the records that the zone serves, not the text
+  of its file (section 3).
+- The NS set of each cut, and its glue, as the zone holds them, even where they disagree with the
+  child zone (sections 3.2 and 3.3). The server never asks another server for them.
+- One serial names one set of records. An incremental transfer depends on that (section 3.2). The
+  serial witness holds this rule (`01-serial-witness.md`).
+- Compression keeps the case of each label (section 3.4). For the compression of a name, `a` and
+  `A` differ, although the two match in a lookup. Names inside the data of a type follow RFC 3597
+  section 4: only the types of RFC 1035 compress.
+- A name that a cut or a DNAME hides below it is still in the zone, and goes in the transfer
+  (section 3.5).
+
+### Transport (RFC 5936 section 4, RFC 1034 section 4.3.5)
+
+- A transfer runs over TCP. RFC 5936 does not define one over UDP (section 4.2).
+- A connection can carry several transfers and other queries at once. A server must handle both
+  (section 4.1.2).
+- A client cancels a transfer only by closing its connection. Where the connection is closed
+  remotely, the server cancels every transfer of that connection (section 4.1.2).
+- A server closes a connection for its own limits, such as the number of connections. A request for
+  a zone that the server does not hold gets an answer with a code, and the connection stays open.
+
+### Who can transfer (RFC 5936 section 5)
+
+The RFC asks four things of a general purpose server:
+
+1. It restricts transfers to chosen clients.
+2. It takes addresses and ranges, even though a source address can be forged. A VPN or a VLAN
+   around the servers makes such a rule hold.
+3. It lets an operator open transfers to every client.
+4. It is not open to every client by default.
+
+It also recommends TSIG or SIG(0) as the access rule of a general purpose server. TSIG is
+`05-tsig.md`, and SIG(0) is out of scope.
+
+### The client (RFC 5936 section 6)
+
+A client uses a transferred copy only once the whole transfer arrived and passed its checks. Until
+then it serves the copy it had. A copy that fails is deleted. The load of a new copy is one atomic
+step, and the copy also survives a restart.
+
+### IXFR answered with the whole zone (RFC 1995 sections 2 and 4)
+
+An IXFR query asks for the changes since the serial of the client. Its authority section holds one
+SOA record: the version of the client. A server that cannot send the changes sends the whole zone.
+The form is the form of AXFR, and the question keeps the type IXFR (section 4). A client can hold
+the serial of the server, or a newer one. Then the answer is one message with the SOA of the server
+alone (section 2). Over UDP, an IXFR answer that does not fit is that one SOA, so the client asks
+again over TCP (section 2).
+
+### Serials (RFC 1982)
+
+A serial is a 32-bit number in a circle. Serial S2 is ahead of S1 where the difference S2 minus S1,
+modulo 2^32, is between 1 and 2^31 - 1. A difference of exactly 2^31 is undefined.
+`zone::is_ahead` holds this rule already (`09-authoritative-zones/08-zone-defaults.md`).
+
+A secondary polls the SOA of the zone at the refresh time, and transfers where the serial moved
+ahead (RFC 1034 section 4.3.5). It never transfers a serial that is equal or behind.
+
+## Design
+
+### What lands here, and what waits (ADR-192)
+
+This feature builds the serving half in full, and the reader of the consuming half:
+
+| Part                                                               | Feature                       |
+| ------------------------------------------------------------------ | ----------------------------- |
+| The serial witness of ADR-095 Decision 12                          | `01-serial-witness.md`, first |
+| The access rules, the decision and the codes                       | This one                      |
+| The writer of one message, and the stream over TCP                 | This one                      |
+| The reader of a stream, with its fuzz targets                      | This one                      |
+| IXFR answered with the whole zone, or with one SOA                 | This one                      |
+| The BIND secondary test, and the transfer half of the witness test | This one                      |
+| The changes of an IXFR                                             | `03-ixfr.md`                  |
+| NOTIFY                                                             | `04-notify.md`                |
+| Keys in a transfer rule                                            | `05-tsig.md`                  |
+| A transfer over TLS and QUIC                                       | `06-xfr-over-tls-quic.md`     |
+| The client exchange, the secondary kind, its file, its timers      | `09-secondary-zone-types.md`  |
+
+This feature lands working. Its last code task opens transfers to an operator, and its own BIND test
+and fuzz campaign run in this file.
+
+The reader is pure, and it is the check that every test of the serving half reads its stream with.
+Its production caller, the secondary, comes with `09-secondary-zone-types.md`. With the reader there
+alone, the serving half needs a second, private checker in its tests. The parser of untrusted input
+then gets no fuzz run for several features.
+
+### The crates
+
+No crate is added, and no dependency rule changes.
+
+| Crate       | Gains                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------- |
+| `dns-proto` | `transfer`: `Pack`, the writer of one message, and `Reader`, the reader of a stream. `IpNet::covers` |
+| `zone`      | `TransferRules`, `Zone::transfer_order`, `Zone::footprint`, `Zones::at_apex`, `Zones::children_at_cuts`, `Overrides::with_transfer` |
+| `config`    | `[[transfer.allow]]` in `[zones]` of `server.toml` and in `zone.toml`, with checks and warnings |
+| `pipeline`  | `DnsService::handle_stream`, `Streamed`, `Transfer`, the limits, the metrics               |
+| `server`    | The TCP loop writes the messages of a `Transfer`                                          |
+| `tadoru`    | `Settings::zone_transfer` from the checked configuration                                  |
+
+`dns-proto` stays the wire format, with no IO. It already holds the reader of an UPDATE message
+(`update.rs`), which is protocol logic over whole messages too. `server` stays a transport adapter:
+it frames and writes bytes that the pipeline built, and decides nothing.
+
+`Overrides::new` has eight callers in six files, in `zone`, `config` and `pipeline`. The rules of a
+zone go in through `Overrides::with_transfer(self, rules)`, so none of those callers changes, and
+the task of `zone` stays in its crate. `Overrides::transfer()` reads them back, beside
+`query_from()`.
+
+### The rules: `[[transfer.allow]]` (ADR-190)
+
+A rule names who can transfer a zone. Inside one rule, every condition must match. Across rules,
+any one rule allows. This feature has one condition, `from`: a list of networks in the forms of
+`query_from`. `05-tsig.md` adds a second, `key`.
+
+```toml
+# server.toml: the rules of every zone that names none of its own
+[[zones.transfer.allow]]
+from = ["192.0.2.53", "2001:db8::53"]
+
+# zones/example-com/zone.toml: the rules of this zone, in place of those of [zones]
+name = "example.com"
+
+[[transfer.allow]]
+from = ["192.0.2.53"]
+
+[[transfer.allow]]
+from = ["198.51.100.0/28"]
+```
+
+The rules:
+
+- No rule, no transfer. A server with no `[[transfer.allow]]` anywhere transfers no zone to any
+  address, loopback included.
+- The rules of `zone.toml` replace the rules of `[zones]` whole, as `query_from` does. A
+  `[transfer]` table with `allow = []` closes one zone under the rules of `[zones]`.
+- A rule needs `from` in this feature, and `from` holds at least one entry. A file holds at most 16
+  rules, and a `from` at most 64 entries. `config` reads each entry with `node::client_ranges`.
+- The rules stand on a primary alone. A stub zone refuses them, with the message that names the key
+  of a primary, as for `query_from`.
+- A client can transfer a zone where three things hold:
+  1. One rule of the zone allows it.
+  2. Its address is inside the `query_from` of the zone. A transfer hands over more than any query,
+     so a client that `query_from` refuses is refused the transfer too.
+  3. Its address is inside the `query_from` of each child zone at a cut of the zone (decided on
+     2026-10-27). A child zone is an operator's zone of this server, turned on, whose apex is a cut
+     of the zone. The transfer of the parent holds the NS set, the DS set and the glue of the cut.
+     The query path hides those from a client outside the list of the child (`Policy::may_ask`).
+     So the transfer hides them too: it refuses the whole parent.
+- The address is the one that `query_from` judges: `QueryContext::client_ip`, the peer of the
+  connection or the client that a trusted PROXY header names, read canonical.
+
+The type is `zone::TransferRules`, a list of `TransferRule`. A `TransferRule` holds `from:
+Vec<IpNet>` now. Its check is `TransferRule::allows(&self, requester: &Requester) -> bool`, the AND
+of its conditions. `TransferRules::allows` is the OR of its rules. `Requester` holds the address
+now. `05-tsig.md` adds `key` to `TransferRule`, and the name of the key that signed the request to
+`Requester`. Neither type changes shape. `pipeline::Settings::zone_transfer` holds the rules of
+`[zones]`, beside `zone_query_from`.
+
+`query_from` stays an address rule in every case. A zone hidden from a network stays hidden from a
+key holder inside it.
+
+### The warnings of a revision
+
+The check of a revision warns in five cases, and refuses none of them. `config` logs each warning at
+the level `warn`, with the path of its file. The other warnings of a zone go to the log the same
+way, as `config` reads a revision.
+
+| Case                                                                 | Warning                                                         |
+| -------------------------------------------------------------------- | --------------------------------------------------------------- |
+| A rule whose `from` reaches a whole family. That is a network of IPv4 shorter than `/8` or of IPv6 shorter than `/16`, or a union that covers the family | zone `<id>` can be transferred by every address of IPv4, or of IPv6 |
+| A network of a rule that the `query_from` of the zone does not cover whole | zone `<id>` transfers to `<range>`, and `query_from` refuses part of it |
+| A network of a rule that the `query_from` of a child zone at a cut does not cover whole | zone `<id>` transfers to `<range>`, and its child zone `<child>` refuses part of it, so the transfer is refused there |
+| A zone with an ANAME that a rule reaches                             | zone `<id>` holds an ANAME, and no transfer carries it          |
+| A record of a zone that a rule reaches, which fits no message on its own | zone `<id>` holds a `<type>` record at `<owner>` too large for a transfer |
+
+"Covers whole" is a set question over prefixes: the union of the networks of `query_from` holds
+every address of the network of the rule. `dns_proto::IpNet::covers(&[IpNet], &IpNet)` answers it,
+with a property test against a walk over small prefixes.
+
+The check counts the size of such a record with three more parts: the question at the apex, an OPT
+record, and the room that `Pack` keeps for the additional section. That room grows with
+`05-tsig.md`, and the warning follows it. The warning shows as the zone compiles. So an operator
+sees it before a secondary asks.
+
+### The decision in the pipeline
+
+The refusal of every transfer in `DnsService::decide` gives way to the decision below. It stays at
+the same place, ahead of the recursion list, the blocking test and the zone lookup, for the reasons
+its comment gives. A transfer is not a question about a name, so nothing about the name runs before
+it.
+
+The order of the checks:
+
+1. The transport. Only `Transport::Tcp` carries a transfer. Every other transport answers REFUSED,
+   with no Extended DNS Error over UDP, and with code 18 on a stream.
+2. The shape of the query. An AXFR query with a record in its answer or authority section is
+   FORMERR. An IXFR query needs exactly one SOA record in its authority section, at the name of the
+   question. The additional section holds at most one OPT record and nothing else, until
+   `05-tsig.md` reads a TSIG record there. Any other record there, a TSIG record included, is
+   FORMERR. Each fault of shape is FORMERR with no Extended DNS Error.
+3. The zone and the client, by the rule of the update path (`pipeline::update::zone_verdict`): a
+   client learns that a zone exists only where the zone allows it. In this order:
+   1. `Zones::turned_off_at(name)` and the stub zones. A zone turned off at the name, a stub zone at
+      the name, or a stub zone that covers the name, reads as a name outside every zone. The stub
+      check comes before `covering_in`, because a stub sits at a cut of a primary, and
+      `covering_in` finds that primary.
+   2. `Zones::at_apex(name)`: an operator's zone that answers at the name.
+   3. `Zones::covering_in(name, Origin::Operator)`: an operator's zone that covers a name below its
+      apex.
+4. The state of the zone, for a client that the zone allows.
+5. The children at the cuts of the zone, for a client that the zone allows.
+6. The limits.
+
+The codes:
+
+| Case                                                                        | Code     | Extended DNS Error          |
+| --------------------------------------------------------------------------- | -------- | --------------------------- |
+| UDP                                                                         | REFUSED  | none                        |
+| DNS over TLS, DNS over HTTPS, DNS over QUIC                                 | REFUSED  | 18, Prohibited              |
+| A fault of shape: a record in the answer or authority section of AXFR, a bad IXFR authority, an additional record that is not one OPT | FORMERR | none |
+| A name outside every zone of the operator, a zone turned off, a stub zone, a zone that this build serves itself | REFUSED | 18 |
+| The apex of a zone, from a client that no rule allows, or outside its `query_from` | REFUSED | 18                     |
+| A name below the apex of a zone, from a client that the zone does not allow | REFUSED  | 18                          |
+| A name below the apex of a zone, from a client that the zone allows         | NOTAUTH  | 20, Not Authoritative       |
+| The apex of a stopped zone, a zone that the witness stops included, from a client that the zone allows | SERVFAIL | none |
+| The apex of a zone that holds an ANAME, from a client that it allows        | REFUSED  | 18, with a text             |
+| The apex of a zone with a child at a cut whose `query_from` refuses the client | REFUSED | 18, with a text          |
+| Past a limit                                                                | SERVFAIL | none                        |
+| An AXFR query that passes, or an IXFR that needs the whole zone             | NOERROR  | A transfer                  |
+| An IXFR whose serial is equal to the serial of the zone, or ahead of it     | NOERROR  | One message with the SOA    |
+
+An Extended DNS Error goes out only where the query carries an OPT record, as everywhere else. The
+text of the ANAME refusal is "the zone holds an ANAME, which no transfer carries". The text of the
+child refusal is "a child zone of this zone does not answer this client". Each error is one message
+with a copy of the question (RFC 5936 section 2.2). No refusal closes the connection.
+
+The refusal of a parent for its child tells a client that a child zone exists. Only a client that a
+rule of the parent allows gets that text. The query path tells it the same, with REFUSED for each
+name of the child.
+
+Notes on the states of a zone:
+
+- A frozen zone transfers as it answers: its freeze holds back its writers, not its readers
+  (`09-authoritative-zones/06-freeze-thaw.md`).
+- A zone turned off answers no name, so for a transfer it is no zone. The update path reads it the
+  same way.
+- A stopped zone answers SERVFAIL for every name, a transfer included. The serial witness stops a
+  zone for six reasons (`01-serial-witness.md`), and each is a stopped zone for this rule:
+  - a move that waits for its `SerialMove`
+  - the bound of half the serial space
+  - a fence after a restore onto a new machine
+  - a lost history
+  - an uncertain freeze
+  - a move that cannot be made
+- A stub zone holds the servers of a zone and none of its records. The zones that this build serves
+  itself, such as the private reverse zones, are not zones of the operator. Neither transfers.
+- A zone with an ANAME stays refused (ADR-068). A transfer gives a secondary the ANAME, which it
+  cannot read, or a flattened set that changes without a new serial.
+
+The client check is `Policy::may_transfer(zone, requester)`, beside `Policy::may_ask`. It reads the
+rules of the zone, its `query_from`, and the `query_from` of each zone that
+`Zones::children_at_cuts` gives for it. `children_at_cuts(zone)` gives each operator's zone that
+answers, whose apex is a cut of `zone`.
+
+### IXFR in this feature (decided on 2026-10-28)
+
+The serial of the client is C, in the SOA of the authority section of the query. The serial of the
+zone is Z.
+
+- C equals Z, or C is ahead of Z (`zone::is_ahead(C, Z)`): one message with the SOA of the zone. The
+  kind is `IxfrCurrent`, and the answer is `Streamed::Once`. It takes no place of a transfer, so a
+  poll at a busy server never gets the SERVFAIL of a limit.
+- Every other case, a distance of exactly 2^31 included: the whole zone in the form of AXFR, with
+  the question type IXFR. The kind is `IxfrWhole`.
+
+At a distance of exactly 2^31, neither serial is ahead. The client then gets the whole zone, so it
+never keeps a copy that is not the one this server serves.
+
+### Rate limits of a transfer
+
+The query rate limit of the pipeline counts only clients inside the recursion list
+(`DnsService::limited`). An authoritative server answers clients outside that list, and a rule open
+to many networks lets a few addresses take every place of a transfer. So a transfer has limits of
+its own, apart from recursion:
+
+- **Starts.** A client address starts at most 6 transfers a minute, and its prefix at most 12. The
+  prefix is the `/24` of IPv4 or the `/56` of IPv6, as `pipeline::rate` counts prefixes. Every AXFR
+  and IXFR query on TCP counts, a refusal included, so a probe of names costs its budget too.
+- **Octets.** A client address takes at most 1 GiB of transfer messages an hour.
+- **Places.** 10 transfers at once on the server, and 2 at once for one address or for one prefix.
+
+A query past a limit gets SERVFAIL. The counters live in `DnsService`, beside `rates`, and not in
+the `Policy`, so a revision does not reset them. An `IxfrCurrent` answer takes no place, and counts
+against the starts.
+
+### The snapshot
+
+A transfer reads one version of the zone, whatever changes during it.
+
+The zones of a revision are `Arc<Zone>` values that nobody changes in place. An update, a change of
+records, a checkpoint and a generation each publish a new set. So the decision takes the `Arc<Zone>`
+that answers at that moment, and the `Transfer` keeps it to the end. A change during the transfer
+publishes another zone, and the transfer goes on with the one it holds. The serial of its SOA names
+the records it sends, and the witness holds that one serial to one content.
+
+The decision reads the rules and `query_from` once, from the policy that admits the query. A
+revision during the transfer does not cut it, because the client was allowed to read this version
+at the start. A withdrawn trust in the PROXY relay that named the address does cut it ("The stream
+on TCP").
+
+A `Transfer` holds the `Arc<Zone>` and nothing of the `Policy`. An `Arc<Policy>` holds a whole
+revision with its blocklists, and a transfer of 10 minutes must not keep that in memory.
+
+### The retained memory
+
+A transfer that holds a zone after the live set replaces it keeps that version in memory until the
+transfer ends. Ten transfers admitted across ten updates can each hold another version of one large
+zone. A zone of 100,000 records can also hold up to 300,000 names with their maps, so a count of
+records alone is too low.
+
+`Zone::footprint(&self) -> usize` estimates the octets of one version: its records, its names, its
+maps and its glue, from costs per record and per name that a benchmark measures. The task records
+the measured costs in `docs/99-reference/benchmarks.md`. The decision then admits a transfer only
+where both hold:
+
+- The versions of the zone that running transfers hold, other than the live one, are fewer than 2.
+- The footprints of every version that running transfers hold and the live set does not, summed over
+  all zones, stay under `RETAINED_BUDGET`, 256 MiB.
+
+The live version costs nothing more, because the live set holds it already. A transfer past either
+bound gets SERVFAIL, as at a limit. The check compares versions with `Arc::ptr_eq`. The last
+transfer that holds a version takes it out of the sum as it drops.
+
+### The order of the records
+
+`Zone::transfer_order(&self) -> impl Iterator<Item = &Record<'static>>` gives:
+
+1. The SOA record of the apex.
+2. Every other record that `Zone::holds` gives: the records of each name, the NS and DS sets of each
+   cut, and the glue. Each record comes once.
+3. The SOA record again.
+
+It leaves out what the zone does not serve: a record turned off with `;off` (ADR-069), and an ANAME.
+The time of aging of a record is no part of a record on the wire.
+
+The records of one name come together, because `Zone::holds` walks the map of names. That keeps
+each record set inside one message where it fits. No sort runs, because the RFC asks for no order,
+and a sort of 100,000 records costs a worker thread time between two messages.
+
+A zone of this server never holds a name that a cut or a DNAME hides: the reader of a zone refuses
+data below a cut and below a DNAME (`ZoneError::BelowCut`). So the rule of RFC 5936 section 3.5
+holds with nothing to send.
+
+### The messages (`dns_proto::transfer::Pack`)
+
+`Pack` writes one message of a transfer. It takes six inputs:
+
+- the ID, the question and the RD bit of the query
+- whether the message holds the question, and whether it holds an OPT record
+- the size to aim at
+
+Then it takes records from an iterator until the next record does not fit.
+
+- The header is the table of the spec: QR 1, AA 1, TC 0, RD copied, RA 0, AD 0, CD 0, RCODE 0.
+- The question goes in the first message alone.
+- The OPT record goes in the first message alone, where the query carried one. It advertises
+  version 0 and the payload size of the server, with no option.
+- Each message has its own table of compression. The table of `dns-proto` already compares labels
+  octet by octet (`compress::matches_at`), so `Www.example.com` never points at `www.example.com`.
+  That is the rule of RFC 5936 section 3.4, and a test holds it. The data of a type that RFC 1035
+  does not define is never compressed (`rdata.rs`), which is RFC 3597 section 4.
+- A message aims at 16,000 octets. A pointer can name an offset up to 16,383, so every name of the
+  message stays a target for a later pointer. 16,000 octets hold some 300 to 600 records, which
+  makes the overhead of a message small.
+- `Pack` keeps room at the end for the additional section: the OPT record in the first message now,
+  and a TSIG record from `05-tsig.md`.
+- A record that does not fit the aim goes alone in a message of up to 65,535 octets. A record that
+  does not fit even then is the error `Oversized`. The transfer then ends with SERVFAIL, and the log
+  names the owner and the type. The warning of the revision names such a record before any
+  transfer.
+
+`Pack` touches no name of the zone. It writes what the iterator gives, and the order and the content
+are `zone`'s.
+
+### The stream on TCP (ADR-193)
+
+`DnsService::handle` writes one message and returns a `Response`. A transfer is many messages, so a
+stream transport calls `DnsService::handle_stream` instead:
+
+```rust
+pub enum Streamed {
+    /// One message, or none, exactly as `handle` answers.
+    Once(Response),
+    /// A transfer. The transport writes each message that it gives, in order.
+    Transfer(Transfer),
+}
+```
+
+`handle` stays the entry point of UDP, DNS over HTTPS and DNS over QUIC. Its return type cannot
+carry a transfer, so no transport matches a case it never gets. Both entry points run the same code,
+and `handle` asks it for no transfer.
+
+`pipeline::Transfer` owns what the stream needs:
+
+- the `Arc<Zone>`
+- the ID, the question and the RD bit of the query, and whether it carried an OPT record
+- the permits of the places, and the octet counter of its client
+- the deadline, and the gate of its connection
+- the kind: `Axfr` or `IxfrWhole`
+
+`Transfer::messages(&self)` gives each message as whole wire bytes, from `Pack` over
+`Zone::transfer_order`. The iterator borrows the transfer, and the transfer lives in the task of the
+query, so nothing refers to itself. `Transfer::terminator(&self, rcode)` gives the one error message
+that ends a transfer early, with a copy of the question.
+
+The TCP loop, `server::tcp::serve_connection`, changes in four parts.
+
+**The queue.** Each item of the answer channel carries the transfer that it belongs to, or none for
+an ordinary answer. One transfer holds at most 8 items in the channel, so the other queries of the
+connection keep their place.
+
+1. The query reserves its slot before its body is read, as today. The task of the query sends the
+   first message of the transfer in that slot.
+2. For each later message, the task reserves a slot under the deadline of the transfer, with
+   `timeout_at(deadline, reserve)`. The wait for a slot counts against the 10 minutes.
+3. Each item of a transfer carries the cancel token of that transfer. The writer skips an item whose
+   token fired, and never writes half of an item.
+4. The writer writes each item under the write timeout of 10 seconds, as today. A peer that stops
+   reading misses it, and the connection closes.
+5. Other queries on the connection are answered between the messages of a transfer. Their answers
+   carry their own IDs, which the client matches (RFC 5936 section 4.1.2).
+
+**The end of a transfer.** Every end path either queues its terminator or closes the connection:
+
+- The last message is sent: the transfer ends, and gives its places back.
+- The deadline passes, or `Oversized` stops it: the task fires its token, so the writer drops the
+  messages that it still queues. Then the task reserves one slot within `WRITE_TIMEOUT` and queues
+  the SERVFAIL terminator. Where no slot frees in that time, it closes the connection. So a client
+  never waits on an ID that nothing ends.
+- The gate drains: before each message, the task reads the gate. On a drain it ends as at the
+  deadline, with the terminator or a close, inside the bound of the drain.
+- The connection closes, or a write fails: every transfer of the connection is cancelled.
+
+A transfer that drops gives back its places and its counter, on every path.
+
+**The gate.** A revision can withdraw a trust that the queries of a connection rested on. The gate
+of the connection then bounds how long its admitted queries run
+(`08-encrypted-transports/07-proxy-protocol.md`). A transfer is admitted once, as a query, by the
+admission at the top of `handle_stream`. It takes no second admission. So it never enters the
+`latest` deadline of the gate, and the bound of a drain stays as that file states it. A gate that is
+draining before the decision answers `Response::Close`, as it does for any query. A drain that
+starts during the transfer ends it at the next message, as above.
+
+**The idle timer and the end of file.** The reader loop becomes a small state machine:
+
+- One read of the two-octet length runs as one pinned future, across every tick of the idle timer.
+  A prefix that arrives in two parts across a tick is never lost, and the framing never slips.
+- The idle timer is a separate sleep. The connection keeps a count of its transfers in flight, and a
+  change of the count fires a `Notify`. The loop waits on the read, the sleep and that notice
+  together. While the count is above zero, the sleep is off. When the count falls to zero, the
+  sleep starts again from that moment.
+- A clean end of file from the peer, a TCP half-close, drains every admitted answer: each transfer
+  to its end within its deadline, and each ordinary query within its own. No new query is read. The
+  connection then closes as today.
+- A reset of the connection, or a write that fails, cancels every query and every transfer of the
+  connection at once.
+
+The rule of the end of file changes ordinary queries too: today an end of file cancels them. A
+client that sends a query and then closes its half still waits for the answer. So the drain is the
+better answer for both kinds. "RFC conformance" marks the reading of RFC 5936 section 4.1.2 that it
+takes.
+
+DNS over TLS runs the same loop. The pipeline refuses a transfer there, so the loop never
+meets one until `06-xfr-over-tls-quic.md` opens it.
+
+### Limits and timeouts (decided on 2026-10-28)
+
+| Constant                   | Value                        | Crate       | Why                                                        |
+| -------------------------- | ---------------------------- | ----------- | ---------------------------------------------------------- |
+| `MAX_TRANSFERS`            | 10                           | `pipeline`  | The default of BIND for the transfers out of a server      |
+| `MAX_TRANSFERS_PER_CLIENT` | 2, for an address and for a prefix | `pipeline` | Nobody takes every place                          |
+| `TRANSFER_STARTS`          | 6 a minute, 12 for a prefix  | `pipeline`  | A secondary polls far less often                           |
+| `TRANSFER_OCTETS`          | 1 GiB an hour                | `pipeline`  | About 100 transfers of the largest zone                    |
+| `RETAINED_VERSIONS`        | 2 of one zone                | `pipeline`  | Versions that transfers hold after the live set moved on   |
+| `RETAINED_BUDGET`          | 256 MiB                      | `pipeline`  | The memory of those versions, by `Zone::footprint`          |
+| `TRANSFER_TIME`            | 10 min                       | `pipeline`  | A zone of 100,000 records is about 10 MB, about 80 s at 1 Mbit/s |
+| `WRITE_TIMEOUT`            | 10 s                         | `server`    | Already the bound of one message to the peer               |
+| `TRANSFER_MESSAGE`         | 16,000                       | `dns-proto` | Every name stays inside the reach of a pointer             |
+| `QUEUED_PER_TRANSFER`      | 8                            | `server`    | About 128 KB of one transfer waits in the channel at most  |
+
+The limits are constants, and no key of a file sets them. Feature 06 of phase 11 makes the TCP
+timeouts keys of a file, and these can join them then.
+
+A transfer also holds one of the 1,000 TCP connections of the server (`MAX_CONNECTIONS`), and
+counts against the connection cap of its client. So it needs no new descriptor.
+
+### The reader (`dns_proto::transfer::Reader`)
+
+The reader takes the messages of one answer in order, and gives the records once the answer is
+whole. It is a value that the caller moves through its states, so a reader that finished or failed
+cannot read again:
+
+```rust
+pub enum Mode {
+    /// An AXFR: SOA, records, the same SOA.
+    Axfr,
+    /// An IXFR answered with the whole zone: the form of AXFR, with the question type IXFR.
+    IxfrFull,
+    /// An IXFR answered with one SOA: the client holds the serial of the server, or a newer one.
+    IxfrCurrent,
+}
+
+pub enum Step {
+    /// The answer goes on. Read the next message with this reader.
+    More(Reader),
+    /// The answer is whole. Here is every record, each once.
+    Done(Transferred),
+}
+
+impl Reader {
+    pub fn new(id: u16, apex: Name<'static>, mode: Mode, limits: Limits) -> Self;
+    pub fn read(self, message: &[u8]) -> Result<Step, TransferError>;
+}
+```
+
+`Transferred` holds the SOA record and every other record, with no duplicate and without the closing
+SOA. In the mode `IxfrCurrent` it holds the SOA alone. `Limits` holds the most records and the most
+octets that the caller takes. `09-secondary-zone-types.md` passes `zone::MAX_RECORDS` and a bound
+of octets that it decides.
+
+The checks, each a variant of `TransferError`:
+
+| Check                                                                    | Error           |
+| ------------------------------------------------------------------------ | --------------- |
+| The message reads as a DNS message                                       | `Malformed`     |
+| QR is 1, OPCODE is 0                                                     | `NotAnAnswer`   |
+| The ID is the ID of the query                                            | `WrongId`       |
+| RCODE is NOERROR. Else the answer ends with that code                    | `Rcode(Rcode)`  |
+| The first message holds one question: the apex, class IN, and the type of the mode. A later one holds none or that one | `Question` |
+| The authority section is empty                                           | `Authority`     |
+| The first record is the SOA of the apex                                  | `FirstNotSoa`   |
+| The class of each record is IN                                           | `Class`         |
+| Each owner is the apex or a name below it                                | `OutOfZone`     |
+| The SOA of the apex that comes next ends the answer, and equals the first | `SoaMismatch` |
+| In the mode `IxfrCurrent`, the first message holds the SOA and nothing more | `NotCurrent` |
+| No record follows the end in its message                                 | `AfterEnd`      |
+| The records and the octets received stay inside the limits               | `TooLarge`      |
+
+The limits count what arrives, duplicates included. A primary that sends one record without end
+reaches the limit of records, and the reader stops.
+
+What the reader leaves alone:
+
+- The TC bit and the AA bit. A client does not read them (RFC 5936 sections 2 and 2.2.1).
+- The additional section: an OPT record, and any record that a later feature reads. `05-tsig.md`
+  checks a TSIG record there.
+- A duplicate record, which it drops. Two records are one where their canonical forms match (RFC
+  4034 section 6.2), so a name in another case is the same record.
+- A record set split across messages, which is legal.
+
+A record outside the zone fails the whole transfer. The RFC says nothing about one, and BIND drops
+it with a warning. A failed transfer leaves the copy that the secondary serves. So the strict choice
+costs a retry. The lenient one costs a secondary that serves less than its primary, with no word.
+
+The reader holds no zone rule. A name that a cut hides, a CNAME beside other data, or a cut without
+glue all pass it. `09-secondary-zone-types.md` compiles the records into a zone and decides what
+such a zone does there.
+
+### What an operator sees
+
+**The setting.** `[[transfer.allow]]`, with its key `from`, in two places:
+`[[zones.transfer.allow]]` in `server.toml`, and `[[transfer.allow]]` in `zone.toml` of a primary.
+There is no rule by default. Both files are configuration that every node of a cluster shares. No
+setting of `node.toml` changes.
+
+**Refusals.** The table of "The decision in the pipeline". A secondary logs the code it got. `dig
+axfr @server example.com` prints it, with the Extended DNS Error where dig sent an OPT record.
+
+**Log lines.**
+
+| Level | Message                                     | Fields                                                     |
+| ----- | ------------------------------------------- | ---------------------------------------------------------- |
+| info  | `sent a zone transfer`                      | zone, apex, serial, client, kind, records, messages, octets, seconds |
+| info  | `cut a zone transfer`                       | zone, serial, client, reason, records sent so far          |
+| warn  | `a record is too large for a zone transfer` | zone, owner, type, length                                  |
+| debug | `refused a zone transfer`                   | name, client, reason                                       |
+| debug | `refused a zone transfer at a limit`        | zone, client, limit                                        |
+
+The reason of a cut is one of `peer-closed`, `peer-stopped-reading`, `time-limit`, `drain` and
+`oversized`. A refusal is a debug line, because a stranger can send one per packet. Its counter
+carries the volume. The warnings of the check of a revision are the five of "The warnings of a
+revision".
+
+**Metrics.** `manual/observability.md` lists them.
+
+| Metric                      | Type    | Labels            | Counts                                                      |
+| --------------------------- | ------- | ----------------- | ----------------------------------------------------------- |
+| `dns_transfers_total`       | counter | `kind`, `outcome` | Each transfer that started, by `axfr` or `ixfr`, and by `sent`, `cut`, `busy` or `failed` |
+| `dns_transfers_in_flight`   | gauge   | none              | The transfers that stream now                               |
+| `dns_transfer_bytes_total`  | counter | none              | The octets of every message of every transfer               |
+| `dns_refused_total`         | counter | `reason`          | Gains the reason `transfer`, for REFUSED and NOTAUTH answers to a transfer |
+
+**Query log.** One row per transfer query, as for any query: `qtype` 252 or 251, and the code of the
+first message. A refusal is a row with its code. `handle_stream` writes the row as it returns,
+before the stream ends. So the row holds no end of the stream. The log line and the metrics hold
+it. `manual/query-log.md` says so.
+
+**API.** `PATCH /api/server` takes `zones.transfer.allow` as an array of tables, which it replaces
+whole (ADR-092), and `GET /api/server` answers it. `PATCH /api/zones/{id}` takes `transfer` as a key
+of `zone.toml`, and `GET /api/zones/{id}` answers it. Both come from the types of `config::raw`, so
+`manual/api.md` is generated again and nothing is written by hand. No route is new. This covers the
+transfer part of the API criterion of the phase.
+
+**Manual pages.**
+
+| Page                         | Gains                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------- |
+| `manual/configuration.md`    | `[[transfer.allow]]` in `[zones]` and in `zone.toml`: `from`, the AND and the OR, the default, the bounds, the rules with `query_from` and with child zones, the warnings |
+| `manual/zones.md`            | A section "Zone transfers": who can transfer, what goes, which zones never go, plain TCP alone, a VPN until TLS, a first test with `dig axfr` |
+| `manual/troubleshooting.md`  | Each refusal of the table and what to change, and a transfer that stops part way |
+| `manual/observability.md`    | The three metrics, and the reason `transfer`                                  |
+| `manual/query-log.md`        | The row of a transfer                                                         |
+| `manual/rfcs.md`             | RFC 5936 as Partial, and RFC 1995 as Partial                                  |
+| `manual/api.md`              | Generated again                                                               |
+
+`manual/configuration.md` has a test that holds it to each key of `config::raw`, so the key and its
+entry land in one commit.
+
+### Security
+
+A transfer hands over a whole zone, so the zone is private by default and opens only by an explicit
+rule.
+
+- **No new listener and no new port.** A transfer uses the TCP listeners of `listen`, which already
+  refuse a wildcard address (ADR-035). The exposure is a new kind of answer on a listener that
+  exists, so the rule of a listener applies to the whole of it.
+- **Deny by default.** No rule, no transfer, loopback included. A client must match a rule, sit
+  inside `query_from`, and sit inside the `query_from` of each child zone at a cut.
+- **One code for a stranger.** A client that no zone allows gets REFUSED with code 18 for every
+  name, whether a zone is there or not. It learns nothing about which zones exist.
+- **A wide rule is a choice in the open.** A rule that reaches a whole family is accepted, because
+  RFC 5936 asks for a way to open a zone to all. Each check of the revision warns with the name of
+  the zone.
+- **An address is trust in a network, not proof of a sender.** A TCP handshake proves that the reply
+  reached the address. It does not prove which program sent the query. The manual says so, as it
+  says for an update policy by address (ADR-071). `05-tsig.md` brings a proof.
+- **Bounded cost.** A stranger costs one refusal message and a count in the limit of starts. A
+  client that the zone allows costs at most 2 places, 6 starts a minute, 1 GiB an hour, and a share
+  of the retained budget.
+- **Check the denial first.** The first tests of the decision and of the stream are a client that no
+  rule allows, a client outside `query_from` and a client outside the `query_from` of a child. Each
+  gets its refusal and no record, and each beside its control, the same client allowed, which gets
+  the zone.
+- **Inside a cluster.** A transfer serves external secondaries alone. Zone data between the nodes of
+  a cluster goes through the cluster log (ADR-007).
+
+### The serial witness (ADR-191)
+
+The last exit criterion of the phase is the witness of ADR-095 Decision 12, and
+`01-serial-witness.md` builds it before this feature. This feature relies on it in three places:
+
+- Every zone that answers holds a serial that is not behind one it served, and one serial names one
+  content, inside half the serial space from the first serial of its apex. So a transfer needs no
+  check of its own on the serial.
+- A zone that the witness stops answers SERVFAIL for every name, for each of its reasons. The
+  transfer reads it as a stopped zone, and never sends a zone whose `SerialMove` waits.
+- A `SerialMove` writes up to three change transactions, and only the last serial serves. A transfer
+  sends the published zone, so it never sees the middle steps. `03-ixfr.md` decides how an
+  incremental answer crosses them.
+- Decision 12 asks for a test of the SOA of a restored zone, directly and for a transfer. The
+  witness feature holds the SOA half. A task here holds the transfer half: a restored zone transfers
+  with the moved serial, and a zone that the witness stops answers a transfer with SERVFAIL.
+
+### What later features add
+
+- **IXFR (`03-ixfr.md`).** The changes since a serial, from the journal (ADR-070). It extends
+  `Transfer` with an incremental kind and `Reader` with the incremental form. IXFR over UDP gets its
+  answer there.
+- **NOTIFY (`04-notify.md`).** The secondaries hear of a change at once, rather than at the refresh
+  time.
+- **TSIG (`05-tsig.md`).** The condition `key` in a rule, a signature on every message of the
+  transfer, the room for it that `Pack` keeps, and the reading of a TSIG record in a query.
+- **XoT (`06-xfr-over-tls-quic.md`).** A transfer over DNS over TLS and DNS over QUIC, under RFC
+  9103.
+- **Secondary zone kinds (`09-secondary-zone-types.md`).** The client exchange, the secondary kind,
+  `secondary.zone`, the timers and the atomic load. A secondary can then serve transfers of its own
+  zone too, and that file decides whether it does.
+
+## RFC conformance and deviations
+
+RFC 5936 becomes `partial`: this feature serves transfers and reads a stream, and
+`09-secondary-zone-types.md` builds the secondary. RFC 1995 becomes `partial`: this feature answers
+an IXFR over TCP with the whole zone or one SOA, and `03-ixfr.md` sends the changes.
+
+Each deviation, plainly:
+
+1. **Deviation from RFC 5936 section 2.2.1 note e).** The RFC recommends NOTAUTH for a zone that the
+   server does not hold. This server answers REFUSED with code 18 in two cases: a name outside every
+   zone of the operator, and a client that the zone does not allow. NOTAUTH goes only to a client
+   that the zone allows, for a name below its apex. NOTAUTH to everyone tells any client which zones
+   exist. The update path makes the same choice against RFC 2136 section 3.1.1.
+2. **A reading of RFC 5936 section 4.1.2.** The RFC cancels every transfer of a connection that is
+   "closed remotely". This server reads a TCP half-close as a client that still reads, and lets
+   every admitted answer drain. A reset or a failed write is a closed connection, and cancels every
+   transfer. A strict reading cancels at the half-close too. A client that closed its half after its
+   query then gets no zone.
+3. **Deviation from RFC 1995 section 2, until `03-ixfr.md`.** An IXFR over UDP stays REFUSED, where
+   the RFC answers it with the SOA of the server. A client then asks over TCP, which is what that
+   SOA tells it to do.
+4. **Deviation from RFC 1995, until `03-ixfr.md`.** An IXFR over TCP gets the whole zone. Section 4
+   allows that, so this is a gap rather than a breach, and it costs a whole transfer per change.
+5. **Not offered: one record per message (RFC 5936 section 7.1).** The RFC allows a server to send
+   one record per message to an old client that needs it, by configuration. No client of the last
+   twenty years needs it, and no setting turns it on.
+6. **A choice for the reader, where the RFC says nothing.** A record outside the zone fails the
+   whole transfer, where BIND drops the record with a warning.
+7. **A choice where the RFC says nothing: a parent and its children.** A parent is refused to a
+   client that a hosted child zone at one of its cuts refuses. RFC 5936 section 3.2 asks for the NS
+   set of a cut that is "registered with" the zone. This server never sends a smaller zone in its
+   place. It refuses the whole transfer, so a secondary never holds a zone with a cut taken out.
+8. **Not a deviation: the size of a message.** The RFC asks for enough records to make the overhead
+   of a message small, up to what fits. A message here aims at 16,000 octets, so that every name of
+   it stays inside the reach of a pointer. That is some 300 to 600 records a message.
+9. **Not a deviation: RA is 0 and RD is copied,** as the RFC recommends. The question goes in the
+   first message alone, which the RFC allows.
+10. **Not a deviation: names hidden by a cut or a DNAME (RFC 5936 section 3.5).** A zone of this
+    server cannot hold them, so a transfer has none to send. `09-secondary-zone-types.md` decides
+    what a secondary does with a primary that sends them.
+11. **Not a deviation: the limits.** A third transfer of one client, or an eleventh on the server,
+    gets SERVFAIL, and the connection stays open. Section 4.1.2 asks a server to handle several
+    transfers on one connection, and leaves the number to local policy.
+
+The status column of `docs/00-project/03-rfc-index.md` changes in the task that opens transfers, not
+before.
+
+## Decisions
+
+The maintainer decided three questions on 2026-10-27:
+
+- The serial witness is its own feature, `01-serial-witness.md`, and it comes before this one. Every
+  later feature moved down by one.
+- The access rules are `[[transfer.allow]]` tables: AND inside one table, OR across tables.
+- A transfer of a parent is refused to a client outside the `query_from` of any hosted child zone at
+  a cut of the parent, with a warning at the check of a revision.
+
+On 2026-10-28 the maintainer decided the other questions. Each decision is the design that this file
+describes:
+
+- **What of the consuming side lands here.** The reader lands here, in `dns-proto`, with its fuzz
+  targets and its three modes. The client exchange, the secondary kind, its file and its timers wait
+  for `09-secondary-zone-types.md` (ADR-192).
+- **A rule open to a whole family of addresses.** The check accepts it, with a warning that names the
+  zone. It does not refuse it.
+- **A rule that reaches past `query_from`.** A client needs both at run time, and the check warns.
+  The revision is not refused.
+- **The code for a name that this server does not hold.** REFUSED for every client that the zone does
+  not allow, and for a name outside every zone. NOTAUTH only to an allowed client, below the apex.
+- **IXFR in this feature.** An IXFR over TCP gets the whole zone in the form of AXFR, or one SOA where
+  the client holds the serial or a newer one. It is not refused until `03-ixfr.md`.
+- **Limits.** Constants, as in "Limits and timeouts". They are not keys of `node.toml` now.
+- **A zone with an ANAME that a rule reaches.** The check warns, and the transfer is refused with
+  code 18 and a text. The revision is not refused.
+- **The code of a transfer past a limit.** SERVFAIL, and not REFUSED.
+- **The transports of a transfer.** Plain TCP alone. DNS over TLS and DNS over QUIC wait for
+  `06-xfr-over-tls-quic.md`.
+
+## Tasks
+
+Each task is one commit of about 400 changed lines, tests included, in this order. The tasks need
+`01-serial-witness.md` done.
+
+- [x] Documents: ADR-190, ADR-192 and ADR-193 in the log.
+- [ ] `dns-proto`: `transfer::Pack`, the writer of one message.
+      - The header of the spec. The question and the OPT record go in the first message alone.
+      - The aim of 16,000 octets, the room for the additional section, and `Oversized`.
+      - Tests on hand-written octets: the bits of the header from every state of the query.
+      - Tests: the case kept by compression, with `Www` and `www` in one message. No pointer inside
+        the data of an unknown type.
+      - Tests: a record that fits no message, and a record alone in a large message.
+- [ ] `dns-proto`: `transfer::Reader`, `Mode`, `Step`, `Transferred`, `Limits` and `TransferError`.
+      - Each check of the table, in the three modes, and the duplicates dropped by canonical form.
+      - The limits count what arrives, duplicates included.
+      - Tests: each error with its control. A stream of three messages with a record set split
+        across two. A stream of one record repeated, stopped by the limit.
+- [ ] `dns-proto`: the fuzz targets and the property test.
+      - `transfer_pack`: each message reads as a message, holds the records in their order, and
+        stays inside 65,535 octets. Its seeds are record sets that `cargo test -p dns-proto seeds`
+        writes.
+      - `transfer_read`: its input is a stream of framed messages and a mode. In a `Done`, the
+        target checks each rule of the table on its own. It checks the ID, the type of the question,
+        and the first and the closing SOA. It checks an empty authority section, nothing after the
+        end, no record twice, and the limits. `cargo test -p dns-proto seeds` writes its seeds, in
+        each mode.
+      - A property test with a seeded generator: random zones go through `Pack` and back through
+        `Reader`. Its control is a broken writer that drops the last record, and that run must fail.
+      - A 60-second smoke run of each target. `01-wire-format-and-transports/08-fuzzing.md` lists
+        both targets. Zeus adds them to `AGENTS.md` outside the commit, because that file is not in
+        the tree.
+- [ ] `zone`: `TransferRule`, `TransferRules`, `Requester`, `Overrides::with_transfer` and
+      `Overrides::transfer`, `Zone::transfer_order`, `Zones::at_apex` and `Zones::children_at_cuts`.
+      - The eight callers of `Overrides::new` stay as they are.
+      - Tests: the AND inside a rule and the OR across rules, each with its control.
+      - Tests: every record of `holds` once, the SOA first and last and nowhere else, no `;off`
+        record, no ANAME, and the NS and DS sets of a cut with their glue. The set equals
+        `Zone::transferable`, the transferable part of the digest of `01-serial-witness.md`. The
+        ANAME part of that digest is no part of a transfer, and its own test is in that file.
+      - Tests: `at_apex` finds no zone turned off, no zone this build serves itself, and no name
+        below an apex. `children_at_cuts` finds a hosted child at a cut, and no child turned off.
+- [ ] `zone` and `dns-proto`: `Zone::footprint` and `IpNet::covers`.
+      - A benchmark of zones of 1,000, 10,000 and 100,000 records, and of 300,000 names.
+        `docs/99-reference/benchmarks.md` records the costs per record and per name, with the commit
+        hash.
+      - `IpNet::covers`, with its property test against a walk over small prefixes.
+- [ ] `config`: `[[transfer.allow]]` in `[zones]` of `server.toml` and in `zone.toml`.
+      - `from` in the forms of `query_from`, 16 rules, 64 entries, a rule with no `from`, and the
+        refusal on a stub.
+      - `manual/configuration.md` gains both entries. `manual/api.md` is generated again.
+      - Tests: each refusal with its control, and `allow = []` in `zone.toml` under rules of
+        `[zones]`. The API schema holds `zones.transfer.allow`.
+- [ ] `config`: the five warnings of a revision.
+      - The reach of a whole family, the coverage by `query_from`, the coverage by the `query_from`
+        of a child, the ANAME, and the record too large for any message.
+      - Tests: each warning with its control. A union of `0.0.0.0/1` and `128.0.0.0/1` warns, and so
+        does `10.0.0.0/8` against a `query_from` of `10.0.0.0/16`.
+- [ ] `pipeline`: the decision for AXFR.
+      - `DnsService::handle_stream`, `Streamed`, and `Transfer` with the kind `Axfr`. `handle` asks
+        for no transfer.
+      - `Policy::may_transfer`, the checks of shape with the additional section, the stub check
+        before `covering_in`, the children at the cuts, every row of the table of codes but the
+        limits, and the row of the query log.
+      - Tests, the denial first: a client that no rule allows, one outside `query_from`, and one
+        outside the `query_from` of a child. Each has its control.
+      - Tests: each row of the table, over TCP and over UDP. A stub at a cut gets REFUSED. A TSIG
+        record in the query gets FORMERR. A frozen zone transfers.
+- [ ] `pipeline`: IXFR in this feature.
+      - The check of the authority section, and the kinds `IxfrWhole` and `IxfrCurrent`.
+        `IxfrCurrent` is `Streamed::Once`.
+      - Tests: an IXFR at the serial, behind it, ahead of it, and at a distance of exactly 2^31,
+        which gets the whole zone. A poll with `IxfrCurrent` at a full server gets its SOA.
+- [ ] `pipeline`: the stream and the limits.
+      - `Transfer::messages` and `Transfer::terminator`.
+      - The places, the starts, the octets, the retained versions and the retained budget, with the
+        counters in `DnsService`.
+      - The three metrics, the reason `transfer` of `dns_refused_total`, and the log lines.
+      - Tests: every stream reads back through `Reader` to the records of `Zone::transfer_order`. A
+        zone that changes after the decision still sends the old serial whole.
+      - Tests: the eleventh transfer gets SERVFAIL, and so do the third of one client, the seventh
+        start of a minute, a client past its octets, and a third retained version. A dropped
+        transfer gives its place back. A revision does not reset a counter.
+- [ ] `server`: the queue of a transfer.
+      - The first message in the slot of the query, a slot for each later one under the deadline,
+        at most 8 queued, and the cancel token on each item.
+      - Tests on a duplex stream, with `Reader` as the check: two transfers and a plain query on one
+        connection each get their own ID, and the plain query is answered between two messages.
+- [ ] `server`: the life of a transfer.
+      - The pinned read of the length, the idle timer that the count of transfers holds, the drain
+        at a half-close, and the end paths: the terminator or a close.
+      - The check of the gate before each message.
+      - Tests: a transfer of 30 seconds outlives the idle timeout. A prefix sent in two parts across
+        an idle tick during a transfer is read whole.
+      - Tests: after `SHUT_WR`, an AXFR and an ordinary query both get their answers. A reset
+        cancels both.
+      - Tests: under a paused clock, a transfer with a full queue at its deadline ends with one
+        SERVFAIL, or with a close where no slot frees. A peer that stops reading is closed after 10
+        seconds with its places back.
+      - Test: a revision that withdraws the trust in the relay ends the transfer within
+        `WRITE_TIMEOUT`, and its places come back. DNS over TLS gets REFUSED.
+- [ ] `tadoru`: `Settings::zone_transfer` from the checked configuration, which opens transfers.
+      - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
+        `manual/query-log.md` and `manual/rfcs.md`.
+      - RFC 5936 and RFC 1995 become `partial` in the RFC index, with this file as their owner.
+      - Tests: a built server answers `dig axfr` from an allowed address, and refuses another. The
+        manual tests pass.
+      - The transfer half of the witness test of ADR-095 Decision 12: a restored zone transfers with
+        its moved serial. A zone that the witness stops, at the bound and fenced after a restore
+        onto an empty state root, answers a transfer with SERVFAIL.
+- [ ] The differential test, `differential/run.sh --secondary`.
+      - BIND runs as a secondary of every zone of the fixture, over AXFR from this server, the zone
+        with an ANAME included.
+      - It waits for each transfer. Then it asks both servers every question of `questions.txt`. The
+        answers must agree, with the names of the ANAME zone left out of the comparison alone.
+      - The run checks that BIND logged the refusal of the ANAME zone.
+- [ ] `pipeline`: the fuzz target `pipeline` gains a mode of a stream transport.
+      - AXFR and IXFR questions against the zones of its fixture. Each answer reads back through
+        `Reader`, in its mode, to the records of its zone.
+      - A 60-second smoke run.
+
+## Testing
+
+- **A stranger gets nothing.** With no rule, `dig axfr @127.0.0.1 -p 5300 example.com` over TCP gets
+  REFUSED with code 18 and no record. With a rule for `127.0.0.1`, the same command gets the zone.
+  With that rule and `127.0.0.1` outside `query_from`, it gets REFUSED again.
+- **A stranger cannot list the zones.** A client that no rule allows gets the same answer, REFUSED
+  with code 18, for the apex of a zone, a name below it, and a name outside every zone.
+- **A child keeps its secrets.** `example.com` delegates `lab.example.com`, which this server holds
+  with a `query_from` of `10.1.0.0/24`. A client allowed by `example.com` and outside that list gets
+  REFUSED for the transfer of `example.com`, with the text of the child. A client inside the list
+  gets the zone.
+- **The AND and the OR.** Two rules each allow their own client, and a client that neither allows
+  gets REFUSED.
+- **The first and last SOA.** Every stream that a test reads begins and ends with the SOA of the
+  zone, and holds it nowhere else. The reader checks it, and a broken writer that sends the SOA in
+  the middle fails the reader.
+- **One version.** A test starts a transfer of a zone of 20,000 records, applies an update that
+  moves the serial, and reads the rest. The stream holds the old serial and the old records whole.
+  The next transfer holds the new ones.
+- **The records match the zone.** A property test over seeded random zones compares the set of a
+  read stream with `Zone::transfer_order`.
+- **Case survives.** A zone with `Www.Example.com` and `www.example.com` owners transfers both in
+  their own case.
+- **Other queries share the connection.** An A query sent during a transfer gets its answer with its
+  own ID, between two messages of the transfer.
+- **A slow reader is closed.** A peer that reads nothing is closed after 10 seconds, and the gauge
+  `dns_transfers_in_flight` comes back to zero.
+- **A long transfer is not idle.** A transfer that takes 30 seconds on a throttled stream ends
+  whole, past the idle timeout of 10 seconds.
+- **A half-close drains.** After `SHUT_WR`, an AXFR and an A query both get their answers.
+- **The limits.** The eleventh transfer at once gets SERVFAIL, and so do the third of one client,
+  the seventh start in a minute and a third retained version. When one ends, the next one starts.
+- **The time limit.** Under a paused clock, a transfer past 10 minutes ends with one SERVFAIL
+  message that copies the question. The connection then answers the next query.
+- **A withdrawn relay ends the transfer.** A revision that stops trusting the PROXY relay of a
+  connection ends its transfer within `WRITE_TIMEOUT`.
+- **IXFR.** An IXFR at the serial of the zone gets one SOA. One behind gets the whole zone in the
+  form of AXFR, with the question type IXFR, and so does one at a distance of 2^31. Over UDP it gets
+  REFUSED.
+- **BIND as a secondary.** `differential/run.sh --secondary` makes BIND a secondary of the fixture,
+  and its answers match this server's.
+- **Fuzz.** `transfer_pack` and `transfer_read` in `crates/dns-proto/`, and the stream mode of
+  `pipeline` in `crates/pipeline/`, each for 60 seconds with no failure:
+
+  ```bash
+  cargo +nightly fuzz run transfer_read fuzz/corpus/transfer_read fuzz/seeds/transfer_read \
+    fuzz/regressions/transfer_read -- -max_total_time=60
+  ```
+
+## References
+
+- [RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936) - DNS Zone Transfer Protocol (AXFR).
+- [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.5 - zone maintenance and
+  transfers, the refresh, retry and expire of a secondary.
+- [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 4.2.2 - the framing of a message
+  over TCP. Section 4.1.4 - compression.
+- [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) - serial number arithmetic.
+- [RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995) sections 2 and 4 - the IXFR query, and
+  the whole zone as its answer.
+- [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3597) section 4 - compression of names in the
+  data of a type.
+- [RFC 4034](https://datatracker.ietf.org/doc/html/rfc4034) section 6.2 - the canonical form of a
+  record.
+- [RFC 7766](https://datatracker.ietf.org/doc/html/rfc7766) section 6.2.3 - the idle timeout of a
+  connection.
+- [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) - Extended DNS Errors 18 and 20.
+- [RFC 9103](https://datatracker.ietf.org/doc/html/rfc9103) - zone transfer over TLS,
+  `06-xfr-over-tls-quic.md`.
+- `01-serial-witness.md` - the serial witness, which lands first.
+- `09-authoritative-zones/05-dynamic-updates.md` - the rule of who learns that a zone exists.
+- `09-authoritative-zones/08-zone-defaults.md` - `query_from`, and `zone::is_ahead`.
+- `09-authoritative-zones/03-aname.md` - ANAME, and why it is not transferred (ADR-068).
+- `01-wire-format-and-transports/06-tcp-transport.md` - the TCP loop, its timeouts and its channel.
+- `08-encrypted-transports/07-proxy-protocol.md` - the gate of a connection and the bound of a
+  drain.
+- ADR-007, ADR-035, ADR-068, ADR-070, ADR-071, ADR-092, ADR-095 Decision 12, and ADR-190 to
+  ADR-194.

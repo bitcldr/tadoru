@@ -26,33 +26,43 @@ external servers (ADR-007).
       contents. A durable witness of each apex holds its last serial and the digest of its records.
       It survives a restore, a delete and a zone made again under another id. A zone moves its
       serial past the witness before it serves where its serial is behind, equal with other records,
-      or 2^31 away. Else it does not serve, an SOA query included (ADR-095 Decision 12). A test asks
+      or 2^31 away. Else it does not serve, an SOA query included (ADR-095 Decision 12). The rule
+      holds inside half the serial space from the first serial that the apex served: a move that
+      reaches 2^31 past it stops the zone until an operator resets its history (ADR-194). A test asks
       the SOA of a restored zone, and a start with nothing changed moves no serial.
 
 ## Features
 
-1. `01-axfr.md` - RFC 5936 full transfer, serve and consume; global and per-zone
-   transfer ACLs.
-2. `02-ixfr.md` - RFC 1995 incremental transfer, serial arithmetic (RFC 1982),
+1. `01-serial-witness.md` - the serial of an apex never goes behind one that it served, and one
+   serial never names two contents, inside half the serial space from its first serial (ADR-095
+   Decision 12, ADR-194). A durable witness per apex, its moves of a serial, its backup and restore. It comes first, because a transfer is the first thing that
+   follows a serial of this server.
+2. `02-axfr.md` - RFC 5936 full transfer, serve and consume; `[[transfer.allow]]` rules, global and
+   per zone.
+3. `03-ixfr.md` - RFC 1995 incremental transfer, serial arithmetic (RFC 1982),
    journal storage.
-3. `03-notify.md` - RFC 1996, notify lists, allowed-notify networks.
-4. `04-tsig.md` - RFC 8945, HMAC algorithms (RFC 4635), key management API. A key is a
+4. `04-notify.md` - RFC 1996, notify lists, allowed-notify networks.
+5. `05-tsig.md` - RFC 8945, HMAC algorithms (RFC 4635), key management API. A key is a
    name, an algorithm and a shared secret, and the key set belongs to the server rather
    than to one zone. Any signed request is authenticated whatever it asks for, and the
    answer to a signed request is signed back. A zone names the keys allowed to transfer
-   it, and the keys allowed to update it, which phase 09 left to this feature. A new key with
+   it, in the condition `key` of a `[[transfer.allow]]` rule. It also names the keys allowed to
+   update it, which phase 09 left to this feature. A new key with
    no secret gets a strong one that the server makes. A secret arrives as base64 or as literal
    text, as the reference server takes it. As a secondary, this server signs its own transfer and NOTIFY requests with the key
    its zone definition names.
-5. `05-xfr-over-tls-quic.md` - RFC 9103 (XoT), RFC 9250 usage for transfers.
-6. `06-catalog-zones.md` - RFC 9432, membership, per-member overrides.
-7. `07-zonemd.md` - RFC 8976 validation for secondary zones.
-8. `08-secondary-zone-types.md` - Secondary, Secondary Forwarder, Secondary Catalog;
+6. `06-xfr-over-tls-quic.md` - RFC 9103 (XoT), RFC 9250 usage for transfers.
+7. `07-catalog-zones.md` - RFC 9432, membership, per-member overrides.
+8. `08-zonemd.md` - RFC 8976 validation for secondary zones.
+9. `09-secondary-zone-types.md` - Secondary, Secondary Forwarder, Secondary Catalog;
    minimum SOA refresh/retry clamps; EDNS EXPIRE (RFC 7314). A conversion of a zone to another
    kind, such as a secondary to a primary, which the console of the reference server offers (ADR-101).
-9. `09-local-root.md` - RFC 8806: a secondary zone of the root, taken by zone transfer from
-   the root servers that offer it, and checked with ZONEMD. It was feature 06 of ops polish
-   (ADR-101).
+10. `10-local-root.md` - RFC 8806: a secondary zone of the root, taken by zone transfer from
+    the root servers that offer it, and checked with ZONEMD. It was feature 06 of ops polish
+    (ADR-101).
+
+The maintainer put the serial witness first on 2026-10-27, and every later feature moved down by
+one (ADR-191).
 
 ## Key design notes
 
@@ -62,8 +72,9 @@ external servers (ADR-007).
   refresh clamps) is configuration.
 - Dynamic updates received for a secondary zone forward to its primary.
 - A cut or a remake of the journal of a zone can move its SOA serial back (ADR-079). A later update
-  can then repeat a serial with other records. `02-ixfr.md` moves the serial past every serial that
-  the server sent to a secondary.
+  can then repeat a serial with other records. `01-serial-witness.md` moves the serial past every
+  serial that the apex served, before the zone serves again, so `03-ixfr.md` never meets a serial
+  that went back.
 - A TSIG shared secret is a secret, so it lives in the secret store rather than in a
   configuration file (ADR-012, ADR-023). A zone definition names the key, and the name is
   configuration. So a key travels as a secret command, and the zone that uses it travels as
@@ -91,8 +102,8 @@ external servers (ADR-007).
 - The journal of phase 09 is the source of an incremental transfer. Its transactions carry the
   serial before and after each change (ADR-070). A thaw records no records, so a secondary whose
   serial is older than a thaw gets a full transfer (`09-authoritative-zones/06-freeze-thaw.md`).
-- A zone that a secondary transfers refuses a hand edit that changes records and keeps the serial.
-  Phase 09 only warns, because nothing reads the serial of its zones
+- A hand edit that changes records and keeps the serial is one serial with two contents. Phase 09
+  only warns, because nothing reads the serial of its zones
   (`09-authoritative-zones/06-freeze-thaw.md`). The rollback of a static zone keeps the serial of
-  the old file. This phase decides the serial of such a rollback for a zone that a secondary
-  transfers (`09-authoritative-zones/05-dynamic-updates.md`).
+  the old file in some cases (`09-authoritative-zones/08-zone-defaults.md`). `01-serial-witness.md`
+  decides both: the generation moves the serial past the witness.

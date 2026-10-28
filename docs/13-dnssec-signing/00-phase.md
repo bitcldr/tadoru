@@ -52,3 +52,6 @@ Zones hosted on Tadoru are signed and validate publicly.
 - A zone that holds an ANAME is not signed (ADR-068). Its flattened set changes on a timer of its
   own, and each change needs a new signature. This phase can lift the refusal with a design of its
   own.
+- The serial witness digests the records that a transfer sends, so signing extends that digest to
+  the records that it generates and moves the SOA serial before generated DNSSEC records change
+  (`12-zone-replication/01-serial-witness.md`).

@@ -244,7 +244,8 @@ serial never refuses a rollback, because a rollback is the way out of a bad revi
 A. A zone that the running revision does not hold, such as one deleted since, keeps the serial of
 the revision put back. It is case B, with a zone whose apex changed, a journal that a cut or a
 remake replaced, and every zone after a restore. Case B is parked until phase 12, where zone
-transfers are designed. No secondary follows a serial before then.
+transfers are designed, in [The Serial Witness](../12-zone-replication/01-serial-witness.md). No
+secondary follows a serial before then.
 
 ### `query_from`
 
@@ -395,7 +396,9 @@ The RFC index lists these rows as `partial`, and this section is their owner for
 - [ ] Case B: the serial of a zone that a rollback brings back after the running revision deleted
       it, of a zone whose apex changed under its id or whose journal a cut or a remake replaced, and
       of every zone after a restore, ahead of the highest serial that it served. Parked
-      until phase 12, where zone transfers are designed: no secondary follows a serial before then.
+      until phase 12, where zone transfers are designed, in
+      [The Serial Witness](../12-zone-replication/01-serial-witness.md): no secondary follows a
+      serial before then.
 - [x] The text of a new zone from the defaults, the SOA and the NS set, with its refusals: no name
       server, and a `name_server` inside the new zone without its address in the request. BIND
       refuses to load a primary zone whose in-zone server has no address.

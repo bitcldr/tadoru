@@ -1,0 +1,1303 @@
+# The Serial Witness
+
+## What
+
+The serial of a zone is the version that a secondary compares. This feature holds two rules for
+every apex that this server serves, inside one bound:
+
+1. The serial that an apex serves never goes behind a serial that it served.
+2. One serial never names two contents.
+
+The bound is half the serial space. Each apex keeps the first serial that it ever served. Every
+serial that it serves lies less than 2^31 ahead of that first serial. A move that reaches 2^31 past
+it is refused. The zone then stops with a clear error, until an operator resets the history of that
+apex on purpose (ADR-194).
+
+A durable witness per apex holds three things: the first serial, the last serial that the apex
+served, and a digest of the records that it served with it. The witness survives a restore, a
+delete, and a zone made again under another id. Before a zone serves, its serial is judged against
+the witness. Where the serial is behind, equal with other records, or exactly 2^31 away, the zone
+moves its serial past the witness first. Where it cannot move the serial, the zone serves nothing,
+an SOA query included.
+
+This is ADR-095 Decision 12, with the bound of ADR-194, and the last exit criterion of the phase.
+
+## Why
+
+A secondary keeps a zone by its serial. It polls the SOA at the refresh time, and it transfers only
+where the serial moved ahead (RFC 1034 section 4.3.5). Two faults of a primary split a secondary
+from it with no word in a log:
+
+- **A serial that goes back.** The secondary holds 500, and the primary now serves 100. The
+  secondary keeps its copy of 500 and transfers nothing, until the primary passes 500 again by its
+  own changes.
+- **One serial with two contents.** The secondary holds 100 with the old records, and the primary
+  now serves 100 with other records. The secondary sees no change, and keeps the old records.
+
+Phase 09 has several ways to reach each fault:
+
+| Path                                             | What happens to the serial                                |
+| ------------------------------------------------ | --------------------------------------------------------- |
+| A restore                                        | The zones serve the serials of the archive, behind what they served since |
+| A rollback after a delete of the zone            | The rollback has no running zone to count from (case B of `08-zone-defaults.md`) |
+| `tadoru zone journal cut` below the head         | The head goes back to a serial that the zone served before |
+| `tadoru zone journal remake`                     | The zone goes back to its files, and the next update can repeat a serial |
+| A zone deleted and made again, under any id      | `tadoru zone create` starts at serial 1                   |
+| A hand edit that changes records and keeps the serial | One serial, two contents. Phase 09 logs a warning     |
+| A change of the apex of a zone to an apex served before | The new apex starts at the serial of its file       |
+
+No secondary followed a serial of this server before this phase, so phase 09 parked these cases
+(ADR-095 Decision 12, case B of `09-authoritative-zones/08-zone-defaults.md`). The full transfer of
+`02-axfr.md` is the first thing that a secondary follows, so this feature lands before it (ADR-191).
+
+## Spec
+
+### Serial arithmetic (RFC 1982)
+
+A serial is a 32-bit number in a circle. Serial S2 is ahead of S1 where the difference S2 minus S1,
+modulo 2^32, is between 1 and 2^31 - 1 (RFC 1982 section 3.2). A difference of exactly 2^31 is
+undefined: neither serial is ahead. `zone::is_ahead(new, old)` holds this rule.
+
+This order is not transitive over a long history (RFC 1982 section 3.2). After 2^31 moves of 1, the
+newest serial is undefined against the first one. One move later it is behind the first one. After
+2^32 moves, a serial comes back with other content. So no server can keep the two rules over an
+unlimited history with 32-bit serials. They hold over an arc of the circle shorter than half of it,
+and this feature holds them there.
+
+### The serial of a zone (RFC 1035 section 3.3.13, RFC 1034 section 4.3.5)
+
+The SERIAL field of the SOA is the version of the original copy of the zone. A change of the zone
+moves the serial ahead. A secondary compares the serial of the primary with its own, and copies the
+zone where the primary is ahead.
+
+### One serial, one content (RFC 5936 section 3.2, RFC 1995)
+
+A pair of a zone and a serial names one set of records. An incremental transfer (IXFR) sends the
+difference between two serials, and depends on that rule. A client that took a zone by AXFR from one
+server can take the next change by IXFR from another.
+
+### ADR-095 Decision 12, as ADR-194 amends it
+
+- The witness of an apex holds the last serial that the apex served, and a digest of the records
+  that it served with it. ADR-194 adds the first serial that the apex served.
+- It survives a restore, a delete and a zone made again under another id. So it is keyed by the
+  apex, and not by the id of the zone.
+- A zone serves first at a start, a restore or a generation. Before it serves, its candidate serial
+  C is compared with the serial W of the witness:
+  - C equals W, and the records match the digest: the zone serves as it is.
+  - C is ahead of W: the zone serves, and the witness takes C and its digest.
+  - C is behind W, C equals W with other records, or the distance is exactly 2^31: the serial moves
+    past W by the scheme of the zone, and the witness takes the new serial.
+  - Where the move cannot be made, the zone does not serve at all, an SOA query included.
+- ADR-194 adds the bound: a serial less than 2^31 ahead of the first serial of the apex. A serial at
+  or past the bound is refused, and the zone stops until an operator resets the history of the apex.
+- A test asks the SOA of a restored zone, directly and for a transfer. A start with nothing changed
+  moves no serial.
+
+## Design
+
+### Why the bound holds the two rules
+
+Take F, the first serial that an apex served, and W, the last. The witness keeps every served serial
+on the arc from F forward to W, and keeps that arc shorter than 2^31:
+
+- Every served serial S lies on the arc, because each serial that the apex serves is ahead of the
+  one before it, and none passes the bound.
+- On an arc shorter than 2^31, RFC 1982 order is a total order. So W is ahead of every other S, and
+  every S is behind W.
+- So a serial that serves after W, and is ahead of W inside the arc, is ahead of every serial that
+  the apex served. That is rule 1.
+- A serial on the arc serves with one content at most: once the apex serves past it, the serial is
+  behind W, and no later serial is behind W. The one serial that can serve again is W itself, and
+  the digest holds it to one content. That is rule 2.
+
+So the witness needs no list of history: F, W and the digest of W are enough.
+
+The bound costs nothing in practice. `increment` reaches it after 2^31 changes, `unixtime` after 68
+years, and `date` after about 200,000 years of changes in a day. A hand edit that jumps a serial
+far ahead spends the arc faster. The check of the revision warns where less than an eighth of the
+arc is left.
+
+### The judgment (`zone::Witnessed`)
+
+The rule is pure, so it lives in `zone`, beside `SerialScheme` and `is_ahead`.
+
+```rust
+/// What the witness holds for one apex.
+pub struct Witnessed {
+    first: u32,
+    serial: u32,
+    digest: Option<ContentDigest>,
+    digest_version: u16,
+    state: RowState,
+}
+
+pub enum RowState {
+    /// The row says what this node served.
+    Served,
+    /// The row came from an archive onto a node with no witness of its own. The zone stops
+    /// until `accept` or `raise` names it.
+    Fenced,
+}
+
+pub enum Judgment {
+    /// The serial and the records are the ones served last. Serve, and write nothing.
+    Same,
+    /// The serial is ahead of the row and inside the bound, or no row exists. Serve, and the row
+    /// takes it.
+    Ahead,
+    /// The zone moves to `to` before it serves. `to` is `scheme.next(W, now)`, inside the bound.
+    MovePast { to: u32, reason: MoveReason },
+    /// The zone serves nothing until a person acts.
+    Stop(WitnessStop),
+}
+
+pub enum MoveReason { Behind, SameSerialOtherRecords, Undefined, DigestVersion }
+
+pub enum WitnessStop {
+    /// The serial, or the serial of a move, reaches 2^31 past the first serial.
+    Bound,
+    /// The row is fenced by a restore onto a node with no witness.
+    Fenced,
+    /// The witness was lost, and this apex has no row.
+    HistoryLost,
+}
+
+impl Witnessed {
+    pub fn judge(
+        row: Option<&Witnessed>,
+        history_lost: bool,
+        candidate: (u32, ContentDigest),
+        scheme: SerialScheme,
+        now: SystemTime,
+    ) -> Judgment;
+}
+```
+
+The table of `judge`, with C the candidate, W the serial of the row and F its first serial. "Inside
+the bound" means that the distance from F to the serial, modulo 2^32, is less than 2^31.
+
+| Row                     | C against W            | Digest                        | Judgment                          |
+| ----------------------- | ---------------------- | ----------------------------- | --------------------------------- |
+| none, history known     | any                    | any                           | `Ahead`, and the row takes F = C  |
+| none, history lost      | any                    | any                           | `Stop(HistoryLost)`               |
+| `Fenced`                | any                    | any                           | `Stop(Fenced)`                    |
+| `Served`                | C equals W             | equal, same version           | `Same`                            |
+| `Served`                | C equals W             | equal, older version          | `MovePast`, reason `DigestVersion` |
+| `Served`                | C equals W             | differs, or the row has none  | `MovePast`, reason `SameSerialOtherRecords` |
+| `Served`                | `is_ahead(C, W)`, inside the bound | any               | `Ahead`                           |
+| `Served`                | `is_ahead(C, W)`, at or past the bound | any           | `Stop(Bound)`                     |
+| `Served`                | `is_ahead(W, C)`       | any                           | `MovePast`, reason `Behind`       |
+| `Served`                | distance exactly 2^31  | any                           | `MovePast`, reason `Undefined`    |
+
+A `MovePast` takes `scheme.next(W, now)` where that serial is inside the bound. Where the clock of
+`unixtime` or `date` jumps past the bound, it takes W plus 1 where that is inside. Else it becomes
+`Stop(Bound)`. The scheme always gives a serial ahead of W, because `SerialScheme::next` falls back
+to W plus 1.
+
+`SerialWitness` holds the rules a second time, below every writer and every command (SWA-07,
+SWR-001). Each write names its kind, and the store allows only these changes of a row:
+
+| Kind of write               | From          | Allowed change                                                  |
+| --------------------------- | ------------- | --------------------------------------------------------------- |
+| `serve`, by a writer        | no row        | A new row, `Served`, with F and W both the serial              |
+| `serve`, by a writer        | `Served`      | W ahead of the old W and inside the bound. Or W equal, with an equal digest of the same version (SWE-001). F never changes |
+| `raise`, by the command     | no row        | A new row, `Served`, with F and W both the raised serial        |
+| `raise`, by the command     | `Served` or `Fenced` | W ahead of the old W, with W plus 1 still inside the bound, so the move past W has room (SWD-002). On a zone that is frozen or `freeze-uncertain`, W also stays less than 2^31 - 1 ahead of H. H is the head of its journal (SWD-004, SWF-005). F never changes. The state becomes `Served` |
+| `accept`, by the command    | no row        | A new row, `Served`, with F and W both the serial of the zone. On a zone that is frozen or `freeze-uncertain`, that serial is H |
+| `accept`, by the command    | `Served` or `Fenced` | W ahead of the old W and inside the bound. Or W equal to the old W, with an equal digest of the same version (SWD-001). On a zone that is frozen or `freeze-uncertain`, W also stays less than 2^31 - 1 ahead of H (SWF-005). F never changes. The state becomes `Served` |
+| `import`, by a restore      | any           | The merge rules of "Backup and restore". F never moves forward. `Fenced` never becomes `Served`. At an equal W, the local digest and its version stay (SWE-001). In a store with `history_lost`, every row that the import adds or changes is `Fenced` (SWF-001) |
+| `reset`, by the command     | any           | F becomes W, and the state becomes `Served`. With no zone at the apex, the row goes |
+
+Every other change is refused. That covers a W that goes back, a W at or past the bound, and an F
+that moves. It covers a `Fenced` row that a writer or a restore turns `Served`. Only `reset` moves
+F. A writer that passed a wrong candidate then fails before its source, rather than writing a row
+that goes back. An `accept` at an equal W with new content is refused, because one serial then names
+two contents. The message names `raise` to a serial ahead, or `reset`.
+
+In a store with `history_lost`, no writer and no start seeds a row: an apex with no row stops with
+`witness-history-lost`. A row that a restore brings in, or raises, comes in `Fenced`. So every row
+of such a store lifts a zone only after an audited `accept`, `raise` or `reset` (SWF-001).
+
+**The audit of a command.** `accept`, `raise` and `reset` are audited, in this order (SWD-003):
+
+1. The command writes an audit row in `control.sqlite` at `received`. It holds the id of the
+   command, the actor, the kind, and for each apex the old row and the new row that it intends. It
+   also holds the lineage of the witness that it writes to, and the fingerprint of its intent. It
+   syncs.
+2. It writes the witness rows in one transaction of `serials.sqlite`, and syncs. The same
+   transaction writes the id, the lineage and the fingerprint into the table `applied` (SWE-002).
+3. It settles the audit row as `applied`.
+
+```sql
+CREATE TABLE applied (
+    command     BLOB PRIMARY KEY,  -- 16 random octets, the id of an audited command
+    lineage     BLOB NOT NULL,     -- the lineage of the store that the command wrote
+    fingerprint BLOB NOT NULL,     -- BLAKE3 of the kind, and of each apex with its old and new row
+    at          INTEGER NOT NULL,
+    settled     TEXT NOT NULL,     -- 'open', 'applied', 'failed' or 'unknown' (SWG-002)
+    settled_at  INTEGER            -- seconds since 1970 of the settle, or NULL while open
+);
+```
+
+The rules of `applied` (SWF-004):
+
+- **The id.** Each audited command makes its id from 128 fresh random bits, as a command of ADR-157
+  does. So an older `control.sqlite` that a restore brings back cannot make an id that `applied`
+  already holds.
+- **The fingerprint.** It binds the id to one intent: the kind, and each apex with the old and the
+  new row. A settle checks the id and the fingerprint together.
+- **The lineage.** `serials.sqlite` holds a lineage of 16 random octets, made with the file. A merge
+  of a restore keeps the lineage of the local file. A file made again after a loss, or made by a
+  restore onto a node with no witness, gets a new lineage (SWF-003).
+- **A merge.** A restore takes the union of the two tables by id. Each local entry stays, and each
+  archived entry comes in. An id in both with two fingerprints is a conflict: the restore fails
+  before any merge, and names the id.
+- **The settle in the entry.** Each entry holds its own settle and its time (SWG-002). A settle
+  writes the audit row of `control.sqlite` first, then the entry. A crash between the two leaves an
+  entry `open` with a settled audit row, and the next settle copies the state across. So the prune
+  never needs `control.sqlite` to tell whether an entry is done.
+- **An entry with no audit row.** A restore replaces `control.sqlite`, so a local entry can lose
+  its audit row. Such an entry is terminal: the restore settles it `unknown`, with its time and a
+  log line. It never counts as open again.
+- **Retention.** An entry stays while it is `open`. Once settled, it stays 30 days, and then the
+  prune deletes it. The start, the hourly tick and each audited command run the prune.
+- **The size and its reserve.** The table holds at most 100,000 entries. A restore fills it to
+  99,000 at most. The last 1,000 places belong to `accept`, `raise` and `reset`, so the cap never
+  refuses a command of recovery. Each of those commands prunes first. Where the table is still full,
+  it deletes the oldest settled entries, whatever their age, to make its place. At most one
+  entry is `open` at a time: the lock of the state root runs one command at once, and every writer
+  settles the open entries first. So a settled entry is always there to give way.
+- **A restore in one transaction.** The restore runs its preflight of the union of `applied`, the
+  prune of settled entries, the terminal settle of entries with no audit row, and the merge, in one
+  transaction of `serials.sqlite`. A count over 99,000 after the prune fails the restore before
+  that transaction commits, so nothing changes.
+
+An audit row can be left at `received`. The settle reads the id, and compares no values. Another
+writer can change the rows after the command, so a comparison of values can lie, and the id cannot.
+The settle of a row left at `received`:
+
+| The witness that the settle finds                                    | The audit row settles |
+| -------------------------------------------------------------------- | --------------------- |
+| The same lineage, the id with the same fingerprint                    | `applied`             |
+| The same lineage, no id                                               | `failed`. The operator runs the command again |
+| The same lineage, the id with another fingerprint                     | `unknown`, with a log line that names the command |
+| Another lineage, or `history_lost` set after the audit row            | `unknown`, with a log line that names the command and its intended rows |
+
+Absence proves failure only in the store that the command wrote. A store made again after a loss
+lost its `applied` table too, so an absent id there proves nothing.
+
+A restore works in this order. First it settles each audit row left at `received` in the local
+`control.sqlite`, by the rules above. Then it replaces `control.sqlite`. The restored ledger can
+hold its own audit rows at `received`, which belong to a ledger that the restore replaced. The
+restore settles each of them `unknown`, with a log line, before it merges.
+
+Every writer of the witness settles each audit row left at `received` before it writes (SWE-002):
+
+- the start, before it seeds or judges a zone
+- a restore, before it merges, and the revision of the restore
+- the next run of `accept`, `raise` or `reset`
+
+So no other write comes between a `received` audit row and its settle.
+
+| Crash                          | The table `applied`      | The audit row settles                                 |
+| ------------------------------ | ------------------------ | ----------------------------------------------------- |
+| Before step 1                  | No id                    | No row: nothing happened                             |
+| After step 1, before step 2    | No id, same lineage      | `failed`. The operator runs the command again         |
+| After step 2, before step 3    | The id, same lineage     | `applied`                                             |
+| After step 3                   | The id                   | Already settled                                       |
+| After step 1, then a loss of the witness | Another lineage | `unknown`, with a log line                       |
+
+The transaction of step 2 writes every row of the command and its id, or none of them, so a command
+never lands in part.
+So the witness never holds a lift of a fence or of a lost history without its audit row. And no
+settled audit row names a lift that the witness does not hold.
+
+### The digest (`zone::ContentDigest`)
+
+`Zone::digest(&self) -> ContentDigest` is a BLAKE3 hash of 32 octets. It covers the snapshot that a
+transfer sends, so that one serial names one content for every reader, a secondary included.
+`zone` already depends on `blake3`, for the checksums of the journal (ADR-037).
+
+- Its first part, the transferable part, covers every record that `Zone::holds` gives: the records
+  of each name, the NS and DS sets of each cut, and the glue. That is the set that
+  `Zone::transfer_order` of `02-axfr.md` sends. `Zone::transferable` gives that part alone, and a
+  test of `02-axfr.md` holds it equal to the set of a transfer. The SOA is in, with its serial, so a
+  moved serial is a new digest.
+- Each record is in its uncompressed wire form, with the case of its names kept. A transfer keeps
+  that case (RFC 5936 section 3.4), so two zones that differ only in case are two contents.
+- Its second part covers the ANAME records of a zone, each as its owner, its lifetime and its
+  target, after a type mark of its own. ADR-068 keeps such a zone out of every transfer, and its
+  ANAME records are still content of the zone. A test of this file holds this part apart.
+- A record turned off with `;off` is out, because the zone does not serve it (ADR-069). The time of
+  aging is out, because it is no part of a record on the wire (ADR-156).
+- The forms are sorted, then hashed with a length in front of each. So the digest is the same
+  whatever order the zone was built in.
+- Each row stores `digest_version`, the version of these rules, 1 now. A build that changes the
+  rules raises it. A row of an older version with an equal serial moves the serial once, and the log
+  says why (reason `DigestVersion`). A start after such an upgrade is the one start with nothing
+  changed that moves a serial.
+
+Phase 13 signs zones, and the records that signing makes are part of what a transfer sends. So
+signing extends this digest to the records that it generates, and moves the serial before generated
+DNSSEC records change (`13-dnssec-signing/00-phase.md`).
+
+The digest runs once for each zone that a writer publishes, and once for each zone at a start. A
+task measures it on zones of 1,000, 10,000 and 100,000 records, and records the numbers in
+`docs/99-reference/benchmarks.md`. A first estimate is 50 milliseconds for 100,000 records, against
+about 600 milliseconds for one build of such a zone (ADR-095). The maintainer chose this digest on
+2026-10-28, in place of a digest that moves with each change.
+
+### Where the witness lives (decided on 2026-10-28)
+
+`STATE_ROOT/serials.sqlite` holds the witness: one SQLite store of the node, of one concern
+(ADR-012, ADR-022). `state::SerialWitness` is its concrete type, as `ControlStore` is for
+`control.sqlite`.
+
+```sql
+CREATE TABLE witness (
+    apex           BLOB PRIMARY KEY,  -- the apex in lowercased wire form
+    name           TEXT NOT NULL,     -- the apex as text, for a person
+    first          INTEGER NOT NULL,  -- the first serial of the history of the apex
+    serial         INTEGER NOT NULL,  -- the last serial served, 0 to 4294967295
+    digest         BLOB,              -- 32 octets, or NULL for a row that `raise` wrote
+    digest_version INTEGER NOT NULL,
+    state          TEXT NOT NULL,     -- 'served' or 'fenced'
+    zone_id        TEXT,              -- the id of the zone that served it last, for a person
+    served_at      INTEGER NOT NULL   -- seconds since 1970, for a person
+);
+CREATE TABLE store (
+    one          INTEGER PRIMARY KEY CHECK (one = 1),
+    made_at      INTEGER NOT NULL,
+    lineage      BLOB NOT NULL,      -- 16 random octets, made with the file (SWF-003)
+    history_lost INTEGER             -- seconds since 1970 of the loss, or NULL
+);
+```
+
+- It is keyed by the apex, so a delete, a new id and a change of `name` all meet the same row.
+- A row stays after its zone goes, and a zone made again later under that apex counts from it. A
+  row takes about 120 octets. The store holds at most 100,000 rows, and the limit holds for
+  each way that a row comes in: a seed, a writer, a merge, `accept` and `raise`. Past that limit, a
+  revision that makes a zone at a new apex is refused. `tadoru zone witness reset` drops the row of
+  an apex that no secondary follows any more. The check warns at 80,000 rows.
+- It runs in WAL mode with `synchronous = FULL`, so each write is one transaction and one sync.
+- `config` writes it, as the one writer of the zones: the command applier and the generation path.
+  `pipeline` never reads it. The query path reads only the zones that `config` published.
+- The manager of the configuration keeps every row in memory, read once at the start, and writes
+  through. A judgment reads no file.
+- A `cfg(test)` seam in `SerialWitness` makes the next write fail, so a test reaches the refusal of
+  a failed write on every platform, as root too (SWA-13).
+
+The content belongs to this node: it says what this node served. It is not replicated. That
+holds for one node, and it does not hold for a cluster as it stands. A move depends on inputs that
+belong to one node: the extra serial after a crash, a merge of a restore, `raise` and `accept`, and
+the clock that `unixtime` and `date` read. Two nodes can then serve one content under two serials,
+and the next change gives one serial two contents across the nodes. So phase 14 carries the chosen
+apex, serial and digest in the replicated command of each change, and every node applies them as
+they are. The other way is a shared witness (`14-clustering/00-phase.md`).
+
+`docs/00-project/05-storage-layout.md` gains the row of the file:
+
+| Path              | Holds                                 | Same on every node | If it goes                                    | Secret |
+| ----------------- | ------------------------------------- | ------------------ | --------------------------------------------- | ------ |
+| `serials.sqlite`  | The serial witness: per apex, the first and the last serial served and the digest of its records. The mark of a lost history | No | The history is lost. Every zone of the operator stops until `tadoru zone witness accept` or `raise` names it, with the server stopped. A restore merges the copy of its archive, and leaves this file otherwise as it is. The witness holds for the commands of the server alone: a copy, an edit or a rollback of this file by hand is outside it | No |
+
+### What the guarantee covers (SWG-001)
+
+The two rules hold for the commands that this server supports: the start, every generation, every
+journal command, the commands of `tadoru zone witness`, `tadoru zone journal settle-freeze`,
+`tadoru backup` and `tadoru restore`. They do not hold for a change of a file that goes round those
+commands. Such a change is outside the guarantee, and the witness cannot see it:
+
+- A hand copy of `serials.sqlite`, old or from another node, put into place. It keeps a lineage
+  that reads as valid, and it brings back rows that miss what this node served since. A copy comes
+  back the supported way alone: `tadoru restore` imports it into the store, and in a store with a
+  lost history every row that it brings comes in `Fenced` (SWF-001).
+- A snapshot of the whole state root put back, by a VM or a file system such as ZFS. It takes
+  `control.sqlite`, the journals and the witness back together, so every zone judges `Same` and goes
+  back with no word.
+- An edit of `serials.sqlite` with a tool of SQLite.
+- A lost state root with the configuration root kept. The next start reads as the first start of
+  this build, and every file serial is taken as the start of a history. Its line is a warning where
+  zones exist (SWA-08).
+
+The storage row of the file, `manual/backup.md` and `manual/troubleshooting.md` each say this in a
+line: "The serial witness holds for the commands of this server alone. Do not copy, edit or roll
+back `serials.sqlite` by hand. Use `tadoru restore`."
+
+A copy of the mark in `bootstrap.toml` catches the second loss, and is rejected: that file is owned
+by root and read-only to the service, so the server cannot write it.
+
+### When the witness moves (decided on 2026-10-28)
+
+The row of an apex moves at each publish of a new content of that apex, and before the publish.
+Every writer follows one order:
+
+1. The writer builds the candidate zone, and judges it against the row.
+2. On `MovePast`, the writer moves the serial of the candidate to the `to` of the judgment, as "How
+   a serial moves" says. On `Stop`, the writer stops, as "Where a move cannot be made" says.
+3. The row takes the serial and the digest of the candidate. The write syncs.
+4. The writer commits its own source: the journal transaction, or the flip of the generation.
+5. The writer publishes the zone to the query path.
+
+A failure at step 3 refuses the change, and nothing else is written: the update gets SERVFAIL, the
+change of records gets `503`, and the generation is refused with the reason. The zone keeps serving
+the version that it served, which the row already covers.
+
+The row is ahead of the source between steps 3 and 4. A crash there leaves a row with a serial that
+no client saw. The next start then finds the zone behind its row, and moves it once more. That costs
+one extra serial, and never a serial that goes back.
+
+A publish that changes no content writes no row: a freeze, a thaw that keeps the records, a
+checkpoint, a prune of a journal, and a generation that changes another file.
+
+The witness moves at each publish, and not at each transfer. A serial that a client saw in an SOA
+answer counts as served. A resolver, a monitor and a secondary that polls all read it, and only a
+publish shows it to all of them at once.
+
+The sync of step 3 adds to each update. A task measures the update path with it, at the 50th and the
+99th percentile. It runs on an SSD, and on an SD card where one is at hand. A histogram exposes the
+time of each sync (SWC-009).
+
+### The serve gate
+
+Every move of a zone from not serving to serving goes through one function,
+`ConfigManager::serve_gate`. It runs the judgment and acts on it, so no path publishes a zone that
+nobody judged (SWA-04). Its callers:
+
+- the start, for each zone after its replay
+- a generation, for each zone whose content changed, and for a zone turned on
+- a thaw
+- the settle of an owed result of a change of records (ADR-095), where the ledger takes the result
+- each stop of ADR-170 and ADR-172 that lifts inside the process
+- a `SerialMove` that lands, which lifts the stop `witness`
+
+`Same` and `Ahead` publish. `MovePast` in a generation moves the staged text. `MovePast` anywhere
+else publishes the zone stopped with the reason `witness`, and queues a `SerialMove`. `Stop`
+publishes the zone stopped with the reason of the stop.
+
+### Every writer of a serial
+
+| Writer                                          | Source             | How its serial moves now                                   | With the witness                                     |
+| ----------------------------------------------- | ------------------ | ---------------------------------------------------------- | ---------------------------------------------------- |
+| An update of RFC 2136                            | The journal        | `scheme.next(head)`, or the SOA that the update sends      | `scheme.next(W)`. An SOA that the update sends is judged too (SWA-07) |
+| A change of records through the API (ADR-095)   | The journal        | `scheme.next(head)`                                         | `scheme.next(W)`                                    |
+| The record of an ACME challenge (ADR-082)       | The journal        | `scheme.next(head)`                                         | `scheme.next(W)`                                    |
+| The aging sweep (ADR-156)                        | The journal        | `scheme.next(head)`                                         | `scheme.next(W)`                                    |
+| A hand edit, `tadoru config edit` or `apply`    | A generation       | The serial that the operator wrote, with a warning where the records change and the serial stays | Judged. A move rewrites the SOA line of the staged `records.zone` |
+| `PATCH /api/zones/{id}`, `POST /api/zones`, an import | A generation | The serial of the text, or `serial.next(0, now)` for a new zone | Judged, and moved in the staged text           |
+| `tadoru zone thaw`, with or without `--serial-bump` | A generation    | Against the serial of the freeze                            | Against the row, in one step from the frozen head ("The thaw") |
+| A rollback (`command/rollback.rs`)               | A generation       | Past the serials of the live zone, the running files and the journal, case A | The row joins those served serials, case B closes, and each of the four cases that kept a serial becomes a stop |
+| A checkpoint, quiet or by hand                   | A generation       | None: the file takes the head                               | `Same`, and no row is written                       |
+| The revision of a restore                        | A generation, offline | The serials of the archive                               | Judged against the merged witness, and moved in its text |
+| `tadoru zone journal cut` and `remake`           | The journal, offline | Back to the cut, or to the files                         | Nothing offline. The next start judges, and moves, or stops ("The freeze") |
+| A freeze                                         | The journal        | None                                                        | No content change, no row                            |
+| A zone turned off, then on                       | A generation       | None                                                        | Judged by the serve gate as it serves again          |
+
+Every journal writer counts from the row rather than from the head. While a zone serves, its row
+and its head hold the same serial, so this changes nothing on the common path. It changes the path
+where a write failed between steps 3 and 4: the next writer then counts past the row, and one
+serial still names one content.
+
+An RFC 2136 update can name its own SOA, and phase 09 checks that serial against the head
+(`zone::update`). It is now judged against the row too: a serial that is not ahead of the row is
+replaced by `scheme.next(W)`, as RFC 2136 section 3.6 lets a server choose the serial.
+
+The zones that this build serves itself, such as the private reverse zones, have no row: no
+operator changes them, and no transfer sends them. A stub zone holds no SOA of this server, and has
+no row. A secondary zone of `09-secondary-zone-types.md` takes its serial from its primary, and that
+file decides what its witness does.
+
+### How a serial moves (decided on 2026-10-28)
+
+The move goes into the source that the writer commits, so the files and the journal always hold the
+serial that the zone serves.
+
+**In a generation.** The staging moves the SOA line of the staged `records.zone` with
+`Document::apply`. It goes through `serial_moved`, which the thaw and the rollback share today. The
+projection then writes that file into the configuration root, so the operator sees the serial that
+the server serves. The log names the zone, the old serial and the new one.
+
+The generation records the digest of the text that the move replaced, as `ThawRecord::bumped_from`
+does for a thaw (SWA-05). A crash after the flip and before the projection leaves the old text in
+the configuration root. The next start finds that record, and finishes the projection over that text
+alone, rather than reading it as a new edit.
+
+**Where no generation runs, such as a start.** The server sends `Payload::SerialMove`, with the
+origin `ChangeOrigin::Witness { zone }`. It is a command of the ordered log (ADR-005) with no
+revision (ADR-075), as the ACME record is (ADR-082). It is a full journal writer, the eighth
+(SWC-004):
+
+1. Under the lock of the replay, the start judges the zone and publishes it stopped, with the reason
+   `witness`. It settles the recovery of the start (ADR-095 Decision 6, ADR-170), and releases the
+   lock.
+2. Then it submits the `SerialMove` through the command applier, as any writer. The applier tries
+   the owed result first (`tried_barrier`), and checks the lineage of the journal. It builds the
+   difference, and refuses the move where any stop of the zone other than `witness` stands.
+3. The transaction removes the SOA and adds it with the moved serial. Steps 3 to 5 of the writers
+   apply, and the serve gate lifts the stop.
+
+A journal transaction must move from C to a serial ahead of C, because the replay refuses one that
+does not (`ReplayError::SerialNotAhead`). The target N is ahead of W, and C is behind W, so N is
+ahead of C in most cases. It is not where C lies outside the arc from F to W: after a `raise`, or
+after a reset of the history (SWA-01). Then the move writes up to three change transactions in its
+one command, each less than 2^31 ahead of the one before: C to M1, M1 to M2, M2 to N. They append
+together and sync once, and only N serves. Three steps always reach N, because three steps of up to
+2^31 - 1 cover the circle. `Witnessed::plan(c, to) -> MovePlan` gives the steps, and a property test
+holds every step ahead of the one before it and the last one equal to `to`.
+
+**A journal writer** already writes a transaction with a new serial. It counts from the row, so it
+never needs a move of its own.
+
+A generation moves a static zone in its text, and a start moves a zone by its journal. A start finds
+a zone behind its row in two cases alone: the journal went back offline, or a crash came after the
+row and before the source. A static zone that gets such a transaction takes no hand edit until its
+quiet checkpoint, five minutes later (`06-freeze-thaw.md`). That cost falls on a rare path alone.
+
+Some zones have files in the configuration root that differ from the running revision. The
+generation of that edit judges such a zone, and it gets no `SerialMove` of its own (SWA-06). That
+case is a crash after the rows of a hand edit and before its flip. The start then adopts the edit,
+which moves the serial in its text. A journal frame there makes the edit wait for the quiet
+checkpoint, so the start writes none.
+
+### The thaw (SWA-02)
+
+A thaw is a generation, and the serve gate judges it against the row, as any generation. The thaw
+stays one frame. The rules of phase 09 for the freeze and the thaw in the journal do not change
+(`06-freeze-thaw.md`, ADR-079, ADR-095, ADR-170). The maintainer chose this on 2026-10-27
+(SWD-004).
+
+H is the serial of the head of the journal at the freeze. While a zone is frozen, no writer moves
+its row. So its row W equals H, or a crash that spent a serial put W just ahead of it. Only `raise`
+and `accept` can move W further. On a zone that is frozen, or that can be frozen, each keeps W less
+than 2^31 - 1 ahead of H (SWE-003). A zone can be frozen where the start stops it with
+`freeze-uncertain`: H is then the serial at the head of its current journal. Past that bound, each
+is refused, and the message names the real way out: thaw the zone first, and then raise.
+
+These refusals name no `reset` (SWF-007). `reset` moves F to W and keeps W, so it leaves W as far
+from H as before and helps nothing. A reset that moves W back to H serves a serial behind the one
+that the secondaries hold, which breaks rule 1 for them. So no such reset exists.
+
+Three more paths can bring a frozen zone to serve, and each checks the same bound before it writes:
+
+- `tadoru zone journal settle-freeze --frozen-at H` checks W of the row against H again, and
+  refuses where the bound fails. Such a zone cannot be frozen at H with the serial that it served.
+  The message names the two ways out: `--not-frozen`, where the operator knows that no freeze
+  stands, or a restore of a backup.
+- A restore refuses a zone of the running revision whose journal ends in a standing freeze. It goes
+  on with a warning for some other frozen journals (`06-freeze-thaw.md`). Four kinds of journal get
+  that warning, and the preflight covers each (SWF-006):
+
+  - the journal of a zone that the running revision does not hold
+  - a journal with a damaged frame after the freeze
+  - a journal with a thaw that waits for the start
+  - any frozen journal of a state root whose manager does not open
+
+  A later revision or start can bring such a zone back frozen. So before any change, the restore
+  checks each such journal (SWG-003):
+
+  1. It takes the lock of the state root, as it does before any write today.
+  2. It reads the zone id from the header of the journal, and H from its freeze frame. A freeze
+     frame holds the serial of the zone at the freeze, and no record.
+  3. It resolves the zone id through the staged zone metadata after the restore: the `zone.toml` of
+     that id in the configuration that the restore stages, the one that the next start reads. That
+     gives the apex that the zone serves after the restore. A frame of the journal never gives the
+     apex, because phase 09 lets an apex change while a zone is frozen.
+  4. It computes the merged W of that apex from the staged merge: the local row of `serials.sqlite`,
+     opened read-only, and the row of the archive, by the rules of the merge.
+  5. It checks the bound from H on that W.
+
+  All of this reads files and no manager, so a state root whose manager does not open is checked
+  the same way. The dry run runs the same steps and shows the result. The run with `--yes` runs them
+  again under the lock, right before its first change, so a change between the two cannot slip
+  through. Where the bound fails, the restore fails before any change, and names the zone and its
+  way out: thaw it, or cut or remake its journal, with the server stopped. Where the staged
+  configuration holds no zone of that id, the journal needs no check now: a later generation that
+  makes a zone over it checks the bound, as the next point says. Where it cannot read H or the
+  merged W, it fails before any change too, and names what it did not read.
+- An import, a create or any generation that makes a zone over a kept journal that ends in a
+  freeze checks the same bound in its staging, before it publishes. Where it fails, the generation
+  is refused, and names the same ways out.
+
+So one step from H always reaches past W:
+
+- The target N is the serial that the judgment gives: the serial of the edited files where it is
+  ahead of W inside the bound, and else `scheme.next(W, now)`.
+- Where that N is not ahead of H in one step, N is W plus 1. The bound on `raise` and `accept` keeps
+  W plus 1 ahead of H, and inside the bound from F.
+- The thaw transaction goes from H to N, one frame, as today. Its replay holds `is_ahead(N, H)`.
+- A thaw that changes the records writes the row, as any generation that changes content.
+- `--serial-bump` moves the serial past W, even where no record changed. A frozen zone that the
+  witness stops then serves again after `tadoru zone thaw --serial-bump`. Today the bump moves
+  nothing where the records match the freeze (`bumped_records`), and that rule changes.
+- A plain thaw of a zone that is behind its row, or that the witness stops, is refused, with the
+  command that bumps.
+
+The two cases with no order of one step are refused at the `raise`, before any thaw: a raise of a
+frozen zone to H plus 2^31, and to H plus 2^31 plus 1. A test holds each, and a raise to H plus
+2^31 - 2 that the thaw then passes in one step.
+
+### The freeze (decided on 2026-10-27)
+
+A freeze holds back the writers of a zone. A `SerialMove` is a writer, so a frozen zone that is
+behind its row stops, until `tadoru zone thaw --serial-bump` moves it.
+
+The journal is the only record of a freeze, and phase 09 knows ways to lose it
+(`06-freeze-thaw.md`): a freeze frame that is damaged, a journal that is gone, and a remake, which
+drops a freeze. After such a loss, a frozen zone can come back free, and a `SerialMove` then
+writes into a zone that the operator froze. So where the freeze state of a zone is not certain, the
+zone stops with the reason `freeze-uncertain`:
+
+- The current journal of the zone does not read whole from its header to its end.
+- Something knows that the zone had a journal, and the journal is gone (ADR-079).
+- A remake made the current journal, and it did not read the journal that it replaced to its end,
+  or that journal ended in a freeze with no thaw after it. The remake records which of these held in
+  its row of the ledger, so the start can tell.
+
+That stop holds against every writer. Neither a `SerialMove`, nor a cut, nor a remake passes it,
+because each of them is a way that the freeze can be lost. The typed witness of each freeze and
+thaw, which `06-freeze-thaw.md` parks, can replace the statement below in a later design.
+
+A zone whose freeze state is certain and not frozen goes on as above, a remade journal included.
+
+### The statement of a freeze state (decided on 2026-10-27)
+
+The operator knows whether a zone was frozen, and the server does not. So the way out of
+`freeze-uncertain` is a statement of the operator, with the server stopped:
+
+```text
+tadoru zone journal settle-freeze <zone-id> --not-frozen
+tadoru zone journal settle-freeze <zone-id> --frozen-at <serial>
+```
+
+It takes the lock of the state root, as `tadoru zone journal cut` and `remake` do, and names one
+zone by its id. It takes exactly one of the two flags.
+
+- `--not-frozen` states that no freeze stands. The command writes no frame into the journal.
+- `--frozen-at <serial>` states that the zone is frozen, at the version that its journal holds now.
+  The serial must be the serial at the head of the current journal. The command appends one freeze
+  frame there, as `tadoru zone freeze` writes one. The serial is the check that the operator froze
+  the version that the zone now holds. A thaw then compares the edited files with that version.
+
+The command is a writer of the journal, and follows the protocol of a journal command of ADR-079
+(SWR-004):
+
+1. It finishes the work that a crash left: a `pending.jnl`, an `updates.jnl.new`, and a command at
+   `received`, as `tadoru zone journal cut` does first.
+2. It refuses a zone that a state of ADR-170 holds: a pending change of records, a stop of every
+   zone, or a journal that the ledger and the files do not agree on.
+3. It records the command at `received` in the ledger, with the statement that it intends and the
+   id of the current journal.
+4. For `--frozen-at`, it appends the freeze frame, with the id of the command in it, and syncs once.
+   For `--not-frozen`, it appends nothing.
+5. It records the place: the sequence after the append, and the highest sequence of the journal.
+6. It settles the row, which holds the statement. A second settle of the same command changes
+   nothing.
+
+The row binds the statement to the sequence after step 4. The start trusts a statement in two cases
+alone: a settled row, or a row at `received` whose frame is at its place with the id of the command.
+A row at `received` with no such frame settles `failed`, and the zone stays `freeze-uncertain`, so
+the operator runs the command again.
+
+| Crash                                   | The next run or start finds                  | Result                                   |
+| --------------------------------------- | -------------------------------------------- | ---------------------------------------- |
+| Before step 3                           | No row                                       | The zone stays `freeze-uncertain`        |
+| After step 3, before the append         | A row at `received`, no frame                | The row settles `failed`. The zone stays `freeze-uncertain` |
+| After the append, before step 5         | A row at `received`, the frame with its id   | The row settles, and the statement holds |
+| After step 5, before step 6             | A row with its place, not settled            | The row settles, and the statement holds |
+| After step 6                            | A settled row                                | The statement holds                      |
+
+The settled row of the ledger holds:
+
+| Field     | Holds                                                               |
+| --------- | ------------------------------------------------------------------- |
+| kind      | `settle-freeze`                                                     |
+| zone      | The id of the zone                                                  |
+| journal   | The id of the current journal, and the sequence after the append, or at the head for `--not-frozen` |
+| statement | `not-frozen`, or `frozen-at` with the serial                        |
+| actor     | `uid:<n>` of the operator who ran it, as for the commands of the socket (ADR-025) |
+| time      | The time of the statement                                           |
+
+The row binds the statement to that journal at that sequence. It is a row of a journal command, so
+the prune of the ledger keeps it (ADR-157). At the next start, the check of the freeze state reads
+it: a `freeze-uncertain` whose journal and sequence match the latest statement of the zone is
+certain. The zone then goes through the serve gate. A zone stated `not-frozen` serves, and a move
+of its serial past the row runs as a `SerialMove`. A zone stated `frozen-at` serves frozen. Where it
+is behind its row, it stops for the frozen case, until `tadoru zone thaw --serial-bump`.
+
+A later loss makes a new uncertainty. A remake after the statement makes a journal with a new id, so
+the row no longer matches, and the zone needs a new statement. A cut that keeps the place of the
+statement carries it. The ledger records the cut as the next journal of the same lineage (ADR-079).
+A cut below the place drops the statement. A prune raises the base of the journal in place, with the
+same id (ADR-151), so the statement still holds. A test covers each of the three.
+
+The command refuses, each with its message:
+
+| Case                                                      | Message                                                         |
+| --------------------------------------------------------- | --------------------------------------------------------------- |
+| The server runs                                           | stop the server first: the statement is read at the next start  |
+| Neither flag, or both                                     | state one of --not-frozen or --frozen-at <serial>               |
+| The zone is not `freeze-uncertain`                        | the freeze state of zone `<id>` is certain: nothing to settle   |
+| `--frozen-at` with a serial that is not the head serial   | zone `<id>` holds serial `<head>` at the head of its journal    |
+| `--frozen-at` on a journal that does not read whole       | cut or remake the journal of zone `<id>` first, then state its freeze |
+| `--frozen-at` where W of the row is 2^31 - 1 or more ahead of the head serial | zone `<id>` served serial `<W>`, too far past the head `<H>` to freeze there: state --not-frozen, or restore a backup |
+| The ledger cannot be written                              | the statement was not recorded, and the zone stays stopped      |
+
+On success it prints the statement, the id of the journal and the serial at its head. Where no
+other stop of the zone remains, it prints "the zone serves again at the next start". Else it names
+each stop that remains, such as `witness-bound` or `witness-fenced`, with its way out. The server
+cannot check the statement. The manual says so, and
+the row names who made it.
+
+### Where a move cannot be made
+
+A zone that cannot move its serial serves nothing. It answers SERVFAIL for every name, an SOA query
+included, and a transfer gets SERVFAIL too (`02-axfr.md`). Its stop has a reason of its own, which
+the health report names with the way out.
+
+| Reason                | Case                                                        | Way out                                         |
+| --------------------- | ----------------------------------------------------------- | ----------------------------------------------- |
+| `witness`             | A move waits for its `SerialMove`                           | None needed: it lifts as the move lands          |
+| `witness-bound`       | A serial, or the serial of a move, at or past 2^31 from the first serial | `tadoru zone witness reset <apex>` with the server stopped, on purpose |
+| `witness-fenced`      | A restore onto a node with no witness of its own            | `accept` or `raise`, with the server stopped    |
+| `witness-history-lost`| The witness was lost, and the apex has no row               | `raise <apex> <serial>`, or `accept` for a zone that serves now |
+| `freeze-uncertain`    | "The freeze" above                                          | `tadoru zone journal settle-freeze`, with the server stopped, or a restore of a backup |
+| `witness`, frozen     | A frozen zone behind its row                                | `tadoru zone thaw --serial-bump`                |
+| `witness`, owed       | The zone owes a result of a change of records (ADR-095, ADR-170) | It lifts as the result settles, through the serve gate |
+| `witness`, journal    | The journal does not take the transaction                   | The way out of the journal (ADR-079)             |
+| `witness`, rollback   | A rollback or a restore cannot move a serial. The text passes a bound, or the apex of the running revision differs. Or no served serial is ahead of the others, or the next serial is not ahead of each one (SWA-14) | A hand edit of the serial |
+
+A generation that is not a rollback or a restore is refused where its move cannot be made: a hand
+edit that `$INCLUDE` splits, or whose text with the moved serial passes a bound. The refusal names
+the serial to write. A rollback and a restore are the way out of a bad revision, so a serial never
+refuses them, as today. Their zone stops instead, and the log says how to move the serial by hand.
+Where `$INCLUDE` splits the text, a rollback and a restore write the export with the moved serial,
+with a warning, as the rollback does today.
+
+### A hand edit that keeps the serial (decided on 2026-10-28)
+
+Phase 09 takes such an edit and logs a warning. Under the witness, the edit is judged as any
+generation. Its candidate serial equals the row, and its digest differs. So the staging moves the
+serial in the staged text, and the projection writes it back into the configuration root. The log
+says: "the records of zone `<id>` changed and its serial stayed, so the serial moved from `<W>` to
+`<N>`". The operator who edits a file by hand needs to change no serial again.
+
+A hand edit that moves the serial ahead serves as written, inside the bound. A hand edit that writes
+a serial behind the row moves past the row, with the same line.
+
+### The start
+
+The start reads the witness before it serves any zone. The order is durable, and each step syncs
+before the next (SWC-008):
+
+1. It opens `serials.sqlite`. Where the file does not exist and `control.sqlite` holds no mark, this
+   is the first start of this build: it makes the file, with a new lineage. Then it settles each
+   audit row of `accept`, `raise` or `reset` left at `received`. It reads the table `applied` and
+   the lineage for that, and then runs the prune of `applied`.
+2. It replays the journals, as today, and adopts the edits of the configuration root that wait.
+3. Where the file is new, it seeds a row for each zone that serves, from its serial and digest, and
+   syncs. The line is a warning where zones exist: "made the serial witness, and N zones start their
+   history at their serials now".
+4. It writes the mark `witness_since` into `control.sqlite`, and syncs.
+5. It runs the serve gate for each zone, and publishes. The listeners serve.
+
+A crash before step 4 leaves a file with no mark. The next start reconciles that file: it keeps each
+row, seeds the rows that are missing, and writes the mark. It never makes the file again and never
+cuts it. No build before this one sent a transfer, so no secondary follows an older serial.
+
+A start with nothing changed meets `Same` for every zone. It writes no row, no journal frame and no
+revision. That is the test of the exit criterion.
+
+### A lost or damaged witness (decided on 2026-10-27)
+
+The mark says that the witness exists, and the file is gone or does not read. The server then cannot
+tell which serials it served, for any apex, those of deleted zones included. It fails closed, as a
+lost journal stops its zone (ADR-079) and a lost aging clock holds aging (ADR-156):
+
+- A file that does not read moves aside as `serials.sqlite.damaged`.
+- The start makes a new file and sets `history_lost`. That mark is durable, and stays for good.
+- While `history_lost` is set, every apex with no row stops with `witness-history-lost`. The health
+  report says so, and each start logs an error line.
+- The ways out, each with the server stopped. A hand copy of the old file is not one of them: it is
+  outside the guarantee. An archive comes back by `tadoru restore`, into the new store, fenced.
+  - `tadoru zone witness accept` writes a row for each zone of the running revision, from its serial
+    and its digest now (SWA-11). It lifts each of those zones. The start after it moves nothing. The
+    operator states that no secondary holds a serial ahead of those. Where a row exists at the same
+    serial with another digest, `accept` refuses that zone and names `raise` or `reset`.
+  - `tadoru zone witness raise <apex> <serial>` writes a row for one apex with no row, with that
+    serial as its first and its last serial and no digest. For an apex with a row it keeps the first
+    serial. It moves only the last one, with room for one more step inside the bound. The next
+    start moves the zone past it.
+    The operator reads the serial from a secondary with `dig soa @secondary <apex>`.
+- An apex with no row stays stopped after `accept`. That is a zone made later under a name that this
+  node served before the loss, or a new name. Only a `raise` that names it lifts it, because nothing
+  else says what its secondaries hold.
+
+### Backup and restore (decided on 2026-10-27)
+
+The witness belongs to this node, and a restore must not take it back. An archive still carries a
+copy, because a restore onto a new machine has no other source.
+
+- `tadoru backup` copies `serials.sqlite` into the archive with the online backup of SQLite, as it
+  copies `control.sqlite`.
+- Before it merges anything, the restore counts the union of the apexes of the local rows and of
+  the archive (SWR-005). Where the union passes the limit of 100,000 rows, the restore fails before
+  any merge and before its revision. The message gives the count over the limit, and names
+  `tadoru zone witness reset <apex>` for the apexes that the operator chooses to drop.
+- `tadoru restore` never replaces a local file. It merges the copy of the archive into it, row by
+  row:
+  - The local file has no row for the apex: the row of the archive comes in with its first serial,
+    its W and its digest. Its state stays as it was, except in a store with `history_lost`, where it
+    comes in `Fenced` (SWF-001). A lost history can hold a serial of that apex that the archive does
+    not know.
+  - Both rows have one first serial: W becomes the one of the two that is ahead, and the digest
+    goes with it.
+  - Both rows have one first serial and one W, with another digest or another digest version: the
+    local row stays as it is (SWE-001). The local row says what this node served at W.
+  - A fence comes first (SWF-002). Where either row is `Fenced`, or the store has `history_lost`,
+    the merged row is `Fenced`, whatever its digests say. The zone then stops, and the rule of the
+    digests below does not run until an audited command lifts the fence.
+  - Where both rows are `Served`, the revision of the restore judges the restored text against the
+    local row. A restored text with the local digest serves at W, which is the content that W
+    named on this node. A restored text with another digest moves past W. So only the local
+    content ever serves at W. A local row with no digest, after a `raise`, matches no text, so the
+    restored zone moves past W.
+  - The first serials differ: the row keeps the local first serial, and takes the W that is ahead
+    where it is inside the bound. The state becomes `Fenced`, because two histories of one apex
+    meet and only the operator can say which one the secondaries follow. A W outside the bound
+    makes the row stop the zone with `witness-bound`.
+  - A state of `Fenced` on either side gives `Fenced` (SWR-002). A merge never turns `Fenced` into
+    `Served`. Only an audited `accept`, `raise` or `reset` does.
+- A restore onto a node with no witness of its own takes each row of the archive with the state
+  `Fenced`, and sets `history_lost`. Each restored zone then stops until `accept` or `raise` names
+  it (SWC-002). The archive is behind what the old node served after the backup, and only the
+  operator can say how far. A later restore of a newer archive keeps every such row `Fenced`. A zone
+  made again at a fenced apex, after a delete, stays stopped too.
+- The revision that the restore writes judges each restored zone against the merged rows, and
+  moves each serial in its staged text. The preview names each zone whose serial moves, with its old
+  and its new serial, and each zone that a fence stops.
+- The restore writes `witness_since` into the restored `control.sqlite`, so an archive from before
+  this build does not read as a lost witness.
+
+A restore that stops after the merge and runs again merges again with the same result, because the
+merge only raises rows. The revision of the first run can raise some rows before the stop. The
+second revision judges against them, so a zone can move one serial more than the first preview said
+(SWA-12). The direction is always ahead.
+
+### Crash points
+
+| Crash                                                    | What the next start sees                    | Result                                   |
+| -------------------------------------------------------- | ------------------------------------------- | ---------------------------------------- |
+| After step 1 or 2 of a writer, before the row             | The old source, the old row                 | `Same`. Nothing served changed           |
+| After the row, before the journal append                  | The old head, a row ahead of it             | `MovePast` by a `SerialMove`: one extra serial |
+| After the rows of a hand edit, before its flip            | The old generation, the edit waiting in the configuration root | The edit is adopted and moved in its text |
+| After the rows of another generation, before its flip     | The old generation, rows ahead of its zones | `MovePast` by a `SerialMove`: one extra serial |
+| After the flip of a moved generation, before its projection | The record of the replaced text           | The start finishes the projection        |
+| After the journal append or the flip, before the publish  | The new source, the row equal to it         | `Same`, and the zone serves              |
+| During a `SerialMove`                                     | Its own steps, as any journal writer        | As the rows above                        |
+| During the merge of a restore                             | The restore holds its mark (`restore-unfinished`) | The restore runs again, with the result of "Backup and restore" |
+| Before the mark of a first start                          | A file with no mark                         | The start reconciles the file, and writes the mark |
+
+No crash leaves a zone that serves a serial behind its row. A crash can only make one extra serial,
+never a lost one.
+
+### What an operator sees
+
+**Log lines.**
+
+| Level | Message                                                          | Fields                                     |
+| ----- | ---------------------------------------------------------------- | ------------------------------------------ |
+| warn  | `moved the serial of a zone past the serial it served`           | zone, apex, from, to, witness, reason      |
+| error | `a zone serves nothing: its serial cannot move past the serial it served` | zone, apex, witness, reason, way out |
+| error | `a zone serves nothing: its serial reaches half the serial space past its first serial` | zone, apex, first, serial, way out |
+| warn  | `a zone has used most of its serial space`                       | zone, apex, first, serial, left            |
+| error | `the serial witness is lost, and every zone with no row stops`   | path, way out                              |
+| warn  | `made the serial witness, and the zones start their history now` | path, zones                                |
+
+The reason of a move is `behind`, `same-serial-other-records`, `undefined` or `digest-version`. The
+warning of a spent arc fires where less than an eighth of the arc is left.
+
+**The health report.** It names each zone that the witness stops, with its reason and its way out.
+It names a zone with a lost journal the same way. It names a lost history.
+
+**Metrics.** `manual/observability.md` lists them.
+
+| Metric                             | Type      | Labels   | Counts                                             |
+| ---------------------------------- | --------- | -------- | -------------------------------------------------- |
+| `dns_zone_serial_moves_total`      | counter   | `reason` | Each move of a serial past the witness             |
+| `dns_zone_witness_stops`           | gauge     | `reason` | The zones that the witness stops now               |
+| `dns_zone_witness_failures_total`  | counter   | none     | Each write of the witness that failed              |
+| `dns_zone_witness_sync_seconds`    | histogram | none     | The time of each write and sync of the witness     |
+| `dns_zone_witness_rows`            | gauge     | none     | The rows of the store                              |
+
+**API.** `GET /api/zones/{id}` gains `served_serial` and `first_serial`, from the row of its apex,
+and the state `stopped` with its reason. `manual/api.md` is generated again. No route is new.
+
+**Command line.** `manual/cli.md` lists five commands, each with the server stopped, under the lock
+of the state root:
+
+- `tadoru zone witness list` prints each row: the apex, the first and the last serial, whether it
+  has a digest, its state, the id and the time.
+- `tadoru zone witness accept` writes a row for each zone of the running revision from its serial
+  and its digest now. It lifts the stops `witness-fenced` and `witness-history-lost` of those zones.
+  It keeps the first serial of a row that exists. It refuses a zone whose serial is behind its row
+  or outside the bound, and names `raise`. It refuses a zone whose serial equals its row with
+  another digest or another digest version. That refusal names `raise` to a serial ahead, or
+  `reset`. On a zone that is frozen or `freeze-uncertain`, it writes H as the serial. It keeps the
+  bound from H of "The thaw", and a refusal there names the thaw first.
+- `tadoru zone witness raise <apex> <serial>` writes the row of one apex, with no digest. For an
+  apex with no row, the serial is its first and its last serial. For an apex with a row, the first
+  serial stays. The serial must be ahead of the row, with one more serial still inside the bound.
+  From F at 0, the highest serial that it takes is 2^31 - 2. On a zone that is frozen or
+  `freeze-uncertain`, the serial stays less than 2^31 - 1 ahead of the head of its journal. A
+  refusal there names the thaw first. It refuses any other serial.
+- `tadoru zone witness reset <apex>` starts the history of one apex again on purpose: the first
+  serial becomes the serial of the row. With no zone at the apex, it deletes the row. The command
+  prints what a secondary of the apex then needs: a fresh transfer, or a wait past its expire time.
+- Each of `accept`, `raise` and `reset` writes its audit row first and settles it last, with a
+  random id, the lineage and the fingerprint, as "The audit of a command" says.
+- `tadoru zone journal settle-freeze <zone-id>` states the freeze state of a zone that the start
+  stops with `freeze-uncertain`, as "The statement of a freeze state" says.
+
+**The configuration root.** A hand edit that keeps the serial gets the moved serial back in its own
+`records.zone`, with the warning above.
+
+**Manual pages.**
+
+| Page                         | Gains                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------ |
+| `manual/zones.md`            | A section "The serial": the two rules and the bound. What moves a serial, and what a hand edit gets back. A hand edit that waits for the quiet checkpoint after a crash. In the section on the freeze: a freeze that a lost journal can drop, and the statement that restores it |
+| `manual/troubleshooting.md`  | Each stop of the witness, a lost witness, and each way out. For `freeze-uncertain`: how to tell whether the zone was frozen, the two statements, and that the server cannot check them |
+| `manual/backup.md`           | The copy in the archive, the merge, the fence on a new machine, and the two losses that the witness cannot see |
+| `manual/observability.md`    | The five metrics                                                               |
+| `manual/cli.md`              | The four commands of `tadoru zone witness`, and `tadoru zone journal settle-freeze` with its two flags and its refusals |
+| `manual/api.md`              | Generated again                                                                |
+
+### What later features rely on
+
+- **AXFR (`02-axfr.md`).** It sends a published zone, which the witness covers, so it checks no
+  serial of its own. A zone that the witness stops answers a transfer with SERVFAIL. It holds the
+  transfer half of the test of Decision 12.
+- **IXFR (`03-ixfr.md`).** A journal never holds a serial that went back while the zone served, so
+  an incremental answer never names two contents with one serial. A `SerialMove` writes change
+  transactions, and its middle steps never served. `03-ixfr.md` decides how an incremental answer
+  crosses them.
+- **Secondary zone kinds (`09-secondary-zone-types.md`).** That file decides the witness of a zone
+  whose serial comes from a primary.
+- **DNSSEC signing (phase 13).** It extends the digest to the records that it generates, and moves
+  the serial before they change.
+- **Clustering (phase 14).** It carries the chosen apex, serial and digest in the replicated
+  command, or makes the witness shared.
+
+## RFC conformance and deviations
+
+- **RFC 1982** keeps its status, `partial`. This feature uses `is_ahead` and adds no comparison.
+- **The bound.** RFC 1982 section 3.2 leaves the order of serials 2^31 apart undefined, and the
+  order is not transitive over a longer history. This server keeps the history of each apex shorter
+  than half the space, and stops a zone at the bound. No RFC asks for the stop. It is the one way to
+  keep the two rules with 32-bit serials.
+- **RFC 1035 section 3.3.13 and RFC 1034 section 4.3.5.** The serial of each zone of the operator
+  now moves ahead at each change that the server serves, a hand edit included. Phase 09 kept the
+  serial of a hand edit as written. That was a gap, and this feature closes it.
+- **RFC 2136 section 3.6.** An update that names a serial not ahead of the row gets the next serial
+  in its place. The RFC lets a server choose the serial.
+- **A choice where no RFC speaks.** A lost witness, a restore onto a new machine, and an uncertain
+  freeze stop the zones that they touch until a person acts. For an uncertain freeze, that act is a
+  statement that the server cannot check, and the ledger records who made it. No RFC asks for that.
+  It is the strict reading of Decision 12, and the rule of a lost journal (ADR-079).
+
+## Decisions
+
+The maintainer decided five questions on 2026-10-27:
+
+- The bound is half the serial space, from the first serial that each apex served. A move that
+  reaches it is refused, and the zone stops with a clear error. ADR-194 amends the exit criterion
+  and ADR-095 Decision 12 to state the bound.
+- A lost witness leaves a durable mark of a lost history. `accept` lifts each current zone at its
+  serial and its digest. A zone with no row stays stopped until a `raise` names it.
+- A restore onto a machine with no witness of its own keeps each restored zone stopped until
+  `accept` or `raise`.
+- Where the freeze state of a zone is not certain, the zone stops. Neither a `SerialMove` nor a cut
+  or a remake passes that stop. The typed freeze witness stays parked.
+- The way out of that stop is a statement of the operator, with the server stopped: the zone is not
+  frozen, or it is frozen at a given serial. The ledger records it, and the zone serves again at the
+  next start.
+
+On 2026-10-28 the maintainer decided the other questions. Each decision is the design that this file
+describes:
+
+- **Where the witness lives.** `STATE_ROOT/serials.sqlite`, a store of its own in `state`. It is not
+  a text file written by rename, and not a table of `control.sqlite`, which a restore replaces.
+- **Whose the witness is.** The node's, and not replicated now. Phase 14 carries the chosen apex,
+  serial and digest in the replicated command of each change, or shares the witness.
+- **When the witness moves.** Before each publish of a new content, so that every serial that a
+  client saw is covered. It is not moved at each transfer alone.
+- **The digest.** BLAKE3 over the sorted wire forms of the snapshot that a transfer sends, with the
+  case kept, the ANAME records in, and a version per row. It is not a sum of hashes per record, and
+  not the ZONEMD scheme of RFC 8976.
+- **A hand edit that changes the records and keeps the serial.** The generation moves the serial in
+  the text that it stages, and the projection writes it back, with a warning. The edit is not
+  refused.
+- **Where a move is written.** In the staged text for a generation, and as up to three journal
+  transactions of one `SerialMove` where no generation runs. It is not always one of the two.
+- **The order of the writes.** The row first, then the source, then the publish.
+- **The rows of a deleted apex.** Kept, up to 100,000 rows, with a warning at 80,000, a refused new
+  apex past the limit, and `reset` to drop a row on purpose. They are not kept with no limit, and
+  not pruned by the expire time.
+
+## Tasks
+
+Each task is one commit of about 400 changed lines, tests included, in this order. Task 0 lands
+ADR-191 and ADR-194 in the log, and every later task waits for it, because each one builds a part of
+ADR-194. Tasks 1 to 3 add pure types of `zone` and change no durable format and nothing that an
+operator sees. Each task from 4 on changes a durable format, a recovery path or what an operator
+sees. Its line says so with "(ADR-194)".
+
+- [x] 0. Documents. ADR-191 and ADR-194 in the log. The row of `serials.sqlite`, with the line of
+      "What the guarantee covers", in `docs/00-project/05-storage-layout.md`. Case B of
+      `09-authoritative-zones/08-zone-defaults.md` points here.
+- [ ] 1. `zone`: `ContentDigest`, `Zone::digest` and `Zone::transferable`, version 1.
+      - The transferable part with the case kept, the ANAME part, the sort and the lengths.
+      - Tests: a zone built in two orders gives one digest. A change of one record, of one lifetime,
+        of the case of one name, and of the serial each gives another digest. A record turned off
+        and a time of aging leave the digest alone. The ANAME part changes with an ANAME target and
+        leaves the transferable part alone. Each test has its control.
+      - A benchmark of zones of 1,000, 10,000 and 100,000 records, recorded in
+        `docs/99-reference/benchmarks.md` with the commit hash.
+- [ ] 2. `zone`: `Witnessed`, `RowState`, `Judgment`, `MoveReason`, `WitnessStop` and
+      `Witnessed::judge`.
+      - Every row of the table, with the bound, the digest version and the fall back to W plus 1.
+      - Tests: each row, with serials written by hand. A move whose next serial reaches the bound
+        gives `Stop(Bound)`, and a clock that jumps past the bound gives W plus 1. A distance of
+        exactly 2^31 gives `Undefined`, from both sides.
+      - A property test over every pair of serials of a seeded sample: a `MovePast` leads to a
+        serial ahead of the row and inside the bound.
+- [ ] 3. `zone`: `Witnessed::plan` and `MovePlan`, the steps of a journal move.
+      - Up to three steps, each ahead of the one before, the last at the target.
+      - A property test over seeded pairs of C and N, with the cases where one step cannot work:
+        every step is ahead of the one before it, and the last one is N. Its control is a plan of
+        one step, which the property must refuse for those cases.
+- [ ] 4. `state`: the store `SerialWitness` (ADR-194).
+      - The tables `witness` and `store` with the lineage, the first migration, `read_all`, and
+        `record` for a batch in one transaction.
+      - The kinds `serve`, `import` and `reset` of the table of transitions, the bound, the limit of
+        100,000 rows, and the `cfg(test)` seam of a failed write.
+      - Tests: a batch is written whole or not at all. A reopened file gives the same rows and the
+        same lineage. A row that goes back is refused, and so is a write that moves F, with its
+        control. A `serve` at an equal W with another digest version is refused. Each way in past
+        the limit is refused.
+- [ ] 5. `state`: the audit of a command (ADR-194).
+      - The kinds `accept` and `raise`, with the bound from H on a zone that is frozen or
+        `freeze-uncertain`.
+      - The table `applied` with the id, the lineage, the fingerprint, the settle and its time, its
+        prune, its bound and its reserve of 1,000 places.
+      - The mark `witness_since` and the audit rows of the commands in `control.sqlite`, with their
+        migrations.
+      - Tests: the prune keeps an open entry and one settled 29 days ago, and deletes one settled 31
+        days ago. A full table still takes an `accept`, by the delete of the oldest settled entry.
+        Two commands never share an id. An `accept` and a `raise` past H are refused.
+- [ ] 6. `state`: the merge of a copy (ADR-194).
+      - The rules of the rows: a new apex, one F, an equal W with another digest, two F, a fence
+        first, and a store with `history_lost`.
+      - The union of `applied` by id, a conflict of fingerprints, the terminal settle of an entry
+        with no audit row, and the preflight and the prune in one transaction.
+      - Tests: the merge raises a row and never lowers one, the 2^31 case included. A `Fenced` row
+        merged with a newer `Served` row stays `Fenced`. Two F give `Fenced`. An apex with no local
+        row in a store with `history_lost` comes in `Fenced`, from a `Served` row. An id with two
+        fingerprints fails the merge before any change. A local entry with no audit row settles
+        `unknown`. A union past 99,000 fails before the transaction commits.
+- [ ] 7. `config` and `tadoru`: the first start, a reconcile, a lost witness, and the settle at a
+      start (ADR-194).
+      - The durable order of the first start, with a new lineage, and the reconcile of a file with
+        no mark.
+      - A lost or damaged file: `serials.sqlite.damaged`, a new file with `history_lost`, and the
+        stop of each apex with no row.
+      - The settle of each audit row left at `received`, by `applied` and the lineage, before any
+        other write.
+      - Tests with a fault at each step of the first start: the next start reconciles and never
+        lowers a row. A deleted file stops every zone. A crash after step 1 of an `accept`, then a
+        loss of the file, settles `unknown` with its log line. Its control, with the same file,
+        settles `failed`.
+- [ ] 8. `config`: the serve gate and `Payload::SerialMove` (ADR-194).
+      - `ConfigManager::serve_gate` and its callers. `SerialMove` as a full journal writer: the owed
+        result first, the lineage, the difference, the stop checks, and up to three transactions.
+      - Tests: a pending row of a change of records holds the move until it settles, and the settle
+        then moves the zone with no unjudged answer. A stop of every zone holds it. A cut and a
+        remake before the start each lead to one move. A crash in the move gives one extra serial.
+- [ ] 9. `config`: the generation path (ADR-194).
+      - Each zone whose content changed is judged in the staging. A move goes in the staged text
+        through `serial_moved`, the rows are written before the flip in one batch, and the record of
+        the replaced text goes with the generation.
+      - A hand edit that cannot be moved, or that passes the bound, is refused with the serial to
+        write. A generation over a kept frozen journal checks the bound from H. The start finishes
+        the projection of a moved generation.
+      - Tests: a hand edit that keeps the serial moves it, and the configuration root holds the
+        moved serial. A zone made again under another id counts past its old row. A crash between
+        the flip and the projection, and a crash between the rows and the flip, each end with one
+        move. An import over a kept frozen journal past the bound is refused, with its control.
+- [ ] 10. `config`: the rollback and the thaw (ADR-194).
+      - The rollback counts from the row, case B closes, and its four cases that kept a serial
+        become stops.
+      - The thaw judges against the row, and stays one frame from the frozen head H. A target that
+        is not ahead of H in one step becomes W plus 1. `--serial-bump` moves with no record change,
+        and a plain thaw of a zone behind its row is refused with the bump command.
+      - Tests: a rollback after a delete moves past the row. Each of the four cases stops the zone.
+        A thaw that changes content writes the row. A bump of a stopped frozen zone with no edit
+        serves again. A plain thaw of a zone behind its row is refused, and names the bump. A
+        frozen zone raised to H plus 2^31 - 2 thaws in one frame to H plus 2^31 - 1. The next start
+        replays it, and the journal holds no frame between the freeze and the thaw.
+- [ ] 11. `config`: the journal writers (ADR-194).
+      - The update, the change of records, the ACME record and the aging sweep count from the row,
+        and write the row before the append. An SOA that an update sends is judged.
+      - Tests: each writer moves past a row that is ahead of the head. A failed write of the row,
+        through the seam, refuses the change before the append: the update gets SERVFAIL, the change
+        gets `503`, and the reason names the witness. An update that sends a serial behind the row
+        gets the next serial.
+- [ ] 12. `config` and `tadoru`: the start and the freeze (ADR-194).
+      - The order of the start: the settle of the audit rows, the replay, the adoption of the edits
+        that wait, the serve gate, then the moves.
+      - `freeze-uncertain` from its three cases, and the field of the remake in the ledger.
+      - Tests: a start with nothing changed writes no row, no journal frame and no revision, and
+        each SOA keeps its serial. Its control: a record changed by hand with the server stopped and
+        the serial kept, which the next start moves exactly once.
+      - Tests: a dynamic zone 2^31 from its row moves by a plan of several steps. A frozen zone
+        behind its row answers SERVFAIL for its SOA, and serves after `thaw --serial-bump`. A remade
+        journal whose old journal did not read stops with `freeze-uncertain`, and a cut does not
+        lift it.
+- [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
+      (ADR-194).
+      - Each with the server stopped, the protocol of the audit, the reserve of `applied`, and
+        `manual/cli.md`.
+      - Tests: delete the file, `raise` one apex, and the other zones still answer SERVFAIL. The
+        start after `accept` moves nothing. `reset` lifts `witness-bound`, and deletes the row of an
+        apex with no zone.
+      - Tests: from F at 0, a `raise` to 2^31 - 1 is refused, and a `raise` to 2^31 - 2 is taken.
+        The next start moves the zone to 2^31 - 1 and serves it. A `raise` and an `accept` of a row
+        that exists leave F as it was. An `accept` of new content at the serial of its row is
+        refused, and names `raise` and `reset`. Its control: the same content at that serial is
+        taken.
+      - Tests: on a frozen zone and on a `freeze-uncertain` zone with head H, a `raise` to H plus
+        2^31 and to H plus 2^31 plus 1 are refused and name the thaw, and a `raise` to H plus 2^31 -
+        2 is taken. An `accept` there writes H, and one over a W 2^31 - 1 or more past H is refused.
+        No refusal of the bound from H names `reset`.
+- [ ] 14. `tadoru`: the crashes of an audited command (ADR-194).
+      - Tests: for each of `accept`, `raise` and `reset`, a crash through a seam at each row of the
+        table of the audit. The next start settles the audit row by the id, the lineage and the
+        fingerprint in `applied`. It never leaves a lift in the witness with no audit row.
+      - Tests: a crash after step 1, then a restore: the restore settles the local audit row
+        `failed` before it merges. A crash after step 2, then a restore that raises the same row:
+        the audit row settles `applied` before the merge, by its id. An id with another fingerprint
+        settles `unknown`. A restore settles each restored audit row at `received` as `unknown`.
+      - Tests: a full `applied` with 1,000 places held for the commands, and each of the three
+        commands is still taken.
+- [ ] 15. `tadoru`: the command `tadoru zone journal settle-freeze` (ADR-194).
+      - The two flags, and the protocol of a journal command of ADR-079 with its six steps.
+      - The freeze frame of `--frozen-at` with the id of the command, the row of the ledger, the
+        refusals of its table with the check of W against H, and the read of the row at a start.
+      - `manual/cli.md`, the way out in `manual/troubleshooting.md`, and the freeze in
+        `manual/zones.md`.
+      - Tests: a remade journal whose old journal did not read stops its zone with
+        `freeze-uncertain`. `--not-frozen` with the server stopped records its row, and the next
+        start serves the zone, past its row where it is behind. `--frozen-at` at the head serial
+        writes a freeze frame. The next start serves the zone frozen: an update is refused, and a
+        thaw works. Each has its control: the same start with no statement still stops.
+      - Tests: `--frozen-at` with another serial is refused with the head serial. `--frozen-at H`
+        where W lies 2^31 - 1 past H is refused, and names `--not-frozen` and a restore. A zone
+        whose freeze state is certain is refused. A running server refuses the command.
+- [ ] 16. `tadoru`: the crashes and the journal commands around `settle-freeze` (ADR-194).
+      - Tests: a crash at each row of its table of crashes, through a seam, ends as that row says.
+        A pending change of records refuses the command. A cut that keeps the place carries the
+        statement, and a cut below it drops it. A prune keeps it, and a remake after it stops the
+        zone again. The success text names a stop that remains, such as `witness-fenced`.
+- [ ] 17. Backup and restore (ADR-194).
+      - The copy in the archive, the order of the settles, the call of the merge, the fence on a
+        node with no witness, the judgment of the revision of the restore, the preview, and the mark
+        in the restored `control.sqlite`.
+      - `manual/backup.md`, with the line of "What the guarantee covers" and the two losses.
+      - The test of the exit criterion: a zone backed up at 100 serves 105, and is restored on the
+        same node. Its SOA answers 106 at once. A restore onto an empty state root stops each
+        restored zone until `accept`.
+      - Tests: a second, newer archive restored before `accept` leaves each zone stopped. A zone
+        made again at a fenced apex whose zone was deleted stays stopped until `accept` or `raise`.
+        A lost witness, then a restore with a `Served` archive row of an apex with no local row: the
+        zone stays stopped until `accept`. A merge of two `Served` rows with one F and one W and
+        other digests keeps the local digest: a restored text with another digest serves past W, and
+        one with the local digest serves at W. A local row with no digest makes the restored zone
+        move past W. A local store of 60,000 apexes and an archive of 60,000 others fail the restore
+        before any change.
+- [ ] 18. The preflight of a restore for frozen journals (ADR-194).
+      - The zone id of the header, H from the freeze frame, the apex from the staged `zone.toml` of
+        that id, the merged W from the staged merge, and the run again under the lock with `--yes`.
+      - Tests: a restore fails before any change for each of the four kinds of frozen journal, where
+        its H lies 2^31 - 1 or more behind the merged W. One of them comes from a state root whose
+        manager does not open. A zone whose apex changed while it was frozen is checked against the
+        apex of its staged `zone.toml`, not an older name. A journal of a zone id that the staged
+        configuration does not hold is not checked, and a later import over it is. A journal whose H
+        does not read fails the restore, and names it. Each has its control inside the bound.
+- [ ] 19. What an operator sees (ADR-194).
+      - The log lines, the health report, the five metrics, and `served_serial` and `first_serial`
+        with the state of `GET /api/zones/{id}`.
+      - `manual/zones.md`, `manual/troubleshooting.md` with the line of "What the guarantee covers",
+        `manual/observability.md`, and `manual/api.md` generated again.
+      - Tests: each line and each metric for one move and one stop, and the fields of the API. The
+        manual tests pass.
+- [ ] 20. Benchmarks of the cost.
+      - The update path at the 50th and the 99th percentile and its rate, with and without the sync
+        of the witness, on an SSD and on an SD card where one is at hand.
+      - A start with a store of 100,000 rows.
+      - `docs/99-reference/benchmarks.md` records them with the commit hash.
+
+## Testing
+
+- **A start with nothing changed moves no serial.** A server with a static zone, a dynamic zone with
+  three journal transactions, a zone with an `$INCLUDE` and a frozen zone stops and starts. Each SOA
+  keeps its serial. The witness holds the same rows, no journal holds a new frame, and
+  `control.sqlite` holds no new revision.
+- **A restored zone serves past what it served.** A zone backed up at serial 100 serves 105, and the
+  server restores the archive. `dig soa` answers 106 at once, by the scheme `increment`.
+- **A restore onto a new machine waits for a person.** The same archive restored onto an empty state
+  root answers SERVFAIL for the SOA of each restored zone, until `tadoru zone witness accept` or
+  `raise`.
+- **The bound stops.** A zone whose first serial is 1 and whose next move reaches 2^31 + 1 answers
+  SERVFAIL with the reason `witness-bound`, and `reset` lifts it.
+- **A move that cannot be made serves nothing.** A frozen zone behind its row answers SERVFAIL to an
+  SOA query, and serves again after `thaw --serial-bump`.
+- **An uncertain freeze holds.** A remade journal whose old journal did not read stops its zone with
+  `freeze-uncertain`, and neither a `SerialMove` nor a cut lifts it.
+- **A statement settles it.** `tadoru zone journal settle-freeze <id> --not-frozen`, with the server
+  stopped, records its row in the ledger, and the next start serves the zone. `--frozen-at` with the
+  head serial serves it frozen.
+- **A hand edit gets its serial.** An edit that changes one record and keeps the serial serves the
+  next serial, and the file of the configuration root holds it.
+- **A zone made again counts from its apex.** A zone of `home.arpa` served 40 and was deleted. A new
+  zone of `home.arpa` under another id serves 41.
+- **The 2^31 case moves.** A static zone and a dynamic zone, each exactly 2^31 from its row, move
+  past the row, the dynamic one by a plan of several steps.
+- **A lost witness stops the zones.** A deleted `serials.sqlite` stops every zone of the operator. A
+  `raise` of one apex lifts that zone alone, and `accept` lifts the rest that serve.
+- **A failed write changes nothing.** A write that fails through the seam refuses an update with
+  SERVFAIL, and the zone keeps its old serial and records.
+- **The transfer half** of the test of Decision 12 lands with `02-axfr.md`: a restored zone
+  transfers with the moved serial.
+
+## References
+
+- [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) - serial number arithmetic, and why its
+  order holds over half the space alone.
+- [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.5 - how a secondary follows
+  a serial.
+- [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 3.3.13 - the SOA record and its
+  serial.
+- [RFC 2136](https://datatracker.ietf.org/doc/html/rfc2136) section 3.6 - the serial of an update.
+- [RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936) section 3.2 - one serial, one set of
+  records.
+- [RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995) - IXFR, which depends on that rule.
+- `09-authoritative-zones/08-zone-defaults.md` - the schemes of a serial, and the rollback rule with
+  its case B.
+- `09-authoritative-zones/06-freeze-thaw.md` - the hand edit, the freeze, `--serial-bump`, and the
+  parked typed witness of a freeze.
+- `09-authoritative-zones/05-dynamic-updates.md` - the journal, the cut and the remake.
+- `03-config-store-and-api/14-backup-restore.md` - what a backup carries and what a restore does.
+- `00-project/05-storage-layout.md` - the files of the state root.
+- ADR-005, ADR-007, ADR-012, ADR-022, ADR-037, ADR-068, ADR-069, ADR-070, ADR-075, ADR-079, ADR-082,
+  ADR-095 Decisions 6 and 12, ADR-156, ADR-170, ADR-172, ADR-191 and ADR-194.

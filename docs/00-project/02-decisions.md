@@ -6308,3 +6308,453 @@ ECR-007 of the lane) and of the review (REC-001 to REC-006, RECA-001 to RECA-008
     then passes its room, a checkpoint writes the export, as before (ADR-094), and the serial move
     of a rollback keeps the old serial with its `Unwritten` warning (review RECA-005).
   - The last consequence of ADR-173 is done.
+
+## ADR-190: A zone is transferred over plain TCP to the clients of its `[[transfer.allow]]` rules, inside its `query_from` and that of its children, and a transfer reads one snapshot
+
+Decided 2026-10-27 and 2026-10-28, with the design of `12-zone-replication/02-axfr.md`. The
+maintainer decided the shape of the rules and the rule of a child on 2026-10-27. On 2026-10-28 the
+maintainer decided the rest: the rule that reaches a whole family, the rule that reaches past
+`query_from`, the code for a name that this server does not hold, the limits as constants, the zone
+with an ANAME, the code past a limit, and plain TCP alone. Findings AXC-002, AXC-007, AXC-008,
+AXC-009, AXC-010, AXA-02, AXA-05, AXA-10, AXA-15.
+
+- **Context:**
+  - Every build since phase 01 answers AXFR and IXFR with REFUSED for every name.
+  - A transfer hands over a whole zone in one answer. A query hands over one name. So the access
+    rule of a transfer protects more than `query_from` does.
+  - RFC 5936 section 5 asks four things of an implementation. It restricts transfers to chosen
+    clients. It takes addresses and ranges. It lets an operator open transfers to all. It is not
+    open to all by default.
+  - The project's security rule for anything reachable over a network is private by default, with
+    an explicit allow.
+  - TSIG arrives in `05-tsig.md`, and a zone then names the keys allowed to transfer it. Two flat
+    lists, one of networks and one of keys, cannot say "network A with key A, or network B with key
+    B". Either combination of two lists makes a cross product (AXC-002).
+  - The update path already decides who learns that a zone exists
+    (`pipeline::update::zone_verdict`).
+  - A parent zone holds the NS set, the DS set and the glue of each cut. Where this server also
+    holds the child, the query path hides those from a client outside the `query_from` of the child
+    (`Policy::may_ask`). A transfer of the parent hands them over (AXA-02).
+  - The query rate limit counts only clients inside the recursion list (`DnsService::limited`), and
+    an authoritative server answers clients outside it (AXC-007).
+  - A transfer that holds an old version of a zone keeps it in memory. A large zone holds many names
+    and maps beside its records (AXC-008).
+  - ADR-068 refuses the transfer of a zone that holds an ANAME.
+- **Decision:**
+  1. A zone names who can transfer it in `[[transfer.allow]]` rules. Inside one rule, every
+     condition must match. Across rules, any one rule allows. This decision has one condition,
+     `from`, a list of networks in the forms of `query_from`. `05-tsig.md` adds the condition `key`.
+  2. The rules stand in `[zones]` of `server.toml` as `[[zones.transfer.allow]]`, and in `zone.toml`
+     of a primary as `[[transfer.allow]]`, which replace the rules of `[zones]` whole. There is no
+     rule by default, so no address can transfer any zone, loopback included. A file holds at most
+     16 rules, and a `from` at most 64 entries.
+  3. A client can transfer a zone where three things hold: a rule allows it, its address is inside
+     the `query_from` of the zone, and its address is inside the `query_from` of each child zone of
+     this server at a cut of the zone. A child is an operator's zone, turned on, whose apex is a
+     cut. The address is the one that `query_from` judges.
+  4. The check of a revision warns, and refuses nothing, in five cases:
+     - a rule that reaches a whole family of addresses
+     - a rule that the `query_from` of the zone does not cover whole
+     - a rule that the `query_from` of a child does not cover whole
+     - a zone with an ANAME that a rule reaches
+     - a record too large for any message
+  5. A transfer is served over plain TCP alone. Every other transport answers REFUSED.
+  6. The codes follow the rule of the update path:
+     - A name below the apex of an operator's zone that answers, from a client that the zone allows:
+       NOTAUTH, with Extended DNS Error 20.
+     - Every other name or client the zone does not allow: REFUSED, with Extended DNS Error 18 over
+       TCP. A zone turned off and a stub zone read as a name outside every zone. The stub check
+       comes before the search for the covering zone, because a stub sits at a cut of a primary
+       (AXA-05).
+     - A zone that is stopped, or that the serial witness holds, to a client it allows: SERVFAIL.
+     - A zone that holds an ANAME, or whose child refuses the client, to a client it allows: REFUSED
+       with code 18 and a text.
+     - A transfer past a limit: SERVFAIL.
+     - A fault of shape: FORMERR. An AXFR query holds no record in its answer or authority section.
+       An IXFR query holds one SOA in its authority section. The additional section holds at most
+       one OPT record and nothing else until `05-tsig.md`, so a TSIG record gets FORMERR (AXC-009).
+  7. A transfer reads the `Arc<Zone>` that answers at the moment of the decision, and sends that
+     zone to its end. It holds nothing of the `Policy` (AXA-15). A revision during the transfer does
+     not cut it. A withdrawn trust in the relay of its connection does (ADR-193).
+  8. A transfer has limits of its own, apart from recursion, as constants of this decision:
+     - 10 transfers at once on the server, and 2 for one address and for one prefix.
+     - 6 starts a minute for one address, and 12 for one prefix. A refusal counts.
+     - 1 GiB of messages an hour for one address.
+     - 2 versions of one zone held by transfers after the live set moved on, and 256 MiB for all
+       such versions, by `Zone::footprint`, which a benchmark measures.
+     - 10 minutes for one transfer, and 10 seconds for each message to reach the peer.
+
+     The counters live in `DnsService`, so a revision does not reset them. A query past a limit gets
+     SERVFAIL.
+- **Rejected:**
+  - Flat lists of networks and of keys. They cannot tie a key to a network (AXC-002).
+  - A transfer of the parent without the cuts that a child hides. The secondary then holds a zone
+    with a cut taken out under the serial of the whole zone, which is two contents for one serial.
+  - Loopback allowed by default. A local program that is not the server's own user cannot read the
+    zone files. With loopback allowed, it reads the zone through the listener.
+  - Refusing a rule that reaches every address. RFC 5936 asks for a way to open a zone to all.
+  - Refusing a revision whose rule reaches past `query_from`. The rules of `[zones]` are a default
+    for every zone, and that refusal makes the default unusable where one zone narrows `query_from`.
+    The client is refused at run time instead, which fails closed.
+  - NOTAUTH for every name this server does not hold. It tells any client which zones exist.
+  - The query rate limit for a transfer. It skips the clients outside the recursion list, which are
+    most of the clients of an authoritative zone (AXC-007).
+  - A count of records alone for the retained memory. It misses the names and the maps (AXC-008).
+  - Transfers over DNS over TLS now. RFC 9103 adds rules of its own, and a transfer over TLS that
+    follows half of them is a partial XoT.
+- **Consequences:**
+  - A default install transfers nothing.
+  - `zone` gains `TransferRule`, `TransferRules`, `Requester`, `Zone::footprint`, `Zones::at_apex`,
+    `Zones::children_at_cuts` and `Overrides::with_transfer`. `Overrides::new` keeps its eight
+    callers.
+  - `dns_proto::IpNet` gains `covers`, for the warnings.
+  - `manual/configuration.md`, `manual/zones.md`, `manual/troubleshooting.md`,
+    `manual/observability.md`, `manual/query-log.md`, `manual/rfcs.md` and the generated
+    `manual/api.md` gain the rules, the refusals, the metrics and the row.
+  - RFC 5936 becomes `partial`.
+
+## ADR-191: The serial witness is a feature of its own, and it lands before AXFR
+
+Decided by the maintainer on 2026-10-27. Finding AXC-001.
+
+- **Context:**
+  - ADR-095 Decision 12 puts the witness in this phase. The exit criteria of the phase hold its
+    rule, with a test that asks the SOA of a restored zone directly and for a transfer.
+  - A transfer is the first thing that follows the serial of a zone of this server. A BIND secondary
+    transfers only where the serial moved ahead. After a restore or a remade journal, a serial can
+    go back, and the secondary keeps its copy. After a hand edit that keeps the serial, the
+    secondary keeps the old content. No log shows either split.
+  - The first draft put the witness after AXFR, and refused every transfer rule until it landed. The
+    code of AXFR then landed with its BIND test and its fuzz campaign waiting for the next feature,
+    against the order of the features (AXC-001).
+  - The phase notes also leave two rules to this phase: a hand edit that changes records and keeps
+    the serial, and the serial of a rollback of a static zone.
+- **Decision:**
+  1. The witness is `01-serial-witness.md`, the first feature of the phase. AXFR is `02-axfr.md`,
+     and every later feature moves down by one: `03-ixfr.md` to `10-local-root.md`.
+  2. AXFR lands working, with no refusal of its rules in the check of a revision. Its BIND test and
+     its fuzz targets run in its own file.
+  3. A zone that the witness holds answers SERVFAIL for every name, so a transfer reads it as a
+     stopped zone. The transfer needs no rule of its own for the serial.
+  4. The witness file decides the hand edit that keeps a serial, and the serial of every rollback.
+  5. The test of Decision 12 lands in two halves: the SOA of a restored zone with the witness, and
+     its transfer with AXFR.
+- **Rejected:**
+  - The witness after AXFR, with transfers refused until it lands. The code of a feature then lands
+    while its tests wait for another feature (AXC-001).
+  - The witness inside the file of AXFR. It doubles the file, and puts a storage design under the
+    review of a protocol design.
+  - No gate, with the witness later. A restore or a remade journal then splits a secondary from this
+    server, with no word in a log.
+- **Consequences:**
+  - `00-phase.md` lists `01-serial-witness.md` first, and its note that gave the serial rule to IXFR
+    now gives it to the witness. No GitHub issue of a feature of this phase exists yet, so no title
+    changes.
+
+## ADR-192: The reader of a transfer lands with the serving half in `dns-proto`, with three modes, and the secondary zone waits for `09-secondary-zone-types.md`
+
+Decided 2026-10-28, with the design of `12-zone-replication/02-axfr.md`. The maintainer decided the
+question of what of the consuming side lands with the serving half. Findings AXC-003, AXC-011,
+AXA-06, AXA-07, AXA-17.
+
+- **Context:**
+  - `00-phase.md` names this feature "serve and consume". `09-secondary-zone-types.md` owns the
+    secondary zone kinds, the clamps of the SOA timers and EDNS EXPIRE.
+  - To consume a transfer, a server needs five things:
+    - a reader of the stream of messages
+    - a client that opens the connection and sends the query
+    - a zone kind that names its primaries
+    - a file of the node for the received zone, `STATE_ROOT/zones/<zone-id>/secondary.zone`
+    - the timers of refresh, retry and expire, with the atomic load of RFC 5936 section 6
+  - Only the reader is protocol logic over untrusted input. The other four are the life of a zone
+    kind.
+  - The serving half needs a strict, independent check of each stream it writes, for AXFR and for
+    the two answers to an IXFR of this feature: the whole zone, and one SOA (AXC-003, AXA-06).
+- **Decision:**
+  1. `dns_proto::transfer` holds the writer of one message, `Pack`, and the reader of a whole
+     answer, `Reader`. Both are pure, with no IO, and never panic on input.
+  2. `Reader::new` takes the mode of the answer: `Axfr`, `IxfrFull` or `IxfrCurrent`. The reader
+     gives the records only once the answer is whole.
+  3. The limits of the reader count what arrives, duplicates included (AXA-07). An error of a code
+     is `TransferError::Rcode(Rcode)` (AXA-17).
+  4. The tests of the serving half read every answer back through the reader. The fuzz target of the
+     reader checks every rule of its table on its own, in each mode (AXC-011).
+  5. The client exchange, the secondary zone kind, `secondary.zone`, the timers, the atomic load and
+     the compile of the received records wait for `09-secondary-zone-types.md`. `03-ixfr.md` extends
+     the reader for the incremental form.
+- **Rejected:**
+  - Every part of the consuming side here, with a minimal secondary kind. The later file then
+    designs the kind again around a kind that already ships.
+  - The reader later too. The serving half then lands with a checker in its tests that is not the
+    reader, and the first fuzz run of the reader comes several features later.
+  - The reader in `zone`. It reads messages, not zones.
+- **Consequences:**
+  - Some public code of `dns-proto` has no caller outside tests until `09-secondary-zone-types.md`.
+
+## ADR-193: A transfer is a value that the pipeline hands to the stream transport, which queues its messages with a cancel token, and the TCP loop drains at a half-close
+
+Decided 2026-10-28, with the design of `12-zone-replication/02-axfr.md`. Findings AXA-01, AXC-004,
+AXC-005, AXC-006, AXA-03, AXA-04, AXA-09.
+
+- **Context:**
+  - `DnsService::handle` writes one message into one buffer and returns a `Response`. A transfer
+    answers one query with many messages.
+  - The TCP loop reads a query, reserves one slot of a channel of 100, and a task of the connection
+    answers into that slot. A writer task drains the channel under a write timeout of 10 seconds.
+  - The reader closes a connection after 10 seconds without a query. Its timer is armed around one
+    read of the length, and a read that the timer cancels loses the octets that it read
+    (AXC-004, AXA-03).
+  - An end of file cancels every query in flight today. RFC 5936 section 4.1.2 cancels the transfers
+    of a connection that is "closed remotely" (AXC-005, AXA-04).
+  - A queue shared by a transfer can be full at its deadline, with the producer waiting for a slot.
+    An error message at the end then has no bounded way out (AXC-006, AXA-09).
+  - The gate of a connection bounds how long its admitted queries run after a revision withdraws the
+    trust in a relay. With an admission of 10 minutes, a transfer streams a whole zone to an address
+    that the policy no longer trusts (AXA-01).
+- **Decision:**
+  1. `DnsService::handle_stream` is the entry point of a stream transport. It returns `Streamed`:
+     either a `Response`, as `handle` does, or a `Transfer`. `handle` stays the entry point of every
+     other transport, and its type cannot carry a transfer. An IXFR answered with one SOA is a
+     `Response`, and takes no place of a transfer.
+  2. `pipeline::Transfer` owns what the stream needs: the `Arc<Zone>`, the ID, the question, the RD
+     bit, the OPT record, the permits, the octet counter, the deadline and the gate. Its messages
+     come from an iterator that borrows it.
+  3. Each item of the channel carries the transfer it belongs to, with a cancel token. One transfer
+     holds at most 8 items. The wait for each slot counts against the deadline. The writer skips an
+     item whose token fired.
+  4. Every end path of a transfer either queues one terminator, SERVFAIL with a copy of the
+     question, within `WRITE_TIMEOUT`, or closes the connection. A transfer at its deadline, past an
+     oversized record, or on a drain first fires its token.
+  5. A transfer is admitted once, as a query. It takes no second admission, and never enters the
+     `latest` deadline of the gate. It reads the gate before each message, and a drain ends it.
+  6. The read of the length is one pinned future across the ticks of the idle timer. The idle timer
+     is off while a transfer of the connection streams, by a count and a `Notify`.
+  7. A TCP half-close drains every admitted answer, ordinary queries and transfers, each within its
+     own deadline. A reset or a failed write cancels them all. RFC 5936 section 4.1.2 says "closed
+     remotely", and this reads it as a connection that can no longer carry an answer. The feature
+     file marks the reading.
+- **Rejected:**
+  - A new variant of `Response`. Every transport then matches a transfer that it never gets.
+  - A sink trait that the pipeline writes into. A trait with one implementation is against ADR-006.
+  - A transfer that takes the connection for itself. RFC 5936 section 4.1.2 asks for other queries
+    on the same connection.
+  - A second admission of the transfer for its 10 minutes. It moves the bound of a drain past what
+    the PROXY design promises (AXA-01).
+  - An end of file that drains transfers and cancels ordinary queries. One connection then follows
+    two rules (AXC-005).
+  - An end of file that cancels everything. A client that closed its half after its query then gets
+    no answer, whatever it asked.
+- **Consequences:**
+  - DNS over TLS shares the loop, so `06-xfr-over-tls-quic.md` opens a transfer there by the check
+    of the transport in the pipeline.
+  - The end of file changes for ordinary queries too: they now drain rather than cancel.
+
+## ADR-194: A durable witness per apex holds its first serial, its last serial and a digest, every writer counts from it, and the guarantee holds inside half the serial space (amends ADR-095 Decision 12 and the last exit criterion of phase 12)
+
+Decided 2026-10-27 and 2026-10-28, with the design of `12-zone-replication/01-serial-witness.md`. It
+builds ADR-095 Decision 12. The maintainer decided five questions on 2026-10-27:
+
+- the bound at half the space
+- a lost history per apex
+- the fence of a restore onto a new machine
+- the stop on an uncertain freeze
+- a statement of the operator as the way out of that stop
+
+On 2026-10-28 the maintainer decided the other questions: where the witness lives, whose it is, when
+it moves, the digest, the hand edit that keeps a serial, where a move is written, the order of the
+writes, and the rows of a deleted apex. The findings of the review of Codex (SWC-001 to SWC-010) and
+of Athena (SWA-01 to SWA-15) are folded in.
+
+- **Context:**
+  - ADR-095 Decision 12 sets the rule: the serial of an apex never goes behind one that it served,
+    one serial never names two contents, and a durable witness per apex holds the last serial and a
+    digest. It survives a restore, a delete and a zone made again under another id. A zone moves its
+    serial past it before it serves, or it does not serve, an SOA query included.
+  - RFC 1982 order is not transitive over an unlimited history. After 2^31 moves the newest serial
+    is undefined against the first, and after 2^32 a serial comes back with other content. So the
+    rule of Decision 12 cannot hold over an unlimited history with 32-bit serials (SWC-001).
+  - Phase 09 has seven ways to break the rule: a restore, a rollback after a delete, a cut journal,
+    a remade journal, a zone made again, a hand edit that keeps its serial, and a change of apex.
+  - A restore replaces `control.sqlite` and every file of the configuration. It leaves
+    `aging.clock`, a file of the node, alone (ADR-156).
+  - A lost journal stops its zone until an operator acts (ADR-079). A lost aging clock holds aging
+    (ADR-156).
+  - The journal is the only record of a freeze, and a damaged frame, a lost journal or a remake can
+    lose it. The typed freeze witness of `06-freeze-thaw.md` is parked (SWC-005).
+  - `replay_and_publish` holds the lock of the applier through the publish and the settle of the
+    recovery. A writer sent from inside it locks again, and a writer sent around the applier skips
+    the owed result of ADR-095 and ADR-170 (SWC-004).
+  - A move depends on inputs of one node: a crash, a merge, `raise`, `accept` and the clock of a
+    scheme (SWC-006, SWA-09).
+  - Phase 13 can change signed records without a change of the unsigned zone (SWC-007).
+- **Decision:**
+  1. **The bound.** Each apex keeps F, the first serial that it ever served. Every serial that it
+     serves lies less than 2^31 ahead of F. A serial at or past the bound, or a move that reaches
+     it, is refused, and the zone stops with the reason `witness-bound`. `tadoru zone witness reset
+     <apex>` starts the history again on purpose. This amends Decision 12 and the last exit
+     criterion of phase 12: the two rules hold inside that bound. On such an arc RFC 1982 order is
+     total, so F, the last serial W and its digest are enough to hold both rules.
+  2. **The store.** `STATE_ROOT/serials.sqlite`, a store of the node of one concern, with the
+     concrete type `state::SerialWitness`. A row per apex holds F, W, a digest, the version of the
+     digest and a state, `served` or `fenced`. A store row holds `history_lost`. A row stays after
+     its zone goes, up to 100,000 rows. The limit holds for a seed, a writer, a merge, `accept` and
+     `raise`. The store allows only the changes of a table of transitions, by the kind of each write
+     (SWR-001). A W never goes back or reaches the bound. Only `reset` moves F. Only an audited
+     `accept`, `raise` or `reset` turns `fenced` into `served`. Every write at an equal W, by a
+     writer, an `accept` or a restore, needs an equal digest of the same version (SWD-001, SWE-001).
+     An `accept` that fails it names `raise` or `reset`. A `raise` of a row that exists leaves W
+     plus 1 inside the bound, so the move past W has room (SWD-002). Each of the three commands
+     writes an audit row in `control.sqlite` at `received`, with the actor and the old and the new
+     rows. It then writes the witness, and settles the audit row last. The transaction of the
+     witness also writes three values into a table `applied`: the id of the command, the lineage of
+     the store, and the fingerprint of the intent. The id holds 128 fresh random bits, so an older
+     ledger cannot reuse it. Every writer of the witness first settles each audit row left at
+     `received`, by that table and with no comparison of values (SWD-003, SWE-002). The start, a
+     restore and its revision are such writers. A missing id proves failure only in the store of the
+     same lineage. A new lineage, or a lost history since the audit row, settles it `unknown` with a
+     log line (SWF-003). A restore settles each restored audit row at `received` as `unknown`. A
+     merge takes the union of `applied` by id, and an id with two fingerprints fails the restore
+     before any merge. Each entry holds its own settle and its time, and an entry whose audit row a
+     restore replaced settles `unknown`, for good (SWG-002). An entry stays while it is open and 30
+     days after it settles, up to 100,000 entries (SWF-004). A restore fills at most 99,000. So
+     1,000 places stay for `accept`, `raise` and `reset`. Each of them deletes the oldest settled
+     entries where it needs a place. A restore runs the preflight of the union, the prune and the
+     merge in one transaction. `config` is the one writer of the witness. It is the node's, not
+     replicated.
+  3. **The digest.** `zone::ContentDigest`, BLAKE3 in two parts (SWD-005). The transferable part
+     covers the sorted, uncompressed wire forms of the records that a transfer sends, with the case
+     of names kept: `Zone::transferable`, which `02-axfr.md` holds equal to the set of a transfer.
+     A separate ANAME part covers the ANAME records of the zone, which no transfer sends. Records
+     turned off and the times of aging are in neither part. A row of an older `digest_version` moves
+     its serial once.
+  4. **The judgment.** `zone::Witnessed::judge` gives `Same`, `Ahead`, `MovePast { to, reason }` or
+     `Stop(Bound | Fenced | HistoryLost)`. A move takes `scheme.next(W, now)`.
+  5. **The order.** The row moves before each publish of a new content: judge, move, write the row
+     and sync, commit the source, publish. A failed write refuses the change before anything else is
+     written. A crash after the row costs one extra serial, never a serial that goes back.
+  6. **The serve gate.** `ConfigManager::serve_gate` runs every move of a zone from not serving to
+     serving (SWA-04). Its callers are a start, a generation, a zone turned on and a thaw. The
+     settle of an owed result, a stop of ADR-170 or ADR-172 that lifts, and a `SerialMove` that
+     lands call it too.
+  7. **The writers.** Every journal writer counts its serial from the row, and an SOA that an update
+     sends is judged too. A generation moves a serial in the staged text through `serial_moved`. It
+     records the digest of the text it replaced, so a start finishes its projection. A thaw judges
+     against the row and stays one frame, from the frozen head H. The journal rules of phase 09 do
+     not change (SWD-004, the maintainer's choice). The table of transitions itself holds the bound
+     from H (SWE-003, SWF-005). On a zone that is frozen or `freeze-uncertain`, `raise` and `accept`
+     keep W less than 2^31 - 1 ahead of H. Past that, each is refused, and names the thaw first. No
+     refusal of this bound names `reset`, which keeps W and so helps nothing (SWF-007). A generation
+     that makes a zone over a kept frozen journal checks the same bound before it publishes. So W
+     plus 1 is always one step ahead of H. `--serial-bump` moves with no record change. A rollback
+     counts from the row, which closes case B. Its four cases that kept a serial become stops.
+  8. **`SerialMove`.** Where no generation runs, the server publishes the zone stopped with the
+     reason `witness`, under the lock of the replay. It settles the recovery, releases the lock, and
+     submits `Payload::SerialMove` with the origin `ChangeOrigin::Witness`. It is a full journal
+     writer: the owed result first, the lineage, the difference and the stop checks. It writes up to
+     three change transactions, each ahead of the one before, so that each one replays (SWA-01). A
+     zone whose edit waits in the configuration root is moved by the generation of that edit
+     instead.
+  9. **The freeze.** A zone whose freeze state is not certain stops with the reason
+     `freeze-uncertain`. That covers a journal that does not read whole, and a journal that is gone.
+     It covers a remake that did not read the journal it replaced, or found that it ended frozen.
+     Neither `SerialMove`, nor a cut, nor a remake passes the stop. A frozen zone behind its row
+     stops until `thaw --serial-bump`.
+  10. **The statement of a freeze state.** The way out of `freeze-uncertain` is `tadoru zone journal
+      settle-freeze <zone-id>`, with the server stopped, under the lock of the state root. It takes
+      one of two flags. `--not-frozen` writes no frame. `--frozen-at <serial>` names the serial at
+      the head of the current journal, and appends a freeze frame there. Any other serial is
+      refused. So is a W of the row 2^31 - 1 or more past that head (SWE-003). That refusal names
+      `--not-frozen` and a restore of a backup. It follows the protocol of a journal command of
+      ADR-079 (SWR-004). It finishes the work that a crash left, and refuses a state of ADR-170. It
+      records itself at `received`, appends and syncs once, records its place and the highest
+      sequence, and settles once. Its settled row, of the kind `settle-freeze`, holds the zone, the
+      journal id and the sequence after the append. It also holds the statement, the actor `uid:<n>`
+      and the time. The prune of the ledger keeps it, as a row of a journal command. A row at
+      `received` counts only where its frame is at its place. The next start reads it: where the
+      journal and the sequence match, the freeze state is certain, and the zone goes through the
+      serve gate. A later remake makes a journal with a new id, so the zone needs a new statement. A
+      cut that keeps the place carries it, and a prune keeps it. Its success text promises a start
+      that serves only where no other stop remains.
+  11. **The first start.** It opens or makes the file, seeds and syncs the rows, then writes and
+      syncs the mark `witness_since` in `control.sqlite`, then publishes. A file with no mark is
+      reconciled, and never made again or cut (SWC-008).
+  12. **A lost witness.** A mark with no file, or a file that does not read, makes a new file with
+      `history_lost` set for good. Every apex with no row then stops with `witness-history-lost`.
+      `tadoru zone witness accept` writes a row for each zone that serves now, from its serial and
+      digest. `raise <apex> <serial>` writes a row for one apex. A new row takes F and W at that
+      serial. A row that exists keeps F, and takes a W ahead with room for one more step. A zone
+      with no row stays stopped until a `raise` names it. In such a store no start seeds a row, and
+      every row that a restore adds or raises comes in `fenced` (SWF-001).
+  13. **Backup and restore.** `tadoru backup` carries a copy. `tadoru restore` first checks the
+      union of the local and the archived apexes against the limit, and fails before any merge where
+      it passes (SWR-005). It then merges the copy into the local file. A new apex comes in with its
+      rows, `fenced` where the store has `history_lost` (SWF-001). With one first serial, the W that
+      is ahead wins. A fence comes first: `fenced` on either side, or a lost history, gives
+      `fenced`, whatever the digests (SWF-002). Two `served` rows can share F and W and differ in
+      the digest or its version. Then the local row stays, so only the local content serves at W,
+      and other content moves past it (SWE-001). With two first serials, the local F stays and the
+      row becomes `fenced`. `fenced` on either side stays `fenced` through every later restore
+      (SWR-002). A restore can come onto a node with no witness of its own. Each restored row is
+      then `fenced`, and `history_lost` is set. So each restored zone stops until `accept` or
+      `raise`. The revision of the restore moves each restored serial past the merged rows. Before
+      any change, the restore checks each frozen journal that phase 09 lets through against the
+      bound from its head (SWE-003, SWF-006). The four kinds of such a journal are all covered, a
+      state root whose manager does not open included. It reads the zone id from the header of the
+      journal and H from its freeze frame. It takes the apex from the staged `zone.toml` of that id,
+      which the next start reads, and the merged W from the staged merge (SWG-003). The run with
+      `--yes` does it again under the lock of the state root, right before its first change. It
+      fails where the bound fails, and where it cannot read H or the merged W.
+  14. **Later phases.** Phase 13 extends the digest to the records that it generates and moves the
+      serial before they change. Phase 14 carries the chosen apex, serial and digest in the
+      replicated command of each change, or makes the witness shared.
+  15. **What the guarantee covers.** The two rules hold for the commands that this server supports:
+      the start, every generation, every journal command, the commands of `tadoru zone witness`,
+      `settle-freeze`, `tadoru backup` and `tadoru restore` (SWG-001). Four changes are outside
+      them:
+
+      - a hand copy of `serials.sqlite`
+      - a snapshot of the state root put back
+      - an edit of the file with a tool of SQLite
+      - a lost state root with the configuration root kept
+
+      A copy of the file comes back by `tadoru restore` alone, into the store, and fenced where the
+      history is lost. No way out of a lost witness puts the old file back by hand. The storage
+      layout, `manual/backup.md` and `manual/troubleshooting.md` say so in one line.
+- **Rejected:**
+  - A guarantee over an unlimited history. It cannot hold with 32-bit serials (SWC-001).
+  - A bound by the expire time of the secondaries. A server does not know which secondaries exist,
+    or how long each keeps a copy.
+  - A table of `control.sqlite`. A restore replaces that file, which takes the rows back.
+  - A text file written by rename. A whole file and two syncs for each update.
+  - A witness moved at each transfer alone. A serial that a client saw in an SOA answer counts too.
+  - A digest of the unsigned zone alone. Signing then gives one serial two contents (SWC-007).
+  - The canonical form of RFC 4034 for the digest. It folds the case, and a transfer keeps it.
+  - Refusing a hand edit that keeps its serial. Every homelab edit then needs a serial too.
+  - A `SerialMove` sent from inside the replay, or around the applier (SWC-004).
+  - One global `accept` that clears a lost history. It forgets the deleted apexes (SWC-003).
+  - A restore onto a new machine that serves the serials of its archive (SWC-002).
+  - A `SerialMove` past an uncertain freeze. It writes into a zone that an operator froze (SWC-005).
+  - A restore of a backup as the only way out of an uncertain freeze. A disk fault then stops one
+    zone until a restore, though the operator knows its state.
+  - A copy of the mark in `bootstrap.toml`. The service cannot write that file.
+  - A file put back by hand as a way out of a lost witness. A copy keeps a lineage that reads as
+    valid, and it misses what this node served since (SWG-001).
+  - The apex of a frozen journal read from its frames. A freeze frame holds no record, and phase 09
+    lets an apex change while a zone is frozen (SWG-003).
+- **Consequences:**
+  - The last exit criterion of phase 12 and Decision 12 state the bound.
+  - `docs/00-project/05-storage-layout.md` gains `serials.sqlite`, of the node, not secret, and not
+    replaced by a restore, with the two losses that the witness cannot see: a snapshot of the whole
+    state root put back, and a lost state root with the configuration root kept.
+  - Each update pays one more sync, which a benchmark measures, with a histogram of its time.
+  - A hand edit can come back to the configuration root with a new serial.
+  - Case B of `08-zone-defaults.md` closes. A rollback that cannot move a serial stops its zone.
+  - A remade journal whose old journal did not read stops its zone until the operator states its
+    freeze state, while the typed freeze witness stays parked. The server cannot check that
+    statement, and the ledger records who made it.
+  - The notes of `13-dnssec-signing/00-phase.md` and `14-clustering/00-phase.md` carry the duties of
+    those phases.
+  - `manual/zones.md`, `manual/troubleshooting.md`, `manual/backup.md`, `manual/observability.md`,
+    `manual/cli.md` and the generated `manual/api.md` change. They gain the rule, the bound, the
+    stops, the merge, the fence and the metrics. They also gain the four commands of `tadoru zone
+    witness`, and `tadoru zone journal settle-freeze`.
