@@ -1654,4 +1654,72 @@ DoT, DoH, DoQ) the whole cost of the message, with padding on an encrypted trans
 the plan again, up to three more times (`08-encrypted-transports/05-padding.md`). The message needs the two long names
 first, to fill the table, and every other name must differ from them. This is open, and is an item of
 `02-name-compression.md`. The choices are a cap on the work for one name, or a map in place of the
-scan once the table is large.
+scan once the table is large. The suffix index of the next section closed it.
+
+## The offsets table of the name writer: a suffix index against the scan
+
+Measured 2026-10-28 in release mode, on the code of the commit that records it, on top of
+`70572373`, on the machine of the section above. Other builds ran beside it, at a load average of 2
+to 3, and each process was pinned to one core. The command and the method are those of the section
+above: three runs, the median of the three, each figure the median of seven timings. The counters
+of comparisons that the tests turn on are off in these runs.
+
+The scan is the old table, kept in `crates/dns-proto/src/compress/scan.rs` to hold the index to it,
+so its figures in the first and the last table are measured here, beside the index. The maps are
+the walks of the section above, which skip the chain depths, so they are a little cheaper than a
+real map table would be. The scan figures of whole answers through `write_within` are not measured
+here: the writer has only the index now, and they come from the section above.
+
+The index keeps a node for each distinct name in the message: one label, and the name it is a label
+of. A write walks the candidate from its last label, one child a level, and stops at the first
+miss. `02-name-compression.md` has the design. It writes the same bytes as the scan.
+
+Writing names, in nanoseconds for one name written:
+
+| Case                                                 | Index | Scan      | SipHash map | FNV map |
+| ---------------------------------------------------- | ----- | --------- | ----------- | ------- |
+| 30 writes of 10 hosts, from an empty start           | 88    | 72        | 79          | 101     |
+| 2,000 late hosts, full table of hosts                | 1,293 | 1,915     | 50          | 61      |
+| 8 late names of 8 labels, full table of chains       | 173   | 40,745    | 185         | 191     |
+| 8 late names of 127 labels, full table of long names | 361   | 6,586,362 | 5,527       | 18,879  |
+| The same, the longest names as chains                | 367   | 6,610,176 | 5,562       | 18,861  |
+
+Whole answers through `write_within`, the answer of the section above, in milliseconds:
+
+| Limit                | Scan, from the section above | Index |
+| -------------------- | ---------------------------- | ----- |
+| 1232, a UDP datagram | 34.6                         | 0.2   |
+| 65,535, a stream     | 2,611                        | 0.5   |
+
+A message of 65,535 bytes on many siblings, in microseconds for the message: 240 names of one label
+of 63 bytes under `p.`, any two of which share 62 bytes, then `q.`, then about 3,100 records of 16
+bytes whose name is one of the siblings:
+
+| Name of the records                             | Index | Scan  | SipHash map |
+| ----------------------------------------------- | ----- | ----- | ----------- |
+| The oldest sibling, the last the index looks at | 3,974 | 70    | 119         |
+| The newest sibling, the last the scan looks at  | 170   | 5,733 | 118         |
+
+**The index is right for the bad case.** A late name of 127 labels costs 361 ns, against 6.6
+milliseconds for the scan in these runs, about 18,000 times less, and 15 times less than the map.
+The section above measured the scan at 5.5 milliseconds for the same name; the scan moves with the
+load more than the others. The answer that took 2.6 seconds over a stream transport takes half a
+millisecond. The test `the_index_writes_a_late_name_of_many_labels_in_four_comparisons` counts the
+work, which does not move with the load: 4 label comparisons of 2 bytes each, against 1,390,015 for
+the scan on the same name.
+
+**It costs a small message more.** The 10 hosts of a small answer cost 88 ns a name against 72 for
+the scan in these runs, 23 percent more. Earlier runs gave 86 against 73 at a load of 7, 18 percent,
+and 81 to 84 against 59 to 64 at a load of 1, 27 to 42 percent. Part of the difference is the read
+back: before the writer emits a pointer, it compares the copy at the target with the suffix, so
+that a defect of the index can only cost compression. Without it the index took 72 ns at a load of
+1, so the read back is about 10 ns of it. A first version also set up a slot for each of 127 labels
+on the stack for every name, and took 117 ns; the slots now live in the table.
+
+**Many siblings stay linear.** Under one parent, the index compares a name with each sibling until
+it finds it, newest first, as the scan compared it with each entry, oldest first. Each structure has
+an order that it pays for: 4.0 milliseconds for the message of the index, 5.7 for the scan, about
+1.3 microseconds a record, against 0.12 milliseconds for the map, which is 33 times less. The
+siblings here are labels of 63 bytes that share 62, so each comparison reads the whole label. The
+test `many_siblings_cost_the_index_a_comparison_each` counts it: a hit on the oldest of 240
+siblings is 245 label comparisons and 15,431 bytes. That case is open in `02-name-compression.md`.

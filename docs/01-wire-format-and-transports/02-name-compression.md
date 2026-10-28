@@ -268,7 +268,9 @@ about 360 ns, against 5.5 ms for the scan, about 15,000 times less. The answer
 of such names that took 2.6 s over a stream transport takes 0.5 ms. What the
 index does not improve is many siblings under one parent: a late name among 254
 hosts under one name still compares with every host, 1.2 to 1.5 microseconds,
-as the scan did; a map takes 50 ns. The task list holds that as an open item.
+as the scan did; a map takes 50 ns. A message of 65,535 bytes of records whose
+name is the oldest of 240 siblings of 63 bytes under one name costs 4.0 ms,
+against 0.12 ms for a map. The task list holds that as an open item.
 
 **The pointer is read back.** Before the writer emits a pointer, it reads the
 copy at the target from the buffer and compares it with the suffix, as the scan
@@ -391,14 +393,24 @@ new table on an empty buffer.
       half made and is reached but not passed, a target that does not hold the
       name is refused, and a cut inside a name costs compression and not the
       name.
-- [ ] Step 5 of 6: a test with the names of the benchmark that fails on the cost,
+- [x] Step 5 of 6: a test with the names of the benchmark that fails on the cost,
       counted in compared labels and octets, not in time. The test
       `a_miss_on_names_of_many_labels_compares_up_to_every_label_of_every_entry`
-      holds the count of the scan, and the index has to lower it. Measure the
-      index against the scan and the map, a message of 65,535 bytes included.
+      holds the count of the scan, and still does, against the kept scan.
+      `the_index_writes_a_late_name_of_many_labels_in_four_comparisons` holds
+      the index to 4 comparisons where the scan makes 1,390,015. Measured
+      against the scan and the map, a message of 65,535 bytes included
+      (`docs/99-reference/benchmarks.md`).
 - [ ] Step 6 of 6: a fuzz target that compares the index with the old scan, with
       a seed for each limit: the table, offset 16383, the chain, a rewind, and
       an origin past zero.
+- [ ] Many siblings under one parent: the index compares a name with each
+      sibling until it finds it. A message of 65,535 bytes of records whose
+      name is the oldest of 240 siblings of 63 bytes costs 4.0 ms, against 0.12
+      ms for a map (`many_siblings_cost_the_index_a_comparison_each`). A small
+      table of the children of a node, keyed by a hash of the label, would make
+      the step one look; it costs a hash of every label of every name, which a
+      small message pays.
 - [x] Fuzz target: `Name::parse` on arbitrary buffers at every offset, asserting the
       end offset stays in the buffer and that a parsed name survives a write and
       reparse. See `08-fuzzing.md`; first run was clean over about 2.3 million

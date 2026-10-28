@@ -213,6 +213,8 @@ pub struct NameOffsets {
     node_limit: usize,
     /// Room to walk the name being written.
     scratch: Scratch,
+    /// What the walks and the read backs compared.
+    comparisons: Comparisons,
 }
 
 impl NameOffsets {
@@ -226,6 +228,7 @@ impl NameOffsets {
             enabled: true,
             node_limit: MAX_NODES,
             scratch: Scratch::default(),
+            comparisons: Comparisons::default(),
         }
     }
 
@@ -379,7 +382,12 @@ impl NameOffsets {
             let Some(target) = self.nodes[id.index()].target else {
                 continue;
             };
-            if matches_at(message, usize::from(target.offset), &wire[start(level)..]) {
+            if matches_at(
+                message,
+                usize::from(target.offset),
+                &wire[start(level)..],
+                &self.comparisons,
+            ) {
                 pointer = Some((level, target));
                 break;
             }
@@ -464,7 +472,12 @@ impl NameOffsets {
     fn child(&self, message: &[u8], mut next: Option<NodeId>, label: &[u8]) -> Option<NodeId> {
         while let Some(id) = next {
             let node = self.nodes.get(id.index())?;
-            if same_label(message, usize::from(node.label_at), label) {
+            if same_label(
+                message,
+                usize::from(node.label_at),
+                label,
+                &self.comparisons,
+            ) {
                 return Some(id);
             }
             next = node.next_sibling;
@@ -510,8 +523,80 @@ impl NameOffsets {
 /// Does the label at `at` in `message` hold `label`, its length byte and its
 /// octets? The length byte comes first, so a label of another length fails
 /// there.
-fn same_label(message: &[u8], at: usize, label: &[u8]) -> bool {
+fn same_label(message: &[u8], at: usize, label: &[u8], comparisons: &Comparisons) -> bool {
+    comparisons.add(message.get(at) == label.first(), label.len());
     message.get(at..at + label.len()) == Some(label)
+}
+
+/// What a table compared, counted for the tests that hold the cost of a write.
+/// Outside tests it holds nothing and counts nothing.
+///
+/// One comparison of a label of the candidate with a label in the buffer counts
+/// one label, the root included. It counts one octet where the length bytes
+/// differ, and the length byte and the label where they are the same: the
+/// octets that the comparison of the two can read.
+///
+/// A table counts only where a test turns it on ([`Comparisons::on`]), so the
+/// measurement of the benchmark, which is a test too, times the writer alone.
+#[derive(Debug, Default)]
+pub(crate) struct Comparisons {
+    #[cfg(test)]
+    on: bool,
+    #[cfg(test)]
+    labels: std::cell::Cell<u64>,
+    #[cfg(test)]
+    octets: std::cell::Cell<u64>,
+}
+
+impl Comparisons {
+    /// Count one comparison of a label of `len` octets and its length byte, where
+    /// `same_length` says whether the length bytes agree.
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn add(&self, same_length: bool, len: usize) {
+        #[cfg(test)]
+        if self.on {
+            self.labels.set(self.labels.get() + 1);
+            let octets = if same_length { len as u64 } else { 1 };
+            self.octets.set(self.octets.get() + octets);
+        }
+    }
+
+    /// A count that counts.
+    #[cfg(test)]
+    pub(crate) fn on() -> Self {
+        Self {
+            on: true,
+            ..Self::default()
+        }
+    }
+
+    /// The labels and the octets counted so far.
+    #[cfg(test)]
+    pub(crate) fn counted(&self) -> ComparisonCount {
+        ComparisonCount {
+            labels: self.labels.get(),
+            octets: self.octets.get(),
+        }
+    }
+}
+
+/// What [`Comparisons`] counted: labels compared, and the octets of them.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ComparisonCount {
+    labels: u64,
+    octets: u64,
+}
+
+#[cfg(test)]
+impl ComparisonCount {
+    /// What was counted after `earlier`, a count of the same table.
+    fn since(self, earlier: Self) -> Self {
+        Self {
+            labels: self.labels - earlier.labels,
+            octets: self.octets - earlier.octets,
+        }
+    }
 }
 
 /// Is the name that starts at `at` in `message` the same name as `suffix`?
@@ -523,7 +608,7 @@ fn same_label(message: &[u8], at: usize, label: &[u8]) -> bool {
 /// followed. Between pointers at least one label is consumed, which advances
 /// `want` through a candidate of fixed length. So either `at` falls to zero or
 /// `want` runs off the end of `suffix`.
-fn matches_at(message: &[u8], mut at: usize, suffix: &[u8]) -> bool {
+fn matches_at(message: &[u8], mut at: usize, suffix: &[u8], comparisons: &Comparisons) -> bool {
     let mut want = 0;
     loop {
         let Some(&byte) = message.get(at) else {
@@ -542,6 +627,7 @@ fn matches_at(message: &[u8], mut at: usize, suffix: &[u8]) -> bool {
             }
             wire::PLAIN => {
                 let len = usize::from(byte);
+                comparisons.add(suffix.get(want) == Some(&byte), 1 + len);
                 let (Some(written), Some(candidate)) = (
                     message.get(at..at + 1 + len),
                     suffix.get(want..want + 1 + len),
@@ -901,7 +987,7 @@ mod tests {
         out.extend_from_slice(b"\x00\x00\x00\x00\x00\x00");
         out.extend_from_slice(EXAMPLE_COM);
 
-        assert!(!matches_at(&out, 0, EXAMPLE_COM));
+        assert!(!matches_at(&out, 0, EXAMPLE_COM, &Comparisons::default()));
     }
 
     /// A label followed by a pointer back to that same label cycles in the
@@ -910,8 +996,9 @@ mod tests {
     #[test]
     fn a_backwards_cycle_ends_the_walk() {
         let cycle = b"\x01a\xC0\x00";
-        assert!(!matches_at(cycle, 0, b"\x01a\x00"));
-        assert!(!matches_at(cycle, 0, &[b'a'; 300]));
+        let comparisons = Comparisons::default();
+        assert!(!matches_at(cycle, 0, b"\x01a\x00", &comparisons));
+        assert!(!matches_at(cycle, 0, &[b'a'; 300], &comparisons));
     }
 }
 
@@ -1095,6 +1182,9 @@ mod measure {
         lookups: usize,
     }
 
+    /// The most octets a message holds.
+    const MAX_MESSAGE: usize = 65_535;
+
     /// The header gap that a message has in front of its first name.
     const HEADER: usize = 12;
 
@@ -1240,7 +1330,7 @@ mod measure {
         for entry in table.entries.iter().filter(|entry| entry.chain < MAX_CHAIN) {
             let at = usize::from(entry.offset);
             let counted = counted_match(message, at, suffix, &mut work);
-            assert_eq!(counted, matches_at(message, at, suffix));
+            assert_eq!(counted, matches_at(message, at, suffix, &table.comparisons));
             assert!(!counted, "the candidate was to miss every entry");
         }
         work
@@ -1302,7 +1392,10 @@ mod measure {
         let counting = |message: &[u8], at: usize, suffix: &[u8]| {
             counted_match(message, at, suffix, &mut Work::default())
         };
-        assert_eq!(hits(matches_at), 1);
+        let original = |message: &[u8], at: usize, suffix: &[u8]| {
+            matches_at(message, at, suffix, &Comparisons::default())
+        };
+        assert_eq!(hits(original), 1);
         assert_eq!(hits(counting), 1);
 
         // A name of 127 labels that ends in `p` misses at each of its 127 suffixes, and a suffix
@@ -1316,6 +1409,112 @@ mod measure {
             write_work(&chained, &chained_out, &late).labels,
             work.labels
         );
+    }
+
+    /// A name of one label of 63 octets, 62 of them `x` and then `last`, under `p.`.
+    fn sibling(last: u8) -> Name<'static> {
+        let wire = [&[63][..], &[b'x'; 62], &[last, 1, b'p', 0]].concat();
+        Name::parse(&wire, 0).unwrap().0.into_owned()
+    }
+
+    /// 240 siblings under `p.`, which end in the octets 1 to 240, and then `q.`: 242 entries.
+    /// Any two siblings share 62 octets, so a comparison of two reads all 63. Each takes 66
+    /// octets, so 240 of them stay below offset 16383 and every one is a target.
+    fn siblings() -> Vec<Name<'static>> {
+        let mut names: Vec<Name<'static>> = (1..=240).map(sibling).collect();
+        names.push(name("q."));
+        names
+    }
+
+    /// The labels and octets that the index compares to write `name` ([`Comparisons`]).
+    fn index_work(index: &mut NameOffsets, out: &mut Vec<u8>, name: &Name<'_>) -> ComparisonCount {
+        let before = index.comparisons.counted();
+        index.write_compressed(out, name);
+        index.comparisons.counted().since(before)
+    }
+
+    /// A count of `labels` labels and `octets` octets, written as the tests work it out.
+    fn work(labels: u64, octets: u64) -> ComparisonCount {
+        ComparisonCount { labels, octets }
+    }
+
+    /// The least a hit costs: `a.` a second time. The walk compares `a` with the one child of the
+    /// root, and the read back compares `a` and the root: the node count, one label, and one more.
+    #[test]
+    fn a_hit_on_a_name_of_one_label_costs_three_comparisons() {
+        let (mut index, mut out) = (NameOffsets::new(0), vec![0u8; HEADER]);
+        index.comparisons = Comparisons::on();
+        index.write_compressed(&mut out, &name("a."));
+        assert_eq!(index.comparisons.counted(), work(0, 0));
+        assert_eq!(
+            index_work(&mut index, &mut out, &name("a.")),
+            work(1 + 2, 2 + 2 + 1)
+        );
+    }
+
+    /// The names of the benchmark through the index, counted in comparisons, which do not move
+    /// with the load of the machine. The table holds `a^127`, `a^126.b`, `c.` and `d.`; the root
+    /// has four children, d, c, b and a, newest first.
+    ///
+    /// A late name `a^126.p` misses at its last label: four comparisons of one-octet labels, two
+    /// octets each, and no read back. The scan this replaced made 1,390,015 for the same name.
+    #[test]
+    fn the_index_writes_a_late_name_of_many_labels_in_four_comparisons() {
+        let (mut index, mut out) = (NameOffsets::new(0), vec![0u8; HEADER]);
+        index.comparisons = Comparisons::on();
+        for name in long_names() {
+            index.write_compressed(&mut out, &name);
+        }
+        assert_eq!(index.suffix_count(), MAX_ENTRIES);
+        // `a^127` meets an empty root; then `a^126.b`, `c.` and `d.` compare their last label
+        // with the 1, 2 and 3 children the root has.
+        assert_eq!(index.comparisons.counted(), work(6, 12));
+
+        let (mut scan, mut scan_out) = filled(ScanOffsets::new(0), &long_names());
+        scan.comparisons = Comparisons::on();
+        for last in "pqrstuvwz".chars() {
+            let late = long("a", 126, &last.to_string());
+            assert_eq!(
+                index_work(&mut index, &mut out, &late),
+                work(4, 8),
+                "{late}"
+            );
+        }
+        let late = long("a", 126, "p");
+        let before = scan.comparisons.counted();
+        scan.write_compressed(&mut scan_out, &late);
+        assert_eq!(scan.comparisons.counted().since(before).labels, 1_390_015);
+
+        // `a^126` is a suffix of `a^127`: the walk finds `a` after 4 comparisons and goes down
+        // 125 single children, and the read back compares 126 labels and the root. The octets
+        // are 2 for each label of one octet and 1 for the root.
+        let hit = long("a", 125, "a");
+        assert_eq!(
+            index_work(&mut index, &mut out, &hit),
+            work(4 + 125 + 127, 2 * 255 + 1)
+        );
+    }
+
+    /// The case that the index does not improve: many siblings under one parent. A hit on the
+    /// oldest of 240 siblings of 63 octets compares the root's two children, all 240 siblings
+    /// (the oldest is last) and reads back three labels. A miss compares the same, and reads
+    /// back `p.`, which is the pointer it takes. The newest sibling costs one comparison.
+    #[test]
+    fn many_siblings_cost_the_index_a_comparison_each() {
+        let (mut index, mut out) = (NameOffsets::new(0), vec![0u8; HEADER]);
+        index.comparisons = Comparisons::on();
+        for name in siblings() {
+            index.write_compressed(&mut out, &name);
+        }
+        assert_eq!(index.suffix_count(), 242);
+        let (labels, octets) = (2 + 240, 2 * 2 + 240 * 64);
+        let hit = index_work(&mut index, &mut out, &sibling(1));
+        assert_eq!(hit, work(labels + 3, octets + 64 + 2 + 1));
+        // The newest sibling is the first the walk meets: one comparison under `p.`.
+        let newest = index_work(&mut index, &mut out, &sibling(240));
+        assert_eq!(newest, work(2 + 1 + 3, 2 * 2 + 64 + 64 + 2 + 1));
+        let miss = index_work(&mut index, &mut out, &sibling(255));
+        assert_eq!(miss, work(labels + 2, octets + 2 + 1));
     }
 
     /// Nanoseconds for one `find` of `wire`, over `lookups` calls a run.
@@ -1517,6 +1716,25 @@ mod measure {
         // The whole truncating writer on an answer of those names: the two long names that fill
         // the table, and then names of 126 labels, each in a set of its own. The attempts of the
         // writer count: a datagram stops at its limit, a stream message at 65,535 bytes.
+        // A message of 65,535 octets on the siblings: the table, then records of 16 octets, each a
+        // name that hits the slowest sibling for the structure and 14 octets of type, class,
+        // lifetime, length and an address. The slowest is the oldest for the index, which looks
+        // at the newest child first, and the newest for the scan, which looks at the oldest
+        // entry first.
+        println!("\na message of 65,535 octets on 240 siblings, us, median of 7");
+        println!(
+            "{:<48}{:>10}{:>10}{:>10}",
+            "hits on", "index", "scan", "siphash"
+        );
+        for (label, last) in [("the oldest sibling", 1), ("the newest sibling", 240)] {
+            println!(
+                "{label:<48}{:>10.1}{:>10.1}{:>10.1}",
+                sibling_message_us(|| NameOffsets::new(0), &sibling(last)),
+                sibling_message_us(|| ScanOffsets::new(0), &sibling(last)),
+                sibling_message_us(self::sip, &sibling(last)),
+            );
+        }
+
         println!("\nwrite_within of the answer, ms, median of 5");
         for (label, limit) in [("UDP, limit 1232", 1232), ("stream, limit 65535", 65_535)] {
             let ms = median_of(5, || {
@@ -1529,6 +1747,21 @@ mod measure {
             });
             println!("{label:<48}{ms:>10.1}");
         }
+    }
+
+    /// Microseconds to fill a message of 65,535 octets on [`siblings`] with records whose name is
+    /// `hit`, after the table is filled.
+    fn sibling_message_us<T: Writer>(new: impl Fn() -> T, hit: &Name<'_>) -> f64 {
+        median_of(7, || {
+            let (mut table, mut out) = filled(new(), &siblings());
+            let start = Instant::now();
+            while out.len() + 16 <= MAX_MESSAGE {
+                table.write(&mut out, hit);
+                out.extend_from_slice(&[0; 14]);
+            }
+            black_box(&out);
+            start.elapsed().as_secs_f64() * 1e6
+        })
     }
 
     /// The median of `rounds` calls of `time`.
