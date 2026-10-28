@@ -877,8 +877,8 @@ impl<'a> RData<'a> {
     /// points at and nothing else: no allocator header, no rounding to a size
     /// class, no `Vec` capacity past its length. `02-l1-cache.md` names the
     /// accounted bytes and the resident bytes apart for that reason. The cache
-    /// acts on this number and the flood test asserts what the operating system
-    /// reports.
+    /// acts on this number. `crates/cache/tests/memory.rs` measures how far the
+    /// resident memory rises beside it.
     ///
     /// Zero for a payload that owns nothing, such as an address.
     pub fn heap_size(&self) -> usize {

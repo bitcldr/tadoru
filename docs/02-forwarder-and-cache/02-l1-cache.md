@@ -414,10 +414,17 @@ So the two numbers are named separately and neither is confused for the other:
   actually threatens.
 
 The configured limit is on accounted bytes, because that is the number the cache
-can act on. The flood test asserts the process resident size, because that is
-the number that matters. The gap between them is measured once and written into
-`99-reference/benchmarks.md`, and the default limit is set below the real
-ceiling by that margin.
+can act on. The flood test asserts the accounted bytes, because the cache can
+only bound those. `crates/cache/tests/memory.rs` ties the two together. It fills
+a cache in a fresh child process and compares the accounted bytes with the rise
+of `VmRSS`. On the system allocator of glibc, with the cache half full and filled
+from one thread, the process grew by 1.13 to 1.17 times the accounted bytes, for
+one address per name, four, and two sets per name. That is about 15 percent more.
+The test holds the ratio between 1.0 and 1.4. The server fills the cache from
+many threads, so its ratio can differ, and a full cache that evicts was not
+measured. The numbers and the method are in `99-reference/benchmarks.md`. The
+default limit is a small part of the smallest target machine, and nothing derives
+it from a measured ceiling.
 
 ### Eviction and admission
 
@@ -608,10 +615,13 @@ needs a reason from a measurement.
       that looked only at newcomers would never see it happen. A name that grows
       too large is dropped rather than left half-updated, so the cache never
       holds a version of a name that the rule would have refused.
-- [ ] Report accounted bytes and resident bytes separately, and record the gap
-      between them in `99-reference/benchmarks.md`. The accounted number exists
-      and covers the entries and the shard tables; nothing measures the resident
-      one yet.
+- [x] Report accounted bytes and resident bytes separately, and record the gap
+      between them in `99-reference/benchmarks.md`. The accounted number is the
+      metric `dns_cache_accounted_bytes`. The resident one is measured by
+      `crates/cache/tests/memory.rs`, in a fresh child process per case, and
+      it is not a metric: the host already reports the resident size of a
+      process, and the cache cannot say how much of it is its own. The gap is
+      1.13 to 1.17 times (about 15 percent), and the test fails outside 1.0 to 1.4.
 - [x] Accept a record only at the queried name or a name the answer section
       reached by a CNAME from it, and only of the type that was asked for. A
       name the chain reached is not an invitation to store everything there: an

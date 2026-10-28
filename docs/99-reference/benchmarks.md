@@ -800,6 +800,55 @@ writes the cache during a snapshot waits a few milliseconds at the most, once ev
 The file is about a quarter of what the cache accounts for. The limit a load reads is four times
 the budget, so this file is under a tenth of it.
 
+## The cache memory: accounted bytes against resident bytes
+
+Measured 2026-10-27 in release mode, on `ad5e4115` with the test file `crates/cache/tests/memory.rs` of
+the commit that records this added. The machine had 16 cores (AMD EPYC 9R14), glibc 2.26 and
+Linux 5.10, and other builds ran beside it. The server uses the system allocator, so this is the
+ratio on a glibc host. Another allocator gives another ratio. The question is how far the memory of
+the process rises while the cache fills, set beside `Cache::accounted_bytes`, the number that the
+limit `cache_bytes` bounds and that the metric `dns_cache_accounted_bytes` reports.
+
+Each case runs in a fresh child process. The child reads `VmRSS` of `/proc/self/status`, makes
+the cache, fills it with names until the cache accounts for half of its budget, and reads `VmRSS`
+again. Nothing is evicted or refused, and the child checks that. A name is asked for before it is
+stored, as a query does. The names are `host-N.example.com`, and each has this shape:
+
+- `one address`: one A record.
+- `four addresses`: four A records.
+- `two sets`: four A records and one AAAA record at the same name.
+
+The control is a buffer of 64 MiB that the child writes, and the test fails if the process does not
+grow by that much, less 1 MiB. The method: `cargo test -p cache --release --test memory -- --ignored
+--nocapture measure_the_gap`. Three runs. Each row has the numbers of the run with the median ratio
+of that row. One thread fills the cache.
+
+| Shape          | Budget  | Names   | Accounted    | Resident rise | Gap         | Ratio |
+| -------------- | ------- | ------- | ------------ | ------------- | ----------- | ----- |
+| one address    | 16 MiB  | 8,000   | 9,472,212    | 10,878,976    | 1,406,764   | 1.15  |
+| one address    | 64 MiB  | 30,000  | 36,028,020   | 40,587,264    | 4,559,244   | 1.13  |
+| one address    | 256 MiB | 115,000 | 135,258,372  | 153,104,384   | 17,846,012  | 1.13  |
+| four addresses | 16 MiB  | 7,000   | 9,686,532    | 11,358,208    | 1,671,676   | 1.17  |
+| four addresses | 64 MiB  | 26,000  | 34,492,020   | 40,148,992    | 5,656,972   | 1.16  |
+| four addresses | 256 MiB | 101,000 | 135,047,972  | 156,815,360   | 21,767,388  | 1.16  |
+| two sets       | 16 MiB  | 6,000   | 8,877,422    | 10,006,528    | 1,129,106   | 1.13  |
+| two sets       | 64 MiB  | 23,000  | 34,436,910   | 39,075,840    | 4,638,930   | 1.13  |
+| two sets       | 256 MiB | 89,000  | 134,474,862  | 151,977,984   | 17,503,122  | 1.13  |
+
+The three runs of one row differ by at most 0.05 in the ratio, and by less than 0.01 in most rows.
+So the process takes 1.13 to 1.17 times the accounted bytes, about 15 percent more, and the
+accounted bytes fall short of the resident ones, as the design says. The ratio does not grow with
+the budget. Each case filled the cache to half of its budget, from one thread, and evicted nothing.
+The server fills the cache from many threads, which use more than one arena of the allocator, so
+its ratio can differ. A full cache that evicts was not measured either. The 64 MiB of the default
+limit are about 15 percent more in resident memory when the cache is half full of such names, and a
+machine that runs the server adds the rest of the process.
+
+The names are short and the sets are small. A cache of large sets was not measured. The test holds
+the ratio between 1.0 and 1.4. That leaves room for a change of allocator or of hash seed. It fails
+when the cache holds a large table that it does not count, such as the map of names: with the bytes
+of that map left out of the count, the ratio of the case of one address reached 1.65.
+
 ## The cache API: what a browse and a flush of everything hold
 
 Measured 2026-09-27 on commit `096a78d` with the change to `Shard::clear` below, in release mode,
