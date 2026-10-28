@@ -44,14 +44,36 @@ mod wire {
 /// larger and always correct.
 const MAX_CHAIN: u8 = 8;
 
-/// How many suffixes the table holds.
+/// How many suffixes the table records.
 ///
-/// A lookup is a linear scan, so an unbounded table makes a large message cost
-/// quadratic time to write. The count is of suffixes, not of names: a name of
-/// `n` labels contributes up to `n` entries, so a few names with very many
-/// labels can fill the table on their own. Past the limit a name is written in
-/// full, which is larger and always correct.
+/// The count is of suffixes, not of names: a name of `n` labels records up to
+/// `n`, so a few names with very many labels fill the table on their own. Past
+/// the limit a name is written in full, which is larger and always correct. A
+/// full table still offers what it holds, so compression goes on against it.
+///
+/// The limit came from a linear scan, which made a large message cost quadratic
+/// time. The index bounds the work by its node count instead. The limit stays,
+/// because the bytes the writer produces depend on it.
 const MAX_ENTRIES: usize = 256;
+
+/// The most labels a name holds: two octets each at the least, and the root.
+const MAX_LABELS: usize = (Name::MAX_WIRE - 1) / 2;
+
+/// The most nodes the index can hold.
+///
+/// A node is made only by a name that records at least one suffix. Each new
+/// node of a recorded label carries that label's entry, so those number at most
+/// [`MAX_ENTRIES`]. A name can also make nodes for labels it could not record,
+/// because the table filled or offset 16383 passed inside the name. They are
+/// the parents of the labels it did record. Recording never starts again once
+/// it stops, so only one name makes such nodes, at most `MAX_LABELS - 1` of
+/// them. A rewind returns the table to an earlier state, so it cannot add a
+/// second such name.
+///
+/// So this limit cannot be passed; 255 names of one label and then a new name of
+/// 127 labels reach it exactly. A name that would pass it records nothing, which
+/// keeps every node whole.
+const MAX_NODES: usize = MAX_ENTRIES + MAX_LABELS - 1;
 
 /// Where the table and the buffer stood between two names
 /// ([`NameOffsets::checkpoint`]).
@@ -59,49 +81,145 @@ const MAX_ENTRIES: usize = 256;
 pub(crate) struct Checkpoint {
     /// The length of the output buffer.
     out_len: usize,
-    /// How many entries the table held.
-    entries: usize,
+    /// How many suffixes the table had recorded.
+    recorded: usize,
+    /// How many nodes the index held.
+    nodes: usize,
 }
 
-/// One name already written, and what it costs to point at it.
+/// The place of a node in [`NameOffsets::nodes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct NodeId(u16);
+
+impl NodeId {
+    fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+/// A copy of a name that a pointer can aim at.
 #[derive(Debug, Clone, Copy)]
-struct Entry {
-    /// Where the name starts, counted from the start of the message.
+struct Target {
+    /// Where the copy starts, counted from the start of the message.
     offset: u16,
-    /// How many pointers a reader follows to resolve the name written here.
-    /// Zero means the name is written in full.
+    /// How many pointers a reader follows to read the copy. Zero means the copy
+    /// is written in full.
     chain: u8,
 }
 
-/// Where the names already written to the message start.
+/// One name in the message: a label, and the name it is a label of.
 ///
-/// The table holds offsets, not name bytes, so it allocates nothing per name. A
-/// lookup compares the candidate against the bytes already in the output
-/// buffer.
+/// The parent is the node one level up the tree. Two copies of one name are one
+/// node, so "the same name" is "the same node".
+#[derive(Debug, Clone, Copy)]
+struct Node {
+    /// Where the length byte of the label sits, counted from the start of the
+    /// message. Any copy of the label serves, because the bytes are the same.
+    label_at: u16,
+    /// The newest name whose parent is this one.
+    first_child: Option<NodeId>,
+    /// The next older name with the same parent.
+    next_sibling: Option<NodeId>,
+    /// The first copy of this name, by offset, that a pointer can aim at: one
+    /// below the chain limit. `None` while the message holds no such copy.
+    target: Option<Target>,
+}
+
+/// Room to walk one name. The table keeps it, so a name does not set up a slot
+/// for each of the 127 labels a name can hold, which costs more than the walk of
+/// a short name.
+#[derive(Debug, Default)]
+struct Scratch {
+    /// Where each label starts, counted from the start of the wire form.
+    starts: Vec<u8>,
+    /// The node of each suffix, for every level the walk matched.
+    path: Vec<Option<NodeId>>,
+}
+
+impl Scratch {
+    /// Fill in the starts of the labels of `wire`, and clear one slot of the path
+    /// for each. False where `wire` is not a name that ends at its root byte, of
+    /// at most [`MAX_LABELS`] labels. A [`Name`] always is.
+    fn read(&mut self, wire: &[u8]) -> bool {
+        self.starts.clear();
+        let mut pos = 0;
+        loop {
+            let Some(&len) = wire.get(pos) else {
+                return false;
+            };
+            if len == 0 {
+                break;
+            }
+            let Ok(start) = u8::try_from(pos) else {
+                return false;
+            };
+            self.starts.push(start);
+            pos += 1 + usize::from(len);
+        }
+        self.path.clear();
+        self.path.resize(self.starts.len(), None);
+        pos + 1 == wire.len() && self.starts.len() <= MAX_LABELS
+    }
+}
+
+/// The names already written to the message, as a tree from the root.
+///
+/// Each node is a name the message holds: one label and its parent name. A
+/// lookup walks the candidate from its last label to its first, one child a
+/// level, and compares each label with the bytes of that label already in the
+/// output buffer. The walk compares a label with each node it passes, at most
+/// once each, and the nodes it passes are children of different parents. The
+/// read back of the pointer compares each label of the suffix and the root once.
+/// So a name of `n` labels costs at most the node count and `n + 1` comparisons.
+/// The scan this replaced asked for each suffix in turn and compared it with
+/// every entry, which cost 5.5 ms for one name of 127 labels.
+///
+/// The index holds offsets, not name bytes. A pointer it offers is read back
+/// from the buffer before it is written ([`matches_at`]), so a wrong node can
+/// only cost compression, never a wrong name.
+///
+/// The index writes the same bytes as the scan for every sequence of names,
+/// checkpoints and rewinds. A caller that cuts the buffer without a rewind
+/// leaves targets in removed bytes. The read back refuses them, so the cut
+/// only loses compression, but the scan can then find a later copy that the
+/// index has forgotten. No writer of the crate cuts a buffer under a live
+/// table: the truncating writer starts a new table for each attempt, and the
+/// record writer rewinds.
 ///
 /// Offsets are stored relative to the start of the message, which is what a
 /// pointer names. The buffer can begin earlier, because TCP puts a two-byte
 /// length in front of the message.
 #[derive(Debug)]
 pub struct NameOffsets {
-    /// Names and their suffixes, in the order they were written, so the offsets
-    /// only rise. That is what lets [`NameOffsets::rewind`] drop a range by
-    /// truncation instead of a search.
-    entries: Vec<Entry>,
+    /// The nodes, in the order they were made. A name makes its nodes after it is
+    /// written, so the nodes of later names come later.
+    nodes: Vec<Node>,
+    /// The newest name of one label: the first child of the root.
+    first_child: Option<NodeId>,
+    /// How many suffixes the table has recorded, up to [`MAX_ENTRIES`].
+    recorded: usize,
     /// Where the message starts inside the output buffer.
     origin: usize,
     /// When false the table records nothing and matches nothing, so every name
     /// is written in full.
     enabled: bool,
+    /// [`MAX_NODES`], lower in a test that reaches the limit.
+    node_limit: usize,
+    /// Room to walk the name being written.
+    scratch: Scratch,
 }
 
 impl NameOffsets {
     /// A table for a message that starts at `origin` in the output buffer.
     pub(crate) fn new(origin: usize) -> Self {
         Self {
-            entries: Vec::new(),
+            nodes: Vec::new(),
+            first_child: None,
+            recorded: 0,
             origin,
             enabled: true,
+            node_limit: MAX_NODES,
+            scratch: Scratch::default(),
         }
     }
 
@@ -112,46 +230,19 @@ impl NameOffsets {
     /// of a second set of writers.
     pub(crate) fn disabled() -> Self {
         Self {
-            entries: Vec::new(),
-            origin: 0,
             enabled: false,
+            ..Self::new(0)
         }
     }
 
     /// Append `name`, as a pointer to an earlier copy where there is one.
     ///
-    /// The name is walked one label at a time. At each label the rest of the
-    /// name is a name in its own right, so the table is asked for it. The first
-    /// suffix the message already holds becomes a pointer and ends the name;
-    /// every label before it is written out and recorded.
-    ///
-    /// The root is never a pointer. It is one byte, and a pointer is two.
+    /// Every suffix of the name is a name in its own right. The longest one that
+    /// the message holds below the chain limit becomes a pointer, and every
+    /// label before it is written out and recorded. The root is never a
+    /// pointer. It is one byte, and a pointer is two.
     pub(crate) fn write_compressed(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
-        let wire = name.wire();
-        let added = self.entries.len();
-        let mut pos = 0;
-        while pos < wire.len() {
-            let suffix = &wire[pos..];
-            if suffix == [0] {
-                out.push(0);
-                break;
-            }
-            if let Some((at, chain)) = self.find(out, suffix) {
-                out.extend_from_slice(&Self::pointer(at));
-                // Every label of this name that we wrote out ends in this
-                // pointer, so reading any of them costs one jump more than
-                // reading the name it points at.
-                self.set_chain_from(added, chain + 1);
-                return;
-            }
-
-            self.record(out.len());
-            let end = pos + 1 + usize::from(wire[pos]);
-            out.extend_from_slice(&wire[pos..end]);
-            pos = end;
-        }
-        // The name ended at the root, so no reader has to jump to read it.
-        self.set_chain_from(added, 0);
+        self.write_name(out, name, true);
     }
 
     /// Append `name` in full, and record where its labels landed.
@@ -160,21 +251,13 @@ impl NameOffsets {
     /// pointer (RFC 3597 section 4). The name in it is still a name in the
     /// message, so a later name that a pointer is allowed in can aim at it.
     pub(crate) fn write_uncompressed(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
-        let wire = name.wire();
-        let added = self.entries.len();
-        let mut pos = 0;
-        while pos + 1 < wire.len() {
-            self.record(out.len() + pos);
-            pos += 1 + usize::from(wire[pos]);
-        }
-        self.set_chain_from(added, 0);
-        out.extend_from_slice(wire);
+        self.write_name(out, name, false);
     }
 
-    /// How many suffixes the table holds. Only tests ask.
+    /// How many suffixes the table has recorded. Only tests ask.
     #[cfg(test)]
     pub(crate) fn suffix_count(&self) -> usize {
-        self.entries.len()
+        self.recorded
     }
 
     /// The state of the table and the end of `out`, taken between two names, so
@@ -182,7 +265,8 @@ impl NameOffsets {
     pub(crate) fn checkpoint(&self, out: &[u8]) -> Checkpoint {
         Checkpoint {
             out_len: out.len(),
-            entries: self.entries.len(),
+            recorded: self.recorded,
+            nodes: self.nodes.len(),
         }
     }
 
@@ -191,61 +275,36 @@ impl NameOffsets {
     ///
     /// A pointer into removed bytes aims at whatever takes their place. A
     /// checkpoint is only taken between names, so the cut never falls inside
-    /// one.
+    /// one, and the table returns to the state it was in.
     pub(crate) fn rewind(&mut self, out: &mut Vec<u8>, checkpoint: Checkpoint) {
         out.truncate(checkpoint.out_len);
-        self.entries.truncate(checkpoint.entries);
-    }
-
-    /// The offset of an earlier copy of `suffix`, and the chain depth of that
-    /// copy, if the message holds one worth pointing at.
-    ///
-    /// A copy already at the chain limit is not offered, because a pointer to it
-    /// would make a chain one deeper than a reader is required to follow.
-    ///
-    /// `out` is the whole output buffer, including anything written before the
-    /// message.
-    fn find(&self, out: &[u8], suffix: &[u8]) -> Option<(u16, u8)> {
-        if !self.enabled {
-            return None;
+        self.recorded = checkpoint.recorded.min(self.recorded);
+        let kept = checkpoint.nodes.min(self.nodes.len());
+        // A name prepends its nodes to the sibling list of their parent, so a
+        // list that starts at a dropped node reaches the kept ones further on.
+        // Repair the starts while the dropped nodes are still there to follow.
+        let past_dropped = |nodes: &[Node], mut link: Option<NodeId>| {
+            while let Some(id) = link.filter(|id| id.index() >= kept) {
+                link = nodes.get(id.index()).and_then(|node| node.next_sibling);
+            }
+            link
+        };
+        self.first_child = past_dropped(&self.nodes, self.first_child);
+        for index in 0..kept {
+            let first_child = past_dropped(&self.nodes, self.nodes[index].first_child);
+            self.nodes[index].first_child = first_child;
         }
-        let message = out.get(self.origin..)?;
-        self.entries
-            .iter()
-            .find(|entry| {
-                entry.chain < MAX_CHAIN && matches_at(message, usize::from(entry.offset), suffix)
-            })
-            .map(|entry| (entry.offset, entry.chain))
-    }
-
-    /// Remember that a name starts at `out_len`, the current end of the buffer.
-    ///
-    /// The chain depth starts at zero and the writer sets the true value with
-    /// [`NameOffsets::set_chain_from`] once it knows how the name ended.
-    fn record(&mut self, out_len: usize) {
-        if !self.enabled || self.entries.len() >= MAX_ENTRIES {
-            return;
-        }
-        let offset = out_len - self.origin;
-        // An offset a pointer cannot name is not recorded, so a later lookup
-        // cannot find something it has no way to reach.
-        if offset <= wire::MAX_OFFSET {
-            self.entries.push(Entry {
-                offset: offset as u16,
-                chain: 0,
-            });
-        }
-    }
-
-    /// Set the chain depth of every entry added since the table held `first`
-    /// entries.
-    ///
-    /// Every suffix of one name that was written out in full ends in the same
-    /// pointer, or in no pointer, so they all share one depth.
-    fn set_chain_from(&mut self, first: usize, chain: u8) {
-        let first = first.min(self.entries.len());
-        for entry in &mut self.entries[first..] {
-            entry.chain = chain;
+        self.nodes.truncate(kept);
+        // A kept node that had no target at the checkpoint can have gained one
+        // since, and that target lies in the removed bytes.
+        let cut = checkpoint.out_len.saturating_sub(self.origin);
+        for node in &mut self.nodes {
+            if node
+                .target
+                .is_some_and(|target| usize::from(target.offset) >= cut)
+            {
+                node.target = None;
+            }
         }
     }
 
@@ -253,6 +312,166 @@ impl NameOffsets {
     pub(crate) fn pointer(offset: u16) -> [u8; 2] {
         (wire::POINTER_TAG | offset).to_be_bytes()
     }
+
+    /// Append `name`, with a pointer where `compress` allows one, and record it.
+    ///
+    /// Label `level` of the name is its label number `level` from the left, so
+    /// suffix `level` is that label and every label after it.
+    fn write_name(&mut self, out: &mut Vec<u8>, name: &Name<'_>, compress: bool) {
+        let mut scratch = std::mem::take(&mut self.scratch);
+        self.write_walked(out, name.wire(), compress, &mut scratch);
+        self.scratch = scratch;
+    }
+
+    /// [`NameOffsets::write_name`] of `wire`, with `scratch` as its room.
+    fn write_walked(
+        &mut self,
+        out: &mut Vec<u8>,
+        wire: &[u8],
+        compress: bool,
+        scratch: &mut Scratch,
+    ) {
+        let (true, true, Some(first_offset)) = (
+            self.enabled,
+            scratch.read(wire),
+            out.len().checked_sub(self.origin),
+        ) else {
+            out.extend_from_slice(wire);
+            return;
+        };
+        let labels = scratch.starts.len();
+        let path = &mut scratch.path;
+        let starts = &scratch.starts;
+        let start = |level: usize| usize::from(starts[level]);
+
+        // The walk from the root. `path[level]` is the node of suffix `level`,
+        // for every level from `matched` on. The levels before it have no node.
+        let mut matched = labels;
+        let message = out.get(self.origin..).unwrap_or_default();
+        let mut children = self.first_child;
+        for level in (0..labels).rev() {
+            let label = &wire[start(level)..][..1 + usize::from(wire[start(level)])];
+            let Some(id) = self.child(message, children, label) else {
+                break;
+            };
+            path[level] = Some(id);
+            matched = level;
+            children = self.nodes[id.index()].first_child;
+        }
+
+        // The longest suffix with a target that reads back from the buffer as the
+        // suffix. A target that does not is stale, because a caller cut the
+        // buffer without a rewind. It goes, so that a later copy can take its
+        // place, and the next shorter suffix is tried. Each failure removes a
+        // target, so the failures of a whole message are bounded by the targets
+        // it ever gets.
+        let mut pointer = None;
+        for (level, id) in path.iter().enumerate().skip(matched) {
+            let Some(id) = id.filter(|_| compress) else {
+                continue;
+            };
+            let Some(target) = self.nodes[id.index()].target else {
+                continue;
+            };
+            if matches_at(message, usize::from(target.offset), &wire[start(level)..]) {
+                pointer = Some((level, target));
+                break;
+            }
+            self.nodes[id.index()].target = None;
+        }
+
+        // The labels before the pointer go out in full, and the scan this
+        // replaced recorded them in order until the table filled or offset 16383
+        // passed. `recorded` is how many of them it took.
+        let written = pointer.map_or(labels, |(level, _)| level);
+        let chain = pointer.map_or(0, |(_, target)| target.chain + 1);
+        let mut recorded = 0;
+        while recorded < written
+            && self.recorded + recorded < MAX_ENTRIES
+            && first_offset + start(recorded) <= wire::MAX_OFFSET
+        {
+            recorded += 1;
+        }
+        let new_nodes = if recorded == 0 {
+            0
+        } else {
+            matched.min(written)
+        };
+        // Every offset of a node and a target fits sixteen bits: a recorded
+        // label sits at or below offset 16383, and its name ends within 255
+        // bytes of it. The check keeps that true whatever the caller passes.
+        if self.nodes.len() + new_nodes > self.node_limit
+            || u16::try_from(first_offset + wire.len()).is_err()
+        {
+            recorded = 0;
+        }
+
+        match pointer {
+            Some((level, target)) => {
+                out.extend_from_slice(&wire[..start(level)]);
+                out.extend_from_slice(&Self::pointer(target.offset));
+            }
+            None => out.extend_from_slice(wire),
+        }
+        if recorded == 0 {
+            return;
+        }
+
+        // Nodes for the labels below the first miss, each a child of the one to
+        // its right. The node count and the offsets fit, as checked above.
+        for level in (0..matched.min(written)).rev() {
+            let label_at = (first_offset + start(level)) as u16;
+            let id = NodeId(self.nodes.len() as u16);
+            let parent = path.get(level + 1).copied().flatten();
+            let siblings = match parent {
+                Some(parent) => &mut self.nodes[parent.index()].first_child,
+                None => &mut self.first_child,
+            };
+            let next_sibling = siblings.replace(id);
+            self.nodes.push(Node {
+                label_at,
+                first_child: None,
+                next_sibling,
+                target: None,
+            });
+            path[level] = Some(id);
+        }
+
+        // Each recorded label is a copy of its suffix. The first copy below the
+        // chain limit is the target, and a node keeps the one it has.
+        self.recorded += recorded;
+        if chain >= MAX_CHAIN {
+            return;
+        }
+        for (level, id) in path.iter().enumerate().take(recorded) {
+            let Some(id) = id else {
+                continue;
+            };
+            let offset = (first_offset + start(level)) as u16;
+            let node = &mut self.nodes[id.index()];
+            node.target.get_or_insert(Target { offset, chain });
+        }
+    }
+
+    /// The child among `next` and its older siblings whose label is `label`, a
+    /// length byte and its octets.
+    fn child(&self, message: &[u8], mut next: Option<NodeId>, label: &[u8]) -> Option<NodeId> {
+        while let Some(id) = next {
+            let node = self.nodes.get(id.index())?;
+            if same_label(message, usize::from(node.label_at), label) {
+                return Some(id);
+            }
+            next = node.next_sibling;
+        }
+        None
+    }
+}
+
+/// Does the label at `at` in `message` hold `label`, its length byte and its
+/// octets? The length byte comes first, so a label of another length fails
+/// there.
+fn same_label(message: &[u8], at: usize, label: &[u8]) -> bool {
+    message.get(at..at + label.len()) == Some(label)
 }
 
 /// Is the name that starts at `at` in `message` the same name as `suffix`?
@@ -778,10 +997,12 @@ mod measure {
 
         let mut real_out = vec![0u8; HEADER];
         let mut real = ScanOffsets::new(0);
+        let (mut index, mut index_out) = (NameOffsets::new(0), vec![0u8; HEADER]);
         let (mut sip, mut sip_out) = (sip(), vec![0u8; HEADER]);
         let (mut fnv, mut fnv_out) = (fnv(), vec![0u8; HEADER]);
         for name in &names {
             real.write(&mut real_out, name);
+            index.write(&mut index_out, name);
             sip.write(&mut sip_out, name);
             fnv.write(&mut fnv_out, name);
         }
@@ -797,6 +1018,7 @@ mod measure {
             "the siphash walk differs from the table"
         );
         assert!(fnv_out == real_out, "the fnv walk differs from the table");
+        assert!(index_out == real_out, "the index differs from the table");
 
         let missing = name("mail-server-cluster-9999.example.com.");
         let present = name("mail-server-cluster-0007.example.com.");
@@ -1069,16 +1291,17 @@ mod measure {
 
         println!("\nwriting names, ns for one name written, median of 7");
         println!(
-            "{:<48}{:>10}{:>10}{:>10}",
-            "case", "offsets", "siphash", "fnv"
+            "{:<48}{:>10}{:>10}{:>10}{:>10}",
+            "case", "index", "scan", "siphash", "fnv"
         );
 
         // 30 writes over 10 hosts from an empty start, which is what a small answer costs.
         let ten = hosts(10);
         let small: Vec<Name<'static>> = (0..30).map(|n| ten[n % 10].clone()).collect();
         println!(
-            "{:<48}{:>10.1}{:>10.1}{:>10.1}",
+            "{:<48}{:>10.1}{:>10.1}{:>10.1}{:>10.1}",
             "30 writes of 10 hosts, empty start",
+            message_cost(|| NameOffsets::new(0), &small),
             message_cost(|| ScanOffsets::new(0), &small),
             message_cost(self::sip, &small),
             message_cost(self::fnv, &small),
@@ -1122,12 +1345,15 @@ mod measure {
             ),
         ];
         for (label, filler, late, repeats) in fills {
+            let (mut index, _) = filled(NameOffsets::new(0), &filler);
             let (mut real, start) = filled(ScanOffsets::new(0), &filler);
             let (mut sip, _) = filled(sip(), &filler);
             let (mut fnv, _) = filled(fnv(), &filler);
             assert_eq!(real.suffix_count(), MAX_ENTRIES);
+            assert_eq!(index.suffix_count(), MAX_ENTRIES);
             println!(
-                "{label:<48}{:>10.1}{:>10.1}{:>10.1}",
+                "{label:<48}{:>10.1}{:>10.1}{:>10.1}{:>10.1}",
+                full_table_cost(&mut index, &start, &late, repeats),
                 full_table_cost(&mut real, &start, &late, repeats),
                 full_table_cost(&mut sip, &start, &late, repeats),
                 full_table_cost(&mut fnv, &start, &late, repeats),
