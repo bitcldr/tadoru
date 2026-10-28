@@ -529,8 +529,8 @@ fn a_store_with_a_lost_history_seeds_no_row_and_fences_each_import() {
     }
 }
 
-/// A batch that adds a row past the limit is refused, by a serve and by an import, and writes
-/// nothing. The controls: a serve of an apex that has a row passes at the limit, and a reset that
+/// A batch that adds a row past the limit is refused, by a serve, an import, an accept and a raise,
+/// and writes nothing. The controls: a serve of an apex that has a row passes at the limit, and a reset that
 /// drops a row makes a place.
 #[test]
 fn each_way_in_past_the_limit_is_refused() {
@@ -550,6 +550,25 @@ fn each_way_in_past_the_limit_is_refused() {
             other => panic!("not full: {other:?}"),
         };
         assert_eq!(full, (MAX_WITNESS_ROWS + 1, MAX_WITNESS_ROWS));
+    }
+    let audited_ways = [
+        WitnessWrite::Accept {
+            row: served("new.test", 1, 1),
+            head: FreezeHead::NotFrozen,
+        },
+        WitnessWrite::Raise {
+            row: WitnessRow {
+                digest: None,
+                ..served("new.test", 1, 1)
+            },
+            head: FreezeHead::NotFrozen,
+        },
+    ];
+    for way in audited_ways {
+        match audited(&store, &[way]) {
+            Err(StoreError::WitnessFull { rows, .. }) => assert_eq!(rows, MAX_WITNESS_ROWS + 1),
+            other => panic!("not full: {other:?}"),
+        }
     }
     store
         .record(&[WitnessWrite::Serve(served("h7.test", 1, 2))])
