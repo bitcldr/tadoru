@@ -260,8 +260,8 @@ impl Chain {
     /// leader asks, and it stores what its chase proved **before** it hands the reply to
     /// [`crate::Leader::finish`]. A waiter reads the store first when it wakes, so the link one
     /// chase proved is not proved again by each waiter. It hears the reply only where the store
-    /// holds nothing yet. A waiter whose channel closes with nothing on it joined between the send
-    /// and the end of the flight, and it reads the store for the same reason. That is the order
+    /// holds nothing yet. A waiter whose channel closes with nothing on it had a leader that went
+    /// away without a reply, and it reads the store for the same reason. That is the order
     /// `resolver::inflight` asks of the answer cache.
     pub fn ask(&self, question: &Question<'_>) -> Joined<Heard> {
         let request = Request {
@@ -1062,8 +1062,8 @@ mod tests {
 
     /// One question in flight per chain question: the second answer that needs the same keys waits
     /// for the first one's reply, and a question for another type or zone is its own flight.
-    #[test]
-    fn a_chain_question_is_asked_once() {
+    #[tokio::test]
+    async fn a_chain_question_is_asked_once() {
         let chain = Chain::default();
         let question = |apex: &str, qtype| Question {
             name: name(apex),
@@ -1088,7 +1088,7 @@ mod tests {
 
         leader.finish(None);
         assert!(
-            matches!(waiting.try_recv(), Ok(None)),
+            matches!(waiting.recv().await, Some(None)),
             "the waiter hears the reply"
         );
         assert!(

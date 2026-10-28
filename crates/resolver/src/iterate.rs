@@ -2572,8 +2572,19 @@ impl Iteration {
                 }
                 crate::inflight::Joined::Waiter(mut waiting) => {
                     match tokio::time::timeout_at(deadline, waiting.recv()).await {
-                        Ok(Ok(Some(reply))) => return Ok(Flight::Heard(reply)),
-                        Ok(Ok(None) | Err(_)) => continue,
+                        Ok(Some(Some(reply))) => return Ok(Flight::Heard(reply)),
+                        // The leader heard nothing. That stays on the flight until the leader
+                        // leaves, so this waits for that, or the next join read it again.
+                        Ok(Some(None)) => {
+                            if tokio::time::timeout_at(deadline, waiting.ended())
+                                .await
+                                .is_err()
+                            {
+                                return Err(IterationError::DeadlineSpent);
+                            }
+                            continue;
+                        }
+                        Ok(None) => continue,
                         Err(_) => return Err(IterationError::DeadlineSpent),
                     }
                 }
@@ -5579,6 +5590,60 @@ mod tests {
                 .unwrap();
 
             assert_eq!(asked_of.priming.load(Ordering::SeqCst), 1);
+        }
+
+        /// A waiter that read a failure only its leader can use, here the leader's spent budget,
+        /// waits for the leader to leave before it joins again. While the hook holds the leader
+        /// between its send and its leaving, the waiter joins once. It then primes on its own
+        /// budget. Without the wait it joined the same flight and read the same failure, again
+        /// and again, until the leader left. Found by review.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_waiter_that_reads_the_leaders_own_failure_joins_again_after_it_leaves() {
+            let (root, _) = root(ONE, nothing).await;
+            let namespace = Namespace::cold(&[(ip(1), &root)], &[ip(1)], Duration::from_secs(5));
+            let flight = Arc::clone(&namespace.iteration.priming.inflight);
+            let (seen, heard) = tokio::sync::oneshot::channel();
+            let (iteration, held) = (namespace.iteration.clone(), Arc::clone(&flight));
+            flight.after_send(move || {
+                let waiter = tokio::spawn(async move {
+                    let mut walk = Walk::new(Limits::default());
+                    iteration
+                        .root(&mut walk, Instant::now() + Duration::from_secs(3))
+                        .await
+                });
+                // Off the worker, so the waiter runs while the leader waits here.
+                let joins = tokio::task::block_in_place(|| {
+                    let bound = std::time::Instant::now() + Duration::from_secs(1);
+                    while held.joins() < 2 && std::time::Instant::now() < bound {
+                        std::thread::yield_now();
+                    }
+                    // Room for the waiter to join again. With the wait for the end, it does not.
+                    let room = std::time::Instant::now() + Duration::from_millis(200);
+                    while held.joins() == 2 && std::time::Instant::now() < room {
+                        std::thread::yield_now();
+                    }
+                    held.joins()
+                });
+                let _ = seen.send((joins, waiter));
+            });
+
+            // The leader's budget is spent before it asks anybody.
+            let mut spent = Walk::new(Limits {
+                queries: 0,
+                ..Limits::default()
+            });
+            let led = namespace
+                .iteration
+                .root(&mut spent, Instant::now() + Duration::from_secs(3))
+                .await;
+            assert!(matches!(led, Err(PrimingError::Spent(_))), "{led:?}");
+            let (joins, waiter) = heard.await.expect("the leader sent its failure");
+            assert_eq!(joins, 2, "the leader and the waiter, once each");
+            assert!(
+                waiter.await.unwrap().is_ok(),
+                "the waiter primes once the leader left"
+            );
+            assert_eq!(flight.joins(), 3, "the waiter led the next flight");
         }
 
         /// A hundred walks at once on a cold store send one priming query between them. The

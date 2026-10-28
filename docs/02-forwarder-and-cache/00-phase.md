@@ -132,11 +132,10 @@ to a later phase.
 - **Sketch synchronization.** The admission sketch is read and written by every
   lookup. Whether it needs atomics, a per-shard lock, or sloppy counters is a
   contention question, and contention questions answered on paper are guesses.
-- **A late waiter whose answer was never cached.** The re-check after subscribing
-  covers an answer that reached the cache. An answer that was refused admission,
-  evicted at once, or came from a CD query is not there, so that waiter waits for
-  its deadline. The fix is for the leader to hold the result briefly after
-  sending, and the shape of that is clearer with the code in front of us.
+- **A late waiter whose answer was never cached.** Settled. The channel of a
+  question keeps the answer it sent until the leader has left and the last
+  waiter has read it, so such a waiter reads the answer off the flight
+  (`04-request-coalescing.md`).
 - **DNSSEC denial proofs.** A negative answer to a DO query carries NSEC or NSEC3
   records that prove the denial (RFC 4035 section 3.1.3). We store the SOA and
   drop them, so a cached negative answer cannot be validated by a downstream

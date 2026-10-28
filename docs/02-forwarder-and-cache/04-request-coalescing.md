@@ -66,7 +66,7 @@ nothing else needs to know it is there.
 
 ```rust
 /// Questions with a query already in flight, and who is waiting for each.
-pub struct InFlight { /* map from question to a broadcast sender */ }
+pub struct InFlight { /* map from question to a watch sender */ }
 ```
 
 ### One sender per question, not a list of waiters
@@ -75,10 +75,14 @@ The obvious design keeps a list of channels, one per waiter, and sends the
 answer down each. It works and it allocates per waiter, which is the thing the
 bound is trying to prevent.
 
-`tokio::sync::broadcast` is the right shape instead: one sender per question,
-each waiter holds a receiver, and the answer is cloned to each on send. State
-grows with the number of distinct questions, which is bounded, not with the
-number of clients, which is not.
+One channel per question is the right shape instead: one sender per question,
+each waiter holds a receiver, and each waiter clones the answer when it reads it.
+State grows with the number of distinct questions, which is bounded, not with
+the number of clients, which is not.
+
+The channel is `tokio::sync::watch`, which keeps the value it was sent. The
+first version used `tokio::sync::broadcast`, whose receiver hears only what is
+sent after it subscribed. The next section says what that lost.
 
 The answer has to be cheap to clone for that to hold. `Message<'static>` owns
 its buffers, so cloning one copies them. So the value shared is an
@@ -110,47 +114,64 @@ not. A waiter never removes it. Two rules follow:
 
 ### Subscribing after the answer went out
 
-There is a window that loses a waiter entirely. The leader sends the answer, and
-a new request for the same question arrives before the leader removes the
-in-flight entry. That request finds the entry, subscribes, and waits for a
-message that has already been sent. Nothing arrives, and it waits until its own
-deadline.
+There is a window between the send and the removal. The leader sends the
+answer, and a new request for the same question arrives before the leader
+removes the in-flight entry. That request finds the entry and subscribes after
+the send.
 
-The fix is one rule: **after subscribing, look in the cache again before
-waiting.** The leader writes the cache before it sends, so a waiter that
-subscribed too late finds the answer there. A waiter that finds nothing has
-genuinely arrived first and can wait.
+On a broadcast channel such a waiter heard nothing. The leader then left, the
+channel closed, and the client got SERVFAIL. The first fix was a rule: after
+subscribing, look in the cache again before waiting. That saved a plain query
+whose answer the leader had stored. It did not save a query with the DO or CD
+bit and no validator, which reads no cache. It did not save a plain query whose
+answer the leader did not store either: a lifetime of zero, an answer the
+rebinding check keeps out of the cache, or a flush during the resolution.
 
-Every step of the ordering is load-bearing:
+So the entry keeps the answer it sent, and the channel is a watch channel. A
+watch receiver reads the value already sent, as well as one sent later. The send
+is one step, so no order inside the leader can open the window again. A waiter
+that joins at any moment before the removal reads the answer. One that joins
+after the removal leads a new flight, as the section above says.
+
+The order of the leader:
 
 1. The leader writes the cache.
-2. The leader sends on the channel.
+2. The leader sends on the channel, which keeps the answer.
 3. The leader removes the in-flight entry.
-4. A waiter re-checks the cache after subscribing and before waiting.
 
-### Cancellation, and what `send` returns
+A waiter still looks in the cache again after it joins and before it waits.
+That is no longer what saves it. It reads the answer at once where the cache has
+it, and it reads stale data behind a failure the way the first look does.
 
-A waiter that goes away drops its receiver. `broadcast::send` returns
-`Result<usize, SendError<T>>`, and it returns `Err` when every receiver has been
-dropped, handing the value back. That is not a failure to propagate: the query's
-other job, filling the cache, is already done by step 1.
+The answer lives in the channel. The channel lives while the leader holds it,
+and after that while a waiter holds a receiver. A waiter that goes away without
+reading frees its share. A join copies nothing: it takes a receiver, which is a
+count. A waiter clones the answer when it reads it, under the read lock of its
+own channel and not under the lock of the map. That is a reference count for the
+pipeline, whose answer is an `Arc`. For root priming it is a copy of the root
+delegation, once per waiter, as before.
 
-Neither is it something to discard with `let _`. Both arms carry a number worth
-having:
+Since the answer stays until the leader leaves, a waiter that read an answer
+only the leader can use waits for the leader to leave before it joins again.
+Root priming, the chain questions of the walk and those of a forward do that,
+through `Waiting::ended`. A failure of the leader's own budget or deadline, or a
+leader that heard nothing, is such an answer. Without the wait, the waiter
+joined the same flight and read the same answer at once, again and again, until
+the leader left.
 
-```rust
-match tx.send(answer) {
-    Ok(waiters) => counter!(COALESCED).increment(waiters as u64),
-    // Everybody left before the answer arrived. The cache is already written,
-    // so the query still paid for itself.
-    Err(_) => counter!(ABANDONED).increment(1),
-}
-```
+### Cancellation, and what is counted
 
-`Ok(n)` is the coalescing ratio this feature exists to produce. A climbing
-abandoned count means our resolution latency is passing client timeouts, which
-is visible no other way. The value inside the `Err` is not needed, because the
-leader holds its own `Arc` and the cache write already happened.
+A waiter that goes away drops its receiver. That is not a failure to propagate:
+the query's other job, filling the cache, is already done by step 1.
+
+The leader counts at the send, from the receivers that hold the channel at that
+moment. Each is an answer handed out. Where there is none, the answer counts as
+abandoned, unless it was a prefetch, which no client waits on. The first version
+read the same two numbers from what `broadcast::send` returned.
+
+The handed-out count against the upstream queries is the coalescing ratio this
+feature exists to produce. A climbing abandoned count means our resolution
+latency is passing client timeouts, which is visible no other way.
 
 The leader is not a task of its own. It is the caller that happened to be first,
 which means a client disconnecting can cancel a query several other clients are
@@ -178,7 +199,8 @@ distinct question and removes a whole class of surprise.
       test forces that window, and the code says so: it is a real race rather
       than an ordering a test can arrange, because the two lookups are
       separated only by the join. What is tested is the behaviour that makes
-      the rule necessary, which is that a late subscriber hears nothing.
+      the rule necessary, which is that a late subscriber hears nothing. The
+      later task below replaced that behaviour, and a hook now forces the window.
 - [x] Match on the result of `send`: count waiters on `Ok`, count an abandoned
       answer on `Err`.
 - [x] Bound the number of distinct questions in flight, refusing past it with
@@ -190,10 +212,12 @@ distinct question and removes a whole class of surprise.
       wire: twenty clients asking one name at once produced one upstream query
       and seventeen shared answers, the other three arriving after the cache
       was written.
-- [ ] A waiter with the DO or CD bit that joins in the moment between the leader's answer and
+- [x] A waiter with the DO or CD bit that joins in the moment between the leader's answer and
       the leader leaving gets SERVFAIL. Such a query reads no cache, so the second look that
       saves any other waiter finds nothing. The entry needs to keep the answer it sent until the
-      leader leaves. Review of the recursive mode found it, and it predates that mode.
+      leader leaves. Review of the recursive mode found it, and it predates that mode. The
+      channel is a watch channel now, which keeps the answer, so a plain waiter whose answer the
+      leader did not store is saved too.
 
 ## Testing
 
@@ -212,14 +236,21 @@ distinct question and removes a whole class of surprise.
 - **The interleaving that produces a duplicate is a test, not a surprise.**
   Force the ordering with a paused clock and assert the second query happens and
   the answer is still correct. A known duplicate is fine; an unknown one is not.
-- **A waiter that subscribes after the send still gets an answer.** Force that
-  order and assert the waiter returns the cached answer rather than waiting for
-  its deadline. Without the re-check this test hangs, which is the point.
+- **A waiter that subscribes after the send still gets an answer.** A hook of
+  `InFlight` runs inside the leader's finish, after the send and before the
+  leader leaves, so a test joins at that moment with no timing. The joiner
+  reads the answer.
+- **A waiter waits for the end before it joins again.** In the walk, a waiter of
+  a root priming reads the failure of the leader's spent budget while the hook
+  holds the leader. It joins once in that time, and it primes when the leader
+  has left.
+- **The answer lives as long as its last holder.** A late waiter that goes away
+  unread frees the answer once the leader has left.
 
 ## References
 
 - `02-l1-cache.md` - the lookup that happens before this, and the write that
   happens after.
 - `01-upstream-client.md` - what the leader calls.
-- [tokio::sync::broadcast](https://docs.rs/tokio/latest/tokio/sync/broadcast/) -
-  the channel shape this uses.
+- [tokio::sync::watch](https://docs.rs/tokio/latest/tokio/sync/watch/) - the
+  channel shape this uses, which keeps the value it was sent.

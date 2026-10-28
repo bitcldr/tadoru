@@ -331,9 +331,9 @@ its own:
 /// The variants carry the names of `Admitted`, which is what they come from.
 enum Refresh {
     /// This call started it, in a task of its own. The receiver hears the answer.
-    Leader(broadcast::Receiver<Arc<Answer<'static>>>),
+    Leader(resolver::Waiting<Arc<Answer<'static>>>),
     /// One was running already, and this call joined it.
-    Waiter(broadcast::Receiver<Arc<Answer<'static>>>),
+    Waiter(resolver::Waiting<Arc<Answer<'static>>>),
     /// None started, and the `Refusal` says why.
     Refused(Refusal),
 }

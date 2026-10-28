@@ -348,16 +348,16 @@ impl Iteration {
                     return outcome;
                 }
                 Joined::Waiter(mut answer) => {
-                    // The store again, after joining. The leader writes it before it sends, so a
-                    // waiter that joined after the send finds the root here.
+                    // The store again, after joining. The leader writes it before it sends, so the
+                    // root is there to read without waiting for the channel.
                     if let Some(delegation) = held(self) {
                         return Ok(delegation);
                     }
                     let outcome = match tokio::time::timeout_at(deadline, answer.recv()).await {
-                        Ok(Ok(outcome)) => outcome,
+                        Ok(Some(outcome)) => outcome,
                         // The leader went away without answering. Its own caller left, and
                         // this one still has time, so it asks again.
-                        Ok(Err(_)) => continue,
+                        Ok(None) => continue,
                         Err(_) => return Err(PrimingError::DeadlineSpent),
                     };
                     match outcome {
@@ -367,7 +367,18 @@ impl Iteration {
                         Ok(_) | Err(PrimingError::Unreachable { .. } | PrimingError::Cooling) => {
                             return outcome;
                         }
-                        Err(_) => continue,
+                        // The failure stays on the flight until the leader leaves. This waits for
+                        // that, or it joined the same flight and read the same failure at once,
+                        // again and again. Found by review.
+                        Err(_) => {
+                            if tokio::time::timeout_at(deadline, answer.ended())
+                                .await
+                                .is_err()
+                            {
+                                return Err(PrimingError::DeadlineSpent);
+                            }
+                            continue;
+                        }
                     }
                 }
                 Joined::Refused => return Err(PrimingError::Busy),

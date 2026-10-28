@@ -7133,17 +7133,11 @@ impl DnsService {
         ) {
             Refresh::Leader(mut answer) => received(answer.recv().await),
             Refresh::Waiter(mut answer) => {
-                // The cache again, after subscribing and before waiting. The
-                // leader writes the cache before it sends, so a waiter that
-                // subscribed after the send finds the answer here instead of
-                // waiting for a message that has already gone.
-                //
-                // No test forces that window. It is a real race rather than an
-                // ordering a test can arrange: the two lookups are separated
-                // only by the join, so reaching the second with a different
-                // answer in the cache needs another thread to write between
-                // them. `resolver::inflight` has the test that shows why the
-                // window exists, which is that a late subscriber hears nothing.
+                // The cache again, after joining and before waiting. The leader writes the cache
+                // before it sends, so a waiter that joined late reads the answer here at once. A
+                // waiter that finds nothing reads the answer off the flight, which keeps it until
+                // the last waiter has read it, so one that joined after the send still gets it. The
+                // flight saves a query that reads no cache, and an answer the leader did not store.
                 // The network-aware store as well, which the leader can have written instead of
                 // the plain cache. Found by review.
                 if !bypass
@@ -7277,21 +7271,21 @@ impl DnsService {
             }
         };
         match tokio::time::timeout_at(until, answer.recv()).await {
-            Ok(Ok(fetched)) if refreshes(&fetched) => {
+            Ok(Some(fetched)) if refreshes(&fetched) => {
                 counter!(cache::telemetry::MISSES).increment(1);
                 (*fetched).clone()
             }
             // A costly failure holds this client's prefix off, as it holds a waiter's that asked
             // with no stale data. A prefetch leader holds none, because no client asked. Found by
             // review.
-            Ok(Ok(fetched)) => {
+            Ok(Some(fetched)) => {
                 if fetched.costly.is_some() && !policy.settings.rates.bypasses(client) {
                     self.suppressed
                         .hold(client, &request.question, Instant::now());
                 }
                 served("failed")
             }
-            Ok(Err(_)) => served("failed"),
+            Ok(None) => served("failed"),
             Err(_) => {
                 if let Some((answer, _)) = self.tailored(forwarder, &request, policy, asker, None) {
                     return answer;
@@ -7460,10 +7454,9 @@ impl DnsService {
                             .suppressed
                             .hold(client, &request.question, Instant::now());
                     }
-                    // The cache is written before the answer is sent and the
-                    // question is forgotten after it, which is what lets a
-                    // late waiter find the answer rather than wait for one
-                    // that has already gone.
+                    // The cache is written before the answer is sent, so a query that arrives after
+                    // the question is forgotten finds the answer there rather than asking again. A
+                    // waiter that joined before then reads it off the flight.
                     match trigger.waited_on() {
                         true => leader.finish(Arc::new(fetched)),
                         false => leader.finish_unwatched(Arc::new(fetched)),
@@ -8355,11 +8348,21 @@ impl Forwarder {
                     }
                     Joined::Waiter(mut waiting) => {
                         match tokio::time::timeout_at(deadline, waiting.recv()).await {
-                            Ok(Ok(Some(reply))) => {
+                            Ok(Some(Some(reply))) => {
                                 heard = Ok(reply);
                                 break;
                             }
-                            Ok(Ok(None) | Err(_)) => {}
+                            // The leader heard nothing. That stays on the flight until the leader
+                            // leaves, so this waits for that, or the next join read it again.
+                            Ok(Some(None)) => {
+                                if tokio::time::timeout_at(deadline, waiting.ended())
+                                    .await
+                                    .is_err()
+                                {
+                                    return Err(Unjudged::Unknown);
+                                }
+                            }
+                            Ok(None) => {}
                             Err(_) => return Err(Unjudged::Unknown),
                         }
                     }
@@ -8739,9 +8742,9 @@ enum Refusal {
 /// the names of `resolver::Admitted`, which is what they come from.
 enum Refresh {
     /// This call started it, in a task of its own. The receiver hears the answer.
-    Leader(tokio::sync::broadcast::Receiver<Arc<Answer<'static>>>),
+    Leader(resolver::Waiting<Arc<Answer<'static>>>),
     /// One was running already, and this call joined it.
-    Waiter(tokio::sync::broadcast::Receiver<Arc<Answer<'static>>>),
+    Waiter(resolver::Waiting<Arc<Answer<'static>>>),
     /// None started, and the `Refusal` says why.
     Refused(Refusal),
 }
@@ -9439,14 +9442,12 @@ fn refreshes(answer: &Answer<'_>) -> bool {
 }
 
 /// What a query waiting with no bound is told, from what its resolution sent.
-fn received(
-    answer: Result<Arc<Answer<'static>>, tokio::sync::broadcast::error::RecvError>,
-) -> Answer<'static> {
+fn received(answer: Option<Arc<Answer<'static>>>) -> Answer<'static> {
     match answer {
-        Ok(answer) => (*answer).clone(),
+        Some(answer) => (*answer).clone(),
         // The leader's task ended without sending, which a panic inside it would do. SERVFAIL is
         // what this server says when it could not resolve.
-        Err(_) => Answer::code(Rcode::SERVFAIL),
+        None => Answer::code(Rcode::SERVFAIL),
     }
 }
 
