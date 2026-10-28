@@ -109,6 +109,18 @@ pub(crate) fn open(
     durability: Durability,
     migrations: &[Migration],
 ) -> Result<Connection, StoreError> {
+    open_versioned(path, durability, migrations).map(|(connection, _)| connection)
+}
+
+/// [`open`], with the schema version that the database held before this open migrated it: 0 for a
+/// database that this open made, a missing file and an empty one included. The version is read
+/// under the lock of the first migration that this open applies, so of two openers only the one
+/// that applied a migration sees the older version.
+pub(crate) fn open_versioned(
+    path: &Path,
+    durability: Durability,
+    migrations: &[Migration],
+) -> Result<(Connection, u32), StoreError> {
     let opened = resolved(path)?;
     let connection = Connection::open_with_flags(&opened, flags())
         .map_err(|error| StoreError::unopenable(path, &error))?;
@@ -159,11 +171,12 @@ pub(crate) fn open(
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(|error| StoreError::unopenable(path, &error))?;
 
-    migrate(&connection, path, migrations)?;
-    Ok(connection)
+    let before = migrate(&connection, path, migrations)?;
+    Ok((connection, before))
 }
 
-/// Bring a database forward to the newest migration, one transaction each.
+/// Bring a database forward to the newest migration, one transaction each, and give the version
+/// that it held before.
 ///
 /// Forward only. A database at a version this binary does not know is a refusal
 /// to start naming both versions, because an older binary reading a newer
@@ -172,7 +185,7 @@ fn migrate(
     connection: &Connection,
     path: &Path,
     migrations: &[Migration],
-) -> Result<(), StoreError> {
+) -> Result<u32, StoreError> {
     connection
         .execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
         .map_err(|error| StoreError::unopenable(path, &error))?;
@@ -195,7 +208,7 @@ fn migrate(
 
     let steps: Vec<&Migration> = migrations.iter().filter(|m| m.version > current).collect();
     if steps.is_empty() {
-        return Ok(());
+        return Ok(current);
     }
     // While the steps run, a larger page cache and a longer wait for the lock, and the size and
     // the wait the connection had after them.
@@ -227,8 +240,9 @@ fn migrate(
     let restored = connection
         .pragma_update(None, "cache_size", cache)
         .and_then(|()| connection.busy_timeout(std::time::Duration::from_millis(wait)));
-    stepped?;
-    restored.map_err(|error| StoreError::unopenable(path, &error))
+    let before = stepped?;
+    restored.map_err(|error| StoreError::unopenable(path, &error))?;
+    Ok(before.unwrap_or(current))
 }
 
 /// The page cache of a connection while its migrations run, as `PRAGMA cache_size` takes it: a
@@ -240,13 +254,15 @@ pub(crate) const MIGRATION_CACHE_KIB: i64 = -131_072;
 /// the first works.
 pub const MIGRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// Apply `steps` in order, each in one transaction, and stop at the first that fails.
+/// Apply `steps` in order, each in one transaction, and stop at the first that fails. Give the
+/// version that the first step found under its lock.
 fn apply_steps(
     connection: &Connection,
     path: &Path,
     steps: &[&Migration],
     known: u32,
-) -> Result<(), StoreError> {
+) -> Result<Option<u32>, StoreError> {
+    let mut before = None;
     for migration in steps {
         // One transaction per migration, so an interrupted upgrade leaves the
         // database at the version it was rather than halfway to the next.
@@ -262,14 +278,16 @@ fn apply_steps(
         // commit. SQLite rebuilds a table to change a column, and with the keys on, dropping the
         // old table deletes the rows of every table that cascades from it. The pragma does nothing
         // inside a transaction, so it is set before `BEGIN` and set back after the end.
-        let apply = || -> rusqlite::Result<()> {
+        let apply = || -> rusqlite::Result<u32> {
             connection.execute_batch("BEGIN IMMEDIATE")?;
             let applied: Option<u32> =
                 connection.query_row("SELECT MAX(version) FROM schema_version", [], |row| {
                     row.get(0)
                 })?;
-            if applied.unwrap_or(0) >= migration.version {
-                return connection.execute_batch("COMMIT");
+            let applied = applied.unwrap_or(0);
+            if applied >= migration.version {
+                connection.execute_batch("COMMIT")?;
+                return Ok(applied);
             }
             connection.execute_batch(migration.statements)?;
             // The whole database, not only what this migration touched: a key that an edit by
@@ -296,7 +314,8 @@ fn apply_steps(
             // A test can hold the query log here, inside the step, to show what a stop while it
             // opens leaves behind. Nothing outside a test holds it (`telemetry::gate`).
             crate::telemetry::gate::reach(crate::telemetry::gate::Point::InStep, path);
-            connection.execute_batch("COMMIT")
+            connection.execute_batch("COMMIT")?;
+            Ok(applied)
         };
         // A step can read every row of a table, so a first start after an upgrade can take a
         // while on a large database, and this line says what it waits for.
@@ -315,14 +334,18 @@ fn apply_steps(
         // The keys go back on before either answer, and the failed migration is the answer that
         // names the cause.
         let keys_on = connection.pragma_update(None, "foreign_keys", "ON");
-        if let Err(error) = applied {
-            return Err(StoreError::MigrationFailed {
-                path: path.to_path_buf(),
-                version: migration.version,
-                problem: error.to_string(),
-            });
-        }
+        let found = match applied {
+            Ok(found) => found,
+            Err(error) => {
+                return Err(StoreError::MigrationFailed {
+                    path: path.to_path_buf(),
+                    version: migration.version,
+                    problem: error.to_string(),
+                });
+            }
+        };
         keys_on.map_err(|error| StoreError::unopenable(path, &error))?;
+        before.get_or_insert(found);
 
         // Another process can have taken the database past this build while this loop
         // ran. Reading a schema from the future is what the check above the loop refuses,
@@ -349,7 +372,7 @@ fn apply_steps(
             "migrated"
         );
     }
-    Ok(())
+    Ok(before)
 }
 
 /// Narrow a database file to the mode the layout asks for.

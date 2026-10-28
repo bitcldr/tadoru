@@ -21,7 +21,7 @@ tadoru/
 │   ├── zone/         # Authoritative engine: compiles a master file, then answers from it. Pure. Fuzzable.
 │   ├── resolver/     # Recursive iteration, forwarders over UDP/TCP/DoT/DoH/DoQ, DNSSEC validation. Depends on cache, never the reverse.
 │   ├── config/       # Config manager: TOML files, watcher, generations, snapshot builder. Sole writer of config.
-│   ├── state/        # SQLite stores: control, auth, leases, telemetry. Concrete types, one per concern.
+│   ├── state/        # SQLite stores: control, auth, leases, telemetry, serials. Concrete types, one per concern.
 │   ├── pipeline/     # Transport-neutral request pipeline (the DnsService). Policy, blocking, routing.
 │   ├── server/       # Transport adapters only: UDP/TCP/DoT/DoH/DoQ + PROXY protocol -> DnsService.
 │   ├── acme/         # ACME client: gets and renews the listeners' certificate. Off the query path.

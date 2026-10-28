@@ -92,15 +92,19 @@ pub enum StoreError {
     #[error("an earlier change with the key {key} waits for the server to start again")]
     RecoveryOwed { key: String },
 
-    /// The query log is still opening its database, which takes a while after an upgrade. A
-    /// read and a piece of work answer this rather than wait behind the migration
-    /// (`10-web-console/06-query-log.md`).
-    #[error("the query log is opening its database. It takes a while after an upgrade")]
-    Starting,
-
-    /// The query log is not running: its database did not open, and the log says why.
-    #[error("the query log is not running: its database did not open, and the log says why")]
-    Off,
+    /// A row of the serial witness holds a last serial at or past 2^31 from its first serial
+    /// (ADR-194). No write makes such a row, so the file is damaged. It never reads as a row that
+    /// is absent, which would let the apex start a new history. `config` stops the zone of the
+    /// apex with `witness-bound`.
+    #[error(
+        "the serial witness of {apex} holds serial {serial}, at or past 2^31 from its first \
+         serial {first}, which no write of this server makes"
+    )]
+    WitnessPastBound {
+        apex: String,
+        first: u32,
+        serial: u32,
+    },
 }
 
 impl StoreError {

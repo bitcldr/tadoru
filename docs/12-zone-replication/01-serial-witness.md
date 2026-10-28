@@ -203,7 +203,8 @@ of a newer version, after a build goes back. A row with no digest moves with the
 `Witnessed::new` refuses a row whose W lies at or past the bound from its F with
 `WitnessError::PastBound`, so no `Witnessed` holds one. The table of transitions never writes such a
 row, so a row that reads as one is damaged. It never reads as an absent row: an absent row lets the
-candidate start a new history, and that breaks both rules.
+candidate start a new history, and that breaks both rules. The read of the store gives such a row
+apart from the others, and the start stops the zone of the apex with `witness-bound`.
 
 `SerialWitness` holds the rules a second time, below every writer and every command (SWA-07,
 SWR-001). Each write names its kind, and the store allows only these changes of a row:
@@ -405,6 +406,33 @@ CREATE TABLE store (
   through. A judgment reads no file.
 - A `cfg(test)` seam in `SerialWitness` makes the next write fail, so a test reaches the refusal of
   a failed write on every platform, as root too (SWA-13).
+
+Task 4 builds the store, and settled these points:
+
+- `state` holds its own types, `WitnessRow`, `WitnessState` and `WitnessFile`. It
+  does not name `zone`, because no edge of `01-architecture.md` lets `state` depend on a DNS crate.
+  So the store holds the rules of RFC 1982 and of the bound a second time, as the table of
+  transitions asks. `config` maps a `WitnessRow` to a `zone::Witnessed` and back. An apex is the
+  octets of the lowercased wire form, and a write of another form is refused.
+- The two tables are `STRICT`, with a check of the range of each serial, the digest version, the
+  length of the digest and of the lineage, and the state. The bound is no check of the table. The
+  code holds it on each write and each read, so a row past it reads as damaged, not as absent.
+- Migration 1 makes the store row in the transaction of the tables, with `randomblob(16)` as the
+  lineage (RS-001). So a file with its schema and no store row lost it, with its lineage and its
+  mark of a lost history, and `SerialWitness::open` refuses it, with rows or without. The open
+  says whether it made the store, `WitnessOpened::New`, or found one, `Existing`. It reads that
+  from the schema version that the database held under the lock of its first migration, so of two
+  openers only one sees `New`. A missing file, an empty file and a database with no schema are
+  `New`. Task 7 reads `New` beside the mark `witness_since` as a lost witness. The mark of a lost
+  history is task 7.
+- `read_all` gives `WitnessRows`: the good rows, and in `past_bound` each row past the bound with
+  its wire apex, F and W, in the order of the apex (RS-003). So the other rows still read, and task
+  7 stops the zone of each such apex alone with `witness-bound`. The fix of review finding RW-002
+  chose that such a row never reads as absent.
+- A row whose apex is no lowercased name in wire form fails the read of the whole file with
+  `StoreError::Unreadable` (RS-002). An apex in capitals is the clear case: the row of `home.arpa`
+  then reads as absent. Task 7 treats a file that does not read as a lost witness. The read takes
+  nothing from the column `name`, so a hand edit of that text misleads no message.
 
 The content belongs to this node: it says what this node served. It is not replicated. That
 holds for one node, and it does not hold for a cluster as it stands. A move depends on inputs that
@@ -1119,9 +1147,10 @@ sees. Its line says so with "(ADR-194)".
         same lineage. A row that goes back is refused, and so is a write that moves F, with its
         control. A `serve` at an equal W with another digest version is refused. Each way in past
         the limit is refused.
-      - A stored row whose W lies at or past the bound from its F (`WitnessError::PastBound`) fails
-        the read of the store, or stops the zone of its apex with `witness-bound`. It never reads
-        as an absent row. Test: a file with such a row, reopened.
+      - A stored row whose W lies at or past the bound from its F reads apart from the good rows,
+        with its wire apex, F and W. It never reads as an absent row. Test: a file with two such
+        rows and a good one, reopened. Task 7 stops the zone of each such apex with
+        `witness-bound`.
 - [ ] 5. `state`: the audit of a command (ADR-194).
       - The kinds `accept` and `raise`, with the bound from H on a zone that is frozen or
         `freeze-uncertain`.
@@ -1146,6 +1175,9 @@ sees. Its line says so with "(ADR-194)".
       start (ADR-194).
       - The durable order of the first start, with a new lineage, and the reconcile of a file with
         no mark.
+      - An open of the store that reports `WitnessOpened::New` while the mark `witness_since`
+        stands is a lost witness, and so is a file that does not read. Each row past the bound
+        stops its zone with `witness-bound`.
       - A lost or damaged file: `serials.sqlite.damaged`, a new file with `history_lost`, and the
         stop of each apex with no row.
       - The settle of each audit row left at `received`, by `applied` and the lineage, before any

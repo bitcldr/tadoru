@@ -4,11 +4,11 @@ Tracked in [#25](https://github.com/bitcldr/tadoru/issues/25).
 
 ## What
 
-Three SQLite databases, one per concern: `control` for revisions and the command
-log, `auth` for the accounts, and `telemetry` for the query log and its aggregates.
-Each has its own concrete type, its own schema and migrations, and its own durability
-setting. A fourth, `leases` for DHCP, arrives with the engine that writes it in phase
-14.
+Four SQLite databases, one per concern: `control` for revisions and the command
+log, `auth` for the accounts, `telemetry` for the query log and its aggregates, and
+`serials` for the serial witness of the zones (ADR-194). Each has its own concrete type,
+its own schema and migrations, and its own durability setting. A fifth, `leases` for
+DHCP, arrives with the engine that writes it in phase 15.
 
 ## Why
 
@@ -33,6 +33,7 @@ which databases exist.
 | `control`            | Revisions, the command log, audit metadata             | The audit history          |
 | `auth`               | The accounts: names, roles, verifiers, tokens, sessions | A credential change        |
 | `telemetry`          | The query log, and the aggregates `13-stats.md` adds    | Some rows of a log         |
+| `serials`            | Per apex, the first and the last serial served and the digest (`12-zone-replication/01-serial-witness.md`) | The history of each apex: every zone stops until `accept` or `raise` |
 | `leases` (phase 15)  | DHCP offers, leases, declines, the registration outbox | A double-allocated address |
 
 The last column is the argument for the durability settings below. These are not
@@ -50,6 +51,8 @@ phase 15 brings it: losing the last write there tells two machines to use one ad
 `control` uses `FULL` as well. It allocates revision numbers, and a lost
 allocation means a generation directory nothing knows about.
 
+`serials` uses `FULL` too. A lost write there is a serial that can go back.
+
 `telemetry` uses `NORMAL`. A lost query log row after a power failure is not
 worth the cost of flushing on every batch, and the volume is such that the cost
 is real.
@@ -62,6 +65,7 @@ is real.
 | `auth`      | the auth manager      |
 | `leases`    | the DHCP engine       |
 | `telemetry` | the telemetry writer  |
+| `serials`   | the config manager, through the command applier and the generation path. `tadoru zone witness` and `tadoru restore` write it with the server stopped |
 
 SQLite allows one writer at a time regardless; naming the writer means the
 serialization happens in our code where it can be reasoned about, rather than
