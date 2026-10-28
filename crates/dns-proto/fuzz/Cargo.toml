@@ -106,3 +106,10 @@ path = "fuzz_targets/update_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "name_offsets"
+path = "fuzz_targets/name_offsets.rs"
+test = false
+doc = false
+bench = false

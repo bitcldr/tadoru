@@ -401,9 +401,9 @@ new table on an empty buffer.
       the index to 4 comparisons where the scan makes 1,390,015. Measured
       against the scan and the map, a message of 65,535 bytes included
       (`docs/99-reference/benchmarks.md`).
-- [ ] Step 6 of 6: a fuzz target that compares the index with the old scan, with
+- [x] Step 6 of 6: a fuzz target that compares the index with the old scan, with
       a seed for each limit: the table, offset 16383, the chain, a rewind, and
-      an origin past zero.
+      an origin past zero (`name_offsets`, see `08-fuzzing.md`).
 - [ ] Many siblings under one parent: the index compares a name with each
       sibling until it finds it. A message of 65,535 bytes of records whose
       name is the oldest of 240 siblings of 63 bytes costs 4.0 ms, against 0.12
