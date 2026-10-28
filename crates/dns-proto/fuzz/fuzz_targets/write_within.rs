@@ -291,7 +291,27 @@ fuzz_target!(|data: &[u8]| {
         // below them fails. And a payload can leave the 65535 byte RDLENGTH
         // field, because the writer emits some names in full that the sender
         // compressed.
-        Err(dns_proto::ProtoError::MessageTooLong { .. }) => return,
+        Err(dns_proto::ProtoError::MessageTooLong { .. }) => {
+            // The first refusal is the only reason for this error. The last attempt of the
+            // writer keeps nothing from the section that overflowed, so it fits whenever the
+            // header, the question and the OPT record, with no Extended DNS Error, fit. If they
+            // fit and the writer still refused, the bound of three attempts is wrong.
+            let mut bare = message.clone();
+            bare.answers.clear();
+            bare.authorities.clear();
+            bare.additionals.clear();
+            bare.edns = bare.edns.map(|edns| edns.with_extended_errors(&[]));
+            let mut bytes = Vec::new();
+            if bare.write(&mut bytes).is_ok() {
+                assert!(
+                    bytes.len() > limit,
+                    "refused a limit of {limit} that the {} bytes of the header, the question and \
+                     the OPT record fit",
+                    bytes.len()
+                );
+            }
+            return;
+        }
         Err(dns_proto::ProtoError::RdataTooLong { .. }) => return,
         Err(other) => panic!("a parsed message must be writable, got {other:?}"),
     };

@@ -242,11 +242,16 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       by the calibration below.
 - [x] `write_within` target, the first one aimed at a writer. It was built to
       answer a design question - does the truncating writer ever need a third
-      measuring pass - and it answered it: 188 million messages in 55 minutes
-      with an assertion that fails on a third pass, and none found. The
-      assertion stays behind `#[cfg(fuzzing)]`, so every run tests the claim
-      again. It also covers the writer the UDP path calls on every answer, which
-      nothing fuzzed before.
+      measuring pass - and it gave a wrong answer: 188 million messages in 55 minutes
+      with an assertion that fails on a third pass, and none found. A third pass is
+      reachable, by a message with enough name suffixes to fill the table of 256 entries,
+      which the target did not find (`01-dns-message-format.md`). The assertion is gone. A unit test pins the
+      message, and a seed of 751 bytes (4 control bytes and a message of 747)
+      reaches the third pass. Where the writer
+      refuses a limit, the target now asserts that the header, the question and
+      the OPT record without its errors do not fit, because that is what the
+      bound of three passes rests on. The target still covers the writer the UDP path
+      calls on every answer, which nothing fuzzed before.
 - [x] `pipeline` target, in `crates/pipeline/fuzz/`. It paid for itself in
       seconds: a query with nine questions produced a 586 byte answer against a
       budget of 512. The SERVFAIL path wrote its response unbounded, and that

@@ -361,17 +361,37 @@ both landed, so the next three are unblocked and should be done in this order.
       three attempts: everything, then the plan, then giving up the section that
       overflowed. The third cannot overflow in turn, and
       `giving_up_a_section_never_writes_more_than_keeping_part_of_it` checks that
-      premise directly, because no message reaches the branch.
-- [ ] Settle whether a third attempt is reachable at all. A second is needed:
-      dropping a set can take away the pointer target of a record that stays.
-      A third has never been seen. `write_within` fuzzed for 55 minutes and 188
-      million messages with an assertion that fails on a third attempt, and found
-      none, and that assertion stays in every fuzz build. The reasoning says it
-      cannot happen - dropping a set frees at least the bytes of the name it took
-      away, so the records that stay cannot grow past what was freed - except
-      that it does not cover the size limit on the offsets table, where writing a
-      name in full adds entries and can push a later name off the end of it.
-      Evidence, not proof, so the step stays.
+      premise directly.
+- [x] Settle whether a third attempt is reachable at all. It is, so it stays. A
+      second is needed: dropping a set can take away the pointer target of a
+      record that stays. The reasoning said a third cannot happen - dropping a set
+      frees at least the bytes of the name it took away, so the records that stay
+      cannot grow past what was freed - and 188 million fuzzed messages in 55
+      minutes agreed. The reasoning did not cover the size limit of the offsets
+      table (`MAX_ENTRIES`, 256), and that is where it fails. The dropped record
+      holds entries in the first attempt, so later names go unrecorded and
+      nobody points at them. Without it, the one label names take those entries,
+      the table is full before the first record on the ten label name, and each of
+      the four writes that name in full. The test
+      `a_full_table_of_offsets_makes_the_second_attempt_overflow` builds one, in
+      this order: an A record on a ten label name; 300 A records on one label
+      names; four AAAA records on the ten label name; and last, a second A record
+      on the ten label name. The last record is the one that overflows the first
+      attempt, and its set is the one the cut drops, which takes the first A
+      record with it. The limit is one byte under the whole message. Against
+      the whole message, the second attempt leaves out 45 bytes of the first A
+      record and 16 of the last, and adds 116 for the four AAAA records, so it
+      ends 55 bytes over the whole message and 56 over the limit. Only the
+      third attempt writes it. The same message with 100 one label names fits on
+      the second. A compact message of 747 bytes does the same with two names of
+      127 labels and one of one label in place of the 300. With the 4 control
+      bytes of the `write_within` target in front, it is the 751 byte fuzz seed
+      `third-attempt-full-offsets-table`. The fuzz assertion that failed on a
+      third attempt is gone, since it would fail on a message that is correct. In
+      its place, when `write_within` refuses a limit, the target asserts that the
+      header, the question and the OPT record without its Extended DNS Errors do
+      not fit, which is what the bound of three attempts rests on. The step
+      stays, and the test pins it.
 - [x] `write_within` puts the OPT record back where it was found, so a trailing
       TSIG record stays last (RFC 8945 section 5.2). `write` already did this.
 - [x] `write_within` keeps the TC bit a message arrived with. It used to write

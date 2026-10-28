@@ -30,14 +30,25 @@ const ADDITIONAL: usize = 2;
 ///
 /// A second attempt is needed because dropping a set can take away the pointer
 /// target of a record that stays, which then writes its name in full and grows.
-/// A third has never been observed. `write_within` fuzzed for 55 minutes and
-/// 188 million messages with an assertion that fails on a third attempt, and
-/// found none. That assertion is still there in a fuzz build
-/// ([`Message::write_within_inner`]), so every run tests the claim again.
 ///
-/// The step is kept because evidence is not proof, and because it costs one
-/// branch. The reasoning for why it is probably unreachable, and what that
-/// reasoning does not cover, is in `01-dns-message-format.md`.
+/// A third is reachable too, by way of the size of the table of offsets
+/// ([`NameOffsets`] holds 256 entries and then records nothing). The record
+/// that is dropped held entries in the first attempt, so entries further on went
+/// unrecorded. Without it the table fills up in another order: a record that
+/// stays and pointed at the dropped one finds the table full, cannot record the
+/// name it now writes in full, and neither can the records after it. Every one
+/// of them writes the name in full, not only the first, so the plan can grow past
+/// the limit that the whole message was measured against.
+/// `a_full_table_of_offsets_makes_the_second_attempt_overflow` builds one: four
+/// records of a ten label name, whose only holder is the dropped record, behind
+/// 300 records that fill the table. 55 minutes of fuzzing and 188 million
+/// messages had found no such message, because it needs 256 entries and a
+/// limit chosen against them.
+///
+/// The third attempt cannot overflow in turn, so three is the bound. It keeps
+/// nothing from the section that overflowed, and what is left is the header,
+/// the question, the OPT record, and the sections before that one, which all
+/// fit on the first attempt.
 const MAX_ATTEMPTS: usize = 3;
 
 /// The most padded writes of step 5 of [`Message::write_within_padded`]. Each write after the first
@@ -825,16 +836,6 @@ impl<'a> Message<'a> {
         let mut written = None;
 
         for attempt in 1..=MAX_ATTEMPTS {
-            // In a fuzz build only, a third attempt is a finding. It keeps the
-            // claim behind `MAX_ATTEMPTS` under test instead of leaving it as a
-            // one-time measurement. cargo-fuzz sets this flag; a real build
-            // never has it, so this cannot panic on network input.
-            #[cfg(fuzzing)]
-            assert!(
-                attempt < MAX_ATTEMPTS,
-                "the truncating writer needed {attempt} attempts"
-            );
-
             out.truncate(start);
             match self.write_body(out, start, limit, edns, stop, cut)? {
                 Body::Fits(counts) => {
@@ -1150,7 +1151,7 @@ mod tests {
         Class, EXTENDED_ERROR, ExtendedError, InfoCode, MessageKind, Name, Opcode, RData, Record,
         RecordType, Ttl,
     };
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     /// A complete response to `example.com A`: header, question, one answer whose
     /// name is compressed back to the question.
@@ -2052,9 +2053,8 @@ mod tests {
 
     /// The last attempt keeps nothing from the section that overflowed, and the
     /// writer relies on that attempt fitting whenever a larger plan was tried.
-    /// No message reaches that branch, so the premise is checked directly: a
-    /// plan that keeps nothing from a section writes no more than a plan that
-    /// keeps part of it.
+    /// The premise is checked directly: a plan that keeps nothing from a section
+    /// writes no more than a plan that keeps part of it.
     #[test]
     fn giving_up_a_section_never_writes_more_than_keeping_part_of_it() {
         let apex = wire_name(&["example", "com"]);
@@ -2126,9 +2126,132 @@ mod tests {
         }
     }
 
+    /// An answer section built so that dropping one set makes the rest grow past the limit, and
+    /// the limit that lands one byte under the whole message.
+    ///
+    /// In order: `deep`, a name of ten labels, as an A record whose set reaches past the cut;
+    /// one A record for each of `fillers`; four AAAA records on `deep`; the second A record on
+    /// `deep`, which is the one that overflows. With the table of offsets never full,
+    /// dropping the first A record costs less than it frees: the first AAAA record writes `deep`
+    /// in full, and the others point at it. With 256 entries taken by the fillers, `deep` cannot
+    /// be recorded again, so each of the four writes its 31 bytes.
+    fn growing_when_a_set_is_dropped(fillers: &[String]) -> (Message<'static>, usize) {
+        let deep = "r0.r1.r2.r3.r4.r5.r6.r7.r8.r9.";
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            question_for(Name::from_text("q.").unwrap(), RecordType::A),
+        );
+        let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE).into_owned();
+        let record = |name: &str, rdata: RData<'static>| {
+            Record::new(
+                Name::from_text(name).unwrap(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                rdata,
+            )
+        };
+        let a = RData::A(Ipv4Addr::new(10, 0, 0, 1));
+        message.answers.push(record(deep, a.clone()));
+        for filler in fillers {
+            message.answers.push(record(filler, a.clone()));
+        }
+        for _ in 0..4 {
+            message
+                .answers
+                .push(record(deep, RData::Aaaa(Ipv6Addr::LOCALHOST)));
+        }
+        message.answers.push(record(deep, a));
+
+        let mut whole = Vec::new();
+        message.write(&mut whole).unwrap();
+        (message, whole.len() - 1)
+    }
+
+    /// `count` names of one label each.
+    fn short_names(count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("f{n:03}.")).collect()
+    }
+
+    /// A name of 127 labels of the letter `letter`, the longest a name can be. Written in full it
+    /// adds 127 entries to the table of offsets.
+    fn long_name(letter: char) -> String {
+        format!("{letter}.").repeat(127)
+    }
+
+    /// The fillers of the compact message: two names that take 254 entries, and a short one.
+    fn compact_fillers() -> Vec<String> {
+        vec![long_name('a'), long_name('b'), "c.".to_owned()]
+    }
+
+    /// The compact message of the fuzz seed `third-attempt-full-offsets-table`: the input of the
+    /// `write_within` target, which is the limit, a block, a ceiling, and the message. The bytes of
+    /// the message are those the writer makes of it.
+    fn third_attempt_seed() -> Vec<u8> {
+        let (message, limit) = growing_when_a_set_is_dropped(&compact_fillers());
+        let mut bytes = u16::try_from(limit).unwrap().to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0, 0]);
+        message.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// The write of `message` under `limit`: the number of answers it keeps, with TC set, and
+    /// the bytes within the limit.
+    fn kept_answers(message: &Message<'_>, limit: usize) -> usize {
+        let mut out = Vec::new();
+        let written = message.write_within(&mut out, limit).unwrap();
+        assert!(out.len() <= limit);
+        assert!(written.truncated);
+        Message::parse(&out).unwrap().answers.len()
+    }
+
+    /// A third attempt is reachable. The table of offsets holds 256 entries and then stops
+    /// recording. The first record is the only holder of `deep` in the first attempt, so the four
+    /// AAAA records point at it. The second attempt drops it, because its set reaches past the cut
+    /// (the last record of the message is another A record on `deep`), and the fillers have taken
+    /// every entry before a AAAA record can record `deep`, so each of the four writes it in full
+    /// and the message grows past the limit. Only the third attempt, which gives up the answer
+    /// section, fits.
+    ///
+    /// The controls have too few fillers to fill the table. The same plan then fits on the second
+    /// attempt and keeps every record that is not in the dropped set. The compact message is the
+    /// seed of the fuzz target, with three fillers where the other has 300.
+    #[test]
+    fn a_full_table_of_offsets_makes_the_second_attempt_overflow() {
+        let cases = [
+            ("300 short fillers", short_names(300), 0),
+            ("100 short fillers", short_names(100), 104),
+            ("two long fillers and a short one", compact_fillers(), 0),
+            (
+                "one long filler and a short one",
+                vec![long_name('a'), "c.".to_owned()],
+                6,
+            ),
+        ];
+        for (label, fillers, kept) in cases {
+            let (message, limit) = growing_when_a_set_is_dropped(&fillers);
+            assert_eq!(kept_answers(&message, limit), kept, "{label}");
+        }
+        assert!(third_attempt_seed().len() < 1024);
+    }
+
+    /// The seed of the `write_within` target that reaches the third attempt:
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p dns-proto seeds`.
+    #[test]
+    fn seeds_for_the_write_within_target() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("fuzz/seeds/write_within/third-attempt-full-offsets-table");
+        let bytes = third_attempt_seed();
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &bytes).unwrap();
+        }
+        assert!(
+            std::fs::read(&path).unwrap() == bytes,
+            "the seed is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p dns-proto seeds"
+        );
+    }
+
     /// The last attempt gives up the section instead of measuring it again.
-    /// Nothing reaches that branch through a message, so the rule is checked on
-    /// its own.
     #[test]
     fn the_last_attempt_gives_up_the_section() {
         assert_eq!(
