@@ -1899,3 +1899,478 @@ mod tests {
         assert_eq!(error.label(), "no_transport");
     }
 }
+
+/// The DNSSEC cases of the forwarding mode over every protocol of an upstream
+/// (`07-dnssec-validation/01-chain-of-trust.md`, "The transport matrix").
+///
+/// `Chase` reads a parsed reply and knows nothing of the protocol that carried it. These tests hold
+/// that to the facts: a fixture serves a signed root and a signed `example` over UDP, TCP, DNS over
+/// TLS, DNS over HTTPS and DNS over QUIC, each on 127.0.0.1 with the certificate of a test, and
+/// a driver judges the reply and each chain question that follows. A case runs over all five, and
+/// the verdict has to be the same over each. No protocol skips a case. One more case has a
+/// datagram answer truncated and the full answer come over TCP on the same port, the way a server
+/// reaches TCP in use.
+///
+/// The driver is a copy of `Forwarder::chase` in `pipeline` without its chain routes, its single
+/// flight or its stores. It keeps the filter of failure codes, and the client sets DO and CD and
+/// randomises the case, as a validating route does. A fault of the pipeline's own loop does not
+/// show here. The pipeline holds no encrypted upstream in its tests, and the task for one is in
+/// the feature file.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod dnssec_transports {
+    use super::*;
+    use crate::chain::Chain;
+    use crate::chase::testing::{NOW, Signed};
+    use crate::chase::{Chase, Chased, Speaker, Trust};
+    use crate::keys::Support;
+    use crate::serial_time::SerialTime;
+    use crate::wall::Wall;
+    use crate::{Encrypted, TlsClients, UpstreamProtocol};
+    use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::UNIX_EPOCH;
+    use tadoru_core::{Fault, NegativeAnchors, Validation};
+    use tokio::net::{TcpListener, UdpSocket};
+
+    /// What the fixture serves for `www.example`.
+    #[derive(Clone, Copy)]
+    enum Case {
+        /// The set and its signature.
+        Signed,
+        /// A server that fails every question.
+        Failing,
+        /// The signed set, with its address changed after the signature was made.
+        Changed,
+        /// The set alone, with its signature removed.
+        Stripped,
+    }
+
+    /// The five ways to ask an upstream, and the name that each case reports.
+    const PROTOCOLS: [UpstreamProtocol; 5] = [
+        UpstreamProtocol::Udp,
+        UpstreamProtocol::Tcp,
+        UpstreamProtocol::Tls,
+        UpstreamProtocol::Https,
+        UpstreamProtocol::Quic,
+    ];
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    fn address(octet: u8) -> Record<'static> {
+        Record::new(
+            name("www.example"),
+            Class::IN,
+            Ttl::new(3_600).unwrap(),
+            RData::A([192, 0, 2, octet].into()),
+        )
+    }
+
+    /// The sets that answer by name and type, the records that go in the authority section of
+    /// an answer with no data, and the DO and CD bits of every query it heard.
+    struct Fixture {
+        table: HashMap<(Name<'static>, RecordType), Vec<Record<'static>>>,
+        nodata: HashMap<(Name<'static>, RecordType), Vec<Record<'static>>>,
+        /// Whether every answer is SERVFAIL, which no chase judges.
+        failing: bool,
+        heard: std::sync::Mutex<Vec<(bool, bool)>>,
+    }
+
+    impl Fixture {
+        /// A signed root, and `example` below it with the DS record in the root and `www` as `case`
+        /// says. Gives the root's anchor.
+        fn of(case: Case) -> (Arc<Self>, crate::TrustAnchors) {
+            let (root, example) = (Signed::new("."), Signed::new("example"));
+            let mut table = HashMap::new();
+            table.insert((name("."), RecordType::DNSKEY), root.key_set());
+            table.insert(
+                (name("example"), RecordType::DS),
+                root.sign(vec![example.ds()]),
+            );
+            table.insert((name("example"), RecordType::DNSKEY), example.key_set());
+            let www = match case {
+                Case::Signed | Case::Failing => example.sign(vec![address(1)]),
+                Case::Changed => {
+                    let mut signed = example.sign(vec![address(1)]);
+                    signed[0] = address(99);
+                    signed
+                }
+                Case::Stripped => vec![address(1)],
+            };
+            table.insert((name("www.example"), RecordType::A), www);
+            // Where the zone starts, which the chase asks once a set has no signature: an answer
+            // with no data and the SOA of `example` beside it.
+            let soa = Record::new(
+                name("example"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Soa(dns_proto::Soa {
+                    mname: name("ns1.example"),
+                    rname: name("hostmaster.example"),
+                    serial: 1,
+                    refresh: 3_600,
+                    retry: 600,
+                    expire: 86_400,
+                    minimum: 300,
+                }),
+            );
+            let nodata = HashMap::from([((name("www.example"), RecordType::SOA), vec![soa])]);
+            let fixture = Self {
+                table,
+                nodata,
+                failing: matches!(case, Case::Failing),
+                heard: std::sync::Mutex::default(),
+            };
+            (Arc::new(fixture), root.anchor())
+        }
+
+        /// The reply to one query, as the bytes of a message.
+        fn respond(&self, query: &[u8]) -> Vec<u8> {
+            let query = Message::parse(query).unwrap();
+            let dnssec_ok = query.edns.as_ref().is_some_and(|edns| edns.dnssec_ok);
+            self.heard
+                .lock()
+                .unwrap()
+                .push((dnssec_ok, query.flags.checking_disabled()));
+            let asked = &query.questions[0];
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            if self.failing {
+                reply.set_rcode(Rcode::SERVFAIL);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                return out;
+            }
+            let key = (asked.name.clone().into_owned(), asked.qtype);
+            match self.table.get(&key) {
+                // A signature goes with DO set alone (RFC 4035 section 3.1.1).
+                Some(records) => {
+                    reply.answers = records
+                        .iter()
+                        .filter(|record| dnssec_ok || record.record_type() != RecordType::RRSIG)
+                        .cloned()
+                        .collect();
+                }
+                None => match self.nodata.get(&key) {
+                    Some(authority) => reply.authorities = authority.clone(),
+                    None => reply.set_rcode(Rcode::NXDOMAIN),
+                },
+            }
+            let mut out = Vec::new();
+            reply.write(&mut out).unwrap();
+            out
+        }
+    }
+
+    /// Serve `fixture` on loopback over `protocol`. Gives the upstream to ask, and the roots that
+    /// its certificate needs, which are empty for the protocols with no certificate.
+    async fn serve(
+        protocol: UpstreamProtocol,
+        fixture: &Arc<Fixture>,
+    ) -> (Upstream, rustls::RootCertStore) {
+        use crate::dot::tests::{read_frame, write_frame};
+        let fixture = Arc::clone(fixture);
+        let none = rustls::RootCertStore::empty();
+        match protocol {
+            UpstreamProtocol::Udp => {
+                let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let at = socket.local_addr().unwrap();
+                tokio::spawn(async move {
+                    let mut buffer = vec![0u8; 4096];
+                    while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                        let _ = socket.send_to(&fixture.respond(&buffer[..len]), from).await;
+                    }
+                });
+                (Upstream::udp([at]), none)
+            }
+            UpstreamProtocol::Tcp => {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let at = listener.local_addr().unwrap();
+                tokio::spawn(async move {
+                    while let Ok((mut stream, _)) = listener.accept().await {
+                        let fixture = Arc::clone(&fixture);
+                        tokio::spawn(async move {
+                            while let Some(query) = read_frame(&mut stream).await {
+                                write_frame(&mut stream, &fixture.respond(&query)).await;
+                            }
+                        });
+                    }
+                });
+                (Upstream::tcp([at]), none)
+            }
+            UpstreamProtocol::Tls => {
+                let mut peer = crate::dot::tests::peer(crate::dot::tests::NAME).await;
+                let upstream = Upstream::tls(
+                    peer.address.server_name().cloned().unwrap(),
+                    [peer.address.socket()],
+                );
+                let roots = peer.roots.clone();
+                tokio::spawn(async move {
+                    while let Some(mut stream) = peer.streams.recv().await {
+                        let fixture = Arc::clone(&fixture);
+                        tokio::spawn(async move {
+                            while let Some(query) = read_frame(&mut stream).await {
+                                write_frame(&mut stream, &fixture.respond(&query)).await;
+                            }
+                        });
+                    }
+                });
+                (upstream, roots)
+            }
+            UpstreamProtocol::Https => {
+                use crate::doh::tests::{Close, Reply, Seen, server};
+                let reply: Reply = Arc::new(move |seen: &Seen| {
+                    http::Response::builder()
+                        .header(http::header::CONTENT_TYPE, "application/dns-message")
+                        .body(http_body_util::Full::new(bytes::Bytes::from(
+                            fixture.respond(&seen.body),
+                        )))
+                        .unwrap()
+                });
+                let server = server(&[b"h2"], reply, Close::Never).await;
+                let upstream = Upstream::https(
+                    server.address.server_name().cloned().unwrap(),
+                    tadoru_core::UrlPath::parse(server.address.path().unwrap()).unwrap(),
+                    [server.address.socket()],
+                );
+                let roots = server.roots.clone();
+                // The server answers from its own tasks, and holding it keeps its channels open.
+                tokio::spawn(async move {
+                    let _server = server;
+                    std::future::pending::<()>().await;
+                });
+                (upstream, roots)
+            }
+            UpstreamProtocol::Quic => {
+                use crate::doq::tests::{NAME, framed, server};
+                let mut server = server(None).await;
+                let upstream = Upstream::quic(
+                    rustls::pki_types::ServerName::try_from(NAME).unwrap(),
+                    [server.socket],
+                );
+                let roots = server.roots.clone();
+                tokio::spawn(async move {
+                    while let Some(connection) = server.connections.recv().await {
+                        let fixture = Arc::clone(&fixture);
+                        tokio::spawn(async move {
+                            // One query on each stream, a length field before it and before its
+                            // answer (RFC 9250 section 4.2).
+                            while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+                                let Ok(bytes) = recv.read_to_end(70_000).await else {
+                                    break;
+                                };
+                                // The length field names the whole query, as RFC 9250 section 4.2
+                                // has it, and the stream holds nothing after it.
+                                assert!(bytes.len() > 2, "a query without a message");
+                                assert_eq!(
+                                    usize::from(u16::from_be_bytes([bytes[0], bytes[1]])),
+                                    bytes.len() - 2,
+                                    "the length field of a query is not the length of its stream"
+                                );
+                                let answer = framed(&fixture.respond(&bytes[2..]));
+                                let _ = send.write_all(&answer).await;
+                                let _ = send.finish();
+                                let _ = send.stopped().await;
+                            }
+                        });
+                    }
+                });
+                (upstream, roots)
+            }
+        }
+    }
+
+    /// Ask for `question` with DO and CD set, as a validating route does, and judge the reply by
+    /// the chain, asking each chain question over the same upstream. Gives the state, `None` for a
+    /// reply with a failure code, which carries nothing to judge, or why no state came.
+    ///
+    /// The client sets DO and CD itself and randomises the case with a table of marks, as the
+    /// server builds the client of a validating route.
+    async fn judged(
+        upstream: &Upstream,
+        roots: rustls::RootCertStore,
+        anchors: &crate::TrustAnchors,
+    ) -> Result<Option<Validation>, String> {
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_timeout(Duration::from_secs(5))
+                .with_case_marks(Arc::new(crate::CaseMarks::default()))
+                .with_encrypted(Encrypted::new(&TlsClients::new(roots).unwrap())),
+            RetryPolicy {
+                deadline: Duration::from_secs(20),
+                max_retries: 0,
+                backoff: Duration::ZERO,
+            },
+        )
+        .with_dnssec(true);
+        let health = UpstreamHealth::new(&[]);
+        let ask = |question: Question<'static>| {
+            let (resolution, health) = (&resolution, &health);
+            async move {
+                let mut request = Request::new(question);
+                request.dnssec_ok = true;
+                request.checking_disabled = true;
+                resolution
+                    .resolve(&request, std::slice::from_ref(upstream), health)
+                    .await
+            }
+        };
+        let asked = Question {
+            name: name("www.example"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let reply = ask(asked.clone())
+            .await
+            .map_err(|error| error.to_string())?;
+        if is_failure_code(reply.rcode()) {
+            return Ok(None);
+        }
+        let mut chase = Chase::new(&reply, &asked, Speaker::Resolver);
+        let chain = Chain::default();
+        let lookup = |_: &Name<'_>| &chain;
+        let negative = NegativeAnchors::default();
+        let trust = Trust {
+            anchors,
+            chains: &lookup,
+            cuts: None,
+            wall: Wall::Checked(SerialTime::from_unix(u64::from(NOW))),
+            negative: &negative,
+            system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+            support: Support::default(),
+            failure_ttl: Duration::from_secs(60),
+            seen: None,
+        };
+        loop {
+            match chase.next(&trust, std::time::Instant::now()) {
+                Chased::Ask(question) => {
+                    let heard = ask(question.clone()).await;
+                    chase.hear(&question, heard.as_ref().ok());
+                }
+                Chased::Done(verdict) => return Ok(Some(verdict.validation)),
+                Chased::Unresolvable => return Err("the chase could not decide".to_string()),
+            }
+        }
+    }
+
+    /// Run `case` over every protocol. Each state has to arrive over each, and each query that
+    /// the fixture heard, the chain questions included, has to carry DO and CD.
+    async fn over_every_protocol(case: Case, expected: Option<Validation>, questions: usize) {
+        for protocol in PROTOCOLS {
+            let (fixture, anchors) = Fixture::of(case);
+            let (upstream, roots) = serve(protocol, &fixture).await;
+            let state = judged(&upstream, roots, &anchors).await;
+            assert_eq!(state, Ok(expected), "over {}", protocol.label());
+            let heard = fixture.heard.lock().unwrap().clone();
+            assert_eq!(
+                heard,
+                vec![(true, true); questions],
+                "the queries over {}",
+                protocol.label()
+            );
+        }
+    }
+
+    /// A signed answer is Secure over every protocol, and costs the answer and three chain
+    /// questions: the keys of the root, the DS set of `example` and its keys.
+    #[tokio::test]
+    async fn a_signed_answer_is_secure_over_every_protocol() {
+        over_every_protocol(Case::Signed, Some(Validation::Secure), 4).await;
+    }
+
+    /// A record changed after it was signed is Bogus with the fault of the signature, over every
+    /// protocol. The control of the case above: the same fixture, the same questions, and the
+    /// opposite verdict.
+    #[tokio::test]
+    async fn a_changed_answer_is_bogus_over_every_protocol() {
+        over_every_protocol(Case::Changed, Some(Validation::Bogus(Fault::Signature)), 4).await;
+    }
+
+    /// An answer whose signature an upstream removed is Bogus with `RrsigsMissing` once the zone
+    /// is known to be signed, over every protocol. It costs one question more than the cases
+    /// above: the SOA that tells where the zone starts.
+    #[tokio::test]
+    async fn a_stripped_answer_is_bogus_over_every_protocol() {
+        over_every_protocol(
+            Case::Stripped,
+            Some(Validation::Bogus(Fault::RrsigsMissing)),
+            5,
+        )
+        .await;
+    }
+
+    /// A server that fails every question gives a reply with nothing to judge, over every
+    /// protocol, and the driver asks it nothing more. The pipeline skips the chase for a failure
+    /// code in the same place.
+    #[tokio::test]
+    async fn a_failing_server_is_not_judged_over_any_protocol() {
+        over_every_protocol(Case::Failing, None, 1).await;
+    }
+
+    /// A server that cuts the datagram short and answers in full over TCP on the same port: the
+    /// way a client reaches TCP in use. Each question goes by UDP first, comes back with TC and
+    /// no records, and goes again by TCP. The verdict is the Secure of the other protocols, and
+    /// every question was asked once on each.
+    #[tokio::test]
+    async fn a_truncated_datagram_is_judged_by_the_answer_over_tcp() {
+        let (fixture, anchors) = Fixture::of(Case::Signed);
+        let (upstream, by_udp, by_tcp) = serve_truncating(&fixture).await;
+        let state = judged(&upstream, rustls::RootCertStore::empty(), &anchors).await;
+        assert_eq!(state, Ok(Some(Validation::Secure)));
+        assert_eq!(by_udp.load(Ordering::SeqCst), 4, "questions by UDP");
+        assert_eq!(by_tcp.load(Ordering::SeqCst), 4, "questions by TCP");
+        assert_eq!(*fixture.heard.lock().unwrap(), vec![(true, true); 4]);
+    }
+
+    /// A server whose datagram side answers TC with empty sections, and whose TCP side on the
+    /// same port answers from `fixture`. Gives the upstream, and how many questions came by UDP
+    /// and by TCP.
+    async fn serve_truncating(
+        fixture: &Arc<Fixture>,
+    ) -> (Upstream, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        use crate::dot::tests::{read_frame, write_frame};
+        // The port of the datagram socket, taken again by a listener. Another process can hold
+        // the same number for TCP, so the pair is tried again.
+        let (socket, listener) = 'pair: {
+            for _ in 0..20 {
+                let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let port = socket.local_addr().unwrap().port();
+                if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+                    break 'pair (socket, listener);
+                }
+            }
+            panic!("no port was free for both UDP and TCP");
+        };
+        let at = socket.local_addr().unwrap();
+        let (by_udp, by_tcp) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let counting = Arc::clone(&by_udp);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                counting.fetch_add(1, Ordering::SeqCst);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.flags = reply.flags.with_truncated(true);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        let (fixture, counting) = (Arc::clone(fixture), Arc::clone(&by_tcp));
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (fixture, counting) = (Arc::clone(&fixture), Arc::clone(&counting));
+                tokio::spawn(async move {
+                    while let Some(query) = read_frame(&mut stream).await {
+                        counting.fetch_add(1, Ordering::SeqCst);
+                        write_frame(&mut stream, &fixture.respond(&query)).await;
+                    }
+                });
+            }
+        });
+        (Upstream::udp([at]), by_udp, by_tcp)
+    }
+}
