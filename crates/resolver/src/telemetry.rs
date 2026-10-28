@@ -67,15 +67,18 @@ pub const UPSTREAM_RETRIES: &str = "dns_upstream_retries_total";
 /// their own.
 pub const COALESCED: &str = "dns_coalesced_queries_total";
 
-/// Waiters an answer was handed to, counted when it was sent.
+/// Times a client read the shared answer of a question in flight, the client that started it
+/// included. Counted where the client reads it, so a client that joined after the send counts as
+/// well. A lookup of the server itself, a prefetch, and a client that found the answer in the cache
+/// do not count.
 ///
 /// The ratio of this to [`UPSTREAM_QUERIES`] is what shows coalescing working:
 /// one upstream query answering many clients.
 pub const COALESCED_SENT: &str = "dns_coalesced_answers_total";
 
-/// Answers nobody was left to receive. The cache was still written, so the
-/// query paid for itself, but a climbing number means resolution is slower than
-/// the clients' patience.
+/// Shared answers that a client waited for and no client read, counted when the last holder of the
+/// question lets go. The cache was still written, so the query paid for itself, but a climbing
+/// number means resolution is slower than the clients' patience.
 pub const ABANDONED: &str = "dns_coalesced_abandoned_total";
 
 /// Questions refused because too many distinct ones are already in flight.

@@ -16,6 +16,7 @@
 //! See `docs/02-forwarder-and-cache/04-request-coalescing.md`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use metrics::{counter, gauge};
@@ -68,7 +69,7 @@ pub struct InFlight<T> {
     joins: std::sync::atomic::AtomicUsize,
 }
 
-/// One question in flight: the channel its answer goes out on.
+/// One question in flight: the channel its answer goes out on, and the count of who took it.
 ///
 /// A watch channel and not a broadcast one. A broadcast receiver hears only what is sent after it
 /// subscribed, so a waiter that joined after the leader sent and before it left heard the channel
@@ -81,24 +82,80 @@ struct Asking<T> {
     /// `None` until the leader answers, and the answer after that, for as long as a leader or a
     /// waiter holds the channel.
     answer: watch::Sender<Option<T>>,
+    tally: Arc<Tally>,
 }
 
 impl<T> Asking<T> {
-    fn new() -> Self {
+    fn new(counted: bool) -> Self {
         let (answer, _) = watch::channel(None);
-        Self { answer }
+        Self {
+            answer,
+            tally: Arc::new(Tally {
+                counted,
+                answered: AtomicBool::new(false),
+                waited: AtomicBool::new(false),
+                read: AtomicBool::new(false),
+            }),
+        }
     }
 
     /// The same question, for the leader to send on. The map keeps the other.
     fn share(&self) -> Self {
         Self {
             answer: self.answer.clone(),
+            tally: Arc::clone(&self.tally),
         }
     }
 
     fn waiting(&self) -> Waiting<T> {
         Waiting {
             answer: self.answer.subscribe(),
+            tally: Arc::clone(&self.tally),
+            read: false,
+        }
+    }
+}
+
+/// Which clients read the answer of one question, counted when the last holder of the question lets
+/// go.
+///
+/// Only a client counts. A read by the server's own lookup, or by a prefetch that nobody waits on,
+/// is no client's answer. An answer counts as handed out each time a client reads it, and as
+/// abandoned where a client waited for it and no client read it. A count at the send missed a
+/// waiter that joined after the send, and counted it abandoned.
+#[derive(Debug)]
+struct Tally {
+    counted: bool,
+    /// The leader sent an answer. Not set for a leader that went away without one.
+    answered: AtomicBool,
+    /// A client waited on the flight.
+    waited: AtomicBool,
+    /// A client read the answer.
+    read: AtomicBool,
+}
+
+impl Tally {
+    fn read(&self) {
+        self.read.store(true, Ordering::Relaxed);
+        if self.counted {
+            // The number this feature exists to produce: how many clients one upstream query
+            // answered.
+            counter!(telemetry::COALESCED_SENT).increment(1);
+        }
+    }
+}
+
+impl Drop for Tally {
+    fn drop(&mut self) {
+        // Every client that waited left before the answer arrived. Not a failure: the cache is
+        // already written, so the query still paid for itself. A climbing count here means
+        // resolution is slower than the clients' patience, which is visible no other way.
+        if self.counted
+            && *self.answered.get_mut()
+            && *self.waited.get_mut()
+            && !*self.read.get_mut()
+        {
+            counter!(telemetry::ABANDONED).increment(1);
         }
     }
 }
@@ -108,14 +165,30 @@ impl<T> Asking<T> {
 /// It reads the answer whether the leader sends it after this joined or had sent it before.
 pub struct Waiting<T> {
     answer: watch::Receiver<Option<T>>,
+    tally: Arc<Tally>,
+    /// This waiter counted its read already, so a second read does not count again.
+    read: bool,
 }
 
 impl<T: Clone> Waiting<T> {
     /// The answer, once the leader sends it, or at once where it already has. `None` where the
-    /// leader went away without one, which a panic in its task does.
+    /// leader went away without one, which a panic in its task does. A read here counts nothing:
+    /// it is for a reader that is not a client.
     pub async fn recv(&mut self) -> Option<T> {
         let found = self.answer.wait_for(Option::is_some).await.ok()?;
         (*found).clone()
+    }
+
+    /// The same, for a client that waits on the answer. The coalescing counters count these reads
+    /// alone. A client that starts to wait here and goes away before the answer counts as waiting.
+    pub async fn recv_for_client(&mut self) -> Option<T> {
+        self.tally.waited.store(true, Ordering::Relaxed);
+        let answer = self.recv().await;
+        if answer.is_some() && !self.read {
+            self.read = true;
+            self.tally.read();
+        }
+        answer
     }
 }
 
@@ -221,8 +294,7 @@ impl<T: Clone> InFlight<T> {
     ) -> Result<Admitted<T, P>, E> {
         let mut asking = locked(&self.asking);
         #[cfg(test)]
-        self.joins
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.joins.fetch_add(1, Ordering::Relaxed);
 
         // No copy on this path. A waiter is the common case under load, and
         // the bound counts questions rather than clients precisely so that a
@@ -246,7 +318,7 @@ impl<T: Clone> InFlight<T> {
         // Only the leader's key is kept, because only the leader's key goes
         // in the map.
         let key = request.clone();
-        let question = Asking::new();
+        let question = Asking::new(self.counted);
         asking.insert(key.clone(), question.share());
         if self.counted {
             #[allow(clippy::cast_precision_loss)]
@@ -293,31 +365,8 @@ impl<T> Leader<T> {
     /// stays on the channel until the question is forgotten and its last waiter has read it or
     /// gone, so a waiter that joins after the send reads it as well.
     pub fn finish(self, answer: T) {
-        self.hand_over(answer, true);
-    }
-
-    /// Hand the answer over for a flight nobody had to wait on, which a prefetch is
-    /// (`06-advanced-cache/02-prefetch.md`). The clients that joined it are counted as coalesced,
-    /// and an answer with no receiver left is not counted as abandoned: a prefetch has no client to
-    /// give up.
-    pub fn finish_unwatched(self, answer: T) {
-        self.hand_over(answer, false);
-    }
-
-    fn hand_over(self, answer: T, awaited: bool) {
+        self.asking.tally.answered.store(true, Ordering::Relaxed);
         self.asking.answer.send_modify(|slot| *slot = Some(answer));
-        if self.flight.counted {
-            match self.asking.answer.receiver_count() {
-                // Everybody left before the answer arrived. Not a failure: the cache is already
-                // written, so the query still paid for itself. A climbing count here means
-                // resolution is slower than the clients' patience, which is visible no other way.
-                0 if awaited => counter!(telemetry::ABANDONED).increment(1),
-                0 => {}
-                // The number this feature exists to produce: how many clients one upstream query
-                // answered.
-                waiters => counter!(telemetry::COALESCED_SENT).increment(waiters as u64),
-            }
-        }
         #[cfg(test)]
         self.flight.after_send.run();
         // `self` is dropped here, which forgets the question.
@@ -364,7 +413,7 @@ impl<T> InFlight<T> {
 impl<T> InFlight<T> {
     /// How many joins there were, the leaders' included.
     pub(crate) fn joins(&self) -> usize {
-        self.joins.load(std::sync::atomic::Ordering::Relaxed)
+        self.joins.load(Ordering::Relaxed)
     }
 }
 
@@ -637,5 +686,132 @@ mod tests {
                 .is_ok(),
             "the leader left, and the flight did not end"
         );
+    }
+
+    /// The two counters count clients alone. An answer counts as handed out each time a client
+    /// reads it, and as abandoned where a client waited and no client read it, counted once the last
+    /// holder lets go. The server's own lookup and a prefetch are no client.
+    #[test]
+    fn an_answer_counts_where_a_client_reads_it() {
+        // Who leads, who waits and how, and the answers and the abandoned answers. By hand.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Case {
+            /// The server's own lookup leads and reads its own answer.
+            BackgroundOnly,
+            /// A client leads and reads.
+            ClientLeads,
+            /// A client leads, gives up before the answer, and nobody else waits.
+            ClientLeadsAndGivesUp,
+            /// A prefetch leads, and nobody waits.
+            PrefetchAlone,
+            /// A prefetch leads, a client joins and reads.
+            PrefetchJoinerReads,
+            /// A prefetch leads, a client joins and gives up before the answer.
+            PrefetchJoinerGivesUp,
+            /// A client joins after the send and reads.
+            JoinsAfterTheSendAndReads,
+            /// A client joins after the send and goes away without waiting.
+            JoinsAfterTheSendAndLeaves,
+            /// A client waits, and the leader goes away without an answer.
+            LeaderVanishes,
+        }
+        let cases = [
+            (Case::BackgroundOnly, (0, 0)),
+            (Case::ClientLeads, (1, 0)),
+            (Case::ClientLeadsAndGivesUp, (0, 1)),
+            (Case::PrefetchAlone, (0, 0)),
+            (Case::PrefetchJoinerReads, (1, 0)),
+            (Case::PrefetchJoinerGivesUp, (0, 1)),
+            (Case::JoinsAfterTheSendAndReads, (1, 0)),
+            (Case::JoinsAfterTheSendAndLeaves, (0, 0)),
+            (Case::LeaderVanishes, (0, 0)),
+        ];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (case, expected) in cases {
+            let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+            let handle = recorder.handle();
+            metrics::with_local_recorder(&recorder, || {
+                runtime.block_on(count_one(case));
+            });
+            let count = |name: &str| {
+                handle
+                    .render()
+                    .lines()
+                    .find_map(|line| line.strip_prefix(&format!("{name} ")))
+                    .map_or(0, |value| value.parse::<u64>().unwrap())
+            };
+            assert_eq!(
+                (
+                    count(telemetry::COALESCED_SENT),
+                    count(telemetry::ABANDONED)
+                ),
+                expected,
+                "{case:?}: the answers, and the abandoned answers"
+            );
+        }
+
+        async fn count_one(case: Case) {
+            use Case::*;
+            let flight = flight();
+            let asked = request("www");
+            let late = matches!(case, JoinsAfterTheSendAndReads | JoinsAfterTheSendAndLeaves)
+                .then(|| join_after_the_send(&flight, &asked, 1));
+            let Joined::Leader(leader) = flight.join(&asked) else {
+                panic!("lead");
+            };
+            // The leader's own reader. A prefetch never reads it.
+            let mut own = leader.subscribe();
+            let mut joiner = match case {
+                PrefetchJoinerReads | PrefetchJoinerGivesUp | LeaderVanishes => {
+                    match flight.join(&asked) {
+                        Joined::Waiter(waiting) => Some(waiting),
+                        _ => panic!("the question is in flight"),
+                    }
+                }
+                _ => None,
+            };
+            // To give up is to wait once and go away before the answer.
+            let gave_up = match (case, joiner.as_mut()) {
+                (ClientLeadsAndGivesUp, _) => {
+                    tokio::time::timeout(Duration::ZERO, own.recv_for_client())
+                        .await
+                        .is_err()
+                }
+                (PrefetchJoinerGivesUp | LeaderVanishes, Some(joiner)) => {
+                    tokio::time::timeout(Duration::ZERO, joiner.recv_for_client())
+                        .await
+                        .is_err()
+                }
+                _ => true,
+            };
+            assert!(
+                gave_up,
+                "{case:?}: the answer came before the client gave up"
+            );
+            match case {
+                LeaderVanishes => drop(leader),
+                _ => leader.finish(7),
+            }
+            let late = late.and_then(|late| late.lock().unwrap().pop());
+            match (case, late, joiner.as_mut()) {
+                (BackgroundOnly, None, None) => assert_eq!(own.recv().await, Some(7)),
+                (ClientLeads, None, None) => assert_eq!(own.recv_for_client().await, Some(7)),
+                (PrefetchJoinerReads, None, Some(joiner)) => {
+                    assert_eq!(joiner.recv_for_client().await, Some(7));
+                }
+                (LeaderVanishes, None, Some(joiner)) => {
+                    assert_eq!(joiner.recv_for_client().await, None);
+                }
+                (JoinsAfterTheSendAndReads, Some(Joined::Waiter(mut late)), None) => {
+                    assert_eq!(late.recv_for_client().await, Some(7));
+                }
+                (JoinsAfterTheSendAndLeaves, Some(Joined::Waiter(late)), None) => drop(late),
+                (ClientLeadsAndGivesUp | PrefetchAlone | PrefetchJoinerGivesUp, None, _) => {}
+                (case, ..) => panic!("{case:?}: the flight did not go as planned"),
+            }
+        }
     }
 }
