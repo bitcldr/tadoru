@@ -160,6 +160,12 @@ impl Scratch {
         self.path.resize(self.starts.len(), None);
         pos + 1 == wire.len() && self.starts.len() <= MAX_LABELS
     }
+
+    /// Where label `level` starts. `level` is below the label count.
+    #[cfg(test)]
+    fn start(&self, level: usize) -> usize {
+        usize::from(self.starts[level])
+    }
 }
 
 /// The names already written to the message, as a tree from the root.
@@ -467,6 +473,40 @@ impl NameOffsets {
     }
 }
 
+/// What only the tests of the index reach into.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+impl NameOffsets {
+    /// A table whose index holds at most `node_limit` nodes.
+    /// The table with an index of at most `node_limit` nodes.
+    fn with_node_limit(self, node_limit: usize) -> Self {
+        Self { node_limit, ..self }
+    }
+
+    fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Point the target of the node of `name` at `offset`, as a defect of the index would.
+    fn corrupt_target(&mut self, out: &[u8], name: &Name<'_>, offset: u16) {
+        let wire = name.wire();
+        let mut scratch = Scratch::default();
+        assert!(scratch.read(wire));
+        let message = &out[self.origin..];
+        let mut node = None;
+        let mut children = self.first_child;
+        for level in (0..scratch.starts.len()).rev() {
+            let at = scratch.start(level);
+            let label = &wire[at..][..1 + usize::from(wire[at])];
+            let id = self.child(message, children, label).unwrap();
+            children = self.nodes[id.index()].first_child;
+            node = Some(id);
+        }
+        let target = self.nodes[node.unwrap().index()].target.as_mut().unwrap();
+        target.offset = offset;
+    }
+}
+
 /// Does the label at `at` in `message` hold `label`, its length byte and its
 /// octets? The length byte comes first, so a label of another length fails
 /// there.
@@ -527,6 +567,7 @@ fn matches_at(message: &[u8], mut at: usize, suffix: &[u8]) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use super::scan::ScanOffsets;
     use super::*;
 
     /// `example.com` root-terminated, as it goes on the wire.
@@ -732,6 +773,114 @@ mod tests {
         write_all(&mut offsets, &mut out, &["example.org.", "example.org."]);
         let expected = [EXAMPLE_COM, b"\x07example\x03org\x00\xC0\x0D"].concat();
         assert_eq!(out, expected);
+    }
+
+    /// A copy at the chain limit, then a copy in full: the second gives the node
+    /// it shares with the first a target, and the node is not made again. The
+    /// index holds `a.` to `a^9`, `x.a^9` and `y.a^9`: 11 names.
+    #[test]
+    fn a_later_copy_gives_the_same_node_its_target() {
+        let (mut offsets, mut out) = chain_of_nine();
+        offsets.write_uncompressed(&mut out, &a_times(9));
+        let x = name(&format!("x.{}", "a.".repeat(9)));
+        offsets.write_compressed(&mut out, &x);
+        offsets.write_compressed(&mut out, &name(&format!("y.{}", "a.".repeat(9))));
+        assert_eq!(offsets.node_count(), 11);
+    }
+
+    /// A name that would pass the node limit records nothing. Its bytes are the
+    /// same, and the names before it stay targets.
+    #[test]
+    fn a_name_past_the_node_limit_records_nothing() {
+        let mut out = Vec::new();
+        let mut offsets = NameOffsets::new(0).with_node_limit(3);
+        write_all(&mut offsets, &mut out, &["a.b.", "c.d.", "c.d.", "a.b."]);
+        assert_eq!(out, b"\x01a\x01b\x00\x01c\x01d\x00\x01c\x01d\x00\xC0\x00");
+        assert_eq!(offsets.node_count(), 2);
+        assert_eq!(offsets.suffix_count(), 2);
+    }
+
+    /// 255 names of one label and then a new name of 127 labels fill the index to
+    /// its limit and not past it: 255 nodes, then one for each label of the long
+    /// name, of which only the first is recorded. A copy of the long name is then
+    /// a pointer to its first label, as the scan writes it.
+    #[test]
+    fn the_node_limit_is_reached_and_not_passed() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        let (mut scan, mut scan_out) = (ScanOffsets::new(0), Vec::new());
+        let long = name(&"z.".repeat(127));
+        let mut names: Vec<Name<'static>> = (0..255).map(|n| name(&format!("x{n:03}."))).collect();
+        names.extend([long.clone(), long]);
+        for name in &names {
+            offsets.write_compressed(&mut out, name);
+            scan.write_compressed(&mut scan_out, name);
+        }
+        assert_eq!(offsets.node_count(), MAX_NODES);
+        assert_eq!(MAX_NODES, 382);
+        // The 255 names take 6 octets each; the long name starts at 1530.
+        assert_eq!(out[out.len() - 2..], *b"\xC5\xFA");
+        assert!(
+            out == scan_out,
+            "the index and the scan differ at the limit"
+        );
+    }
+
+    /// The index offers a target, and the writer reads it back before it points
+    /// at it. A target that holds another name is refused and dropped, and the
+    /// next shorter suffix, `com` at 8, is the pointer.
+    #[test]
+    fn a_target_that_does_not_hold_the_name_is_refused() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        write_all(
+            &mut offsets,
+            &mut out,
+            &["example.com.", "www.example.org."],
+        );
+        offsets.corrupt_target(&out, &name("example.com."), 13);
+        let before = out.len();
+        write_all(&mut offsets, &mut out, &["example.com."]);
+        assert_eq!(out[before..], *b"\x07example\xC0\x08");
+    }
+
+    /// A cut that keeps the labels of `example.com` and takes its root: the bytes
+    /// at 0 now read `example.com.x.`. The walk still finds the node, and the read
+    /// back refuses its target, so the next copy goes out in full.
+    #[test]
+    fn a_cut_that_keeps_the_labels_is_caught_by_the_read_back() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        write_all(&mut offsets, &mut out, &["example.com."]);
+        out.truncate(12);
+        out.extend_from_slice(b"\x01x\x00");
+        write_all(&mut offsets, &mut out, &["example.com."]);
+        assert_eq!(out[15..], *EXAMPLE_COM);
+        let (read, _) = Name::parse(&out, 15).unwrap();
+        assert!(read.eq_exact(&name("example.com.")));
+    }
+
+    /// The cut of the review: `example.com.`, a cut of its root, then the name
+    /// twice. The second copy goes out in full on both sides. The read back drops
+    /// the stale targets, so the second copy becomes the target, and the third is
+    /// a pointer to it at 12, as the scan writes it.
+    #[test]
+    fn after_a_cut_the_next_copy_takes_the_place_of_a_stale_target() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        let (mut scan, mut scan_out) = (ScanOffsets::new(0), Vec::new());
+        for cut in [false, true, false, false] {
+            if cut {
+                out.truncate(12);
+                scan_out.truncate(12);
+                continue;
+            }
+            offsets.write_compressed(&mut out, &name("example.com."));
+            scan.write_compressed(&mut scan_out, &name("example.com."));
+        }
+        let expected = [&EXAMPLE_COM[..12], EXAMPLE_COM, b"\xC0\x0C"].concat();
+        assert_eq!(out, expected);
+        assert!(
+            out == scan_out,
+            "the index and the scan differ after the cut"
+        );
+        assert_eq!((offsets.suffix_count(), scan.suffix_count()), (4, 4));
     }
 
     /// Hand-written from RFC 1035 section 4.1.4: the two high bits mark a
