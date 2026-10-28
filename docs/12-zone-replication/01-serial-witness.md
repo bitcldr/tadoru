@@ -561,8 +561,20 @@ ahead of C in most cases. It is not where C lies outside the arc from F to W: af
 after a reset of the history (SWA-01). Then the move writes up to three change transactions in its
 one command, each less than 2^31 ahead of the one before: C to M1, M1 to M2, M2 to N. They append
 together and sync once, and only N serves. Three steps always reach N, because three steps of up to
-2^31 - 1 cover the circle. `Witnessed::plan(c, to) -> MovePlan` gives the steps, and a property test
-holds every step ahead of the one before it and the last one equal to `to`.
+2^31 - 1 cover the circle. `Witnessed::plan(&self, c, to) -> Option<MovePlan>` gives the steps
+from the row of the apex, and a property test holds every step ahead of the one before it and the
+last one equal to `to`. It gives `None` where C equals N, because nothing moves, and no judgment
+leads there: a `MovePast` never names its own candidate.
+
+Only N serves, but an incremental transfer can read M1 and M2 from the journal. So the plan keeps
+each middle step off the arc from F to W, which holds every serial that the apex served (RWA-004).
+It takes the fewest steps that do so: one step where N is ahead of C, else a last step that jumps
+the arc, else an earlier step that lands on W plus 1. For an N that a `MovePast` gives, ahead of W
+inside the bound, one case alone has no room: W is F + 2^31 - 2 and N is W + 1. The arc then holds
+2^31 - 1 serials, no step of up to 2^31 - 1 crosses it, and a middle step lands on it. The plan then
+splits the distance evenly. A search of every plan on a circle of 128 serials found no other case,
+and a property test holds the rule on seeded rows. `03-ixfr.md` owns what an incremental answer
+does with a middle step, that case included.
 
 **A journal writer** already writes a transaction with a new serial. It counts from the row, so it
 never needs a move of its own.
@@ -998,8 +1010,11 @@ of the state root:
   transfer half of the test of Decision 12.
 - **IXFR (`03-ixfr.md`).** A journal never holds a serial that went back while the zone served, so
   an incremental answer never names two contents with one serial. A `SerialMove` writes change
-  transactions, and its middle steps never served. `03-ixfr.md` decides how an incremental answer
-  crosses them.
+  transactions, and only its last step serves. Its middle steps lie off the arc from F to W, so
+  none of them names a serial that the apex served, save in the one case with no room ("How a
+  serial moves"). There a middle step can equal a served serial. `03-ixfr.md` decides how an
+  incremental answer crosses the middle steps: it never starts from one, and never crosses one as if
+  it served.
 - **Secondary zone kinds (`09-secondary-zone-types.md`).** That file decides the witness of a zone
   whose serial comes from a primary.
 - **DNSSEC signing (phase 13).** It extends the digest to the records that it generates, and moves
@@ -1090,7 +1105,7 @@ sees. Its line says so with "(ADR-194)".
         exactly 2^31 gives `Undefined`, from both sides.
       - A property test over every pair of serials of a seeded sample: a `MovePast` leads to a
         serial ahead of the row and inside the bound.
-- [ ] 3. `zone`: `Witnessed::plan` and `MovePlan`, the steps of a journal move.
+- [x] 3. `zone`: `Witnessed::plan` and `MovePlan`, the steps of a journal move.
       - Up to three steps, each ahead of the one before, the last at the target.
       - A property test over seeded pairs of C and N, with the cases where one step cannot work:
         every step is ahead of the one before it, and the last one is N. Its control is a plan of

@@ -74,6 +74,41 @@ pub enum WitnessStop {
     HistoryLost,
 }
 
+/// The steps of a move of the serial of a journal from C to a target N ([`Witnessed::plan`]). The
+/// replay of a journal takes a change transaction only where its serial is ahead of the one before
+/// it (`ReplayError::SerialNotAhead`). So a move whose N is not ahead of C goes in more than one
+/// transaction, and only N serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MovePlan {
+    steps: [u32; 3],
+    /// How many of `steps` the plan holds: 1, 2 or 3.
+    len: usize,
+}
+
+impl MovePlan {
+    /// The serial after each step, in order. Each is ahead of the one before it, the first ahead
+    /// of C, and the last is N.
+    pub fn steps(&self) -> &[u32] {
+        self.steps.get(..self.len).unwrap_or_default()
+    }
+
+    /// The plan from `c` through `offsets`, each a distance along the circle from `c`.
+    fn from_offsets(c: u32, offsets: &[u64]) -> Self {
+        let mut steps = [c; 3];
+        for (step, offset) in steps.iter_mut().zip(offsets) {
+            // Below 2^32, so the low 32 bits are the distance along the circle.
+            *step = c.wrapping_add(*offset as u32);
+        }
+        Self {
+            steps,
+            len: offsets.len().min(3),
+        }
+    }
+}
+
+/// The longest step of a journal move: the largest distance that RFC 1982 reads as ahead.
+const LONGEST_STEP: u64 = (1 << 31) - 1;
+
 /// Why a stored row is no witness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum WitnessError {
@@ -218,6 +253,74 @@ impl Witnessed {
         } else {
             Judgment::Stop(WitnessStop::Bound)
         }
+    }
+
+    /// The steps of a journal move of this apex from the serial `c` to the target `to`, or `None`
+    /// where `c` is `to` and nothing moves.
+    ///
+    /// One step where `to` is ahead of `c`. Otherwise two or three, because three steps of up to
+    /// 2^31 - 1 cover the circle. Only `to` serves, but an incremental transfer can read the middle
+    /// steps from the journal. So a middle step lies off the arc from F to W, which holds every
+    /// serial that the apex served, wherever a plan has room for that. Where `to` is ahead of W
+    /// inside the bound, as a `MovePast` gives it, room lacks in one case alone: W is F + 2^31 - 2
+    /// and `to` is W + 1. The arc then holds 2^31 - 1 serials, and no step of up to 2^31 - 1 crosses
+    /// it, so a middle step lands on it. The plan then splits the distance evenly, as it does for a
+    /// target that no judgment gives.
+    pub fn plan(&self, c: u32, to: u32) -> Option<MovePlan> {
+        let distance = u64::from(to.wrapping_sub(c));
+        if distance == 0 {
+            return None;
+        }
+        // Each candidate is the distance along the circle from `c` after each step. `back` is the
+        // furthest point behind `to` from which one step reaches it, so the last step jumps the
+        // arc. `past` is W plus 1, so an earlier step jumps the arc.
+        let back = distance.saturating_sub(LONGEST_STEP);
+        let past = u64::from(self.serial.wrapping_sub(c)) + 1;
+        let candidates = [
+            vec![distance],
+            if back <= LONGEST_STEP {
+                vec![back, distance]
+            } else {
+                vec![back / 2, back, distance]
+            },
+            if past <= LONGEST_STEP {
+                vec![past, distance]
+            } else {
+                vec![past - LONGEST_STEP, past, distance]
+            },
+        ];
+        let replays = |offsets: &[u64]| {
+            let mut before = 0;
+            offsets.iter().all(|&offset| {
+                let ahead = offset > before && offset - before <= LONGEST_STEP;
+                before = offset;
+                ahead
+            }) && before == distance
+        };
+        let off_the_arc = |offsets: &[u64]| {
+            offsets.split_last().is_some_and(|(_, middle)| {
+                middle
+                    .iter()
+                    .all(|&offset| !self.on_arc(c.wrapping_add(offset as u32)))
+            })
+        };
+        let chosen = candidates
+            .iter()
+            .filter(|offsets| replays(offsets) && off_the_arc(offsets))
+            .min_by_key(|offsets| offsets.len());
+        Some(match chosen {
+            Some(offsets) => MovePlan::from_offsets(c, offsets),
+            None => {
+                let len = distance.div_ceil(LONGEST_STEP);
+                let even: Vec<u64> = (1..=len).map(|at| distance * at / len).collect();
+                MovePlan::from_offsets(c, &even)
+            }
+        })
+    }
+
+    /// Whether `serial` lies on the arc from F to W, which holds every serial that the apex served.
+    fn on_arc(&self, serial: u32) -> bool {
+        serial.wrapping_sub(self.first) <= self.serial.wrapping_sub(self.first)
     }
 }
 
@@ -520,5 +623,132 @@ mod tests {
             }
         }
         assert!(reasons.iter().all(|count| *count > 0), "{reasons:?}");
+    }
+
+    /// Whether `steps` move a journal from `c` to `n`: at least one step, each ahead of the one
+    /// before it, the first ahead of `c`, and the last at `n`.
+    fn replays(c: u32, n: u32, steps: &[u32]) -> bool {
+        let mut before = c;
+        for step in steps {
+            if !is_ahead(*step, before) {
+                return false;
+            }
+            before = *step;
+        }
+        !steps.is_empty() && before == n
+    }
+
+    fn planned(row: &Witnessed, c: u32, to: u32) -> Vec<u32> {
+        row.plan(c, to).unwrap().steps().to_vec()
+    }
+
+    /// The steps of a plan, written by hand. One step where N is ahead of C, the wrap included, and
+    /// no plan where C is N. Three steps for one less than the circle. The case of review RWA-004,
+    /// where an even split puts the middle step at 2^30 - 10 on the arc, and a move whose middle
+    /// steps jump the arc before W plus 1. The one case with no room puts its middle step on the
+    /// arc.
+    #[test]
+    fn a_plan_keeps_its_middle_steps_off_the_arc_of_served_serials() {
+        let row = served(0, 100);
+        assert_eq!(planned(&row, 10, 20), [20]);
+        assert_eq!(planned(&row, u32::MAX, 5), [5]);
+        assert_eq!(row.plan(7, 7), None);
+        assert_eq!(planned(&row, 5, 4), [1_073_741_829, 2_147_483_653, 4]);
+
+        let review = served(0, HALF - 10);
+        assert_eq!(
+            planned(&review, HALF - 10 + HALF, HALF - 9),
+            [4_294_967_288, HALF - 9]
+        );
+        assert_eq!(
+            planned(&row, HALF + 10, HALF - 1),
+            [2_147_483_750, 101, HALF - 1]
+        );
+
+        let full = served(0, HALF - 2);
+        let steps = planned(&full, HALF + 5, HALF - 1);
+        assert_eq!(steps, [2, HALF - 1]);
+        assert!(
+            full.on_arc(steps[0]),
+            "no room: the middle step is on the arc"
+        );
+    }
+
+    /// Over seeded rows, targets that a `MovePast` can give, and serials C near the edges: every
+    /// plan replays, it takes one step exactly where one step replays, and no middle step lands on
+    /// the arc from F to W but in the one case with no room. The controls: the plan of one step
+    /// fails the same check where N is not ahead of C, and an even split, which knows no arc, puts
+    /// a middle step on it in cases where the plan has room.
+    #[test]
+    fn every_plan_replays_and_keeps_off_the_arc_where_it_has_room() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut draw = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut one_refused, mut even_on_arc, mut no_room) = (0usize, 0usize, 0usize);
+        for _ in 0..300_000 {
+            let first = (draw() >> 32) as u32;
+            // W at most F + 2^31 - 2, so a `MovePast` has room for its target (RWC-001).
+            let width = match draw() % 4 {
+                0 => (draw() >> 33) as u32 % (HALF - 1),
+                1 => HALF - 2 - (draw() % 3) as u32,
+                2 => (draw() % 4) as u32,
+                _ => (draw() >> 34) as u32,
+            };
+            let row = served(first, first.wrapping_add(width));
+            let room = HALF - 1 - width;
+            // A target that a `MovePast` can give: ahead of W, inside the bound.
+            let ahead = match draw() % 3 {
+                0 => (1 + (draw() % 2) as u32).min(room),
+                1 => room,
+                _ => 1 + (draw() >> 33) as u32 % room,
+            };
+            let n = row.serial().wrapping_add(ahead);
+            let near = (draw() % 7) as u32;
+            let c = match draw() % 6 {
+                0 => (draw() >> 32) as u32,
+                1 => row
+                    .serial()
+                    .wrapping_add(HALF)
+                    .wrapping_add(near)
+                    .wrapping_sub(3),
+                2 => first.wrapping_sub(1 + near),
+                3 => n.wrapping_add(1 + near),
+                4 => first.wrapping_add(near),
+                _ => n,
+            };
+            let Some(plan) = row.plan(c, n) else {
+                assert_eq!(c, n);
+                continue;
+            };
+            let steps = plan.steps();
+            assert!(replays(c, n, steps), "{row:?} {c} to {n}: {steps:?}");
+            let one = replays(c, n, &[n]);
+            assert_eq!(one, is_ahead(n, c), "{c} to {n}");
+            assert_eq!(steps.len() == 1, one, "{row:?} {c} to {n}: {steps:?}");
+            one_refused += usize::from(!one);
+            let middle = &steps[..steps.len() - 1];
+            let lands = middle.iter().any(|step| row.on_arc(*step));
+            if width == HALF - 2 && ahead == 1 && !one {
+                no_room += 1;
+                assert!(lands, "{row:?} {c} to {n}: {steps:?}");
+            } else {
+                assert!(!lands, "{row:?} {c} to {n}: {steps:?}");
+                let distance = u64::from(n.wrapping_sub(c));
+                let len = distance.div_ceil(LONGEST_STEP);
+                even_on_arc += usize::from(
+                    (1..len).any(|at| row.on_arc(c.wrapping_add((distance * at / len) as u32))),
+                );
+            }
+        }
+        assert!(one_refused > 50_000, "one step cannot work: {one_refused}");
+        assert!(
+            even_on_arc > 1_000,
+            "an even split lands on the arc: {even_on_arc}"
+        );
+        assert!(no_room > 100, "the case with no room: {no_room}");
     }
 }
