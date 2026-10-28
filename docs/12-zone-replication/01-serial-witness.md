@@ -350,6 +350,15 @@ Task 5 built the audit, and settled these points:
   to it.
 - The table holds `settled_at` exactly where the entry is not `open`. A second settle with the same
   state changes nothing, and a settle with another state is refused.
+- `WitnessWrite::Accept` and `WitnessWrite::Raise` carry `head`, a `FreezeHead`: `NotFrozen`,
+  `FrozenAt(H)` where the zone is frozen or `freeze-uncertain`, or `Unknown` where the zone can be
+  frozen and the head of its journal does not read. `Unknown` is refused, and names the cut or the
+  remake (RVA-007). The bound from H is `W - H < 2^31 - 1` modulo 2^32, so W plus 1 is one step
+  ahead of H. A W behind H fails it too, because a thaw from H could not reach W plus 1. The bound
+  holds for a new row as well as for a row that exists, because a thaw needs the same step either
+  way. Its refusal names the thaw and never `reset`.
+- An `accept` carries the digest of the zone, and a `raise` carries none. An `accept` of a frozen
+  zone with no row takes H itself.
 
 ### The digest (`zone::ContentDigest`)
 

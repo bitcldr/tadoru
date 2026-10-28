@@ -183,8 +183,20 @@ pub enum WitnessWrite {
     /// `Fenced` row stays `Fenced`, and at an equal W the digest and its version stay. In a store
     /// with a lost history, each row that the import adds or changes is `Fenced`.
     Import(WitnessRow),
+    /// `accept` writes the row of a zone that serves now, from its serial and its digest: a new
+    /// row with F and W at the serial, or W ahead of the old W inside the bound, or W equal with an
+    /// equal digest of the same version. F never changes, and the row becomes `Served`. `head` is
+    /// the freeze of the zone: frozen at H, W stays less than 2^31 - 1 ahead of H, and a new row
+    /// takes H itself. An audited command
+    /// writes it ([`SerialWitness::record_command`]).
+    Accept { row: WitnessRow, head: FreezeHead },
+    /// `raise` writes a serial and no digest: a new row with F and W at the serial, or W ahead of
+    /// the old W with W plus 1 still inside the bound, so the move past W has room (SWD-002). F
+    /// never changes, and the row becomes `Served`. `head` is H as for `accept`. An audited command
+    /// writes it.
+    Raise { row: WitnessRow, head: FreezeHead },
     /// `reset` of an apex with a zone: F becomes W, and the row becomes `Served`. An audited
-    /// command writes it ([`SerialWitness::record_command`]).
+    /// command writes it.
     Reset { apex: Vec<u8> },
     /// `reset` of an apex with no zone: the row goes. An audited command writes it.
     Forget { apex: Vec<u8> },
@@ -195,6 +207,8 @@ impl WitnessWrite {
         match self {
             Self::Serve(_) => "serve",
             Self::Import(_) => "import",
+            Self::Accept { .. } => "accept",
+            Self::Raise { .. } => "raise",
             Self::Reset { .. } | Self::Forget { .. } => "reset",
         }
     }
@@ -204,16 +218,34 @@ impl WitnessWrite {
     fn command_kind(&self) -> Option<WitnessCommandKind> {
         match self {
             Self::Serve(_) | Self::Import(_) => None,
+            Self::Accept { .. } => Some(WitnessCommandKind::Accept),
+            Self::Raise { .. } => Some(WitnessCommandKind::Raise),
             Self::Reset { .. } | Self::Forget { .. } => Some(WitnessCommandKind::Reset),
         }
     }
 
     fn apex(&self) -> &[u8] {
         match self {
-            Self::Serve(row) | Self::Import(row) => &row.apex,
+            Self::Serve(row)
+            | Self::Import(row)
+            | Self::Accept { row, .. }
+            | Self::Raise { row, .. } => &row.apex,
             Self::Reset { apex } | Self::Forget { apex } => apex,
         }
     }
+}
+
+/// The freeze of the zone of an `accept` or a `raise`, as the command reads it from its journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreezeHead {
+    /// The zone is not frozen, and its freeze state is certain.
+    NotFrozen,
+    /// The zone is frozen or `freeze-uncertain`, and H, the serial at the head of its journal,
+    /// reads.
+    FrozenAt(u32),
+    /// The zone is `freeze-uncertain`, and the head of its journal does not read. Each write is
+    /// refused.
+    Unknown,
 }
 
 /// What a batch is: the writes of a writer or a restore, the step 2 of an audited command, or the
@@ -621,10 +653,15 @@ fn apply(
     }
     let old = stored(transaction, write.apex())?;
     match write {
-        WitnessWrite::Serve(new) | WitnessWrite::Import(new) => {
+        WitnessWrite::Serve(new)
+        | WitnessWrite::Import(new)
+        | WitnessWrite::Accept { row: new, .. }
+        | WitnessWrite::Raise { row: new, .. } => {
             let old = old.map(inside_bound).transpose()?;
             let allowed = match write {
                 WitnessWrite::Serve(_) => serve_allows(old.as_ref(), new, lost),
+                WitnessWrite::Accept { head, .. } => accept_allows(old.as_ref(), new, *head),
+                WitnessWrite::Raise { head, .. } => raise_allows(old.as_ref(), new, *head),
                 _ => import_allows(old.as_ref(), new, lost),
             };
             allowed.map_err(refused)?;
@@ -705,6 +742,94 @@ fn serve_allows(
     Ok(())
 }
 
+/// The bound from H: on a zone that is frozen or `freeze-uncertain`, W stays less than 2^31 - 1
+/// ahead of H, so W plus 1 is one step ahead of H and the thaw stays one frame (SWE-003, SWF-005).
+/// The way out past it is the thaw, never a reset, which keeps W (SWF-007). A zone that can be
+/// frozen with no head that reads is refused, because no bound can hold.
+fn head_allows(serial: u32, head: FreezeHead) -> Result<(), &'static str> {
+    match head {
+        FreezeHead::NotFrozen => Ok(()),
+        FreezeHead::FrozenAt(head) if serial.wrapping_sub(head) >= (1 << 31) - 1 => Err(
+            "the zone is frozen, and the serial lies 2^31 - 1 or more past the head of its \
+             journal: thaw the zone first, then raise",
+        ),
+        FreezeHead::FrozenAt(_) => Ok(()),
+        FreezeHead::Unknown => Err(
+            "the zone can be frozen, and the head of its journal does not read: cut or remake the \
+             journal first",
+        ),
+    }
+}
+
+/// The rule of an `accept` write of `new` over `old`, with H `head` where the zone is frozen.
+fn accept_allows(
+    old: Option<&WitnessRow>,
+    new: &WitnessRow,
+    head: FreezeHead,
+) -> Result<(), &'static str> {
+    if new.state != WitnessState::Served || new.digest.is_none() {
+        return Err("an accept writes a served row with the digest of the zone");
+    }
+    if !is_inside_bound(new.serial, new.first) {
+        return Err("the serial lies at or past 2^31 from the first serial");
+    }
+    head_allows(new.serial, head)?;
+    let Some(old) = old else {
+        if new.first != new.serial {
+            return Err("a new row starts its history at its serial");
+        }
+        if matches!(head, FreezeHead::FrozenAt(head) if head != new.serial) {
+            return Err("a frozen zone with no row is accepted at the head of its journal");
+        }
+        return Ok(());
+    };
+    if new.first != old.first {
+        return Err("only reset moves the first serial");
+    }
+    if new.serial == old.serial {
+        if (new.digest, new.digest_version) != (old.digest, old.digest_version) {
+            return Err(
+                "the serial served already names other records: raise to a serial ahead, or reset",
+            );
+        }
+        return Ok(());
+    }
+    if !is_ahead(new.serial, old.serial) {
+        return Err("the serial is not ahead of the last serial served");
+    }
+    Ok(())
+}
+
+/// The rule of a `raise` write of `new` over `old`, with H `head` where the zone is frozen.
+fn raise_allows(
+    old: Option<&WitnessRow>,
+    new: &WitnessRow,
+    head: FreezeHead,
+) -> Result<(), &'static str> {
+    if new.state != WitnessState::Served || new.digest.is_some() {
+        return Err("a raise writes a served row with a serial and no digest");
+    }
+    head_allows(new.serial, head)?;
+    let Some(old) = old else {
+        if new.first != new.serial {
+            return Err("a new row starts its history at its serial");
+        }
+        return Ok(());
+    };
+    if new.first != old.first {
+        return Err("only reset moves the first serial");
+    }
+    if !is_ahead(new.serial, old.serial) {
+        return Err("the serial is not ahead of the last serial served");
+    }
+    if !is_inside_bound(new.serial.wrapping_add(1), new.first) {
+        return Err(
+            "the serial leaves no room for one more step inside 2^31 from the first serial",
+        );
+    }
+    Ok(())
+}
+
 /// What a row says: W, the digest, its version and the state. The zone and the time are for a
 /// person.
 fn content(row: &WitnessRow) -> (u32, Option<[u8; 32]>, u16, WitnessState) {
@@ -779,3 +904,7 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod command_tests;
