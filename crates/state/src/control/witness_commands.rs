@@ -1,0 +1,494 @@
+//! The audit rows of the commands of the serial witness, and the mark `witness_since`, in
+//! `control.sqlite` (ADR-194 Decision 2 and Decision 11).
+//!
+//! A table of their own, and no rows of `commands`. A row of `commands` at `received` is one that
+//! the recovery of a start discards, and an audit row at `received` settles by the id that
+//! `serials.sqlite` holds ([`crate::witness::settle_of`]). Each row holds what the settle needs:
+//! the lineage of the witness that the command writes to, its mark of a lost history, and the
+//! intent whole, one row of `witness_command_rows` per apex. Its fingerprint is the fingerprint
+//! that `applied` holds, so the read checks the two together.
+
+use rusqlite::{OptionalExtension as _, Transaction, params};
+
+use super::ControlStore;
+use crate::error::StoreError;
+use crate::witness::{
+    AuditState, IntendedRow, MAX_WITNESS_ROWS, WitnessAudit, WitnessCommandKind, WitnessContent,
+    WitnessFile, WitnessIntent, WitnessState,
+};
+
+/// Migration 17 of `control.sqlite`.
+pub(super) const MIGRATION_17: &str = "
+    -- One row per audited command of the serial witness: `accept`, `raise` or `reset`.
+    -- `settled_at` is set exactly when the row is no longer 'received'. `intent_version` names
+    -- the canonical form of the rows of the intent, and of their fingerprint.
+    CREATE TABLE witness_commands (
+        command        BLOB    PRIMARY KEY CHECK (length(command) = 16),
+        kind           TEXT    NOT NULL CHECK (kind IN ('accept', 'raise', 'reset')),
+        actor          TEXT    NOT NULL,
+        lineage        BLOB    NOT NULL CHECK (length(lineage) = 16),
+        history_lost   INTEGER,
+        intent_version INTEGER NOT NULL CHECK (intent_version = 1),
+        fingerprint    BLOB    NOT NULL CHECK (length(fingerprint) = 32),
+        summary        TEXT    NOT NULL,
+        state          TEXT    NOT NULL
+            CHECK (state IN ('received', 'applied', 'failed', 'unknown')),
+        received_at    INTEGER NOT NULL,
+        settled_at     INTEGER,
+        CHECK ((state = 'received') = (settled_at IS NULL))
+    ) STRICT;
+    CREATE INDEX witness_commands_received ON witness_commands (state, received_at);
+
+    -- The intent of a command whole: one row per apex, in the order of its writes, with what the
+    -- row of the witness says before and after. A side that is NULL in F is no row.
+    CREATE TABLE witness_command_rows (
+        command     BLOB    NOT NULL REFERENCES witness_commands (command) ON DELETE CASCADE,
+        position    INTEGER NOT NULL CHECK (position >= 0),
+        apex        BLOB    NOT NULL CHECK (length(apex) BETWEEN 1 AND 255),
+        old_first   INTEGER CHECK (old_first BETWEEN 0 AND 4294967295),
+        old_serial  INTEGER CHECK (old_serial BETWEEN 0 AND 4294967295),
+        old_digest  BLOB    CHECK (old_digest IS NULL OR length(old_digest) = 32),
+        old_version INTEGER CHECK (old_version BETWEEN 0 AND 65535),
+        old_state   TEXT    CHECK (old_state IN ('served', 'fenced')),
+        new_first   INTEGER CHECK (new_first BETWEEN 0 AND 4294967295),
+        new_serial  INTEGER CHECK (new_serial BETWEEN 0 AND 4294967295),
+        new_digest  BLOB    CHECK (new_digest IS NULL OR length(new_digest) = 32),
+        new_version INTEGER CHECK (new_version BETWEEN 0 AND 65535),
+        new_state   TEXT    CHECK (new_state IN ('served', 'fenced')),
+        CHECK ((old_first IS NULL) = (old_serial IS NULL)
+           AND (old_first IS NULL) = (old_version IS NULL)
+           AND (old_first IS NULL) = (old_state IS NULL)
+           AND (old_first IS NOT NULL OR old_digest IS NULL)),
+        CHECK ((new_first IS NULL) = (new_serial IS NULL)
+           AND (new_first IS NULL) = (new_version IS NULL)
+           AND (new_first IS NULL) = (new_state IS NULL)
+           AND (new_first IS NOT NULL OR new_digest IS NULL)),
+        PRIMARY KEY (command, position)
+    ) STRICT;
+
+    -- The mark that the serial witness exists: the time of the first start that made it. A
+    -- mark with no file of the witness is a lost witness (ADR-194 Decision 11).
+    CREATE TABLE witness_since (
+        one INTEGER PRIMARY KEY CHECK (one = 1),
+        at  INTEGER NOT NULL
+    ) STRICT;
+";
+
+/// The version of the canonical form of an intent that this build writes.
+const INTENT_VERSION: i64 = 1;
+
+const COLUMNS: &str = "command, kind, actor, lineage, history_lost, intent_version, fingerprint,
+    summary, state, received_at, settled_at";
+
+const ROW_COLUMNS: &str = "apex, old_first, old_serial, old_digest, old_version, old_state,
+    new_first, new_serial, new_digest, new_version, new_state";
+
+impl ControlStore {
+    /// Write the audit row of the command `command` at `received` (step 1 of the audit), at `now`,
+    /// with its intent whole. It holds the lineage and the mark of a lost history of `file`, the
+    /// witness that the command writes to. The store syncs it before it answers.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::WitnessCommandTaken`] for an id that the ledger holds,
+    /// [`StoreError::WitnessCommandOpen`] while another audit row is at `received`, which a writer
+    /// settles first (RVA-008), and [`StoreError::Refused`] for an actor past
+    /// [`crate::MAX_TEXT`], an intent of more rows than the witness holds, and an apex of no
+    /// wire form.
+    pub fn record_witness_command(
+        &self,
+        command: [u8; 16],
+        intent: &WitnessIntent,
+        actor: &str,
+        file: &WitnessFile,
+        now: i64,
+    ) -> Result<WitnessAudit, StoreError> {
+        if actor.len() > crate::MAX_TEXT {
+            return Err(StoreError::refused(&"the actor of a command is too long"));
+        }
+        if intent.rows.len() > MAX_WITNESS_ROWS {
+            return Err(StoreError::refused(
+                &"the intent names more rows than the serial witness holds",
+            ));
+        }
+        if intent
+            .rows
+            .iter()
+            .any(|row| row.apex.is_empty() || row.apex.len() > 255)
+        {
+            return Err(StoreError::refused(&"an apex of the intent is no name"));
+        }
+        let audit = WitnessAudit {
+            command,
+            actor: actor.to_string(),
+            lineage: file.lineage,
+            history_lost: file.history_lost,
+            intent: intent.clone(),
+            summary: crate::witness::summary(intent),
+            state: AuditState::Received,
+            received_at: now,
+            settled_at: None,
+        };
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        let taken: bool = transaction
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM witness_commands WHERE command = ?1)",
+                params![command.as_slice()],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading a witness command", &error))?;
+        if taken {
+            return Err(StoreError::WitnessCommandTaken {
+                command: hex(&command),
+            });
+        }
+        let open: Option<Vec<u8>> = transaction
+            .query_row(
+                "SELECT command FROM witness_commands WHERE state = 'received' LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a witness command", &error))?;
+        if let Some(open) = open {
+            return Err(StoreError::WitnessCommandOpen {
+                command: hex(&open),
+            });
+        }
+        transaction
+            .execute(
+                &format!(
+                    "INSERT INTO witness_commands ({COLUMNS})
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'received', ?9, NULL)"
+                ),
+                params![
+                    command.as_slice(),
+                    intent.kind.label(),
+                    audit.actor,
+                    audit.lineage.as_slice(),
+                    audit.history_lost,
+                    INTENT_VERSION,
+                    intent.fingerprint().as_slice(),
+                    audit.summary,
+                    now,
+                ],
+            )
+            .map_err(|error| StoreError::failed("recording a witness command", &error))?;
+        insert_rows(&transaction, command, intent)?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("recording a witness command", &error))?;
+        Ok(audit)
+    }
+
+    /// The audit row of `command` with its intent, or `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unreadable`] for a row whose intent does not give its fingerprint, or of an
+    /// intent version that this build does not know.
+    pub fn witness_command(&self, command: [u8; 16]) -> Result<Option<WitnessAudit>, StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        let found = transaction
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM witness_commands WHERE command = ?1"),
+                params![command.as_slice()],
+                read_head,
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a witness command", &error))?
+            .transpose()?;
+        found.map(|head| with_rows(&transaction, head)).transpose()
+    }
+
+    /// Every audit row at `received`, oldest first, with its intent: what a writer of the witness
+    /// settles before it writes. At most one is, because a second is refused.
+    pub fn received_witness_commands(&self) -> Result<Vec<WitnessAudit>, StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        let heads: Vec<Head> = {
+            let mut statement = transaction
+                .prepare(&format!(
+                    "SELECT {COLUMNS} FROM witness_commands WHERE state = 'received'
+                     ORDER BY received_at, command"
+                ))
+                .map_err(|error| StoreError::failed("reading the witness commands", &error))?;
+            let heads = statement
+                .query_map([], read_head)
+                .map_err(|error| StoreError::failed("reading the witness commands", &error))?;
+            heads
+                .map(|head| {
+                    head.map_err(|error| {
+                        StoreError::failed("reading the witness commands", &error)
+                    })?
+                })
+                .collect::<Result<_, _>>()?
+        };
+        heads
+            .into_iter()
+            .map(|head| with_rows(&transaction, head))
+            .collect()
+    }
+
+    /// Settle the audit row of `command` as `state`, at `now`. A second settle with the same state
+    /// changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Refused`] for a settle as `Received`, for an id that the ledger does not
+    /// hold, and for a row that settled already with another state.
+    pub fn settle_witness_command(
+        &self,
+        command: [u8; 16],
+        state: AuditState,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        if state == AuditState::Received {
+            return Err(StoreError::refused(
+                &"a settle names a state other than received",
+            ));
+        }
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        let found: Option<String> = transaction
+            .query_row(
+                "SELECT state FROM witness_commands WHERE command = ?1",
+                params![command.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading a witness command", &error))?;
+        match found.as_deref().and_then(AuditState::from_label) {
+            None => {
+                return Err(StoreError::refused(
+                    &"the ledger holds no witness command of the id",
+                ));
+            }
+            Some(AuditState::Received) => {
+                transaction
+                    .execute(
+                        "UPDATE witness_commands SET state = ?1, settled_at = ?2
+                         WHERE command = ?3",
+                        params![state.label(), now, command.as_slice()],
+                    )
+                    .map_err(|error| StoreError::failed("settling a witness command", &error))?;
+            }
+            Some(same) if same == state => {}
+            Some(_) => {
+                return Err(StoreError::refused(
+                    &"the witness command settled already, with another state",
+                ));
+            }
+        }
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("settling a witness command", &error))
+    }
+
+    /// The mark `witness_since`: when the serial witness was made, or `None` where no start of
+    /// this build made one.
+    pub fn witness_since(&self) -> Result<Option<i64>, StoreError> {
+        let connection = self.lock();
+        connection
+            .query_row("SELECT at FROM witness_since WHERE one = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|error| StoreError::failed("reading the mark of the witness", &error))
+    }
+
+    /// Write the mark `witness_since` at `now`, where there is none, and give the mark that stands.
+    /// A mark that stands keeps its time.
+    pub fn mark_witness_since(&self, now: i64) -> Result<i64, StoreError> {
+        let connection = self.lock();
+        connection
+            .execute(
+                "INSERT INTO witness_since (one, at) VALUES (1, ?1) ON CONFLICT (one) DO NOTHING",
+                params![now],
+            )
+            .map_err(|error| StoreError::failed("writing the mark of the witness", &error))?;
+        connection
+            .query_row("SELECT at FROM witness_since WHERE one = 1", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| StoreError::failed("reading the mark of the witness", &error))
+    }
+}
+
+fn hex(octets: &[u8]) -> String {
+    octets.iter().map(|octet| format!("{octet:02x}")).collect()
+}
+
+/// Write the rows of `intent`, in order.
+fn insert_rows(
+    transaction: &Transaction<'_>,
+    command: [u8; 16],
+    intent: &WitnessIntent,
+) -> Result<(), StoreError> {
+    let mut statement = transaction
+        .prepare(&format!(
+            "INSERT INTO witness_command_rows (command, position, {ROW_COLUMNS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+        ))
+        .map_err(|error| StoreError::failed("recording the intent of a command", &error))?;
+    for (position, row) in intent.rows.iter().enumerate() {
+        let side = |side: &Option<WitnessContent>| {
+            side.map(|side| {
+                (
+                    side.first,
+                    side.serial,
+                    side.digest.map(|digest| digest.to_vec()),
+                    side.digest_version,
+                    side.state.label(),
+                )
+            })
+        };
+        let (old, new) = (side(&row.old), side(&row.new));
+        statement
+            .execute(params![
+                command.as_slice(),
+                i64::try_from(position).unwrap_or(i64::MAX),
+                row.apex,
+                old.as_ref().map(|old| old.0),
+                old.as_ref().map(|old| old.1),
+                old.as_ref().and_then(|old| old.2.clone()),
+                old.as_ref().map(|old| old.3),
+                old.as_ref().map(|old| old.4),
+                new.as_ref().map(|new| new.0),
+                new.as_ref().map(|new| new.1),
+                new.as_ref().and_then(|new| new.2.clone()),
+                new.as_ref().map(|new| new.3),
+                new.as_ref().map(|new| new.4),
+            ])
+            .map_err(|error| StoreError::failed("recording the intent of a command", &error))?;
+    }
+    Ok(())
+}
+
+/// An audit row read with no intent yet: the row and its kind and fingerprint.
+struct Head {
+    audit: WitnessAudit,
+    fingerprint: [u8; 32],
+}
+
+fn read_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Head, StoreError>> {
+    let command: Vec<u8> = row.get(0)?;
+    let (kind, state): (String, String) = (row.get(1)?, row.get(8)?);
+    let (lineage, fingerprint): (Vec<u8>, Vec<u8>) = (row.get(3)?, row.get(6)?);
+    let version: i64 = row.get(5)?;
+    let unreadable =
+        |problem: &str| StoreError::unreadable("witness_commands", hex(&command), problem);
+    let built = (|| {
+        if version != INTENT_VERSION {
+            return Err(unreadable(
+                "an intent of a version this build does not know",
+            ));
+        }
+        Ok(Head {
+            audit: WitnessAudit {
+                command: <[u8; 16]>::try_from(command.as_slice())
+                    .map_err(|_| unreadable("an id of another size"))?,
+                actor: row.get(2).map_err(|error| unreadable(&error.to_string()))?,
+                lineage: <[u8; 16]>::try_from(lineage.as_slice())
+                    .map_err(|_| unreadable("a lineage of another size"))?,
+                history_lost: row.get(4).map_err(|error| unreadable(&error.to_string()))?,
+                intent: WitnessIntent {
+                    kind: WitnessCommandKind::from_label(&kind)
+                        .ok_or_else(|| unreadable("an unknown kind"))?,
+                    rows: Vec::new(),
+                },
+                summary: row.get(7).map_err(|error| unreadable(&error.to_string()))?,
+                state: AuditState::from_label(&state)
+                    .ok_or_else(|| unreadable("an unknown state"))?,
+                received_at: row.get(9).map_err(|error| unreadable(&error.to_string()))?,
+                settled_at: row
+                    .get(10)
+                    .map_err(|error| unreadable(&error.to_string()))?,
+            },
+            fingerprint: <[u8; 32]>::try_from(fingerprint.as_slice())
+                .map_err(|_| unreadable("a fingerprint of another size"))?,
+        })
+    })();
+    Ok(built)
+}
+
+/// One side of a row of an intent as the table holds it: F, W, the digest, its version and the
+/// state.
+type RawSide = (i64, i64, Option<Vec<u8>>, i64, String);
+
+/// `head` with the rows of its intent, checked against its fingerprint.
+fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, StoreError> {
+    let Head {
+        mut audit,
+        fingerprint,
+    } = head;
+    let id = hex(&audit.command);
+    let unreadable =
+        |problem: &str| StoreError::unreadable("witness_command_rows", id.clone(), problem);
+    let mut statement = transaction
+        .prepare(&format!(
+            "SELECT {ROW_COLUMNS} FROM witness_command_rows WHERE command = ?1 ORDER BY position"
+        ))
+        .map_err(|error| StoreError::failed("reading the intent of a command", &error))?;
+    let rows = statement
+        .query_map(params![audit.command.as_slice()], |row| {
+            let side = |at: usize| -> rusqlite::Result<Option<RawSide>> {
+                let first: Option<i64> = row.get(at)?;
+                Ok(match first {
+                    None => None,
+                    Some(first) => Some((
+                        first,
+                        row.get(at + 1)?,
+                        row.get(at + 2)?,
+                        row.get(at + 3)?,
+                        row.get(at + 4)?,
+                    )),
+                })
+            };
+            Ok((row.get::<_, Vec<u8>>(0)?, side(1)?, side(6)?))
+        })
+        .map_err(|error| StoreError::failed("reading the intent of a command", &error))?;
+    let content = |side: Option<RawSide>| {
+        side.map(|(first, serial, digest, version, state)| {
+            Some(WitnessContent {
+                first: u32::try_from(first).ok()?,
+                serial: u32::try_from(serial).ok()?,
+                digest: match digest {
+                    None => None,
+                    Some(digest) => Some(<[u8; 32]>::try_from(digest.as_slice()).ok()?),
+                },
+                digest_version: u16::try_from(version).ok()?,
+                state: match state.as_str() {
+                    "served" => WitnessState::Served,
+                    "fenced" => WitnessState::Fenced,
+                    _ => return None,
+                },
+            })
+        })
+    };
+    for row in rows {
+        let (apex, old, new) =
+            row.map_err(|error| StoreError::failed("reading the intent of a command", &error))?;
+        let old = content(old).map(|side| side.ok_or_else(|| unreadable("a side out of range")));
+        let new = content(new).map(|side| side.ok_or_else(|| unreadable("a side out of range")));
+        audit.intent.rows.push(IntendedRow {
+            apex,
+            old: old.transpose()?,
+            new: new.transpose()?,
+        });
+    }
+    if audit.intent.fingerprint() != fingerprint {
+        return Err(unreadable("an intent that does not give its fingerprint"));
+    }
+    Ok(audit)
+}
