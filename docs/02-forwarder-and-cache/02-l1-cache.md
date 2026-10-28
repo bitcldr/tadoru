@@ -678,10 +678,34 @@ needs a reason from a measurement.
       doubled with no name more, and a small shard kept a third of its names for
       good. Found by a test that failed in two or three runs of a hundred. The
       design is under "The bound is on bytes, not entries".
-- [ ] Follow-up hardening: the cost of a name that a restore of the snapshot
-      brings back leaves out its tables, so admission can price it under its
-      memory. The byte bound still holds, because the count of the shard reads
-      the tables. The restore prices a name as a store does, with its test.
+- [x] Follow-up hardening: the cost of a name that a restore of the snapshot
+      brought back left out its tables, so admission could price it under its
+      memory. The byte bound held, because the count of the shard reads the
+      tables. One rule, `Price::of`, now prices every write: the values, the key,
+      the table of types and the slot each outer table keeps. The size limit reads
+      an exact sum by the shape of the name: a set or a NODATA owns a table of
+      types, a denial of the whole name owns none, and a failure owns a list. A
+      store passes one type. A restore passes the count of types of the name,
+      because it brings them at once and the table of types grows with them, from three slots to
+      seven, fourteen and twenty-eight as std grows it. A name of three types or
+      fewer pays the first table. The size limit reads the same measure before a
+      write as after it: the entry and its key. A name already in the shard,
+      with failures alone, is measured as it will stand after the restore, and a
+      refusal leaves it as it was. So a name that stores let grow to the limit
+      comes back from a snapshot. Tests in `lib.rs` sweep the budget of a full
+      shard and offer it the same name by a store and by a restore: a set of
+      one, four and twenty addresses is taken at the same budgets by both, a
+      name of three types is taken wherever a store takes a slightly larger set,
+      and a name of four, eight and fifteen types costs no resident its place.
+      A fresh set, NODATA, denial of the name and failure is taken exactly when
+      it measures within the limit. Each fails with the price cut back.
+
+- [ ] Admission that needs more than one victim chooses and checks all of them
+      before it evicts any, so a refused newcomer evicts nobody. `Shard::admit`
+      removes a victim as soon as the newcomer beats it, and the next comparison
+      can lose, so a cached name is lost and the newcomer is refused. It fails
+      safe, since no wrong answer follows. A test with two victims whose counts
+      lie on either side of the newcomer's.
 
 ## Testing
 

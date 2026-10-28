@@ -167,6 +167,8 @@ pub(crate) struct Pricing {
     pub(crate) accounted: usize,
     /// What the newcomer is about to occupy, as admission prices it.
     pub(crate) cost: usize,
+    /// What the size limit reads, the entry and its key.
+    pub(crate) kept: usize,
     pub(crate) budget: usize,
     /// The largest one entry may be. Past it a newcomer is refused before admission.
     pub(crate) largest: usize,
@@ -180,9 +182,84 @@ impl Pricing {
     /// and there is no room for it without a victim.
     pub(crate) fn asks_the_rule(&self) -> bool {
         !self.held
-            && self.cost <= self.largest
+            && self.kept <= self.largest
             && (self.accounted + self.cost > self.budget || !self.slot)
     }
+}
+
+/// What a newcomer is priced at, by the one rule every write follows.
+///
+/// This must never come out **under** the truth. `cost` decides whether a newcomer is compared
+/// against a resident or waved through, and one that is waved through and then does not fit makes
+/// the shard evict somebody to pay for it. `kept` is what the size limit reads, which is the
+/// entry and its key, and the same measure the limit reads after the write.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Price {
+    /// The entry the newcomer builds and its key: its values, its key, and its table of types.
+    pub(crate) kept: usize,
+    /// `kept` and the slot each outer table keeps for the name. What admission weighs against the
+    /// room.
+    pub(crate) cost: usize,
+}
+
+/// How a newcomer is stored, which decides what its entry owns besides its values.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Shape {
+    /// Under `0` or more types, in the table of types.
+    Types(usize),
+    /// As the denial of the whole name, which has a place of its own and no table of types.
+    Denial,
+    /// As a failure, in the list of failures, whose first allocation holds four.
+    Failure,
+}
+
+impl Price {
+    /// The price of a name of `shape` holding `value_bytes` of values.
+    ///
+    /// `kept` is exact by the shape: the table of types as it will stand after the writes, which
+    /// std grows from the first table of four buckets, or the list of failures at its first
+    /// allocation, or nothing for the denial of the name. It equals what the entry measures after
+    /// the write, so the size limit reads the same number before and after.
+    ///
+    /// `cost` is not exact, because it must never come out under the truth. It counts at least the
+    /// first table of types for every shape, and the outer tables as though they grow for every
+    /// name.
+    pub(crate) fn of(value_bytes: usize, key_bytes: usize, shape: Shape) -> Self {
+        let exact = match shape {
+            Shape::Types(0) | Shape::Denial => 0,
+            Shape::Types(types) => type_table(types),
+            Shape::Failure => FAILURES_FIRST * size_of::<(RecordType, Cached)>(),
+        };
+        let table = exact.max(type_table(match shape {
+            Shape::Types(types) => types,
+            Shape::Denial | Shape::Failure => 1,
+        }));
+        Self {
+            kept: key_bytes + value_bytes + exact,
+            cost: key_bytes
+                + value_bytes
+                + table
+                + size_of::<Held>()
+                + size_of::<Arc<CacheKey>>() * 2,
+        }
+    }
+}
+
+/// How many failures the list of a name holds after its first push. `Vec` allocates four for an
+/// element of this size.
+const FAILURES_FIRST: usize = 4;
+
+/// What the table of types of a name occupies once it holds `types` types, when they arrive one
+/// after another: the first table std allocates has three slots, and each resize after it makes
+/// the count `grown_slots` gives.
+pub(crate) fn type_table(types: usize) -> usize {
+    // The capacity of the first table std allocates, which has four buckets.
+    const FIRST: usize = 3;
+    let mut slots = FIRST;
+    while slots < types {
+        slots = grown_slots(slots);
+    }
+    map_bytes::<RecordType, Cached>(slots)
 }
 
 impl Shard {
@@ -219,14 +296,14 @@ impl Shard {
             expires_at,
             validation,
         } = incoming;
-        let cost = Self::cost_of(set.heap_size(), key.heap_size());
+        let price = Price::of(set.heap_size(), key.heap_size(), Shape::Types(1));
         let stored = Stored {
             ttl,
             expires_at,
             tick: at.tick,
             validation,
         };
-        self.store(key, hash, cost, at, |entry| {
+        self.store(key, hash, price, at, |entry| {
             entry.insert(set, stored);
         })
     }
@@ -250,14 +327,18 @@ impl Shard {
             expires_at,
             validation,
         } = denied;
-        let cost = Self::cost_of(denial.heap_size(), key.heap_size());
+        let shape = match rtype {
+            Some(_) => Shape::Types(1),
+            None => Shape::Denial,
+        };
+        let price = Price::of(denial.heap_size(), key.heap_size(), shape);
         let stored = Stored {
             ttl,
             expires_at,
             tick: at.tick,
             validation,
         };
-        self.store(key, hash, cost, at, |entry| match rtype {
+        self.store(key, hash, price, at, |entry| match rtype {
             Some(rtype) => entry.put(
                 rtype,
                 tadoru_core::Value::NoRecordsOfThisType(Box::new(denial)),
@@ -281,14 +362,14 @@ impl Shard {
             value,
             validation,
         } = failure;
-        let cost = Self::cost_of(value.heap_size(), key.heap_size());
+        let price = Price::of(value.heap_size(), key.heap_size(), Shape::Failure);
         let stored = Stored {
             ttl,
             expires_at,
             tick: at.tick,
             validation,
         };
-        self.store(key, hash, cost, at, |entry| {
+        self.store(key, hash, price, at, |entry| {
             entry.fail(rtype, value, stored);
         })
     }
@@ -299,7 +380,7 @@ impl Shard {
         &mut self,
         key: CacheKey,
         hash: u64,
-        cost: usize,
+        price: Price,
         at: Moment,
         write: impl FnOnce(&mut NameEntry),
     ) -> bool {
@@ -316,12 +397,12 @@ impl Shard {
         // admission first lets a name too large to keep evict a resident on its
         // way to being refused, and a client asking for it over and over drains
         // the shard while nothing is ever stored.
-        if fresh && cost > self.largest_entry() {
+        if fresh && price.kept > self.largest_entry() {
             counter!(telemetry::REFUSED, "reason" => "too_large").increment(1);
             return false;
         }
 
-        if fresh && !self.admit(hash, cost, tick) {
+        if fresh && !self.admit(hash, price.cost, tick) {
             counter!(telemetry::REFUSED, "reason" => "not_wanted").increment(1);
             return false;
         }
@@ -485,23 +566,28 @@ impl Shard {
         at: Moment,
         used: u64,
     ) -> bool {
-        let cost = values
+        // Priced by the rule every write is priced by, with the values of the whole name as one
+        // value and its types counted, because the table of types grows with them. Admission
+        // weighs the cost against the room, and a price without the tables let a name in that
+        // the shard then paid for by evicting another.
+        let value_bytes = values
             .iter()
             .map(|(_, value, _, _, _)| value.heap_size())
-            .sum::<usize>()
-            + key.heap_size();
+            .sum();
+        let types = values.iter().filter(|(slot, ..)| slot.is_some()).count();
+        let mut price = Price::of(value_bytes, key.heap_size(), Shape::Types(types));
         // Tested before anything changes. The ordinary write measures after it, and a name over
-        // its limit is then forgotten whole, which here would take the newer failures with it.
-        // Found by review.
-        let held = self
-            .names
-            .get(&key)
-            .map_or(0, |held| held.entry.heap_size());
-        if held + cost > self.largest_entry() {
+        // its limit is then forgotten whole, which here would take the newer failures with it. A
+        // name already here is measured as it will stand after the write, and the limit reads the
+        // entry and its key, as it does after every write. Found by review.
+        if let Some(held) = self.names.get(&key) {
+            price.kept = held.entry.after_adding(value_bytes, types) + key.heap_size();
+        }
+        if price.kept > self.largest_entry() {
             counter!(telemetry::REFUSED, "reason" => "too_large").increment(1);
             return false;
         }
-        self.store(key, hash, cost, at, |entry| {
+        self.store(key, hash, price, at, |entry| {
             for (slot, value, ttl, expires_at, validation) in values {
                 entry.restore(slot, value, ttl, expires_at, validation, used);
             }
@@ -755,26 +841,6 @@ impl Shard {
         self.map_slots = self.names.capacity();
     }
 
-    /// What a name is about to occupy: its value, its key, and the slot each
-    /// table keeps for it.
-    ///
-    /// This must never come out **under** the truth. It decides whether a
-    /// newcomer is compared against a resident or waved through, and one that
-    /// is waved through and then does not fit makes the shard evict somebody to
-    /// pay for it. So the type map is counted at its first table, four buckets
-    /// with their control bytes, which is what one record set allocates. The
-    /// list of four failures a first failure allocates fits in the same bytes.
-    /// The outer tables are counted as though they grow for every name.
-    fn cost_of(value_bytes: usize, key_bytes: usize) -> usize {
-        // The capacity of the first table std allocates, which has four buckets.
-        const FIRST: usize = 3;
-        key_bytes
-            + value_bytes
-            + size_of::<Held>()
-            + size_of::<Arc<CacheKey>>() * 2
-            + map_bytes::<RecordType, Cached>(FIRST)
-    }
-
     /// What admission would weigh for a newcomer of `set` under `key`, for a test that has to know
     /// that the rule is asked at all: a name already held, or one that fits in the room left, or
     /// one too large to keep, never meets it.
@@ -783,11 +849,19 @@ impl Shard {
         Pricing {
             held: self.names.contains_key(key),
             accounted: self.accounted_bytes(),
-            cost: Self::cost_of(set.heap_size(), key.heap_size()),
+            cost: Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).cost,
+            kept: Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).kept,
             budget: self.budget,
             largest: self.largest_entry(),
-            slot: self.has_slot(Self::cost_of(set.heap_size(), key.heap_size())),
+            slot: self.has_slot(Price::of(set.heap_size(), key.heap_size(), Shape::Types(1)).cost),
         }
+    }
+
+    /// Whether the shard has room for a newcomer that occupies `bytes`, for a test that has to
+    /// know what a price without the tables would have let in.
+    #[cfg(test)]
+    pub(crate) fn has_room_for(&self, bytes: usize) -> bool {
+        self.has_room(bytes)
     }
 
     /// The largest a single name entry may be.

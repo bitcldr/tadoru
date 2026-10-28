@@ -806,6 +806,22 @@ impl NameEntry {
         self.types.contains_key(&rtype)
     }
 
+    /// What this name will occupy once `value_bytes` of values under `types` more types are
+    /// written, counting every one of the types as new. Its table of types grows as std grows it,
+    /// and the rest is as it stands. An upper bound of what the entry measures after the write,
+    /// for a check that comes before it.
+    fn after_adding(&self, value_bytes: usize, types: usize) -> usize {
+        let now =
+            shard::map_bytes::<RecordType, Cached>(self.type_slots.max(self.types.capacity()));
+        let total = self.types.len() + types;
+        let grown = if total == 0 {
+            0
+        } else {
+            shard::type_table(total)
+        };
+        self.heap_size() - now + grown.max(now) + value_bytes
+    }
+
     /// What this name occupies: its type map at every bucket it holds, its failure list, and what
     /// each value owns. A function of the entry alone, so the reads before and after a write agree.
     fn heap_size(&self) -> usize {
@@ -4972,6 +4988,503 @@ mod tests {
             .restore(read, Generation::INITIAL, &[], || true)
             .expect("the clock is not behind");
         (fresh, restored)
+    }
+
+    fn moment(now: Instant) -> shard::Moment {
+        shard::Moment {
+            now,
+            window: Duration::ZERO,
+            tick: 1,
+        }
+    }
+
+    /// A shard of `budget` bytes that stores filled until it was full, with names of `records`
+    /// addresses. None of its names was
+    /// asked for, so a newcomer asked for no more often beats no victim: it enters only where
+    /// the shard has room for its whole price, and is refused where it has not. Which budgets
+    /// leave how much room is not chosen, so a test sweeps the budgets.
+    fn filled_shard(budget: usize, now: Instant, records: u8) -> shard::Shard {
+        let mut shard = shard::Shard::new(budget);
+        for n in 0..FILL {
+            let wire = host(n);
+            let incoming = shard::Incoming {
+                key: key(&wire),
+                set: kept(&addresses(&wire, 3_600, records)),
+                hash: n as u64,
+                ttl: Ttl::new(3_600).unwrap(),
+                expires_at: now + Duration::from_secs(3_600),
+                validation: tadoru_core::Validation::Unchecked,
+            };
+            let _ = shard.insert(incoming, moment(now));
+        }
+        shard
+    }
+
+    /// How many names the filling offers a shard. More than any budget of the sweeps holds.
+    const FILL: usize = 120;
+
+    /// The budgets of a sweep: a range wide enough to hold the room that a few names leave
+    /// between them, at a step that is a good deal smaller than the tables of a name.
+    fn budgets() -> impl Iterator<Item = usize> {
+        (128_000..134_400).step_by(64)
+    }
+
+    /// The name that the newcomers of the sweeps are filed under.
+    fn newcomer() -> Vec<u8> {
+        host(5_000)
+    }
+
+    /// Whether a shard of `budget` bytes takes `sets`, all at one name, as stores do: the first
+    /// through `insert`, which prices the name, and the rest beside it.
+    fn stored_in(budget: usize, records: u8, sets: &[RecordSet], now: Instant) -> bool {
+        let mut shard = filled_shard(budget, now, records);
+        let mut filed = false;
+        for (at, set) in sets.iter().enumerate() {
+            let incoming = shard::Incoming {
+                key: key(&newcomer()),
+                set: set.clone(),
+                hash: 5_000,
+                ttl: Ttl::new(3_600).unwrap(),
+                expires_at: now + Duration::from_secs(3_600),
+                validation: tadoru_core::Validation::Unchecked,
+            };
+            let taken = shard.insert(incoming, moment(now));
+            if at == 0 {
+                filed = taken;
+            }
+        }
+        filed
+    }
+
+    /// Whether the same shard takes `sets`, all at one name, as a restore brings them back.
+    fn restored_in(budget: usize, records: u8, sets: &[RecordSet], now: Instant) -> bool {
+        let mut shard = filled_shard(budget, now, records);
+        let values = sets
+            .iter()
+            .map(|set| {
+                (
+                    Some(set.rtype()),
+                    Value::Positive(set.clone()),
+                    Ttl::new(3_600).unwrap(),
+                    now + Duration::from_secs(3_600),
+                    tadoru_core::Validation::Unchecked,
+                )
+            })
+            .collect();
+        shard.restore(key(&newcomer()), 5_000, values, moment(now), 1)
+    }
+
+    /// The set as a shard keeps it. A clone owns exactly its records, and the set a test built can
+    /// own spare room, so the sizes of the tests below are those of the clone, which both paths
+    /// hand the shard.
+    fn kept(set: &RecordSet) -> RecordSet {
+        set.clone()
+    }
+
+    /// A restore prices a name as a store does. Where a shard has room for the bytes of a name
+    /// and not for its tables, a store refuses the name, and so must a restore. A price of the
+    /// values alone leaves the tables out, and the restore then takes a name that the shard pays
+    /// for by evicting another.
+    ///
+    /// Held for sets of one, four and twenty addresses over a sweep of budgets: at each, the same
+    /// shard is offered the set by a store and by a restore, and both answer alike. The sweep
+    /// must reach budgets that leave room for the values and none for the tables, or the
+    /// comparison would hold whatever the restore priced.
+    #[test]
+    fn a_restored_name_costs_what_a_stored_one_costs() {
+        let now = Instant::now();
+        let wire = newcomer();
+        for records in [1, 4, 20] {
+            let set = [addresses(&wire, 3_600, records)];
+            let own = kept(&set[0]).heap_size() + key(&wire).heap_size();
+            let mut between = 0;
+            for budget in budgets() {
+                let by_store = stored_in(budget, records.max(4), &set, now);
+                let by_restore = restored_in(budget, records.max(4), &set, now);
+                assert_eq!(
+                    by_restore, by_store,
+                    "a set of {records} addresses at a budget of {budget}: a store answers \
+                     {by_store}, a restore {by_restore}"
+                );
+                // A budget where the bytes of the values alone would have been admitted, and the
+                // price with the tables is not: the only budgets that can tell the two apart.
+                let shard = filled_shard(budget, now, records.max(4));
+                if !by_store && shard.has_room_for(own) {
+                    between += 1;
+                }
+            }
+            assert!(
+                between > 0,
+                "no budget of the sweep leaves room for the {own} bytes of {records} addresses \
+                 and none for their tables, so it cannot tell a price with tables from one without"
+            );
+        }
+    }
+
+    /// The types of the names that a restore brings back whole, fifteen of them.
+    const KINDS: [RecordType; 15] = [
+        RecordType::A,
+        RecordType::AAAA,
+        RecordType::NS,
+        RecordType::MX,
+        RecordType::PTR,
+        RecordType::TXT,
+        RecordType::SRV,
+        RecordType::NAPTR,
+        RecordType::DS,
+        RecordType::SSHFP,
+        RecordType::DNSKEY,
+        RecordType::TLSA,
+        RecordType::SVCB,
+        RecordType::HTTPS,
+        RecordType::CAA,
+    ];
+
+    /// The values a restore brings back for a name that holds `count` types, each a NODATA.
+    fn denials_of(count: usize, now: Instant) -> Vec<RestoredValue> {
+        KINDS[..count]
+            .iter()
+            .map(|rtype| {
+                (
+                    Some(*rtype),
+                    Value::NoRecordsOfThisType(Box::new(Denial::new(soa()))),
+                    Ttl::new(3_600).unwrap(),
+                    now + Duration::from_secs(3_600),
+                    tadoru_core::Validation::Unchecked,
+                )
+            })
+            .collect()
+    }
+
+    type RestoredValue = (
+        Option<RecordType>,
+        Value,
+        Ttl,
+        Instant,
+        tadoru_core::Validation,
+    );
+
+    /// A restore brings several types at once, which no store does, so the table of types of the
+    /// name grows from three slots to as many as it needs. The price counts the table as it will
+    /// stand. A name of four, eight and fifteen types is offered to a shard that stores filled,
+    /// at each budget of a sweep. Where the restore takes it, the name is one more in the shard,
+    /// nobody was evicted for it, and the shard is inside its budget. Where it refuses, nobody was
+    /// evicted either. With the table priced at three slots whatever the types, the restore
+    /// takes names that the shard pays for by evicting others.
+    #[test]
+    fn a_restored_name_of_many_types_is_priced_at_its_table() {
+        let now = Instant::now();
+        for count in [4, 8, 15] {
+            let (mut taken, mut refused) = (0, 0);
+            // Fillers of about twice the price of the name, and a sweep of budgets over one
+            // filler, so that the room left runs through the price of the name. Sixty fillers
+            // fit, a count at which the map of names has a slot left.
+            let size: usize = denials_of(count, now)
+                .iter()
+                .map(|(_, value, ..)| value.heap_size())
+                .sum();
+            let price = size + shard::type_table(count) + 1_200;
+            let records = u8::try_from(2 * price / 136).unwrap();
+            let filler = 136 * usize::from(records) + 900;
+            let wire = newcomer();
+            for budget in (60 * filler..61 * filler).step_by(filler / 100) {
+                let mut shard = filled_shard(budget, now, records);
+                let (names, accounted) = (shard.len(), shard.accounted_bytes());
+                let by_restore =
+                    shard.restore(key(&wire), 5_000, denials_of(count, now), moment(now), 1);
+                match by_restore {
+                    true => {
+                        taken += 1;
+                        assert_eq!(
+                            shard.len(),
+                            names + 1,
+                            "{count} types at a budget of {budget}: the restore took the name and \
+                             evicted another, with {accounted} bytes held"
+                        );
+                        assert!(
+                            shard.accounted_bytes() <= budget,
+                            "{count} types at a budget of {budget}: the shard holds {} bytes",
+                            shard.accounted_bytes()
+                        );
+                    }
+                    false => {
+                        refused += 1;
+                        assert_eq!(
+                            shard.len(),
+                            names,
+                            "{count} types at a budget of {budget}: the restore refused the name \
+                             and evicted another"
+                        );
+                    }
+                }
+            }
+            assert!(
+                taken > 0 && refused > 0,
+                "{count} types: the sweep took {taken} and refused {refused}"
+            );
+        }
+    }
+
+    /// The size limit reads the entry and its key as they stand after the write, and a restore
+    /// reads the same before it. A name that holds a failure and nothing else keeps it, because it
+    /// is newer than the file, so a restore that would push the name over the limit must refuse it
+    /// before anything changes, and one that fits must not be refused. At each budget of a sweep
+    /// across the limit, the restore takes the name exactly when the name measures within a
+    /// sixteenth of the shard, and a refusal leaves the name with its failure in place.
+    #[test]
+    fn a_restore_reads_the_size_limit_as_the_write_does() {
+        let now = Instant::now();
+        for count in [1, 4, 8, 15] {
+            let wire = newcomer();
+            let failing = |budget: usize| {
+                let mut shard = shard::Shard::new(budget);
+                let failure = shard::Failure {
+                    key: key(&wire),
+                    hash: 5_000,
+                    rtype: RecordType::A,
+                    value: Value::Failed,
+                    validation: tadoru_core::Validation::Unchecked,
+                    ttl: Ttl::new(60).unwrap(),
+                    expires_at: now + Duration::from_secs(60),
+                };
+                assert!(shard.fail(failure, moment(now)));
+                shard
+            };
+            // What the name measures after the restore, with the key: read where the limit does
+            // not bind.
+            let mut roomy = failing(32_000_000);
+            assert!(roomy.restore(key(&wire), 5_000, denials_of(count, now), moment(now), 1));
+            let measure = roomy.entry_bytes();
+            let (mut taken, mut refused) = (0, 0);
+            for budget in (measure * 16 - 2_048..measure * 16 + 2_048).step_by(8) {
+                let mut shard = failing(budget);
+                let by_restore =
+                    shard.restore(key(&wire), 5_000, denials_of(count, now), moment(now), 1);
+                assert_eq!(
+                    by_restore,
+                    measure <= budget / 16,
+                    "{count} types at a budget of {budget}, a name of {measure} bytes against \
+                     a limit of {}",
+                    budget / 16
+                );
+                assert_eq!(
+                    shard.len(),
+                    1,
+                    "{count} types at a budget of {budget}: the name left the shard"
+                );
+                if by_restore {
+                    taken += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+            assert!(
+                taken > 0 && refused > 0,
+                "{count} types: the sweep took {taken} and refused {refused}"
+            );
+        }
+    }
+
+    /// A fresh name is measured by the shape it is stored in, not by a type table it may not
+    /// own. A set, a NODATA of one type, a denial of the whole name and a failure are each
+    /// offered to an empty shard whose limit is a sixteenth of its budget, at each budget of a
+    /// sweep across the measure of the name. The shard takes the name exactly when the entry and
+    /// its key measure within the limit, the measure it reads after the write. A denial of the
+    /// whole name has no table of types and a failure has a list, so a price that charged each
+    /// one the table of a set refused names that fit.
+    #[test]
+    fn a_fresh_name_is_measured_by_its_shape_at_the_limit() {
+        let now = Instant::now();
+        let wire = newcomer();
+        let offer = |shape: usize, shard: &mut shard::Shard| -> bool {
+            let ttl = Ttl::new(300).unwrap();
+            let expires_at = now + Duration::from_secs(300);
+            let validation = tadoru_core::Validation::Unchecked;
+            match shape {
+                0 => shard.insert(
+                    shard::Incoming {
+                        key: key(&wire),
+                        set: addresses(&wire, 300, 3),
+                        hash: 1,
+                        ttl,
+                        expires_at,
+                        validation,
+                    },
+                    moment(now),
+                ),
+                1 | 2 => shard.deny(
+                    shard::Denied {
+                        key: key(&wire),
+                        hash: 1,
+                        rtype: (shape == 1).then_some(RecordType::MX),
+                        denial: Denial::new(soa()),
+                        ttl,
+                        expires_at,
+                        validation,
+                    },
+                    moment(now),
+                ),
+                _ => shard.fail(
+                    shard::Failure {
+                        key: key(&wire),
+                        hash: 1,
+                        rtype: RecordType::A,
+                        value: Value::Failed,
+                        validation,
+                        ttl,
+                        expires_at,
+                    },
+                    moment(now),
+                ),
+            }
+        };
+        let shapes = ["a set", "a NODATA", "a denial of the name", "a failure"];
+        for (shape, label) in shapes.into_iter().enumerate() {
+            let mut roomy = shard::Shard::new(32_000_000);
+            assert!(
+                offer(shape, &mut roomy),
+                "{label} was refused by a roomy shard"
+            );
+            let measure = roomy.entry_bytes();
+            let (mut taken, mut refused) = (0, 0);
+            for budget in (measure * 16 - 1_024..measure * 16 + 1_024).step_by(4) {
+                let mut shard = shard::Shard::new(budget);
+                let by_store = offer(shape, &mut shard);
+                assert_eq!(
+                    by_store,
+                    measure <= budget / 16,
+                    "{label} at a budget of {budget}, a name of {measure} bytes against a limit of \
+                     {}",
+                    budget / 16
+                );
+                if by_store {
+                    taken += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+            assert!(
+                taken > 0 && refused > 0,
+                "{label}: the sweep took {taken} and refused {refused}"
+            );
+        }
+    }
+
+    /// A name that stores let grow to the limit, one type at a time, comes back from a snapshot
+    /// at the same budget. The limit reads the same measure of the entry before a restore as
+    /// after a store, so the file never holds a name that this build then refuses.
+    #[test]
+    fn a_name_stored_up_to_the_limit_is_restored() {
+        let now = Instant::now();
+        let wire = host(1);
+        let cache = || {
+            Cache::with_shards(
+                1,
+                TtlLimits::default(),
+                StaleLimits::OFF,
+                Cache::MIN_SHARD_BYTES,
+            )
+        };
+        // Addresses of the IPv6 kind, `count` of them.
+        let more = |count: u16| {
+            let records = (0..count)
+                .map(|n| {
+                    let address = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, n);
+                    Record::new(
+                        name(&wire),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::Aaaa(address),
+                    )
+                })
+                .collect();
+            RecordSet::new(records).expect("a set of IPv6 addresses")
+        };
+        // The largest second set that the name takes beside the first.
+        let mut largest = None;
+        for count in 1..200 {
+            let full = cache();
+            assert!(miss_then_insert(&full, addresses(&wire, 300, 3), now));
+            full.record(&key(&wire));
+            match full.insert(Generation::INITIAL, more(count), Kept::UNCHECKED, now) {
+                true => largest = Some((count, full)),
+                false => break,
+            }
+        }
+        let (count, full) = largest.expect("the name takes a second set");
+        assert!(
+            count > 1 && count < 199,
+            "the sweep did not reach the limit: {count}"
+        );
+        let bytes = full.write_snapshot(
+            Generation::INITIAL,
+            &[],
+            b"identity".to_vec(),
+            Vec::new(),
+            None,
+        );
+        let read = snapshot::decode(&bytes).expect("a file this build wrote");
+        let fresh = cache();
+        let restored = fresh
+            .restore(read, Generation::INITIAL, &[], || true)
+            .expect("the clock is not behind");
+        assert_eq!(restored.filed, 1, "{restored:?}");
+        assert!(fresh.get(&key(&wire), RecordType::A, now).is_some());
+        assert!(fresh.get(&key(&wire), RecordType::AAAA, now).is_some());
+    }
+
+    /// A name of several types costs its values and its tables once. At every budget of the
+    /// sweep, a shard that takes a set a little larger than the values of the types together also
+    /// takes the types, and one that takes the types also takes a set a little smaller. A price
+    /// without the tables falls below the smaller set, and a price with the tables once for each
+    /// type rises above the larger.
+    #[test]
+    fn a_restored_name_of_many_types_pays_its_tables_once() {
+        let now = Instant::now();
+        let wire = newcomer();
+        let types = [
+            addresses(&wire, 3_600, 3),
+            filler(&wire, RecordType::AAAA),
+            filler(&wire, RecordType::MX),
+        ];
+        let values: usize = types.iter().map(|set| kept(set).heap_size()).sum();
+        // Sets of addresses on either side of the bytes of the types together.
+        let size = |records| kept(&addresses(&wire, 3_600, records)).heap_size();
+        let below = (1..=u8::MAX).rev().find(|n| size(*n) < values).unwrap();
+        assert!(
+            size(below + 1) >= values,
+            "the sets do not bracket {values}"
+        );
+        let smaller = [addresses(&wire, 3_600, below)];
+        let larger = [addresses(&wire, 3_600, below + 1)];
+        let (mut taken_larger, mut taken_smaller) = (0, 0);
+        for budget in budgets() {
+            let (small, many, large) = (
+                stored_in(budget, 2 * below, &smaller, now),
+                restored_in(budget, 2 * below, &types, now),
+                stored_in(budget, 2 * below, &larger, now),
+            );
+            assert!(
+                !large || many,
+                "at a budget of {budget} a store takes a set of {} bytes and a restore refuses \
+                 the types of {values}: the restore prices them too high",
+                size(below + 1)
+            );
+            assert!(
+                !many || small,
+                "at a budget of {budget} a restore takes the types of {values} bytes and a store \
+                 refuses a set of {}: the restore prices them too low",
+                size(below)
+            );
+            taken_larger += usize::from(large);
+            taken_smaller += usize::from(small);
+        }
+        let swept = budgets().count();
+        assert!(
+            0 < taken_larger && taken_smaller < swept,
+            "the sweep reaches no refusal and no admission ({taken_smaller}, {taken_larger} of \
+             {swept})"
+        );
     }
 
     /// Version 1 of the snapshot has no place for the records that prove a denial. A denial that

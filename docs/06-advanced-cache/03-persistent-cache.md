@@ -323,6 +323,8 @@ that arrives during the load gets what a cold start gives it.
   restored name enters no auto list until a client asks for it.
 - **Admission and the size limit apply as to any insert.** A file from a larger cache fills this one,
   and the rest is counted as `not_admitted`.
+  The limit reads the entry and its key as they stand after the write, the measure a store reads,
+  so a name that stores let grow to the limit comes back.
 
 A configuration change can commit during the load. Then the restored entries sit under the old
 generation, where no lookup finds them. That is what happens to any old generation (ADR-004).
