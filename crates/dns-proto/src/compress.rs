@@ -9,6 +9,8 @@
 //! knows where the message begins and what has gone into it. Every other writer
 //! takes the table as an argument.
 
+use crate::Name;
+
 /// Wire layout of a compression pointer.
 mod wire {
     /// The two bits that mark a pointer.
@@ -48,6 +50,16 @@ const MAX_CHAIN: u8 = 8;
 /// full, which is larger and always correct.
 const MAX_ENTRIES: usize = 256;
 
+/// Where the table and the buffer stood between two names
+/// ([`NameOffsets::checkpoint`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Checkpoint {
+    /// The length of the output buffer.
+    out_len: usize,
+    /// How many entries the table held.
+    entries: usize,
+}
+
 /// One name already written, and what it costs to point at it.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
@@ -70,8 +82,8 @@ struct Entry {
 #[derive(Debug)]
 pub struct NameOffsets {
     /// Names and their suffixes, in the order they were written, so the offsets
-    /// only rise. That is what lets [`NameOffsets::forget_after`] drop a range
-    /// by truncation instead of a search.
+    /// only rise. That is what lets [`NameOffsets::rewind`] drop a range by
+    /// truncation instead of a search.
     entries: Vec<Entry>,
     /// Where the message starts inside the output buffer.
     origin: usize,
@@ -103,6 +115,85 @@ impl NameOffsets {
         }
     }
 
+    /// Append `name`, as a pointer to an earlier copy where there is one.
+    ///
+    /// The name is walked one label at a time. At each label the rest of the
+    /// name is a name in its own right, so the table is asked for it. The first
+    /// suffix the message already holds becomes a pointer and ends the name;
+    /// every label before it is written out and recorded.
+    ///
+    /// The root is never a pointer. It is one byte, and a pointer is two.
+    pub(crate) fn write_compressed(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
+        let wire = name.wire();
+        let added = self.entries.len();
+        let mut pos = 0;
+        while pos < wire.len() {
+            let suffix = &wire[pos..];
+            if suffix == [0] {
+                out.push(0);
+                break;
+            }
+            if let Some((at, chain)) = self.find(out, suffix) {
+                out.extend_from_slice(&Self::pointer(at));
+                // Every label of this name that we wrote out ends in this
+                // pointer, so reading any of them costs one jump more than
+                // reading the name it points at.
+                self.set_chain_from(added, chain + 1);
+                return;
+            }
+
+            self.record(out.len());
+            let end = pos + 1 + usize::from(wire[pos]);
+            out.extend_from_slice(&wire[pos..end]);
+            pos = end;
+        }
+        // The name ended at the root, so no reader has to jump to read it.
+        self.set_chain_from(added, 0);
+    }
+
+    /// Append `name` in full, and record where its labels landed.
+    ///
+    /// A payload that a receiver cannot be assumed to understand must not hold a
+    /// pointer (RFC 3597 section 4). The name in it is still a name in the
+    /// message, so a later name that a pointer is allowed in can aim at it.
+    pub(crate) fn write_uncompressed(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
+        let wire = name.wire();
+        let added = self.entries.len();
+        let mut pos = 0;
+        while pos + 1 < wire.len() {
+            self.record(out.len() + pos);
+            pos += 1 + usize::from(wire[pos]);
+        }
+        self.set_chain_from(added, 0);
+        out.extend_from_slice(wire);
+    }
+
+    /// How many suffixes the table holds. Only tests ask.
+    #[cfg(test)]
+    pub(crate) fn suffix_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The state of the table and the end of `out`, taken between two names, so
+    /// that [`NameOffsets::rewind`] can return to it.
+    pub(crate) fn checkpoint(&self, out: &[u8]) -> Checkpoint {
+        Checkpoint {
+            out_len: out.len(),
+            entries: self.entries.len(),
+        }
+    }
+
+    /// Remove from `out` every byte written since `checkpoint`, and forget every
+    /// name in those bytes.
+    ///
+    /// A pointer into removed bytes aims at whatever takes their place. A
+    /// checkpoint is only taken between names, so the cut never falls inside
+    /// one.
+    pub(crate) fn rewind(&mut self, out: &mut Vec<u8>, checkpoint: Checkpoint) {
+        out.truncate(checkpoint.out_len);
+        self.entries.truncate(checkpoint.entries);
+    }
+
     /// The offset of an earlier copy of `suffix`, and the chain depth of that
     /// copy, if the message holds one worth pointing at.
     ///
@@ -111,7 +202,7 @@ impl NameOffsets {
     ///
     /// `out` is the whole output buffer, including anything written before the
     /// message.
-    pub(crate) fn find(&self, out: &[u8], suffix: &[u8]) -> Option<(u16, u8)> {
+    fn find(&self, out: &[u8], suffix: &[u8]) -> Option<(u16, u8)> {
         if !self.enabled {
             return None;
         }
@@ -124,16 +215,11 @@ impl NameOffsets {
             .map(|entry| (entry.offset, entry.chain))
     }
 
-    /// How many entries the table holds, so a writer can name the ones it added.
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     /// Remember that a name starts at `out_len`, the current end of the buffer.
     ///
     /// The chain depth starts at zero and the writer sets the true value with
     /// [`NameOffsets::set_chain_from`] once it knows how the name ended.
-    pub(crate) fn record(&mut self, out_len: usize) {
+    fn record(&mut self, out_len: usize) {
         if !self.enabled || self.entries.len() >= MAX_ENTRIES {
             return;
         }
@@ -153,26 +239,11 @@ impl NameOffsets {
     ///
     /// Every suffix of one name that was written out in full ends in the same
     /// pointer, or in no pointer, so they all share one depth.
-    pub(crate) fn set_chain_from(&mut self, first: usize, chain: u8) {
+    fn set_chain_from(&mut self, first: usize, chain: u8) {
         let first = first.min(self.entries.len());
         for entry in &mut self.entries[first..] {
             entry.chain = chain;
         }
-    }
-
-    /// Forget every name that starts at or after `out_len`.
-    ///
-    /// Truncation removes bytes from the buffer, and a pointer into removed
-    /// bytes aims at whatever takes their place. Offsets only rise, so the
-    /// entries to drop are always the last ones.
-    pub(crate) fn forget_after(&mut self, out_len: usize) {
-        let offset = out_len.saturating_sub(self.origin);
-        let keep = self
-            .entries
-            .iter()
-            .position(|entry| usize::from(entry.offset) >= offset)
-            .unwrap_or(self.entries.len());
-        self.entries.truncate(keep);
     }
 
     /// The two bytes that point at `offset`.
@@ -239,142 +310,206 @@ mod tests {
     /// `example.com` root-terminated, as it goes on the wire.
     const EXAMPLE_COM: &[u8] = b"\x07example\x03com\x00";
 
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    /// `a.` repeated `labels` times: `a.`, `a.a.`, and so on.
+    fn a_times(labels: usize) -> Name<'static> {
+        name(&"a.".repeat(labels))
+    }
+
+    /// Write `texts` one after the other into `out`, each through the table.
+    fn write_all(offsets: &mut NameOffsets, out: &mut Vec<u8>, texts: &[&str]) {
+        for text in texts {
+            offsets.write_compressed(out, &name(text));
+        }
+    }
+
     #[test]
-    fn a_recorded_name_is_found_again() {
-        let mut out = Vec::new();
-        let mut offsets = NameOffsets::new(0);
-
-        offsets.record(out.len());
-        out.extend_from_slice(EXAMPLE_COM);
-
-        assert_eq!(offsets.find(&out, EXAMPLE_COM), Some((0, 0)));
-        assert_eq!(offsets.find(&out, b"\x07example\x03net\x00"), None);
+    fn a_name_written_twice_is_a_pointer_the_second_time() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        write_all(&mut offsets, &mut out, &["example.com.", "example.com."]);
+        assert_eq!(out, [EXAMPLE_COM, b"\xC0\x00"].concat());
     }
 
     /// A suffix is a name in its own right, so `com` inside `example.com` can be
     /// pointed at.
     #[test]
-    fn a_suffix_is_found_at_its_own_offset() {
-        let mut out = Vec::new();
-        let mut offsets = NameOffsets::new(0);
-
-        offsets.record(0);
-        offsets.record(8); // where "com" starts inside "example.com"
-        out.extend_from_slice(EXAMPLE_COM);
-
-        assert_eq!(offsets.find(&out, b"\x03com\x00"), Some((8, 0)));
+    fn a_suffix_is_a_target_at_its_own_offset() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        write_all(&mut offsets, &mut out, &["example.com.", "com."]);
+        assert_eq!(out, [EXAMPLE_COM, b"\xC0\x08"].concat());
     }
 
-    /// A shorter name must not match the tail of a longer one, and a longer one
-    /// must not match a shorter. Only a whole name, root byte included, is the
-    /// same name.
+    /// A shorter name must not match the start of a longer one. Only a whole
+    /// name, root byte included, is the same name.
     #[test]
-    fn only_a_whole_name_matches() {
-        let mut out = Vec::new();
-        let mut offsets = NameOffsets::new(0);
-        offsets.record(0);
-        out.extend_from_slice(EXAMPLE_COM);
-
-        assert_eq!(offsets.find(&out, b"\x07example\x00"), None);
-        assert_eq!(offsets.find(&out, b"\x03www\x07example\x03com\x00"), None);
-    }
-
-    /// A pointer to a name inside a longer name still resolves.
-    #[test]
-    fn a_lookup_follows_a_pointer_in_the_buffer() {
-        let mut out = Vec::new();
-        let mut offsets = NameOffsets::new(0);
-
-        offsets.record(0);
-        out.extend_from_slice(EXAMPLE_COM); // offsets 0..13
-
-        // "www.example.com" written as "www" plus a pointer to offset 0.
-        let www_at = out.len();
-        offsets.record(www_at);
-        out.extend_from_slice(b"\x03www");
-        out.extend_from_slice(&NameOffsets::pointer(0));
-
-        assert_eq!(
-            offsets.find(&out, b"\x03www\x07example\x03com\x00"),
-            Some((13, 0))
+    fn only_a_whole_name_is_a_target() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        write_all(
+            &mut offsets,
+            &mut out,
+            &["example.com.", "example.", "www.example.com."],
         );
+        let expected = [EXAMPLE_COM, b"\x07example\x00", b"\x03www\xC0\x00"].concat();
+        assert_eq!(out, expected);
+    }
+
+    /// `www.example.com` is written as `www` and a pointer. A later copy of it
+    /// still points at it, through that pointer.
+    #[test]
+    fn a_pointer_in_the_buffer_is_followed() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        let texts = ["example.com.", "www.example.com.", "www.example.com."];
+        write_all(&mut offsets, &mut out, &texts);
+        // `www.example.com` starts at 13, right after `example.com`.
+        let expected = [EXAMPLE_COM, b"\x03www\xC0\x00", b"\xC0\x0D"].concat();
+        assert_eq!(out, expected);
     }
 
     /// TCP puts a length in front of the message, so a pointer is not an index
     /// into the buffer.
     #[test]
-    fn offsets_are_relative_to_the_message_not_the_buffer() {
+    fn offsets_count_from_the_message_not_the_buffer() {
         let mut out = vec![0x00, 0x11]; // the TCP length prefix
         let mut offsets = NameOffsets::new(2);
-
-        offsets.record(out.len());
-        out.extend_from_slice(EXAMPLE_COM);
-
-        assert_eq!(offsets.find(&out, EXAMPLE_COM), Some((0, 0)));
+        write_all(&mut offsets, &mut out, &["example.com.", "example.com."]);
+        assert_eq!(out, [b"\x00\x11", EXAMPLE_COM, b"\xC0\x00"].concat());
     }
 
     #[test]
-    fn a_disabled_table_never_matches() {
-        let mut out = Vec::new();
-        let mut offsets = NameOffsets::disabled();
-        offsets.record(0);
-        out.extend_from_slice(EXAMPLE_COM);
-
-        assert_eq!(offsets.find(&out, EXAMPLE_COM), None);
+    fn a_disabled_table_writes_every_name_in_full() {
+        let (mut offsets, mut out) = (NameOffsets::disabled(), Vec::new());
+        write_all(&mut offsets, &mut out, &["example.com.", "example.com."]);
+        assert_eq!(out, [EXAMPLE_COM, EXAMPLE_COM].concat());
+        assert_eq!(offsets.suffix_count(), 0);
     }
 
-    /// A pointer holds fourteen bits, so a name past that offset can never be
-    /// reached and must not be offered.
+    /// A pointer holds fourteen bits. The label that starts at 16383 is a
+    /// target, and `com` after it, at 16391, is not.
     #[test]
-    fn an_unreachable_offset_is_not_recorded() {
+    fn a_name_that_crosses_the_last_reachable_offset_records_its_first_label() {
+        let mut out = vec![0; 0x3FFF];
         let mut offsets = NameOffsets::new(0);
-        offsets.record(wire::MAX_OFFSET);
-        assert_eq!(offsets.len(), 1);
+        write_all(
+            &mut offsets,
+            &mut out,
+            &["example.com.", "example.com.", "com."],
+        );
+        let expected = [EXAMPLE_COM, b"\xFF\xFF", b"\x03com\x00"].concat();
+        assert_eq!(out[0x3FFF..], expected);
+        assert_eq!(offsets.suffix_count(), 1);
 
+        let mut out = vec![0; 0x4000];
         let mut offsets = NameOffsets::new(0);
-        offsets.record(wire::MAX_OFFSET + 1);
-        assert_eq!(offsets.len(), 0);
+        write_all(&mut offsets, &mut out, &["example.com.", "example.com."]);
+        assert_eq!(out[0x4000..], [EXAMPLE_COM, EXAMPLE_COM].concat());
+        assert_eq!(offsets.suffix_count(), 0);
     }
 
-    /// A name at the chain limit is not offered as a target, so the chain the
-    /// writer builds never grows past it.
-    #[test]
-    fn a_name_at_the_chain_limit_is_not_offered() {
-        let mut out = Vec::new();
-        let mut offsets = NameOffsets::new(0);
-        offsets.record(0);
-        out.extend_from_slice(EXAMPLE_COM);
-
-        offsets.set_chain_from(0, MAX_CHAIN - 1);
-        assert_eq!(offsets.find(&out, EXAMPLE_COM), Some((0, MAX_CHAIN - 1)));
-
-        offsets.set_chain_from(0, MAX_CHAIN);
-        assert_eq!(offsets.find(&out, EXAMPLE_COM), None);
-    }
-
-    /// Truncation removes bytes, and a pointer into removed bytes aims at
-    /// whatever takes their place.
-    #[test]
-    fn truncation_forgets_the_names_it_removed() {
-        let mut offsets = NameOffsets::new(0);
-        offsets.record(12);
-        offsets.record(40);
-        offsets.record(80);
-
-        offsets.forget_after(40);
-
-        assert_eq!(offsets.len(), 1);
-        assert_eq!(offsets.entries[0].offset, 12);
-    }
-
-    /// The scan is linear, so the table has a bound.
-    #[test]
-    fn the_table_stops_growing_at_the_limit() {
-        let mut offsets = NameOffsets::new(0);
-        for offset in 0..MAX_ENTRIES + 10 {
-            offsets.record(offset);
+    /// `a.` in full at 0, then `a.a.` up to nine labels, each a label and a
+    /// pointer to the one before. `a^9` lands at 31, at chain depth 8.
+    fn chain_of_nine() -> (NameOffsets, Vec<u8>) {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        for labels in 1..=9 {
+            offsets.write_compressed(&mut out, &a_times(labels));
         }
-        assert_eq!(offsets.len(), MAX_ENTRIES);
+        let mut expected = b"\x01a\x00".to_vec();
+        for target in [0x00, 0x03, 0x07, 0x0B, 0x0F, 0x13, 0x17, 0x1B] {
+            expected.extend_from_slice(&[0x01, b'a', 0xC0, target]);
+        }
+        assert_eq!(out, expected);
+        (offsets, out)
+    }
+
+    /// `a^9` is held only at the chain limit, so `a^10` points at `a^8`, at 27,
+    /// the longest suffix that a pointer may still aim at.
+    #[test]
+    fn a_suffix_at_the_chain_limit_gives_way_to_a_shorter_one() {
+        let (mut offsets, mut out) = chain_of_nine();
+        offsets.write_compressed(&mut out, &a_times(10));
+        assert_eq!(out[35..], *b"\x01a\x01a\xC0\x1B");
+        let (read, _) = Name::parse(&out, 35).unwrap();
+        assert!(read.eq_exact(&a_times(10)));
+    }
+
+    /// A copy at the chain limit gives way to a later copy of the same name that
+    /// is not, here one written in full at 35. Two later names point at it.
+    #[test]
+    fn a_later_copy_below_the_chain_limit_is_the_target() {
+        let (mut offsets, mut out) = chain_of_nine();
+        offsets.write_uncompressed(&mut out, &a_times(9));
+        let x = name(&format!("x.{}", "a.".repeat(9)));
+        let y = name(&format!("y.{}", "a.".repeat(9)));
+        offsets.write_compressed(&mut out, &x);
+        offsets.write_compressed(&mut out, &y);
+        let expected = [&b"\x01a".repeat(9), &b"\x00\x01x\xC0\x23\x01y\xC0\x23"[..]].concat();
+        assert_eq!(out[35..], expected);
+    }
+
+    /// Two copies of one name: the first, at the lower offset, is the target.
+    #[test]
+    fn the_first_of_two_copies_is_the_target() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        offsets.write_uncompressed(&mut out, &name("example.com."));
+        offsets.write_uncompressed(&mut out, &name("example.com."));
+        offsets.write_compressed(&mut out, &name("www.example.com."));
+        let expected = [EXAMPLE_COM, EXAMPLE_COM, b"\x03www\xC0\x00"].concat();
+        assert_eq!(out, expected);
+    }
+
+    /// A name is not a target while it is being written, so `a.a.a.` goes out
+    /// in full. The next name can point into it.
+    #[test]
+    fn a_name_never_points_into_itself() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        write_all(&mut offsets, &mut out, &["a.a.a.", "a.a."]);
+        assert_eq!(out, b"\x01a\x01a\x01a\x00\xC0\x02");
+    }
+
+    /// 255 names of one label each fill all but one entry. `p.q.r.` records
+    /// `p` alone, so a copy of it is a pointer to 1530 and `q.r.` is written in
+    /// full.
+    #[test]
+    fn a_name_that_fills_the_table_records_only_its_first_labels() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        for n in 0..MAX_ENTRIES - 1 {
+            offsets.write_compressed(&mut out, &name(&format!("x{n:03}.")));
+        }
+        assert_eq!(out.len(), 1530);
+        write_all(&mut offsets, &mut out, &["p.q.r.", "p.q.r.", "q.r."]);
+        let expected = b"\x01p\x01q\x01r\x00\xC5\xFA\x01q\x01r\x00";
+        assert_eq!(out[1530..], *expected);
+        assert_eq!(offsets.suffix_count(), MAX_ENTRIES);
+    }
+
+    /// Labels compare as bytes, so the case that the sender chose survives.
+    #[test]
+    fn names_that_differ_in_case_are_different_names() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        write_all(&mut offsets, &mut out, &["Example.com.", "example.com."]);
+        let expected = b"\x07Example\x03com\x00\x07example\xC0\x08";
+        assert_eq!(out, *expected);
+    }
+
+    /// A rewind removes the bytes and the names in them. `example.org` then
+    /// goes out in full, and a copy of it points at the new bytes.
+    #[test]
+    fn a_rewind_forgets_the_names_it_removed() {
+        let (mut offsets, mut out) = (NameOffsets::new(0), Vec::new());
+        write_all(&mut offsets, &mut out, &["example.com."]);
+        let checkpoint = offsets.checkpoint(&out);
+        write_all(&mut offsets, &mut out, &["www.example.org."]);
+        assert_eq!(offsets.suffix_count(), 5);
+
+        offsets.rewind(&mut out, checkpoint);
+        assert_eq!(out, EXAMPLE_COM);
+        assert_eq!(offsets.suffix_count(), 2);
+
+        write_all(&mut offsets, &mut out, &["example.org.", "example.org."]);
+        let expected = [EXAMPLE_COM, b"\x07example\x03org\x00\xC0\x0D"].concat();
+        assert_eq!(out, expected);
     }
 
     /// Hand-written from RFC 1035 section 4.1.4: the two high bits mark a
@@ -747,8 +882,8 @@ mod measure {
         let candidate = long("a", 126, "z");
         let (plain, plain_out) = filled(NameOffsets::new(0), &long_names());
         let (chained, chained_out) = filled(NameOffsets::new(0), &long_chain_names());
-        assert_eq!(plain.len(), MAX_ENTRIES);
-        assert_eq!(chained.len(), MAX_ENTRIES);
+        assert_eq!(plain.suffix_count(), MAX_ENTRIES);
+        assert_eq!(chained.suffix_count(), MAX_ENTRIES);
 
         // The entry `a` x m ends in `a`: m labels and the root. The entry `a` x (m - 1) then `b`:
         // m labels, the last of them a difference. At 127 labels both end at the `z`. The two
@@ -905,7 +1040,7 @@ mod measure {
                 assert_eq!(Targets::find(&fnv, &out, wire), found, "{label}");
                 println!(
                     "{label:<44}{:>8}{:>10.1}{:>10.1}{:>10.1}",
-                    real.len(),
+                    real.suffix_count(),
                     lookup_cost(&real, &out, wire, *lookups),
                     lookup_cost(&sip, &out, wire, *lookups),
                     lookup_cost(&fnv, &out, wire, *lookups),
@@ -971,14 +1106,18 @@ mod measure {
             let (mut real, start) = filled(NameOffsets::new(0), &filler);
             let (mut sip, _) = filled(sip(), &filler);
             let (mut fnv, _) = filled(fnv(), &filler);
-            assert_eq!(real.len(), MAX_ENTRIES);
+            assert_eq!(real.suffix_count(), MAX_ENTRIES);
             println!(
                 "{label:<48}{:>10.1}{:>10.1}{:>10.1}",
                 full_table_cost(&mut real, &start, &late, repeats),
                 full_table_cost(&mut sip, &start, &late, repeats),
                 full_table_cost(&mut fnv, &start, &late, repeats),
             );
-            assert_eq!(real.len(), MAX_ENTRIES, "a full table learns nothing");
+            assert_eq!(
+                real.suffix_count(),
+                MAX_ENTRIES,
+                "a full table learns nothing"
+            );
         }
 
         // The whole truncating writer on an answer of those names: the two long names that fill
