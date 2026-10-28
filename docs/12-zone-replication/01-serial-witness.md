@@ -324,6 +324,33 @@ never lands in part.
 So the witness never holds a lift of a fence or of a lost history without its audit row. And no
 settled audit row names a lift that the witness does not hold.
 
+Task 5 built the audit, and settled these points:
+
+- Step 2 is `SerialWitness::record_command`: the rows of the command and its entry in `applied`, in
+  one transaction. `reset` and its form with no zone go through it alone, as `accept` and `raise`
+  do, and `SerialWitness::record` refuses each of them. A command refuses a write of a writer or a
+  restore.
+- Step 2 is bound to its audit row (RV-001). The command reads its intent from the store with
+  `SerialWitness::intent_of`, a batch that is rolled back, and records it at step 1.
+  `AppliedCommand` carries what step 2 holds of the audit row: the id, the kind, the lineage, the
+  mark of a lost history and the fingerprint. Step 2 computes the intent again from the rows that
+  it meets and writes, in its own transaction. Another fingerprint fails it with
+  `StoreError::WitnessIntentMismatch`, a write of another kind is refused, and a mark of a lost
+  history since step 1 fails it with `StoreError::WitnessHistoryChanged`. So a writer that came
+  between the steps fails step 2, and nothing of it lands. The read of an intent leaves the seam
+  of a failed write for the next write.
+- A store of another lineage than the audit row names refuses the write with
+  `StoreError::WitnessLineage`, so the audit row settles `unknown`.
+- An open entry refuses the next command with `StoreError::WitnessCommandOpen`, because every
+  writer settles the open entry first. An id that `applied` holds is refused with
+  `StoreError::WitnessCommandTaken`.
+- The prune deletes each settled entry whose settle is 30 days old or more. Where the table holds
+  100,000 entries, the oldest settled entries, by the time of their settle, give way to the
+  command. `MAX_RESTORED_APPLIED`, 99,000, is a constant of the store, and task 6 holds a restore
+  to it.
+- The table holds `settled_at` exactly where the entry is not `open`. A second settle with the same
+  state changes nothing, and a settle with another state is refused.
+
 ### The digest (`zone::ContentDigest`)
 
 `Zone::digest(&self) -> ContentDigest` is a BLAKE3 hash of 32 octets. It covers the snapshot that a
@@ -945,8 +972,10 @@ copy, because a restore onto a new machine has no other source.
     restored zone moves past W.
   - The first serials differ: the row keeps the local first serial, and takes the W that is ahead
     where it is inside the bound. The state becomes `Fenced`, because two histories of one apex
-    meet and only the operator can say which one the secondaries follow. A W outside the bound
-    makes the row stop the zone with `witness-bound`.
+    meet and only the operator can say which one the secondaries follow. Where the W of the
+    archive lies at or past the bound from the local F, the row keeps the local W too, because the
+    store holds no row past the bound. The zone then shows `witness-fenced`, and `accept`, `raise`
+    or `reset` lifts it. The maintainer chose this on 2026-10-28 (RSA-006).
   - A state of `Fenced` on either side gives `Fenced` (SWR-002). A merge never turns `Fenced` into
     `Served`. Only an audited `accept`, `raise` or `reset` does.
 - A restore onto a node with no witness of its own takes each row of the archive with the state
@@ -1191,9 +1220,9 @@ sees. Its line says so with "(ADR-194)".
         stays (RSA-005). This task settles the wording of ADR-194 Decision 13 with it.
       - Two F where the W of the archive lies at or past the bound from the local F (RSA-006): the
         store holds no row past the bound, so the merged row keeps the local F and the local W and
-        comes in `Fenced`. The preview names the zone and the W of the archive, which a `raise` or
-        a `reset` must pass. This is the choice of task 4. Task 6 confirms it with the
-        maintainer.
+        comes in `Fenced`. The zone shows `witness-fenced`, and `accept`, `raise` or `reset` lifts
+        it. The preview names the zone and the W of the archive, which a `raise` or a `reset` must
+        pass. The maintainer chose this on 2026-10-28.
       - The union of `applied` by id, a conflict of fingerprints, the terminal settle of an entry
         with no audit row, and the preflight and the prune in one transaction.
       - Tests: the merge raises a row and never lowers one, the 2^31 case included. A `Fenced` row

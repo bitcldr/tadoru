@@ -23,6 +23,16 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open_versioned};
 
+mod applied;
+mod intent;
+
+pub use intent::{IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, new_command_id};
+
+pub use applied::{
+    APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, MAX_APPLIED,
+    MAX_RESTORED_APPLIED,
+};
+
 /// The file name inside the state root.
 pub const FILE: &str = "serials.sqlite";
 
@@ -31,9 +41,10 @@ pub const FILE: &str = "serials.sqlite";
 pub const MAX_WITNESS_ROWS: usize = 100_000;
 
 /// Every migration, in order. Append only; never edit one that has shipped.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    statements: "
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        statements: "
         -- A row per apex, keyed by the apex, so a delete, a new id and a change of `name` all
         -- meet the same row. The bound of W from F is held by the code, on each write and each
         -- read, so a row past it reads as damaged rather than as absent.
@@ -68,7 +79,13 @@ const MIGRATIONS: &[Migration] = &[Migration {
         INSERT INTO store (one, made_at, lineage, history_lost)
             VALUES (1, unixepoch(), randomblob(16), NULL);
     ",
-}];
+    },
+    // The entries of the audited commands (ADR-194 Decision 2).
+    Migration {
+        version: 2,
+        statements: applied::MIGRATION_2,
+    },
+];
 
 /// Whether a row says what this node served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,9 +183,10 @@ pub enum WitnessWrite {
     /// `Fenced` row stays `Fenced`, and at an equal W the digest and its version stay. In a store
     /// with a lost history, each row that the import adds or changes is `Fenced`.
     Import(WitnessRow),
-    /// `reset` of an apex with a zone: F becomes W, and the row becomes `Served`.
+    /// `reset` of an apex with a zone: F becomes W, and the row becomes `Served`. An audited
+    /// command writes it ([`SerialWitness::record_command`]).
     Reset { apex: Vec<u8> },
-    /// `reset` of an apex with no zone: the row goes.
+    /// `reset` of an apex with no zone: the row goes. An audited command writes it.
     Forget { apex: Vec<u8> },
 }
 
@@ -181,12 +199,30 @@ impl WitnessWrite {
         }
     }
 
+    /// The audited command that writes it, with its entry in `applied`, or `None` for a write of
+    /// a writer or a restore.
+    fn command_kind(&self) -> Option<WitnessCommandKind> {
+        match self {
+            Self::Serve(_) | Self::Import(_) => None,
+            Self::Reset { .. } | Self::Forget { .. } => Some(WitnessCommandKind::Reset),
+        }
+    }
+
     fn apex(&self) -> &[u8] {
         match self {
             Self::Serve(row) | Self::Import(row) => &row.apex,
             Self::Reset { apex } | Self::Forget { apex } => apex,
         }
     }
+}
+
+/// What a batch is: the writes of a writer or a restore, the step 2 of an audited command, or the
+/// read of the intent of a command, which keeps nothing.
+#[derive(Clone, Copy)]
+enum Batch<'a> {
+    Writer,
+    Command(&'a AppliedCommand, i64),
+    Intent(WitnessCommandKind),
 }
 
 /// The serial witness: one row per apex, and the store row.
@@ -284,23 +320,102 @@ impl SerialWitness {
     /// [`StoreError::WitnessPastBound`] for a stored row past the bound that a write other than a
     /// reset meets, and [`StoreError::WitnessFull`] for a batch that adds a row past the limit.
     pub fn record(&self, writes: &[WitnessWrite]) -> Result<(), StoreError> {
-        // The seam is spent by this batch, whatever it does (RSA-009).
+        self.write_batch(Batch::Writer, writes).map(|_| ())
+    }
+
+    /// Write the rows of the audited command `command`, `writes`, with its entry in `applied`, in
+    /// one transaction (step 2 of the audit). Each write is of the kind of the command. The entry
+    /// opens at `now`. Before it, the batch prunes `applied`, and where the table is full, the
+    /// oldest settled entries give way. Then the batch computes the intent from the rows that it
+    /// meets and writes, and refuses it where its fingerprint is not the fingerprint of the audit
+    /// row. The audit row of the command settles the entry later
+    /// ([`SerialWitness::settle_applied`]).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`SerialWitness::record`], and [`StoreError::WitnessLineage`] where the store
+    /// has another lineage than the command recorded, [`StoreError::WitnessHistoryChanged`] where
+    /// its mark of a lost history changed since, [`StoreError::WitnessCommandOpen`] where an entry
+    /// of another command is open, [`StoreError::WitnessCommandTaken`] for an id that `applied`
+    /// holds, and [`StoreError::WitnessIntentMismatch`] for rows that are not the rows of the
+    /// fingerprint. Each writes nothing.
+    pub fn record_command(
+        &self,
+        command: &AppliedCommand,
+        writes: &[WitnessWrite],
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.write_batch(Batch::Command(command, now), writes)
+            .map(|_| ())
+    }
+
+    /// The intent of `writes` as a command of kind `kind`, from a transaction that is rolled back.
+    fn intend(
+        &self,
+        kind: WitnessCommandKind,
+        writes: &[WitnessWrite],
+    ) -> Result<WitnessIntent, StoreError> {
+        self.write_batch(Batch::Intent(kind), writes)?
+            .ok_or_else(|| StoreError::failed("reading an intent", &"no intent"))
+    }
+
+    /// The transaction of [`SerialWitness::record`], of [`SerialWitness::record_command`] and of
+    /// [`SerialWitness::intent_of`]. It gives the intent of a batch of a command.
+    fn write_batch(
+        &self,
+        batch: Batch<'_>,
+        writes: &[WitnessWrite],
+    ) -> Result<Option<WitnessIntent>, StoreError> {
+        // The seam is spent by this batch, whatever it does (RSA-009). The read of an intent
+        // writes nothing, so it leaves the seam for the next write.
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-        let fail = self
-            .fail_next
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let fail = match batch {
+            Batch::Intent(_) => false,
+            Batch::Writer | Batch::Command(..) => self
+                .fail_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst),
+        };
         let mut connection = self.lock();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        let lost = read_file(&transaction)?
-            .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))?
-            .history_lost
-            .is_some();
-        let mut added = false;
-        for write in writes {
-            added |= apply(&transaction, write, lost)?;
+        let file = read_file(&transaction)?
+            .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))?;
+        let lost = file.history_lost.is_some();
+        let kind = match batch {
+            Batch::Writer => None,
+            Batch::Command(command, _) => Some(command.kind),
+            Batch::Intent(kind) => Some(kind),
+        };
+        if let Some(write) = writes.iter().find(|write| write.command_kind() != kind) {
+            return Err(StoreError::WitnessRefused {
+                apex: apex_text(write.apex()).unwrap_or_default(),
+                kind: write.kind(),
+                problem: String::from(match (write.command_kind(), kind) {
+                    (Some(_), None) => "an audited command writes it, with its entry in applied",
+                    (None, _) => "a writer or a restore writes it, and no audited command",
+                    _ => "a command writes the rows of its own kind alone",
+                }),
+            });
         }
+        if let Batch::Command(command, now) = batch {
+            applied::open_entry(&transaction, &file, command, now)?;
+        }
+        let mut added = false;
+        let mut rows = Vec::new();
+        for write in writes {
+            let old = stored(&transaction, write.apex())?.map(|row| row.content());
+            added |= apply(&transaction, write, lost)?;
+            if kind.is_some() {
+                let new = stored(&transaction, write.apex())?.map(|row| row.content());
+                rows.push(IntendedRow {
+                    apex: write.apex().to_vec(),
+                    old,
+                    new,
+                });
+            }
+        }
+        let intent = kind.map(|kind| WitnessIntent { kind, rows });
         if added {
             let rows: i64 = transaction
                 .query_row("SELECT COUNT(*) FROM witness", [], |row| row.get(0))
@@ -313,6 +428,18 @@ impl SerialWitness {
                 });
             }
         }
+        match (batch, &intent) {
+            // An intent is read, and nothing of it is kept.
+            (Batch::Intent(_), _) => return Ok(intent),
+            (Batch::Command(command, _), Some(intent))
+                if intent.fingerprint() != command.fingerprint =>
+            {
+                return Err(StoreError::WitnessIntentMismatch {
+                    command: hex(&command.command),
+                });
+            }
+            _ => {}
+        }
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         if fail {
             return Err(StoreError::failed(
@@ -322,7 +449,8 @@ impl SerialWitness {
         }
         transaction
             .commit()
-            .map_err(|error| StoreError::failed("committing the serial witness", &error))
+            .map_err(|error| StoreError::failed("committing the serial witness", &error))?;
+        Ok(intent)
     }
 
     /// Make the next [`SerialWitness::record`] fail before its commit, so nothing of it is written.

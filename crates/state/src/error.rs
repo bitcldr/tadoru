@@ -132,6 +132,35 @@ pub enum StoreError {
     /// writes nothing.
     #[error("the serial witness would hold {rows} rows, past its limit of {limit}")]
     WitnessFull { rows: usize, limit: usize },
+
+    /// An audited command names a lineage of the serial witness that the store does not have:
+    /// the file was made again since the command wrote its audit row. The command writes nothing,
+    /// and its audit row settles `unknown`.
+    #[error(
+        "command {command} names another serial witness than the one in place, which was made \
+         again since"
+    )]
+    WitnessLineage { command: String },
+
+    /// An audited command whose witness marked a lost history since its audit row. The command
+    /// writes nothing, and its audit row settles `unknown`.
+    #[error("the serial witness marked a lost history since command {command} started")]
+    WitnessHistoryChanged { command: String },
+
+    /// Step 2 of an audited command meets or writes other rows than its audit row names: another
+    /// writer changed them since step 1, or the writes are not the intent. The command writes
+    /// nothing, and its audit row settles `failed`.
+    #[error("the rows of command {command} of the serial witness are not the rows it recorded")]
+    WitnessIntentMismatch { command: String },
+
+    /// An audited command of the serial witness that starts while the entry of another is open.
+    /// Every writer settles the open entry first, so one is open at a time.
+    #[error("the entry of command {command} of the serial witness is open: settle it first")]
+    WitnessCommandOpen { command: String },
+
+    /// An audited command whose id names an entry of the serial witness already.
+    #[error("the serial witness holds an entry of command {command} already")]
+    WitnessCommandTaken { command: String },
 }
 
 impl StoreError {

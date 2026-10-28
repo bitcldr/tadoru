@@ -54,6 +54,8 @@ pub use telemetry::{
     Answered, Folded, Hourly, QueryLog, QueryRow, Ranked, Retention, Source, TelemetryStore, Top,
 };
 pub use witness::{
-    MAX_WITNESS_ROWS, PastBoundRow, SerialWitness, WitnessFile, WitnessOpened, WitnessRow,
-    WitnessRows, WitnessState, WitnessWrite,
+    APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, IntendedRow, MAX_APPLIED,
+    MAX_RESTORED_APPLIED, MAX_WITNESS_ROWS, PastBoundRow, SerialWitness, WitnessCommandKind,
+    WitnessContent, WitnessFile, WitnessIntent, WitnessOpened, WitnessRow, WitnessRows,
+    WitnessState, WitnessWrite, new_command_id,
 };
