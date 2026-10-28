@@ -183,7 +183,8 @@ fn a_file_with_its_schema_and_no_store_row_is_refused() {
 /// Two rows whose W lies 2^31 or more past their F go in the list of rows past the bound, with
 /// their wire apex and both serials, and the good row between them still reads. The apex is read
 /// from the key, not from the text of the column `name`. A serve over such a row fails with the
-/// same apex: it never reads as an absent row. The control: one serial less reads as a good row.
+/// same apex: it never reads as an absent row. The controls: one serial less reads as a good row,
+/// and a reset takes a row past the bound.
 #[test]
 fn rows_past_the_bound_read_apart_and_the_good_rows_still_read() {
     let (dir, store) = store();
@@ -232,6 +233,21 @@ fn rows_past_the_bound_read_apart_and_the_good_rows_still_read() {
         ),
         other => panic!("a serve over it is not past the bound: {other:?}"),
     }
+
+    // The way out: a reset takes the row, and F becomes W.
+    store
+        .record(&[WitnessWrite::Reset {
+            apex: apex("c.test"),
+        }])
+        .unwrap();
+    let read = store.read_all().unwrap();
+    assert_eq!(read.past_bound, [past("a.test", 5, 5 + HALF)]);
+    let reset = read
+        .rows
+        .iter()
+        .find(|row| row.apex == apex("c.test"))
+        .unwrap();
+    assert_eq!((reset.first, reset.serial), (9 + HALF, 9 + HALF));
 }
 
 /// A row whose apex is no lowercased name in wire form fails the read of the whole file, because
@@ -437,10 +453,11 @@ fn a_serve_at_the_served_serial_needs_the_same_digest_of_the_same_version() {
     assert_eq!(rows(&store), [served("home.arpa", 7, 7)]);
 }
 
-/// In a store with a lost history, no serve seeds a row, and a row that exists still moves. The
-/// control: the same serve of a new apex passes in a store with its history.
+/// In a store with a lost history, no serve seeds a row, and each row that an import adds or
+/// changes comes in fenced. The control: the same writes in a store with its history pass, and an
+/// import that changes nothing passes in the lost store.
 #[test]
-fn a_store_with_a_lost_history_seeds_no_row() {
+fn a_store_with_a_lost_history_seeds_no_row_and_fences_each_import() {
     for lost in [false, true] {
         let (dir, store) = store();
         store
@@ -450,22 +467,37 @@ fn a_store_with_a_lost_history_seeds_no_row() {
             lose_history(&dir);
             assert_eq!(store.file().unwrap().history_lost, Some(50));
         }
-        let seed = store.record(&[WitnessWrite::Serve(served("new.test", 1, 1))]);
-        match lost {
-            false => seed.unwrap(),
-            true => {
-                let problem = refusal(seed, "serve");
-                assert!(problem.contains("history"), "{problem}");
+        let writes = [
+            WitnessWrite::Serve(served("new.test", 1, 1)),
+            WitnessWrite::Import(served("lab.test", 4, 9)),
+            WitnessWrite::Import(served("home.arpa", 1, 2)),
+        ];
+        for write in writes {
+            let kind = write.kind();
+            let result = store.record(&[write]);
+            match lost {
+                false => result.unwrap(),
+                true => {
+                    let problem = refusal(result, kind);
+                    assert!(problem.contains("history"), "{problem}");
+                }
             }
         }
-        store
-            .record(&[WitnessWrite::Serve(served("home.arpa", 1, 2))])
-            .unwrap();
+        let unchanged = WitnessWrite::Import(served("home.arpa", 1, if lost { 1 } else { 2 }));
+        store.record(&[unchanged]).unwrap();
+        if lost {
+            let fenced = row("lab.test", 4, 9, 1, WitnessState::Fenced);
+            store
+                .record(&[WitnessWrite::Import(fenced.clone())])
+                .unwrap();
+            assert_eq!(rows(&store), [fenced, served("home.arpa", 1, 1)]);
+        }
     }
 }
 
-/// A batch that adds a row past the limit is refused, and writes nothing. The control: a serve of
-/// an apex that has a row passes at the limit.
+/// A batch that adds a row past the limit is refused, by a serve and by an import, and writes
+/// nothing. The controls: a serve of an apex that has a row passes at the limit, and a reset that
+/// drops a row makes a place.
 #[test]
 fn each_way_in_past_the_limit_is_refused() {
     let (_dir, store) = store();
@@ -474,7 +506,10 @@ fn each_way_in_past_the_limit_is_refused() {
         .collect();
     store.record(&full).unwrap();
 
-    let ways = [WitnessWrite::Serve(served("new.test", 1, 1))];
+    let ways = [
+        WitnessWrite::Serve(served("new.test", 1, 1)),
+        WitnessWrite::Import(served("new.test", 1, 1)),
+    ];
     for way in ways {
         let full = match store.record(&[way]) {
             Err(StoreError::WitnessFull { rows, limit }) => (rows, limit),
@@ -484,6 +519,14 @@ fn each_way_in_past_the_limit_is_refused() {
     }
     store
         .record(&[WitnessWrite::Serve(served("h7.test", 1, 2))])
+        .unwrap();
+    store
+        .record(&[
+            WitnessWrite::Forget {
+                apex: apex("h8.test"),
+            },
+            WitnessWrite::Serve(served("new.test", 1, 1)),
+        ])
         .unwrap();
     assert_eq!(rows(&store).len(), MAX_WITNESS_ROWS);
 }
@@ -518,4 +561,95 @@ fn an_apex_is_a_lowercased_name_in_wire_form() {
         .query_row("SELECT name FROM witness", [], |row| row.get(0))
         .unwrap();
     assert_eq!(name, "home.arpa.");
+}
+
+/// An import keeps F, never lowers W, keeps the digest and its version at the served serial and
+/// never lifts a fence, and no serve lifts one either. Each control passes: an import that changes
+/// nothing, and writes nothing, a W ahead that comes in fenced, and a new apex served.
+#[test]
+fn an_import_keeps_the_rules_of_a_restore() {
+    let (_dir, store) = store();
+    let import = |row: WitnessRow| store.record(&[WitnessWrite::Import(row)]);
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 10, 10))])
+        .unwrap();
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 10, 20))])
+        .unwrap();
+
+    let cases = [
+        (served("home.arpa", 10, 15), "not ahead"),
+        (served("home.arpa", 11, 25), "first serial"),
+        (row("home.arpa", 10, 20, 2, WitnessState::Served), "digest"),
+        (
+            WitnessRow {
+                digest_version: 2,
+                ..served("home.arpa", 10, 20)
+            },
+            "digest",
+        ),
+        (served("home.arpa", 10, 10 + HALF), "2^31"),
+    ];
+    for (row, said) in cases {
+        let problem = refusal(import(row), "import");
+        assert!(problem.contains(said), "{problem}");
+    }
+    let unchanged = WitnessRow {
+        zone_id: None,
+        served_at: 0,
+        ..served("home.arpa", 10, 20)
+    };
+    import(unchanged).unwrap();
+    assert_eq!(
+        rows(&store)[0],
+        served("home.arpa", 10, 20),
+        "an import that changes nothing writes nothing"
+    );
+    import(row("home.arpa", 10, 30, 1, WitnessState::Fenced)).unwrap();
+    let problem = refusal(import(served("home.arpa", 10, 31)), "import");
+    assert!(problem.contains("fence"), "{problem}");
+    let serve = store.record(&[WitnessWrite::Serve(served("home.arpa", 10, 31))]);
+    let problem = refusal(serve, "serve");
+    assert!(problem.contains("fenced"), "{problem}");
+    import(served("lab.test", 4, 9)).unwrap();
+    assert_eq!(
+        rows(&store),
+        [
+            served("lab.test", 4, 9),
+            row("home.arpa", 10, 30, 1, WitnessState::Fenced)
+        ]
+    );
+}
+
+/// A reset moves F to W and lifts a fence, and a reset of an apex with no zone drops its row.
+/// Each refuses an apex with no row.
+#[test]
+fn a_reset_moves_the_first_serial_and_drops_the_row_of_an_apex_with_no_zone() {
+    let (_dir, store) = store();
+    let fenced = row("home.arpa", 10, 20, 1, WitnessState::Fenced);
+    store.record(&[WitnessWrite::Import(fenced)]).unwrap();
+    store
+        .record(&[WitnessWrite::Reset {
+            apex: apex("home.arpa"),
+        }])
+        .unwrap();
+    assert_eq!(rows(&store), [served("home.arpa", 20, 20)]);
+
+    store
+        .record(&[WitnessWrite::Forget {
+            apex: apex("home.arpa"),
+        }])
+        .unwrap();
+    assert_eq!(rows(&store), []);
+    for write in [
+        WitnessWrite::Reset {
+            apex: apex("home.arpa"),
+        },
+        WitnessWrite::Forget {
+            apex: apex("home.arpa"),
+        },
+    ] {
+        let problem = refusal(store.record(&[write]), "reset");
+        assert!(problem.contains("no row"), "{problem}");
+    }
 }

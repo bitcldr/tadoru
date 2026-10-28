@@ -162,18 +162,29 @@ pub enum WitnessWrite {
     /// A writer, or a start, serves the row: a new row with F and W at its serial, or W ahead of
     /// the old W inside the bound, or W equal with an equal digest of the same version.
     Serve(WitnessRow),
+    /// A restore merges the row (task 6 computes it). F never changes, W never goes back, a
+    /// `Fenced` row stays `Fenced`, and at an equal W the digest and its version stay. In a store
+    /// with a lost history, each row that the import adds or changes is `Fenced`.
+    Import(WitnessRow),
+    /// `reset` of an apex with a zone: F becomes W, and the row becomes `Served`.
+    Reset { apex: Vec<u8> },
+    /// `reset` of an apex with no zone: the row goes.
+    Forget { apex: Vec<u8> },
 }
 
 impl WitnessWrite {
     fn kind(&self) -> &'static str {
         match self {
             Self::Serve(_) => "serve",
+            Self::Import(_) => "import",
+            Self::Reset { .. } | Self::Forget { .. } => "reset",
         }
     }
 
     fn apex(&self) -> &[u8] {
         match self {
-            Self::Serve(row) => &row.apex,
+            Self::Serve(row) | Self::Import(row) => &row.apex,
+            Self::Reset { apex } | Self::Forget { apex } => apex,
         }
     }
 }
@@ -482,15 +493,40 @@ fn apply(
     }
     let old = stored(transaction, write.apex())?;
     match write {
-        WitnessWrite::Serve(new) => {
+        WitnessWrite::Serve(new) | WitnessWrite::Import(new) => {
             let old = old.map(inside_bound).transpose()?;
-            serve_allows(old.as_ref(), new, lost).map_err(refused)?;
-            // A serve at the serial served changes nothing, and keeps the time and the zone of the
-            // row as they were (RSA-004).
-            if old.as_ref().is_none_or(|old| old.serial != new.serial) {
+            let allowed = match write {
+                WitnessWrite::Serve(_) => serve_allows(old.as_ref(), new, lost),
+                _ => import_allows(old.as_ref(), new, lost),
+            };
+            allowed.map_err(refused)?;
+            // A write that changes no serial, digest, version or state writes nothing, so the
+            // time and the zone of the row stay as they were (RSA-004).
+            if !old.as_ref().is_some_and(|old| content(old) == content(new)) {
                 upsert(transaction, new)?;
             }
             Ok(old.is_none())
+        }
+        WitnessWrite::Reset { apex } => {
+            if old.is_none() {
+                return Err(refused("the witness holds no row of the apex"));
+            }
+            transaction
+                .execute(
+                    "UPDATE witness SET first = serial, state = 'served' WHERE apex = ?1",
+                    params![apex],
+                )
+                .map_err(|error| StoreError::failed("resetting a row of the witness", &error))?;
+            Ok(false)
+        }
+        WitnessWrite::Forget { apex } => {
+            if old.is_none() {
+                return Err(refused("the witness holds no row of the apex"));
+            }
+            transaction
+                .execute("DELETE FROM witness WHERE apex = ?1", params![apex])
+                .map_err(|error| StoreError::failed("dropping a row of the witness", &error))?;
+            Ok(false)
         }
     }
 }
@@ -537,6 +573,52 @@ fn serve_allows(
     }
     if !is_ahead(new.serial, old.serial) {
         return Err("the serial is not ahead of the last serial served");
+    }
+    Ok(())
+}
+
+/// What a row says: W, the digest, its version and the state. The zone and the time are for a
+/// person.
+fn content(row: &WitnessRow) -> (u32, Option<[u8; 32]>, u16, WitnessState) {
+    (row.serial, row.digest, row.digest_version, row.state)
+}
+
+/// The rule of an `import` write of `new` over `old`.
+fn import_allows(
+    old: Option<&WitnessRow>,
+    new: &WitnessRow,
+    lost: bool,
+) -> Result<(), &'static str> {
+    if !is_inside_bound(new.serial, new.first) {
+        return Err("the serial lies at or past 2^31 from the first serial");
+    }
+    let fenced_if_lost = || {
+        if lost && new.state != WitnessState::Fenced {
+            return Err(
+                "the history of the witness is lost, so each row that a restore brings is fenced",
+            );
+        }
+        Ok(())
+    };
+    let Some(old) = old else {
+        return fenced_if_lost();
+    };
+    if new.first != old.first {
+        return Err("a restore keeps the first serial of the row");
+    }
+    if new.serial != old.serial && !is_ahead(new.serial, old.serial) {
+        return Err("the serial is not ahead of the last serial served");
+    }
+    if new.serial == old.serial
+        && (new.digest, new.digest_version) != (old.digest, old.digest_version)
+    {
+        return Err("at the serial served, the digest of the row stays");
+    }
+    if old.state == WitnessState::Fenced && new.state != WitnessState::Fenced {
+        return Err("a restore never lifts a fence");
+    }
+    if content(new) != content(old) {
+        fenced_if_lost()?;
     }
     Ok(())
 }
