@@ -873,10 +873,11 @@ holds hangs under that link, with `Above::Held`. A private zone under a signed p
 case: the forward's store holds the zone, and the ordinary store holds its parent.
 
 The transport is not part of any of this. `Chase` reads a parsed reply, and the upstream client
-parses every reply the same way, over UDP and TCP today. Phase 08 adds DNS over TLS, HTTPS and QUIC
-to `UpstreamProtocol`, and a reply that arrives over them reaches the same `Chase`. The exit
-criterion "over every transport" is then a test that runs over each protocol, and that is a task
-below.
+parses every reply the same way, over UDP, TCP, DNS over TLS, HTTPS and QUIC. A reply that arrives
+over any of them reaches the same `Chase`. `dnssec_transports` in `resolution.rs` holds the
+resolver client and `Chase` to one verdict over each protocol, for the ordinary upstream list. It
+is not the whole of the exit criterion "over every transport": the criterion also asks for a
+validating `[[forward]]` with an encrypted destination, and a task below keeps that case open.
 
 **An upstream that strips signatures** breaks every signed name. Some home routers do it, and so do
 some resolvers that do not support EDNS. Each such name is then Bogus with `RrsigsMissing`. So the
@@ -1573,8 +1574,35 @@ The order is the build order. Each line is one commit.
       the end and not the TTL, was not built. It adds an argument to every call, and only `capped`
       and `ageing` read the TTL of a stored set. Tested by
       `a_set_that_arrived_dies_when_its_ttl_runs_out`.
-- [ ] The transport matrix: the exit tests below run over UDP and TCP now, and phase 08 adds each of
-      its protocols to the same list (needs `08-encrypted-transports`).
+- [x] The transport matrix of the client: the DNSSEC cases of the forwarding mode run over every
+      protocol of an upstream, UDP, TCP, DoT, DoH and DoQ. A fixture serves a signed root and a
+      signed `example` on 127.0.0.1 over each protocol, with a test certificate for the three
+      encrypted ones. A driver sends the question with DO and CD set, judges the reply by the
+      chain, and asks each chain question over the same upstream. The driver is a copy of
+      `Forwarder::chase` without its chain routes, its single flight or its stores. It keeps the
+      filter of failure codes, and its client sets DO and CD and randomises the case. Five tests
+      in `resolution.rs` (`dnssec_transports`) hold it. A signed answer is Secure over all five
+      and costs four questions. A record changed after it was signed is Bogus with the fault of
+      the signature. A set with its signature removed is Bogus with `RrsigsMissing`, after one
+      more question for the SOA. A server that fails every question gives a reply that is not
+      judged. A datagram answer cut short with TC and the full answer over TCP on the same port
+      give Secure, with each question asked once by UDP and once by TCP. Each test also checks
+      that every query the fixture heard carried DO and CD. No protocol skips a case.
+      `UpstreamProtocol::Tcp` is a production protocol, the stream after a truncated datagram;
+      only `Upstream::tcp`, which asks over TCP alone, exists in test builds. The cases of the
+      pipeline (AD, CD, SERVFAIL for the client) stay on UDP: they read the verdict, which these
+      tests show is the same over every protocol. Broken on purpose, the tests fail: a DoQ
+      fixture that flips the last octet of each reply fails them at "over quic", and the same
+      flip in the DoT reader of the client fails them at "over tls".
+- [ ] One case of the pipeline over an encrypted upstream: a validating `[[forward]]` with a DoT
+      or DoQ destination, answered through `DnsService`. A signed name gets a Secure answer
+      with AD set, and a changed record gets SERVFAIL as a Bogus answer. The pipeline holds no
+      encrypted upstream in its tests, because the test servers of DoT, DoH and DoQ are
+      `pub(crate)` helpers of `resolver`. They would need to be exposed the way
+      `resolver::testing` is, behind the `test-signing` feature. This test closes the exit
+      criterion "over every transport" of `00-phase.md`. The live check of a `[[forward]]` with
+      a `tls://` destination in `08-encrypted-transports/04-encrypted-forwarders.md` does not:
+      it checks routing and the query log, not the DNSSEC outcome.
 - [ ] The differential run against Unbound (see Testing), and the numbers in
       `docs/99-reference/benchmarks.md` with the commit hash.
 - [ ] An answer of the ordinary route that holds a signed alias and not its target is SERVFAIL
@@ -1641,6 +1669,11 @@ signing is phase 13.
   set.
 - **The forwarding mode reaches the same state.** The same zones behind a fixture resolver that
   answers with CD honored, and every state above matches the walk's.
+- **The forwarding mode reaches it over every protocol.** The signed fixture served over UDP, TCP,
+  DNS over TLS, DNS over HTTPS and DNS over QUIC gives Secure for the signed answer, and Bogus
+  for a changed record and for a removed signature, the same over each. A truncated datagram
+  followed by the answer over TCP gives the same Secure. This is the client and `Chase`, not the
+  pipeline.
 - **A DS question for a forward's apex goes to the ordinary route**, and its DNSKEY question to the
   forward's destination.
 - **An insecure forward starts no chase.** Its answers are `Insecure(Operator)`, and no chain

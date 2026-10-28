@@ -16,8 +16,11 @@ Data) bit is honest. This completes the resolver started in phase 05.
       stable crate.
 - [x] Root trust anchor rollover simulation (RFC 5011) passes.
 - [ ] Validation also applies to forwarders and conditional forwarders, over every
-      transport. The forwarders validate over every transport. This waits on encrypted
-      destinations in `[[forward]]`, which phase 08 keeps open.
+      transport. The ordinary upstream list validates over UDP, TCP, DoT, DoH and DoQ, and
+      `dnssec_transports` in `crates/resolver/src/resolution.rs` holds the client to one verdict
+      over each. What remains is a pipeline test of a validating `[[forward]]` with an encrypted
+      destination (a task of `01-chain-of-trust.md`). It asserts a Secure answer with AD set and
+      a Bogus answer as SERVFAIL.
 - [x] A name under a negative trust anchor answers without validation, and the answer carries
       Extended DNS Error 33 naming that name.
 
