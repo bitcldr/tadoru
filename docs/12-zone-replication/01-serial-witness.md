@@ -183,8 +183,8 @@ the bound" means that the distance from F to the serial, modulo 2^32, is less th
 | none, history lost      | any                    | any                           | `Stop(HistoryLost)`               |
 | `Fenced`                | any                    | any                           | `Stop(Fenced)`                    |
 | `Served`                | C equals W             | equal, same version           | `Same`                            |
-| `Served`                | C equals W             | equal, older version          | `MovePast`, reason `DigestVersion` |
-| `Served`                | C equals W             | differs, or the row has none  | `MovePast`, reason `SameSerialOtherRecords` |
+| `Served`                | C equals W             | another version, equal or not | `MovePast`, reason `DigestVersion` |
+| `Served`                | C equals W             | differs with the same version, or the row has none | `MovePast`, reason `SameSerialOtherRecords` |
 | `Served`                | `is_ahead(C, W)`, inside the bound | any               | `Ahead`                           |
 | `Served`                | `is_ahead(C, W)`, at or past the bound | any           | `Stop(Bound)`                     |
 | `Served`                | `is_ahead(W, C)`       | any                           | `MovePast`, reason `Behind`       |
@@ -194,6 +194,16 @@ A `MovePast` takes `scheme.next(W, now)` where that serial is inside the bound. 
 `unixtime` or `date` jumps past the bound, it takes W plus 1 where that is inside. Else it becomes
 `Stop(Bound)`. The scheme always gives a serial ahead of W, because `SerialScheme::next` falls back
 to W plus 1.
+
+Two digests of two versions do not compare. So a row of another version at C equal to W moves once
+with the reason `DigestVersion`, whatever its digest, as ADR-194 Decision 3 says. That covers a row
+of a newer version, after a build goes back. A row with no digest moves with the reason
+`SameSerialOtherRecords`, whatever its version.
+
+`Witnessed::new` refuses a row whose W lies at or past the bound from its F with
+`WitnessError::PastBound`, so no `Witnessed` holds one. The table of transitions never writes such a
+row, so a row that reads as one is damaged. It never reads as an absent row: an absent row lets the
+candidate start a new history, and that breaks both rules.
 
 `SerialWitness` holds the rules a second time, below every writer and every command (SWA-07,
 SWR-001). Each write names its kind, and the store allows only these changes of a row:
@@ -342,7 +352,7 @@ transfer sends, so that one serial names one content for every reader, a seconda
 - The forms are sorted, then hashed with a length in front of each. So the digest is the same
   whatever order the zone was built in.
 - Each row stores `digest_version`, the version of these rules, 1 now. A build that changes the
-  rules raises it. A row of an older version with an equal serial moves the serial once, and the log
+  rules raises it. A row of another version with an equal serial moves the serial once, and the log
   says why (reason `DigestVersion`). A start after such an upgrade is the one start with nothing
   changed that moves a serial.
 
@@ -1072,7 +1082,7 @@ sees. Its line says so with "(ADR-194)".
         leaves the transferable part alone. Each test has its control.
       - A benchmark of zones of 1,000, 10,000 and 100,000 records, recorded in
         `docs/99-reference/benchmarks.md` with the commit hash.
-- [ ] 2. `zone`: `Witnessed`, `RowState`, `Judgment`, `MoveReason`, `WitnessStop` and
+- [x] 2. `zone`: `Witnessed`, `RowState`, `Judgment`, `MoveReason`, `WitnessStop` and
       `Witnessed::judge`.
       - Every row of the table, with the bound, the digest version and the fall back to W plus 1.
       - Tests: each row, with serials written by hand. A move whose next serial reaches the bound
@@ -1094,6 +1104,9 @@ sees. Its line says so with "(ADR-194)".
         same lineage. A row that goes back is refused, and so is a write that moves F, with its
         control. A `serve` at an equal W with another digest version is refused. Each way in past
         the limit is refused.
+      - A stored row whose W lies at or past the bound from its F (`WitnessError::PastBound`) fails
+        the read of the store, or stops the zone of its apex with `witness-bound`. It never reads
+        as an absent row. Test: a file with such a row, reopened.
 - [ ] 5. `state`: the audit of a command (ADR-194).
       - The kinds `accept` and `raise`, with the bound from H on a zone that is frozen or
         `freeze-uncertain`.

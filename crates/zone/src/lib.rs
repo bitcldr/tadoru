@@ -57,6 +57,7 @@ mod stub_set;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod testing;
 mod update;
+mod witness;
 
 pub use digest::ContentDigest;
 pub use document::{Document, Rewrite};
@@ -87,6 +88,9 @@ pub use stub_set::{
 };
 pub use update::{
     Applied, Change, Ignored, MAX_UPDATE_RECORDS, TimeChangeError, Times, TimesError, UpdateError,
+};
+pub use witness::{
+    Judgment, MoveReason, RowState, WitnessError, WitnessStop, Witnessed, is_inside_bound,
 };
 
 use std::borrow::Cow;
