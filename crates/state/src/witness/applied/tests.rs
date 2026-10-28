@@ -3,7 +3,8 @@ use rusqlite::params;
 use super::*;
 use crate::witness::tests::{NOW, apex, by_hand, served, store};
 use crate::witness::{
-    IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, WitnessState, WitnessWrite,
+    FreezeHead, IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, WitnessState,
+    WitnessWrite,
 };
 
 const DAY: i64 = 86_400;
@@ -13,19 +14,20 @@ fn command(store: &SerialWitness, octet: u8) -> AppliedCommand {
     command_for(store, octet, &[])
 }
 
-/// A reset of the id `octet` repeated that writes `writes`, with the fingerprint of the rows of
-/// `store` as they stand.
+/// A command of the id `octet` repeated that writes `writes`, of the kind of its first write or a
+/// reset, with the fingerprint of the rows of `store` as they stand.
 fn command_for(store: &SerialWitness, octet: u8, writes: &[WitnessWrite]) -> AppliedCommand {
     let file = store.file().unwrap();
+    let kind = writes
+        .first()
+        .and_then(WitnessWrite::command_kind)
+        .unwrap_or(WitnessCommandKind::Reset);
     AppliedCommand {
         command: [octet; 16],
-        kind: WitnessCommandKind::Reset,
+        kind,
         lineage: file.lineage,
         history_lost: file.history_lost,
-        fingerprint: store
-            .intent_of(WitnessCommandKind::Reset, writes)
-            .unwrap()
-            .fingerprint(),
+        fingerprint: store.intent_of(kind, writes).unwrap().fingerprint(),
     }
 }
 
@@ -232,10 +234,10 @@ fn the_prune_keeps_open_entries_and_those_settled_less_than_30_days_ago() {
     );
 }
 
-/// A full table still takes a command: the oldest settled entry gives way, whatever its age, and
+/// A full table still takes an accept: the oldest settled entry gives way, whatever its age, and
 /// the others stay.
 #[test]
-fn a_full_table_still_takes_a_command_by_the_delete_of_the_oldest_settled_entry() {
+fn a_full_table_still_takes_an_accept_by_the_delete_of_the_oldest_settled_entry() {
     let (dir, store) = store();
     store
         .record(&[WitnessWrite::Serve(served("home.arpa", 3, 3))])
@@ -263,13 +265,14 @@ fn a_full_table_still_takes_a_command_by_the_delete_of_the_oldest_settled_entry(
         }
         transaction.commit().unwrap();
     }
-    let reset = WitnessWrite::Reset {
-        apex: apex("home.arpa"),
+    let accept = WitnessWrite::Accept {
+        row: served("home.arpa", 3, 4),
+        head: FreezeHead::NotFrozen,
     };
     store
         .record_command(
-            &command_for(&store, 1, std::slice::from_ref(&reset)),
-            &[reset],
+            &command_for(&store, 1, std::slice::from_ref(&accept)),
+            &[accept],
             NOW,
         )
         .unwrap();
