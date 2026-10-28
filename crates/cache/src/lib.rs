@@ -5370,6 +5370,97 @@ mod tests {
         }
     }
 
+    /// A newcomer that needs two places cleared is judged against both before either is
+    /// evicted. The shard holds eighty names, one asked for once and the rest nine times, with room
+    /// for the newcomer only once two of them are gone. The newcomer is asked for three times, so
+    /// it beats the cold name and loses to the next. It is refused, and the cold name stays. A
+    /// newcomer asked for ten times beats both and takes two places, which shows that the setup
+    /// needs two victims. Evicting each victim as it lost to the newcomer lost the cold name for a
+    /// newcomer that was then refused.
+    #[test]
+    fn a_newcomer_that_loses_to_a_second_victim_evicts_nobody() {
+        const RESIDENTS: usize = 80;
+        let now = Instant::now();
+        let hash_of = |n: usize| (n as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let newcomer_wire = newcomer();
+        let incoming = |wire: &[u8], set: RecordSet, hash: u64| shard::Incoming {
+            key: key(wire),
+            set,
+            hash,
+            ttl: Ttl::new(3_600).unwrap(),
+            expires_at: now + Duration::from_secs(3_600),
+            validation: tadoru_core::Validation::Unchecked,
+        };
+        // The residents, with resident 0 asked for once and the rest nine times.
+        let stocked = |budget: usize| {
+            let mut shard = shard::Shard::new(budget);
+            for n in 0..RESIDENTS {
+                let wire = host(n);
+                for _ in 0..if n == 0 { 1 } else { 9 } {
+                    shard.record(hash_of(n));
+                }
+                let set = kept(&addresses(&wire, 3_600, 4));
+                assert!(
+                    shard.insert(incoming(&wire, set, hash_of(n)), moment(now)),
+                    "resident {n} was refused at a budget of {budget}"
+                );
+            }
+            shard
+        };
+        // A newcomer of three times a resident, and a budget that leaves room for one and a half
+        // residents beyond what the shard holds. The sketch grows with the budget, so the budget
+        // is found by repeating until it settles.
+        let mut budget = 400_000;
+        let (mut cost, mut set) = (0, addresses(&newcomer_wire, 3_600, 1));
+        for _ in 0..8 {
+            let shard = stocked(budget);
+            let resident = shard.entry_bytes() / RESIDENTS;
+            for records in 1..=u8::MAX {
+                set = kept(&addresses(&newcomer_wire, 3_600, records));
+                cost = shard.pricing(&key(&newcomer_wire), &set).cost;
+                if cost >= 3 * resident {
+                    break;
+                }
+            }
+            budget = shard.accounted_bytes() + cost - resident * 3 / 2;
+        }
+        let verdicts = |asked: usize| {
+            let mut shard = stocked(budget);
+            let resident = shard.entry_bytes() / RESIDENTS;
+            let room = budget - shard.accounted_bytes();
+            assert!(
+                room + resident < cost && cost <= room + 2 * resident - resident / 4,
+                "the budget {budget} does not leave room for exactly two evictions: {room} bytes \
+                 of room for {cost}, with residents of {resident}"
+            );
+            for _ in 0..asked {
+                shard.record(5_000);
+            }
+            assert_eq!(shard.times_asked(hash_of(0)), 1, "the cold name counts one");
+            let tick = (1..500)
+                .find(|tick| shard.coldest_at(*tick).is_some_and(|k| *k == key(&host(0))))
+                .expect("a tick at which the cold name is drawn");
+            let at = shard::Moment {
+                now,
+                window: Duration::ZERO,
+                tick,
+            };
+            let taken = shard.insert(incoming(&newcomer_wire, set.clone(), 5_000), at);
+            (taken, shard.len(), shard.holds_data(&key(&host(0))))
+        };
+        assert_eq!(
+            verdicts(3),
+            (false, RESIDENTS, true),
+            "a newcomer asked for 3 times: taken or not, the names left, and whether the cold \
+             name stayed"
+        );
+        assert_eq!(
+            verdicts(10),
+            (true, RESIDENTS - 1, false),
+            "a newcomer asked for 10 times takes the place of two names"
+        );
+    }
+
     /// A name that stores let grow to the limit, one type at a time, comes back from a snapshot
     /// at the same budget. The limit reads the same measure of the entry before a restore as
     /// after a store, so the file never holds a name that this build then refuses.

@@ -507,12 +507,12 @@ The policy, stated so it can be built:
   under the new one raises the old entry's count as well, the two stay equal for
   ever, and a rule that admits only on a strictly higher count can never replace
   the stale entry with the current one.
-- A newcomer needing more than one place is compared against each of them. That
-  second comparison has no test, and the reason is worth stating: a newcomer
-  that won the first comparison beat the coldest resident, and anything colder
-  than the newcomer has already been displaced by the same rule, so the state
-  where the second candidate is warmer is one the policy itself prevents. The
-  loop costs nothing and does not depend on that argument staying true.
+- A newcomer needing more than one place is compared against each of them, and
+  every comparison is made before any victim goes. The second victim can be
+  warmer than the first, because eviction samples a few names and does not take
+  the coldest of the shard. A newcomer that beat the first and lost to the
+  second is refused, and the first stays. Removing each victim as it lost left
+  the shard a cold name short for a name it did not take.
 - The sketch halves every counter when the shard has seen ten times its width in
   lookups. Without that ageing, a name that was popular yesterday keeps out a
   name that is popular now.
@@ -700,12 +700,17 @@ needs a reason from a measurement.
       A fresh set, NODATA, denial of the name and failure is taken exactly when
       it measures within the limit. Each fails with the price cut back.
 
-- [ ] Admission that needs more than one victim chooses and checks all of them
+- [x] Admission that needs more than one victim chooses and checks all of them
       before it evicts any, so a refused newcomer evicts nobody. `Shard::admit`
-      removes a victim as soon as the newcomer beats it, and the next comparison
-      can lose, so a cached name is lost and the newcomer is refused. It fails
-      safe, since no wrong answer follows. A test with two victims whose counts
-      lie on either side of the newcomer's.
+      chose a victim, removed it as soon as the newcomer beat it, and looked
+      again, so a newcomer that lost the next comparison left a cached name lost
+      and was refused. It failed safe, since no wrong answer followed. Now the
+      loop picks each victim from the names not yet chosen and reads the room as
+      it would stand with them gone, and the removals come after the last
+      comparison. A test holds eighty names, one asked for once and the rest nine
+      times, and offers a place that needs two evictions to a name asked for three
+      times, which is refused with the cold name in place, and to a name asked for
+      ten times, which takes two places. It fails with the removal inside the loop.
 
 ## Testing
 
