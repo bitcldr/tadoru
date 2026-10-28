@@ -24,6 +24,7 @@ use crate::error::StoreError;
 use crate::open::{Durability, Migration, open_versioned};
 
 mod applied;
+mod audit;
 mod intent;
 
 pub use intent::{IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, new_command_id};
@@ -31,6 +32,10 @@ pub use intent::{IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent,
 pub use applied::{
     APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, MAX_APPLIED,
     MAX_RESTORED_APPLIED,
+};
+pub(crate) use audit::summary;
+pub use audit::{
+    AuditState, MAX_SUMMARY, SettledCommand, WitnessAudit, settle_of, settle_witness_commands,
 };
 
 /// The file name inside the state root.
@@ -98,7 +103,7 @@ pub enum WitnessState {
 }
 
 impl WitnessState {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Served => "served",
             Self::Fenced => "fenced",

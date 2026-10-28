@@ -359,6 +359,34 @@ Task 5 built the audit, and settled these points:
   way. Its refusal names the thaw and never `reset`.
 - An `accept` carries the digest of the zone, and a `raise` carries none. An `accept` of a frozen
   zone with no row takes H itself.
+- The audit rows live in a table of their own in `control.sqlite`, `witness_commands`, with
+  migration 17, and not in `commands`. The recovery of a start discards a row of `commands` at
+  `received`, and an audit row at `received` settles by its id instead. The mark `witness_since` is
+  a table of one row, `witness_since`, in the same migration. A second write keeps the first time.
+- `WitnessIntent` holds the kind and each apex with its old and new row, as `WitnessContent`: F, W,
+  the digest, its version and the state. The audit row keeps it whole, one row of
+  `witness_command_rows` per apex, under `intent_version` 1, so the intended rows read back after
+  the entry of `applied` goes (RV-003). The read refuses an intent that does not give the
+  fingerprint of its row. The summary in words names each side, the digest in hexadecimal
+  included, and stops at 1,024 characters with the count of the rows that it leaves out (RVA-005).
+  An intent holds at most 100,000 rows, the limit of the witness.
+- One audit row waits at `received` at a time: the ledger refuses a second, which a writer settles
+  first (RVA-008).
+- The audit row keeps the mark of a lost history that the witness held at step 1. "A lost history
+  set after the audit row" is a mark that differs from it, so the settle compares two values and
+  no clocks.
+- `settle_of` holds the table of the settle. It reads the entry of the id of the command alone: an
+  entry of another id, lineage or fingerprint settles `unknown`. An entry that settled already
+  gives its own state, so an audit row that a restore brings back at `received` does not lift an
+  entry that settled `unknown` (RV-002). A settled audit row keeps its state.
+- `settle_witness_commands` is the settle that every writer of the witness runs before it writes:
+  the start, each audited command, a restore and its revision (RVA-001). It settles each audit row
+  at `received` by `settle_of`, and then its open entry. It copies the state of a settled audit row
+  into an entry left open. It settles `unknown`, for good, each open entry with no audit row. Such
+  an entry lost its audit row with a `control.sqlite` made again, and it would hold every later
+  command. It gives each settle for the log line, with the summary where there is an audit row.
+- `new_command_id` draws 128 bits from the generator of the operating system. The ledger and
+  `applied` each refuse an id that they hold.
 
 ### The digest (`zone::ContentDigest`)
 
@@ -1212,7 +1240,7 @@ sees. Its line says so with "(ADR-194)".
         with its wire apex, F and W. It never reads as an absent row. Test: a file with two such
         rows and a good one, reopened. Task 7 stops the zone of each such apex with
         `witness-bound`.
-- [ ] 5. `state`: the audit of a command (ADR-194).
+- [x] 5. `state`: the audit of a command (ADR-194).
       - The kinds `accept` and `raise`, with the bound from H on a zone that is frozen or
         `freeze-uncertain`.
       - The table `applied` with the id, the lineage, the fingerprint, the settle and its time, its
@@ -1234,6 +1262,14 @@ sees. Its line says so with "(ADR-194)".
         pass. The maintainer chose this on 2026-10-28.
       - The union of `applied` by id, a conflict of fingerprints, the terminal settle of an entry
         with no audit row, and the preflight and the prune in one transaction.
+      - What task 5 left for this task. Before it replaces `control.sqlite`, the restore runs
+        `state::settle_witness_commands` on the local stores. After, the local entries whose audit
+        rows went with the old ledger are open entries with no audit row, which that settle makes
+        `unknown`. The restored ledger can hold an audit row at `received` of its own. The design
+        settles it `unknown` with a log line, by its own rule and not by `settle_of`, before the
+        merge. The ledger keeps one row at `received` at a time, so that settle comes before any new
+        command. The merge writes rows through `WitnessWrite::Import` alone, and holds `applied` to
+        `MAX_RESTORED_APPLIED`, 99,000.
       - Tests: the merge raises a row and never lowers one, the 2^31 case included. A `Fenced` row
         merged with a newer `Served` row stays `Fenced`. Two F give `Fenced`. An apex with no local
         row in a store with `history_lost` comes in `Fenced`, from a `Served` row. An id with two
@@ -1249,7 +1285,9 @@ sees. Its line says so with "(ADR-194)".
       - A lost or damaged file: `serials.sqlite.damaged`, a new file with `history_lost`, and the
         stop of each apex with no row.
       - The settle of each audit row left at `received`, by `applied` and the lineage, before any
-        other write.
+        other write: `state::settle_witness_commands`, with a log line for each settle that it
+        gives. It also settles `unknown` each open entry of `applied` with no audit row, as with a
+        fresh `control.sqlite`, so no orphan entry holds `accept`, `raise` or `reset` for good.
       - Tests with a fault at each step of the first start: the next start reconciles and never
         lowers a row. A deleted file stops every zone. A crash after step 1 of an `accept`, then a
         loss of the file, settles `unknown` with its log line. Its control, with the same file,
