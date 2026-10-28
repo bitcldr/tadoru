@@ -16,20 +16,13 @@
 //! See `docs/02-forwarder-and-cache/04-request-coalescing.md`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use metrics::{counter, gauge};
-use tokio::sync::broadcast;
+use tokio::sync::watch;
 
 use crate::request::Request;
 use crate::telemetry;
-
-/// How many waiters one question can notify before the oldest answer is lost.
-///
-/// The channel holds answers, not waiters, and there is only ever one answer
-/// per question. One slot would do; a few give room for a leader that sends
-/// before every waiter has subscribed.
-const CHANNEL_DEPTH: usize = 4;
 
 /// What joining a question got you.
 pub enum Joined<T> {
@@ -37,7 +30,7 @@ pub enum Joined<T> {
     /// answer is ready, then hand it over with [`Leader::finish`].
     Leader(Leader<T>),
     /// Somebody is already asking. Wait on this.
-    Waiter(broadcast::Receiver<T>),
+    Waiter(Waiting<T>),
     /// Too many distinct questions are in flight. The client is told SERVFAIL
     /// rather than queued behind a limit it cannot see.
     Refused,
@@ -51,23 +44,100 @@ pub enum Admitted<T, P> {
     /// Nobody was asking, and the admission let this caller lead, with its permit.
     Leader(Leader<T>, P),
     /// Somebody is already asking. Wait on this.
-    Waiter(broadcast::Receiver<T>),
+    Waiter(Waiting<T>),
     /// Too many distinct questions are in flight.
     Refused,
 }
 
 /// The questions with a query already in flight, and who is waiting for each.
 ///
-/// One sender per question rather than a list of channels per waiter. A list
-/// allocates per waiter, which is the thing the bound exists to prevent; a
-/// broadcast sender allocates per question, and a waiter costs a receiver.
+/// One channel per question rather than a list of channels per waiter. A list
+/// allocates per waiter, which is the thing the bound exists to prevent; one
+/// channel allocates per question, and a waiter costs a receiver.
 #[derive(Debug)]
 pub struct InFlight<T> {
-    asking: Mutex<HashMap<Request<'static>, broadcast::Sender<T>>>,
+    asking: Mutex<HashMap<Request<'static>, Asking<T>>>,
     limit: usize,
     /// Whether this one feeds the coalescing metrics. The pipeline's does. Root priming has one of
     /// its own with one slot, and its gauge of one or zero would overwrite the pipeline's.
     counted: bool,
+    #[cfg(test)]
+    after_send: AfterSend,
+    /// Every join, the leaders' included, so a test can count how often a caller joined.
+    #[cfg(test)]
+    joins: std::sync::atomic::AtomicUsize,
+}
+
+/// One question in flight: the channel its answer goes out on.
+///
+/// A watch channel and not a broadcast one. A broadcast receiver hears only what is sent after it
+/// subscribed, so a waiter that joined after the leader sent and before it left heard the channel
+/// close, and its client got SERVFAIL. A query with DO or CD and no validator reads no cache, so
+/// nothing saved it. A watch channel keeps the value it was sent, so a waiter that joins at any
+/// moment before the leader leaves reads the answer, and the send is one step with nothing to
+/// order around it (`02-forwarder-and-cache/04-request-coalescing.md`).
+#[derive(Debug)]
+struct Asking<T> {
+    /// `None` until the leader answers, and the answer after that, for as long as a leader or a
+    /// waiter holds the channel.
+    answer: watch::Sender<Option<T>>,
+}
+
+impl<T> Asking<T> {
+    fn new() -> Self {
+        let (answer, _) = watch::channel(None);
+        Self { answer }
+    }
+
+    /// The same question, for the leader to send on. The map keeps the other.
+    fn share(&self) -> Self {
+        Self {
+            answer: self.answer.clone(),
+        }
+    }
+
+    fn waiting(&self) -> Waiting<T> {
+        Waiting {
+            answer: self.answer.subscribe(),
+        }
+    }
+}
+
+/// What a waiter holds: the channel of one question in flight.
+///
+/// It reads the answer whether the leader sends it after this joined or had sent it before.
+pub struct Waiting<T> {
+    answer: watch::Receiver<Option<T>>,
+}
+
+impl<T: Clone> Waiting<T> {
+    /// The answer, once the leader sends it, or at once where it already has. `None` where the
+    /// leader went away without one, which a panic in its task does.
+    pub async fn recv(&mut self) -> Option<T> {
+        let found = self.answer.wait_for(Option::is_some).await.ok()?;
+        (*found).clone()
+    }
+}
+
+impl<T> Waiting<T> {
+    /// Wait until the leader has left the flight.
+    ///
+    /// The answer stays on the flight until then. A waiter that read an answer only the leader
+    /// can use, such as a failure of the leader's own deadline, waits here before it joins again.
+    /// It otherwise joined the same flight and read the same answer at once, again and again.
+    pub async fn ended(&mut self) {
+        while self.answer.changed().await.is_ok() {}
+    }
+}
+
+fn locked<V>(mutex: &Mutex<V>) -> MutexGuard<'_, V> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        // A panic while holding this lock leaves the map intact: it is a map of questions being
+        // asked, and carrying on with what is there is better than refusing every query from now
+        // on.
+        Err(poisoned) => poisoned.into_inner(),
+    }
 }
 
 impl<T> InFlight<T> {
@@ -83,6 +153,10 @@ impl<T> InFlight<T> {
             asking: Mutex::new(HashMap::new()),
             limit,
             counted: true,
+            #[cfg(test)]
+            after_send: AfterSend(Mutex::new(None)),
+            #[cfg(test)]
+            joins: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -95,23 +169,22 @@ impl<T> InFlight<T> {
     }
 
     fn forget(&self, key: &Request<'static>) {
-        let mut asking = match self.asking.lock() {
-            Ok(asking) => asking,
-            Err(poisoned) => poisoned.into_inner(),
+        let gone = {
+            let mut asking = locked(&self.asking);
+            let gone = asking.remove(key);
+            if self.counted {
+                #[allow(clippy::cast_precision_loss)]
+                gauge!(telemetry::INFLIGHT).set(asking.len() as f64);
+            }
+            gone
         };
-        asking.remove(key);
-        if self.counted {
-            #[allow(clippy::cast_precision_loss)]
-            gauge!(telemetry::INFLIGHT).set(asking.len() as f64);
-        }
+        // Outside the lock, so the end of a question frees nothing while every other join waits.
+        drop(gone);
     }
 
     /// How many questions are in flight. For tests and for the gauge.
     pub fn len(&self) -> usize {
-        match self.asking.lock() {
-            Ok(asking) => asking.len(),
-            Err(poisoned) => poisoned.into_inner().len(),
-        }
+        locked(&self.asking).len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -146,22 +219,20 @@ impl<T: Clone> InFlight<T> {
         request: &Request<'static>,
         admit: impl FnOnce() -> Result<P, E>,
     ) -> Result<Admitted<T, P>, E> {
-        let mut asking = match self.asking.lock() {
-            Ok(asking) => asking,
-            // A panic while holding this lock leaves the map intact: it is a
-            // map of questions being asked, and carrying on with what is there
-            // is better than refusing every query from now on.
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut asking = locked(&self.asking);
+        #[cfg(test)]
+        self.joins
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         // No copy on this path. A waiter is the common case under load, and
         // the bound counts questions rather than clients precisely so that a
-        // client costs nothing that grows.
-        if let Some(sender) = asking.get(request) {
+        // client costs nothing that grows. A subscription is a count and a
+        // version; the answer, sent or not, is not copied here.
+        if let Some(question) = asking.get(request) {
             if self.counted {
                 counter!(telemetry::COALESCED).increment(1);
             }
-            return Ok(Admitted::Waiter(sender.subscribe()));
+            return Ok(Admitted::Waiter(question.waiting()));
         }
 
         if asking.len() >= self.limit {
@@ -175,8 +246,8 @@ impl<T: Clone> InFlight<T> {
         // Only the leader's key is kept, because only the leader's key goes
         // in the map.
         let key = request.clone();
-        let (sender, _) = broadcast::channel(CHANNEL_DEPTH);
-        asking.insert(key.clone(), sender.clone());
+        let question = Asking::new();
+        asking.insert(key.clone(), question.share());
         if self.counted {
             #[allow(clippy::cast_precision_loss)]
             gauge!(telemetry::INFLIGHT).set(asking.len() as f64);
@@ -186,7 +257,7 @@ impl<T: Clone> InFlight<T> {
             Leader {
                 flight: Arc::clone(self),
                 key,
-                sender,
+                asking: question,
             },
             permit,
         ))
@@ -201,58 +272,55 @@ impl<T: Clone> InFlight<T> {
 pub struct Leader<T> {
     flight: Arc<InFlight<T>>,
     key: Request<'static>,
-    sender: broadcast::Sender<T>,
+    asking: Asking<T>,
 }
 
-impl<T: Clone> Leader<T> {
+impl<T> Leader<T> {
     /// A receiver for the leader's own use.
     ///
     /// The leader waits on the same channel as everybody else, because the
     /// query runs in a task of its own. A leader that ran the query inline
     /// would let one client's disconnection cancel a query several others are
     /// waiting for.
-    pub fn subscribe(&self) -> broadcast::Receiver<T> {
-        self.sender.subscribe()
+    pub fn subscribe(&self) -> Waiting<T> {
+        self.asking.waiting()
     }
 
     /// Hand the answer over and stop leading.
     ///
-    /// The caller must have written the cache **before** calling this. The
-    /// order is load-bearing: the cache is written, then the answer is sent,
-    /// then the question is forgotten. A waiter that subscribes between the
-    /// send and the removal finds nothing on the channel, and the rule that
-    /// saves it is that it looks in the cache again before waiting.
+    /// The caller must have written the cache **before** calling this, so a query that arrives
+    /// after the question is forgotten finds the answer there rather than asking again. The answer
+    /// stays on the channel until the question is forgotten and its last waiter has read it or
+    /// gone, so a waiter that joins after the send reads it as well.
     pub fn finish(self, answer: T) {
-        let sent = self.sender.send(answer);
-        if !self.flight.counted {
-            return;
-        }
-        match sent {
-            // The number this feature exists to produce: how many clients one
-            // upstream query answered.
-            Ok(waiters) => counter!(telemetry::COALESCED_SENT).increment(waiters as u64),
-            // Everybody left before the answer arrived. Not a failure: the
-            // cache is already written, so the query still paid for itself. A
-            // climbing count here means resolution is slower than the clients'
-            // patience, which is visible no other way.
-            Err(_) => counter!(telemetry::ABANDONED).increment(1),
-        }
-        // `self` is dropped here, which forgets the question.
+        self.hand_over(answer, true);
     }
-}
 
-impl<T: Clone> Leader<T> {
     /// Hand the answer over for a flight nobody had to wait on, which a prefetch is
     /// (`06-advanced-cache/02-prefetch.md`). The clients that joined it are counted as coalesced,
     /// and an answer with no receiver left is not counted as abandoned: a prefetch has no client to
     /// give up.
     pub fn finish_unwatched(self, answer: T) {
-        let sent = self.sender.send(answer);
-        if self.flight.counted
-            && let Ok(waiters) = sent
-        {
-            counter!(telemetry::COALESCED_SENT).increment(waiters as u64);
+        self.hand_over(answer, false);
+    }
+
+    fn hand_over(self, answer: T, awaited: bool) {
+        self.asking.answer.send_modify(|slot| *slot = Some(answer));
+        if self.flight.counted {
+            match self.asking.answer.receiver_count() {
+                // Everybody left before the answer arrived. Not a failure: the cache is already
+                // written, so the query still paid for itself. A climbing count here means
+                // resolution is slower than the clients' patience, which is visible no other way.
+                0 if awaited => counter!(telemetry::ABANDONED).increment(1),
+                0 => {}
+                // The number this feature exists to produce: how many clients one upstream query
+                // answered.
+                waiters => counter!(telemetry::COALESCED_SENT).increment(waiters as u64),
+            }
         }
+        #[cfg(test)]
+        self.flight.after_send.run();
+        // `self` is dropped here, which forgets the question.
     }
 }
 
@@ -262,11 +330,50 @@ impl<T> Drop for Leader<T> {
     }
 }
 
+/// What a test runs inside the next leader's finish, after the send and before the leader leaves.
+#[cfg(test)]
+struct AfterSend(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+#[cfg(test)]
+impl AfterSend {
+    fn run(&self) {
+        let hook = locked(&self.0).take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for AfterSend {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AfterSend")
+    }
+}
+
+#[cfg(test)]
+impl<T> InFlight<T> {
+    /// Run `hook` once, in the next leader's finish, after its answer went out and before it
+    /// leaves. A test joins there, which no ordering of tasks can arrange.
+    pub fn after_send(&self, hook: impl FnOnce() + Send + 'static) {
+        *locked(&self.after_send.0) = Some(Box::new(hook));
+    }
+}
+
+#[cfg(test)]
+impl<T> InFlight<T> {
+    /// How many joins there were, the leaders' included.
+    pub(crate) fn joins(&self) -> usize {
+        self.joins.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use dns_proto::{Class, Name, Question, RecordType};
+    use std::time::Duration;
 
     fn request(label: &str) -> Request<'static> {
         let mut wire = vec![u8::try_from(label.len()).unwrap()];
@@ -420,43 +527,115 @@ mod tests {
             panic!("lead");
         };
 
-        let mut waiters: Vec<_> = (0..50)
+        let waiters: Vec<_> = (0..50)
             .map(|_| match flight.join(&asked) {
-                Joined::Waiter(rx) => rx,
+                Joined::Waiter(waiting) => waiting,
                 _ => panic!("every one of these must wait"),
             })
             .collect();
 
         leader.finish(7);
-        for waiter in &mut waiters {
-            assert_eq!(waiter.recv().await.unwrap(), 7);
+        for mut waiter in waiters {
+            assert_eq!(waiter.recv().await, Some(7));
         }
         assert!(flight.is_empty(), "finishing must forget the question");
     }
 
-    /// A waiter that subscribed after the answer was sent hears nothing, which
-    /// is the window the cache re-check exists to close. This test states the
-    /// behaviour so the caller's rule has a reason on record.
+    /// Install a hook that joins `asked` from inside the next finish, after the send and before
+    /// the leader leaves, and keeps what the join got.
+    fn join_after_the_send<T: Clone + Send + Sync + 'static>(
+        flight: &Arc<InFlight<T>>,
+        asked: &Request<'static>,
+        times: usize,
+    ) -> Arc<Mutex<Vec<Joined<T>>>> {
+        let joined = Arc::new(Mutex::new(Vec::new()));
+        let (into, asked, from) = (Arc::clone(&joined), asked.clone(), Arc::clone(flight));
+        flight.after_send(move || {
+            for _ in 0..times {
+                into.lock().unwrap().push(from.join(&asked));
+            }
+        });
+        joined
+    }
+
+    /// The moment the open line of `04-request-coalescing.md` named: a waiter joins after the
+    /// leader sent its answer and before it left, inside the real finish. It reads the answer
+    /// that was sent. On the broadcast channel this used before, it subscribed after the send,
+    /// heard the channel close, and its client got SERVFAIL.
     #[tokio::test]
-    async fn a_waiter_that_arrives_after_the_send_hears_nothing() {
+    async fn a_waiter_that_joins_after_the_send_takes_the_answer() {
+        let flight = flight();
+        let mut asked = request("www");
+        // A query that reads no cache where no validator runs, so nothing but the flight can
+        // answer it.
+        asked.dnssec_ok = true;
+        let joined = join_after_the_send(&flight, &asked, 1);
+        let Joined::Leader(leader) = flight.join(&asked) else {
+            panic!("lead");
+        };
+
+        leader.finish(9);
+
+        let late = joined.lock().unwrap().pop();
+        let Some(Joined::Waiter(mut late)) = late else {
+            panic!("the question was gone before its leader left");
+        };
+        assert!(flight.is_empty(), "the leader left");
+        assert_eq!(late.recv().await, Some(9));
+    }
+
+    /// The answer kept for a late waiter lives as long as that waiter and no longer. The leader
+    /// has left, and the waiter that goes away without reading it frees it.
+    #[tokio::test]
+    async fn a_late_waiter_that_leaves_frees_the_answer() {
+        let flight = Arc::new(InFlight::<Arc<u32>>::new(4));
+        let asked = request("www");
+        let joined = join_after_the_send(&flight, &asked, 1);
+        let Joined::Leader(leader) = flight.join(&asked) else {
+            panic!("lead");
+        };
+        let answer = Arc::new(5);
+
+        leader.finish(Arc::clone(&answer));
+        assert!(flight.is_empty(), "the leader left");
+        assert_eq!(
+            Arc::strong_count(&answer),
+            2,
+            "the channel keeps the answer for the late waiter"
+        );
+        drop(joined.lock().unwrap().pop());
+        assert_eq!(
+            Arc::strong_count(&answer),
+            1,
+            "the answer outlived every holder"
+        );
+    }
+
+    /// A waiter sees the flight end when the leader leaves, and not before. A waiter that read an
+    /// answer only the leader can use waits for that before it joins again.
+    #[tokio::test]
+    async fn a_waiter_sees_the_flight_end_when_the_leader_leaves() {
         let flight = flight();
         let asked = request("www");
         let Joined::Leader(leader) = flight.join(&asked) else {
             panic!("lead");
         };
-
-        // Sent before this waiter subscribes, and the question is still in the
-        // map because `finish` sends before it forgets.
-        let sender = leader.sender.clone();
-        let _ = sender.send(9);
-        let Joined::Waiter(mut late) = flight.join(&asked) else {
-            panic!("the question is still in flight");
+        let Joined::Waiter(mut waiting) = flight.join(&asked) else {
+            panic!("the question is in flight");
         };
-        drop(leader);
-
         assert!(
-            late.try_recv().is_err(),
-            "a late waiter must not be relied on to hear the answer"
+            tokio::time::timeout(Duration::ZERO, waiting.ended())
+                .await
+                .is_err(),
+            "the flight ended while its leader was still asking"
+        );
+        leader.finish(7);
+        assert_eq!(waiting.recv().await, Some(7));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), waiting.ended())
+                .await
+                .is_ok(),
+            "the leader left, and the flight did not end"
         );
     }
 }
