@@ -386,10 +386,11 @@ new table on an empty buffer.
       A small message costs 81 to 84 ns a name against 59 to 64 for the scan,
       because the writer reads each pointer back from the buffer before it
       writes it.
-- [ ] Step 4 of 6: hold the index to the rules that the scan kept by reading
+- [x] Step 4 of 6: hold the index to the rules that the scan kept by reading
       every entry back: a node is not made twice, the node limit leaves no node
-      half made, a target that does not hold the name is refused, and a cut
-      inside a name costs compression and not the name.
+      half made and is reached but not passed, a target that does not hold the
+      name is refused, and a cut inside a name costs compression and not the
+      name.
 - [ ] Step 5 of 6: a test with the names of the benchmark that fails on the cost,
       counted in compared labels and octets, not in time. The test
       `a_miss_on_names_of_many_labels_compares_up_to_every_label_of_every_entry`
