@@ -39,6 +39,9 @@ quinn.workspace = true
 test-routes = []
 # The signed test tree of `resolver::testing`, for the tests of the crates that drive a chase.
 test-signing = []
+# `InFlight::after_send`, for the tests of the pipeline that join a flight between the send of its
+# answer and its leader leaving.
+test-flight = []
 
 [dev-dependencies]
 # A certificate for the handshake tests of the TLS clients, made in the test.

@@ -25351,6 +25351,152 @@ mod tests {
         );
     }
 
+    /// Ask `query` twice. The first leads, and the second arrives at the moment its leader has
+    /// sent the answer and not yet left, which the hook of `resolver::InFlight` holds open: the
+    /// leader's task waits in it, on a thread of its own, until the second query has its answer.
+    async fn ask_at_the_send(
+        service: &Arc<DnsService>,
+        query: &[u8],
+    ) -> (Message<'static>, Message<'static>) {
+        let flights = Arc::clone(&service.policy.load().asking);
+        let (sent, at_the_send) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        flights.after_send(move || {
+            let _ = sent.send(());
+            // Off the worker, so the runtime still drives its timers and sockets while the leader
+            // waits. A test that panics drops `release`, which lets this go as well.
+            tokio::task::block_in_place(|| {
+                let _ = held.recv();
+            });
+        });
+        let mut leading = {
+            let service = Arc::clone(service);
+            let query = query.to_vec();
+            tokio::spawn(async move {
+                let mut out = Vec::new();
+                service
+                    .handle(&query, context(Transport::Udp), &mut out)
+                    .await;
+                out
+            })
+        };
+        // The send, or the end of the first query. A first query that ends or panics before its
+        // leader sends fails here at once, rather than waiting for a hook that never runs.
+        let sent = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                sent = at_the_send => sent.is_ok(),
+                ended = &mut leading => panic!(
+                    "the first query ended before its leader sent: {:?}",
+                    ended.map(|out| Message::parse(&out).map(|reply| reply.rcode()))
+                ),
+            }
+        })
+        .await;
+        assert_eq!(
+            sent,
+            Ok(true),
+            "the leader sent nothing within five seconds"
+        );
+        // A second inside the deadline of the pipeline, so a waiter that never hears fails here
+        // and not on the SERVFAIL of that deadline.
+        let mut late = Vec::new();
+        let joined = tokio::time::timeout(
+            Duration::from_secs(1),
+            service.handle(query, context(Transport::Udp), &mut late),
+        )
+        .await;
+        let _ = release.send(());
+        assert!(
+            joined.is_ok(),
+            "the second query waited for an answer already sent"
+        );
+        let first = leading.await.unwrap();
+        (
+            Message::parse(&first).unwrap().into_owned(),
+            Message::parse(&late).unwrap().into_owned(),
+        )
+    }
+
+    /// The helper above fails at once where the first query ends before its leader sends. A panic
+    /// in the leader's task does that, and so does an answer that never reaches the flight. The
+    /// helper otherwise waited for a hook that never runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[should_panic(expected = "the first query ended before its leader sent")]
+    async fn a_first_query_that_ends_before_its_send_fails_at_once() {
+        let (upstream, _) = counting_upstream([203, 0, 113, 68]).await;
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
+        // EDNS version 1 is answered BADVERS before any resolution starts.
+        let query = query_with_edns_version(b"\x07example\x03com\x00", RecordType::A, 1);
+        let _ = ask_at_the_send(&service, &query).await;
+    }
+
+    /// A query with DO and no validator reads no cache, so the flight is the one thing that can
+    /// answer it. One that joins after the leader sent its answer and before the leader left gets
+    /// that answer. It got SERVFAIL while the flight sent on a broadcast channel, which a waiter
+    /// that subscribed after the send never heard.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dnssec_query_that_joins_after_the_send_gets_the_answer() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 66]).await;
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
+        let query = query_with_dnssec(b"\x07example\x03com\x00", RecordType::A);
+
+        let (first, late) = ask_at_the_send(&service, &query).await;
+
+        for reply in [&first, &late] {
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(reply.answers[0].rdata, RData::A([203, 0, 113, 66].into()));
+        }
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the late query asked again"
+        );
+        // Nothing was stored for it, so the cache could not have answered the late one.
+        answer_from(&service, &query).await;
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "a DNSSEC query read the cache"
+        );
+    }
+
+    /// A plain query whose answer the leader did not store, here for a lifetime of zero. Its
+    /// second look in the cache finds nothing, and the flight answers it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plain_query_that_joins_after_an_unstored_send_gets_the_answer() {
+        let owner = Name::parse(b"\x07example\x03com\x00", 0)
+            .unwrap()
+            .0
+            .into_owned();
+        let (upstream, asked) = answering_upstream(vec![Record {
+            name: owner,
+            class: Class::IN,
+            ttl: Ttl::ZERO,
+            rdata: RData::A([203, 0, 113, 67].into()),
+        }])
+        .await;
+        let service = Arc::new(service().with_upstreams(vec![upstream]));
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+
+        let (first, late) = ask_at_the_send(&service, &query).await;
+
+        for reply in [&first, &late] {
+            assert_eq!(reply.rcode(), Rcode::NOERROR);
+            assert_eq!(reply.answers[0].rdata, RData::A([203, 0, 113, 67].into()));
+        }
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the late query asked again"
+        );
+        answer_from(&service, &query).await;
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            2,
+            "an answer of lifetime zero was stored"
+        );
+    }
+
     /// A cached answer is never authoritative and always offers recursion. It
     /// is somebody else's answer, repeated.
     #[tokio::test]

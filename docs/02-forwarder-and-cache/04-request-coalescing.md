@@ -239,6 +239,10 @@ distinct question and removes a whole class of surprise.
       after the send, and called its answer abandoned. The plan review of the task above found
       it. The first version of this counted the server's own lookups, and missed a client that
       gave up on a prefetch. Review found that.
+- [x] Join a flight at every point around the send of its answer, in `resolver` against a table
+      written by hand, and in `pipeline` for a query with DO and no validator and for a plain
+      query whose answer has a lifetime of zero. The `test-flight` feature of `resolver` opens
+      the hook to the tests of `pipeline`.
 
 ## Testing
 
@@ -259,8 +263,16 @@ distinct question and removes a whole class of surprise.
   the answer is still correct. A known duplicate is fine; an unknown one is not.
 - **A waiter that subscribes after the send still gets an answer.** A hook of
   `InFlight` runs inside the leader's finish, after the send and before the
-  leader leaves, so a test joins at that moment with no timing. The joiner
-  reads the answer.
+  leader leaves, so a test joins at that moment with no timing. In `resolver`,
+  the joiner reads the answer, and every join point of two waiters around one
+  leader is checked against a table written by hand, the next flight included.
+  In `pipeline`, the hook holds the leader's task while a second query arrives:
+  a query with DO and no validator, and a plain query whose answer has a
+  lifetime of zero. Each gets the answer and asks the upstream nothing. A first
+  query that ends or panics before its leader sends fails such a test at once,
+  rather than leaving it to wait for a hook that never runs. The
+  `test-flight` feature of `resolver` opens the hook to the tests of
+  `pipeline`.
 - **The counters count what a client read.** A table written by hand covers
   the server's own lookup, a client that leads and reads or gives up, a prefetch
   alone, a client that joins a prefetch and reads or gives up, a client that
