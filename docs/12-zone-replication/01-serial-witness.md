@@ -409,7 +409,7 @@ CREATE TABLE store (
 
 Task 4 builds the store, and settled these points:
 
-- `state` holds its own types, `WitnessRow`, `WitnessState` and `WitnessFile`. It
+- `state` holds its own types, `WitnessRow`, `WitnessState`, `WitnessFile` and `WitnessWrite`. It
   does not name `zone`, because no edge of `01-architecture.md` lets `state` depend on a DNS crate.
   So the store holds the rules of RFC 1982 and of the bound a second time, as the table of
   transitions asks. `config` maps a `WitnessRow` to a `zone::Witnessed` and back. An apex is the
@@ -433,6 +433,21 @@ Task 4 builds the store, and settled these points:
   `StoreError::Unreadable` (RS-002). An apex in capitals is the clear case: the row of `home.arpa`
   then reads as absent. Task 7 treats a file that does not read as a lost witness. The read takes
   nothing from the column `name`, so a hand edit of that text misleads no message.
+- A write over a row past the bound fails with `StoreError::WitnessPastBound`, which holds the text
+  and the wire form of the apex, F and W.
+- A `serve` carries a digest and the state `Served`. A `serve` at the serial served, with the same
+  digest of the same version, writes nothing, so the time and the zone of the row stay (RSA-004).
+- A write carries no text of the apex. The store writes the column `name` from the apex, so the
+  two never differ in a row that the store wrote (RS-002).
+- The seam builds for the tests of `state`, and with the feature `test-support` in a build with
+  debug assertions alone (RS-006). So no release build holds it, `--all-features` included. The
+  tests of `config` in task 11 reach it. Each batch spends an armed seam at its start, so a batch
+  that fails early leaves no seam for the next (RSA-009).
+- Each refusal is `StoreError::WitnessRefused`, with the apex, the kind and the reason. A batch past
+  the limit is `StoreError::WitnessFull`. Neither writes any part of the batch.
+- `state` and `zone` each hold RFC 1982 order and the bound. A test of `config`,
+  `crates/config/tests/witness_rules.rs`, holds the two to one answer at the edges of the circle
+  (RS-005).
 
 The content belongs to this node: it says what this node served. It is not replicated. That
 holds for one node, and it does not hold for a cluster as it stands. A move depends on inputs that

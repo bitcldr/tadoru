@@ -1,0 +1,96 @@
+//! The serial witness holds its rules twice: `zone::Witnessed::judge` judges a serial, and
+//! `state::SerialWitness` refuses a row that breaks the table of transitions. Each crate keeps its
+//! own copy of RFC 1982 order and of the bound of 2^31, because `state` names no DNS crate
+//! (`docs/12-zone-replication/01-serial-witness.md`). `config` depends on both, so this test holds
+//! the two copies to one answer at the edges of the circle (RS-005).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::SystemTime;
+
+use state::{SerialWitness, StoreError, WitnessRow, WitnessState, WitnessWrite};
+use zone::{ContentDigest, Judgment, RowState, SerialScheme, Witnessed};
+
+/// The edges: 0, 1, 2^31 - 1, 2^31, 2^31 + 1 and 2^32 - 1.
+const EDGES: [u32; 6] = [0, 1, (1 << 31) - 1, 1 << 31, (1 << 31) + 1, u32::MAX];
+
+fn row(first: u32, serial: u32) -> WitnessRow {
+    WitnessRow {
+        apex: b"\x04home\x04arpa\x00".to_vec(),
+        first,
+        serial,
+        digest: Some([1; 32]),
+        digest_version: ContentDigest::VERSION,
+        state: WitnessState::Served,
+        zone_id: Some(String::from("home-arpa")),
+        served_at: 0,
+    }
+}
+
+/// Whether the store takes a serve of `serial` over its row. The seam fails the commit of a batch
+/// that passed every check, so the row stays as it is for the next candidate.
+fn takes(store: &SerialWitness, first: u32, serial: u32) -> bool {
+    store.fail_next_write();
+    match store.record(&[WitnessWrite::Serve(row(first, serial))]) {
+        Err(StoreError::Failed { .. }) => true,
+        Err(StoreError::WitnessRefused { .. }) => false,
+        other => panic!("F {first}, serial {serial}: {other:?}"),
+    }
+}
+
+/// For F at each edge, W at F plus each edge inside the bound, and C at W plus each edge and at F
+/// plus each edge: the store takes a serve of C with the digest of W exactly where the judgment of
+/// `zone` serves C as it is, `Same` or `Ahead`. The control: some candidates are taken and some
+/// are refused.
+#[test]
+fn the_store_and_the_judgment_agree_at_the_edges_of_the_circle() {
+    let digest = ContentDigest::new([1; 32]);
+    let (mut taken, mut refused) = (0usize, 0usize);
+    for first in EDGES {
+        for width in EDGES.into_iter().filter(|width| *width < 1 << 31) {
+            let serial = first.wrapping_add(width);
+            let dir = tempfile::tempdir().unwrap();
+            let (store, _) = SerialWitness::open(dir.path()).unwrap();
+            let mut writes = vec![WitnessWrite::Serve(row(first, first))];
+            if serial != first {
+                writes.push(WitnessWrite::Serve(row(first, serial)));
+            }
+            store.record(&writes).unwrap();
+            let witnessed = Witnessed::new(
+                first,
+                serial,
+                Some(digest),
+                ContentDigest::VERSION,
+                RowState::Served,
+            )
+            .unwrap();
+            let candidates = EDGES
+                .iter()
+                .flat_map(|edge| [serial.wrapping_add(*edge), first.wrapping_add(*edge)]);
+            for candidate in candidates {
+                let judgment = Witnessed::judge(
+                    Some(&witnessed),
+                    false,
+                    (candidate, digest),
+                    SerialScheme::Increment,
+                    SystemTime::UNIX_EPOCH,
+                );
+                let serves = matches!(judgment, Judgment::Same | Judgment::Ahead);
+                assert_eq!(
+                    takes(&store, first, candidate),
+                    serves,
+                    "F {first}, W {serial}, C {candidate}: {judgment:?}"
+                );
+                if serves {
+                    taken += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        taken > 50 && refused > 50,
+        "{taken} taken, {refused} refused"
+    );
+}

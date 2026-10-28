@@ -76,6 +76,25 @@ fn rows(store: &SerialWitness) -> Vec<WitnessRow> {
     read.rows
 }
 
+/// The problem of a refused write of `kind`, or a panic naming what came instead.
+fn refusal(result: Result<(), StoreError>, kind: &str) -> String {
+    match result {
+        Err(StoreError::WitnessRefused {
+            kind: refused,
+            problem,
+            ..
+        }) if refused == kind => problem,
+        other => panic!("not a refused {kind} write: {other:?}"),
+    }
+}
+
+/// Set the mark of a lost history by hand, as task 7 will through the store.
+fn lose_history(dir: &tempfile::TempDir) {
+    by_hand(dir)
+        .execute("UPDATE store SET history_lost = 50", [])
+        .unwrap();
+}
+
 /// A file opened again is `Existing`, and gives the same rows, each column read back, the same
 /// lineage and the same time it was made, and no lost history. The control: another file is
 /// `New` and gets another lineage.
@@ -163,8 +182,8 @@ fn a_file_with_its_schema_and_no_store_row_is_refused() {
 
 /// Two rows whose W lies 2^31 or more past their F go in the list of rows past the bound, with
 /// their wire apex and both serials, and the good row between them still reads. The apex is read
-/// from the key, not from the text of the column `name`. The control: one serial less reads as a
-/// good row.
+/// from the key, not from the text of the column `name`. A serve over such a row fails with the
+/// same apex: it never reads as an absent row. The control: one serial less reads as a good row.
 #[test]
 fn rows_past_the_bound_read_apart_and_the_good_rows_still_read() {
     let (dir, store) = store();
@@ -199,6 +218,20 @@ fn rows_past_the_bound_read_apart_and_the_good_rows_still_read() {
         read.past_bound,
         [past("a.test", 5, 5 + HALF), past("c.test", 9, 9 + HALF)]
     );
+
+    let over = WitnessWrite::Serve(served("c.test", 9, 10 + HALF));
+    match store.record(&[over]) {
+        Err(StoreError::WitnessPastBound {
+            apex: text,
+            wire,
+            first,
+            serial,
+        }) => assert_eq!(
+            (text.as_str(), wire, first, serial),
+            ("c.test.", apex("c.test"), 9, 9 + HALF)
+        ),
+        other => panic!("a serve over it is not past the bound: {other:?}"),
+    }
 }
 
 /// A row whose apex is no lowercased name in wire form fails the read of the whole file, because
@@ -295,4 +328,194 @@ fn the_tables_refuse_a_value_out_of_their_range() {
     connection.execute("DELETE FROM store", []).unwrap();
     assert!(store_row(1, &[1; 15]).is_err(), "a short lineage");
     assert_eq!(store_row(1, &[1; 16]).unwrap(), 1);
+}
+
+/// A batch with one refused write writes none of its writes, a failed commit through the seam
+/// writes none either, a refused batch spends the seam, and the next batch writes. The control: the batch without the refused
+/// write writes each of its rows.
+#[test]
+fn a_batch_is_written_whole_or_not_at_all() {
+    let (_dir, store) = store();
+    let (a, b) = (served("a.test", 1, 3), served("b.test", 5, 5));
+    let batch = [
+        WitnessWrite::Serve(served("a.test", 1, 1)),
+        WitnessWrite::Serve(b.clone()),
+        WitnessWrite::Serve(a.clone()),
+    ];
+    // The third write moves a row that the first wrote, so each is checked against the batch.
+    let back = WitnessWrite::Serve(served("a.test", 1, 2));
+    let with_back = [batch[0].clone(), batch[1].clone(), batch[2].clone(), back];
+    let problem = refusal(store.record(&with_back), "serve");
+    assert!(problem.contains("not ahead"), "{problem}");
+    assert_eq!(rows(&store), []);
+
+    store.fail_next_write();
+    assert!(matches!(
+        store.record(&batch),
+        Err(StoreError::Failed { .. })
+    ));
+    assert_eq!(rows(&store), []);
+    // A batch that fails before its commit spends the seam too, so it fails no later batch.
+    store.fail_next_write();
+    refusal(store.record(&with_back), "serve");
+
+    store.record(&batch).unwrap();
+    assert_eq!(rows(&store), [a, b]);
+}
+
+/// A serve that goes back, that moves F, that reaches the bound, that lifts a fence or that
+/// carries no digest is refused, and the row stays as it was. The controls: a serial ahead, the
+/// last serial inside the bound, and a new row each pass.
+#[test]
+fn a_serve_never_goes_back_moves_its_first_serial_or_passes_the_bound() {
+    let (_dir, store) = store();
+    let serve = |row: WitnessRow| store.record(&[WitnessWrite::Serve(row)]);
+    serve(served("home.arpa", 100, 100)).unwrap();
+    serve(served("home.arpa", 100, 110)).unwrap();
+
+    let cases = [
+        ("goes back", served("home.arpa", 100, 105), "not ahead"),
+        ("behind F", served("home.arpa", 100, 99), "2^31"),
+        ("moves F", served("home.arpa", 101, 105), "first serial"),
+        ("the bound", served("home.arpa", 100, 100 + HALF), "2^31"),
+        (
+            "fenced",
+            row("home.arpa", 100, 101, 1, WitnessState::Fenced),
+            "fenced",
+        ),
+        (
+            "no digest",
+            WitnessRow {
+                digest: None,
+                ..served("home.arpa", 100, 101)
+            },
+            "digest",
+        ),
+        (
+            "a new row at F",
+            served("lab.test", 3, 4),
+            "starts its history",
+        ),
+    ];
+    for (what, row, said) in cases {
+        let problem = refusal(serve(row), "serve");
+        assert!(problem.contains(said), "{what}: {problem}");
+    }
+    assert_eq!(rows(&store), [served("home.arpa", 100, 110)]);
+
+    serve(served("home.arpa", 100, 111)).unwrap();
+    serve(served("home.arpa", 100, 100 + HALF - 1)).unwrap();
+    serve(served("lab.test", 3, 3)).unwrap();
+    let serials: Vec<u32> = rows(&store).iter().map(|row| row.serial).collect();
+    assert_eq!(serials, [3, 100 + HALF - 1]);
+}
+
+/// At the serial served, a serve passes only with the same digest of the same version. The
+/// control: the same digest and version pass, and write nothing.
+#[test]
+fn a_serve_at_the_served_serial_needs_the_same_digest_of_the_same_version() {
+    let (_dir, store) = store();
+    let serve = |row: WitnessRow| store.record(&[WitnessWrite::Serve(row)]);
+    serve(served("home.arpa", 7, 7)).unwrap();
+    let other = row("home.arpa", 7, 7, 2, WitnessState::Served);
+    let version = WitnessRow {
+        digest_version: 2,
+        ..served("home.arpa", 7, 7)
+    };
+    for changed in [other, version] {
+        let problem = refusal(serve(changed), "serve");
+        assert!(problem.contains("other records"), "{problem}");
+    }
+    // The same digest and version pass, and change nothing: the time and the zone of the row
+    // stay as the first serve wrote them.
+    let again = WitnessRow {
+        zone_id: Some(String::from("another-id")),
+        served_at: 1_800_000_000,
+        ..served("home.arpa", 7, 7)
+    };
+    serve(again).unwrap();
+    assert_eq!(rows(&store), [served("home.arpa", 7, 7)]);
+}
+
+/// In a store with a lost history, no serve seeds a row, and a row that exists still moves. The
+/// control: the same serve of a new apex passes in a store with its history.
+#[test]
+fn a_store_with_a_lost_history_seeds_no_row() {
+    for lost in [false, true] {
+        let (dir, store) = store();
+        store
+            .record(&[WitnessWrite::Serve(served("home.arpa", 1, 1))])
+            .unwrap();
+        if lost {
+            lose_history(&dir);
+            assert_eq!(store.file().unwrap().history_lost, Some(50));
+        }
+        let seed = store.record(&[WitnessWrite::Serve(served("new.test", 1, 1))]);
+        match lost {
+            false => seed.unwrap(),
+            true => {
+                let problem = refusal(seed, "serve");
+                assert!(problem.contains("history"), "{problem}");
+            }
+        }
+        store
+            .record(&[WitnessWrite::Serve(served("home.arpa", 1, 2))])
+            .unwrap();
+    }
+}
+
+/// A batch that adds a row past the limit is refused, and writes nothing. The control: a serve of
+/// an apex that has a row passes at the limit.
+#[test]
+fn each_way_in_past_the_limit_is_refused() {
+    let (_dir, store) = store();
+    let full: Vec<WitnessWrite> = (0..MAX_WITNESS_ROWS)
+        .map(|at| WitnessWrite::Serve(served(&format!("h{at}.test"), 1, 1)))
+        .collect();
+    store.record(&full).unwrap();
+
+    let ways = [WitnessWrite::Serve(served("new.test", 1, 1))];
+    for way in ways {
+        let full = match store.record(&[way]) {
+            Err(StoreError::WitnessFull { rows, limit }) => (rows, limit),
+            other => panic!("not full: {other:?}"),
+        };
+        assert_eq!(full, (MAX_WITNESS_ROWS + 1, MAX_WITNESS_ROWS));
+    }
+    store
+        .record(&[WitnessWrite::Serve(served("h7.test", 1, 2))])
+        .unwrap();
+    assert_eq!(rows(&store).len(), MAX_WITNESS_ROWS);
+}
+
+/// A write of an apex that is no lowercased name in wire form is refused, and the text of each
+/// apex keeps its root dot. The control: the lowercased form passes, with its text as its name.
+#[test]
+fn an_apex_is_a_lowercased_name_in_wire_form() {
+    let (dir, store) = store();
+    let bad = [
+        b"\x04Home\x04arpa\x00".to_vec(),
+        b"\x04home\x04arpa".to_vec(),
+        b"\x09home\x00".to_vec(),
+        Vec::new(),
+    ];
+    for apex in bad {
+        let write = WitnessWrite::Serve(WitnessRow {
+            apex,
+            ..served("home.arpa", 1, 1)
+        });
+        let problem = refusal(store.record(&[write]), "serve");
+        assert!(problem.contains("wire form"), "{problem}");
+    }
+    assert_eq!(apex_text(&apex("home.arpa")).unwrap(), "home.arpa.");
+    assert_eq!(apex_text(b"\x00").unwrap(), ".");
+    assert_eq!(apex_text(b"\x03a.b\x00").unwrap(), "a\\.b.");
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 1, 1))])
+        .unwrap();
+    // The column `name` comes from the apex, so no caller can write another name beside it.
+    let name: String = by_hand(&dir)
+        .query_row("SELECT name FROM witness", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(name, "home.arpa.");
 }

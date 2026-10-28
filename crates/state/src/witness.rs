@@ -5,23 +5,30 @@
 //! of the records served with W. The store row holds the lineage of the file and the mark of a lost
 //! history. The file belongs to this node and is not replicated. `config` is its one writer.
 //!
-//! The judgment lives in `zone::Witnessed`. This crate knows nothing about DNS: an apex is the
-//! octets of a lowercased name, and a serial is a `u32`. A read holds each row to the bound, so a
-//! row past it reads as damaged and never as absent. A row whose apex is no lowercased name fails
-//! the read of the whole file, because it can hide the row of a name.
+//! The judgment lives in `zone::Witnessed`. This store holds the rules a second time, below every
+//! writer (SWA-07, SWR-001): each write names its kind, and only the changes of the table of
+//! transitions pass. So a writer that passes a wrong row fails here, before its source, rather than
+//! writing a row that goes back. This crate knows nothing about DNS: an apex is the octets of a
+//! lowercased name, and a serial is a `u32` compared by RFC 1982 arithmetic. A read holds each row
+//! to the bound, so a row past it reads as damaged and never as absent. A row whose apex is no
+//! lowercased name fails the read of the whole file, because it can hide the row of a name.
 //!
 //! One writer. `synchronous=FULL`, because a lost write here is a serial that can go back.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::{Connection, OptionalExtension as _};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open_versioned};
 
 /// The file name inside the state root.
 pub const FILE: &str = "serials.sqlite";
+
+/// How many rows the witness holds. A row stays after its zone goes, so a zone made again at the
+/// apex counts from it. A row is about 120 octets.
+pub const MAX_WITNESS_ROWS: usize = 100_000;
 
 /// Every migration, in order. Append only; never edit one that has shipped.
 const MIGRATIONS: &[Migration] = &[Migration {
@@ -74,6 +81,13 @@ pub enum WitnessState {
 }
 
 impl WitnessState {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Served => "served",
+            Self::Fenced => "fenced",
+        }
+    }
+
     fn from_label(label: &str) -> Option<Self> {
         match label {
             "served" => Some(Self::Served),
@@ -142,12 +156,39 @@ pub struct WitnessFile {
     pub history_lost: Option<i64>,
 }
 
+/// One write of a batch, named by its kind of the table of transitions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WitnessWrite {
+    /// A writer, or a start, serves the row: a new row with F and W at its serial, or W ahead of
+    /// the old W inside the bound, or W equal with an equal digest of the same version.
+    Serve(WitnessRow),
+}
+
+impl WitnessWrite {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Serve(_) => "serve",
+        }
+    }
+
+    fn apex(&self) -> &[u8] {
+        match self {
+            Self::Serve(row) => &row.apex,
+        }
+    }
+}
+
 /// The serial witness: one row per apex, and the store row.
 #[derive(Debug)]
 pub struct SerialWitness {
     /// A `Mutex` rather than a pool, as for the other stores: one writer, short operations.
     connection: Mutex<Connection>,
     path: PathBuf,
+    /// The seam of a failed write: the next [`SerialWitness::record`] fails before its commit
+    /// (SWA-13). A test of this crate and of `config` reaches the refusal of a failed write
+    /// through it on every platform, as root too.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fail_next: std::sync::atomic::AtomicBool,
 }
 
 impl SerialWitness {
@@ -173,6 +214,8 @@ impl SerialWitness {
         let store = Self {
             connection: Mutex::new(connection),
             path,
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            fail_next: std::sync::atomic::AtomicBool::new(false),
         };
         Ok((store, opened))
     }
@@ -220,6 +263,66 @@ impl SerialWitness {
         Ok(read)
     }
 
+    /// Write `writes` in one transaction: each one whole, or none of them. Each write is held to
+    /// the table of transitions against the row as the batch leaves it so far, and the batch to
+    /// [`MAX_WITNESS_ROWS`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::WitnessRefused`] for a change that the table does not allow,
+    /// [`StoreError::WitnessPastBound`] for a stored row past the bound that a write other than a
+    /// reset meets, and [`StoreError::WitnessFull`] for a batch that adds a row past the limit.
+    pub fn record(&self, writes: &[WitnessWrite]) -> Result<(), StoreError> {
+        // The seam is spent by this batch, whatever it does (RSA-009).
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        let fail = self
+            .fail_next
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        let lost = read_file(&transaction)?
+            .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))?
+            .history_lost
+            .is_some();
+        let mut added = false;
+        for write in writes {
+            added |= apply(&transaction, write, lost)?;
+        }
+        if added {
+            let rows: i64 = transaction
+                .query_row("SELECT COUNT(*) FROM witness", [], |row| row.get(0))
+                .map_err(|error| StoreError::failed("counting the witness", &error))?;
+            let rows = usize::try_from(rows).unwrap_or(usize::MAX);
+            if rows > MAX_WITNESS_ROWS {
+                return Err(StoreError::WitnessFull {
+                    rows,
+                    limit: MAX_WITNESS_ROWS,
+                });
+            }
+        }
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if fail {
+            return Err(StoreError::failed(
+                "committing the serial witness",
+                &"the test seam failed this write",
+            ));
+        }
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("committing the serial witness", &error))
+    }
+
+    /// Make the next [`SerialWitness::record`] fail before its commit, so nothing of it is written.
+    /// It builds for the tests of this crate, and with the feature `test-support` in a build with
+    /// debug assertions alone, so no release build holds it, `--all-features` included (RS-006).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn fail_next_write(&self) {
+        self.fail_next
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A poisoned lock means a thread panicked holding it, which leaves the database whole.
         self.connection
@@ -230,6 +333,11 @@ impl SerialWitness {
 
 const COLUMNS: &str =
     "apex, name, first, serial, digest, digest_version, state, zone_id, served_at";
+
+/// Whether `new` is ahead of `old` by RFC 1982 section 3.2, as `zone::is_ahead` reads it.
+fn is_ahead(new: u32, old: u32) -> bool {
+    new != old && new.wrapping_sub(old) < 1 << 31
+}
 
 /// Whether `serial` lies less than 2^31 ahead of `first`, as `zone::is_inside_bound` reads it.
 fn is_inside_bound(serial: u32, first: u32) -> bool {
@@ -330,6 +438,132 @@ fn apex_text(apex: &[u8]) -> Option<String> {
         text.push('.');
         rest = tail.get(usize::from(length)..)?;
     }
+}
+
+/// `row`, or [`StoreError::WitnessPastBound`] where its W lies at or past the bound from its F.
+fn inside_bound(row: WitnessRow) -> Result<WitnessRow, StoreError> {
+    if is_inside_bound(row.serial, row.first) {
+        return Ok(row);
+    }
+    Err(StoreError::WitnessPastBound {
+        apex: apex_text(&row.apex).unwrap_or_default(),
+        wire: row.apex,
+        first: row.first,
+        serial: row.serial,
+    })
+}
+
+/// The row of `apex` as stored, with no check of the bound.
+fn stored(transaction: &Transaction<'_>, apex: &[u8]) -> Result<Option<WitnessRow>, StoreError> {
+    transaction
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM witness WHERE apex = ?1"),
+            params![apex],
+            read_row,
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading a row of the witness", &error))?
+        .transpose()
+}
+
+/// Apply one write after its check, and say whether it added a row.
+fn apply(
+    transaction: &Transaction<'_>,
+    write: &WitnessWrite,
+    lost: bool,
+) -> Result<bool, StoreError> {
+    let refused = |problem: &str| StoreError::WitnessRefused {
+        apex: apex_text(write.apex()).unwrap_or_else(|| String::from("an apex that is no name")),
+        kind: write.kind(),
+        problem: problem.to_string(),
+    };
+    if apex_text(write.apex()).is_none() {
+        return Err(refused("the apex is no name in lowercased wire form"));
+    }
+    let old = stored(transaction, write.apex())?;
+    match write {
+        WitnessWrite::Serve(new) => {
+            let old = old.map(inside_bound).transpose()?;
+            serve_allows(old.as_ref(), new, lost).map_err(refused)?;
+            // A serve at the serial served changes nothing, and keeps the time and the zone of the
+            // row as they were (RSA-004).
+            if old.as_ref().is_none_or(|old| old.serial != new.serial) {
+                upsert(transaction, new)?;
+            }
+            Ok(old.is_none())
+        }
+    }
+}
+
+/// The rule of a `serve` write of `new` over `old`.
+fn serve_allows(
+    old: Option<&WitnessRow>,
+    new: &WitnessRow,
+    lost: bool,
+) -> Result<(), &'static str> {
+    if new.state != WitnessState::Served {
+        return Err("a writer serves no fenced row");
+    }
+    if new.digest.is_none() {
+        return Err("a writer serves records, so its row holds their digest");
+    }
+    if !is_inside_bound(new.serial, new.first) {
+        return Err("the serial lies at or past 2^31 from the first serial");
+    }
+    let Some(old) = old else {
+        if lost {
+            return Err(
+                "the history of the witness is lost, and only accept or raise starts a row",
+            );
+        }
+        if new.first != new.serial {
+            return Err("a new row starts its history at its serial");
+        }
+        return Ok(());
+    };
+    if old.state == WitnessState::Fenced {
+        return Err("the row is fenced, and only accept, raise or reset lifts it");
+    }
+    if new.first != old.first {
+        return Err("only reset moves the first serial");
+    }
+    if new.serial == old.serial {
+        if (new.digest, new.digest_version) != (old.digest, old.digest_version) {
+            return Err(
+                "the serial served already names other records, or a digest of another version",
+            );
+        }
+        return Ok(());
+    }
+    if !is_ahead(new.serial, old.serial) {
+        return Err("the serial is not ahead of the last serial served");
+    }
+    Ok(())
+}
+
+/// Write `row`, with the column `name` written from its apex, which [`apply`] checked.
+fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreError> {
+    transaction
+        .execute(
+            &format!(
+                "INSERT INTO witness ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT (apex) DO UPDATE SET name = ?2, first = ?3, serial = ?4, digest = ?5,
+                   digest_version = ?6, state = ?7, zone_id = ?8, served_at = ?9"
+            ),
+            params![
+                row.apex,
+                apex_text(&row.apex).unwrap_or_default(),
+                row.first,
+                row.serial,
+                row.digest.as_ref().map(<[u8; 32]>::as_slice),
+                row.digest_version,
+                row.state.label(),
+                row.zone_id,
+                row.served_at,
+            ],
+        )
+        .map(|_| ())
+        .map_err(|error| StoreError::failed("writing a row of the witness", &error))
 }
 
 #[cfg(test)]
