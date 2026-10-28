@@ -407,7 +407,7 @@ CREATE TABLE store (
 - A `cfg(test)` seam in `SerialWitness` makes the next write fail, so a test reaches the refusal of
   a failed write on every platform, as root too (SWA-13).
 
-Task 4 builds the store, and settled these points:
+Task 4 built the store, and settled these points, as its review left them:
 
 - `state` holds its own types, `WitnessRow`, `WitnessState`, `WitnessFile` and `WitnessWrite`. It
   does not name `zone`, because no edge of `01-architecture.md` lets `state` depend on a DNS crate.
@@ -433,10 +433,14 @@ Task 4 builds the store, and settled these points:
   `StoreError::Unreadable` (RS-002). An apex in capitals is the clear case: the row of `home.arpa`
   then reads as absent. Task 7 treats a file that does not read as a lost witness. The read takes
   nothing from the column `name`, so a hand edit of that text misleads no message.
-- A write over a row past the bound fails with `StoreError::WitnessPastBound`, which holds the text
-  and the wire form of the apex, F and W.
-- A `serve` carries a digest and the state `Served`. A `serve` at the serial served, with the same
-  digest of the same version, writes nothing, so the time and the zone of the row stay (RSA-004).
+- A `serve` or an `import` over a row past the bound fails with `StoreError::WitnessPastBound`,
+  which holds the text and the wire form of the apex, F and W. A `reset` takes such a row: F
+  becomes W.
+- A `serve` carries a digest and the state `Served`. A write that changes no serial, digest,
+  version or state writes nothing, so the time and the zone of the row stay (RSA-004). A `reset`
+  and its form with no zone, `WitnessWrite::Forget`, refuse an apex with no row. An `import` keeps
+  F as it is: the merge of task 6 keeps the local F where two first serials meet. A change that an
+  import makes is a change of W, the digest, its version or the state.
 - A write carries no text of the apex. The store writes the column `name` from the apex, so the
   two never differ in a row that the store wrote (RS-002).
 - The seam builds for the tests of `state`, and with the feature `test-support` in a build with
@@ -930,6 +934,10 @@ copy, because a restore onto a new machine has no other source.
   - A fence comes first (SWF-002). Where either row is `Fenced`, or the store has `history_lost`,
     the merged row is `Fenced`, whatever its digests say. The zone then stops, and the rule of the
     digests below does not run until an audited command lifts the fence.
+  - In a store with `history_lost`, the table of transitions decides (RSA-005): each row that the
+    import adds or changes comes in `Fenced`, and a merged row equal to the local row stays as it
+    is. A local row that an audited command lifted after the loss so keeps its lift. ADR-194
+    Decision 13 says "a lost history gives `Fenced`" in short. Task 6 settles that wording.
   - Where both rows are `Served`, the revision of the restore judges the restored text against the
     local row. A restored text with the local digest serves at W, which is the content that W
     named on this node. A restored text with another digest moves past W. So only the local
@@ -1153,7 +1161,7 @@ sees. Its line says so with "(ADR-194)".
       - A property test over seeded pairs of C and N, with the cases where one step cannot work:
         every step is ahead of the one before it, and the last one is N. Its control is a plan of
         one step, which the property must refuse for those cases.
-- [ ] 4. `state`: the store `SerialWitness` (ADR-194).
+- [x] 4. `state`: the store `SerialWitness` (ADR-194).
       - The tables `witness` and `store` with the lineage, the first migration, `read_all`, and
         `record` for a batch in one transaction.
       - The kinds `serve`, `import` and `reset` of the table of transitions, the bound, the limit of
@@ -1178,7 +1186,14 @@ sees. Its line says so with "(ADR-194)".
         Two commands never share an id. An `accept` and a `raise` past H are refused.
 - [ ] 6. `state`: the merge of a copy (ADR-194).
       - The rules of the rows: a new apex, one F, an equal W with another digest, two F, a fence
-        first, and a store with `history_lost`.
+        first, and a store with `history_lost`. The reading of the table of transitions wins for a
+        lost history: a row that the import adds or changes comes in `Fenced`, and an unchanged row
+        stays (RSA-005). This task settles the wording of ADR-194 Decision 13 with it.
+      - Two F where the W of the archive lies at or past the bound from the local F (RSA-006): the
+        store holds no row past the bound, so the merged row keeps the local F and the local W and
+        comes in `Fenced`. The preview names the zone and the W of the archive, which a `raise` or
+        a `reset` must pass. This is the choice of task 4. Task 6 confirms it with the
+        maintainer.
       - The union of `applied` by id, a conflict of fingerprints, the terminal settle of an entry
         with no audit row, and the preflight and the prune in one transaction.
       - Tests: the merge raises a row and never lowers one, the 2^31 case included. A `Fenced` row
