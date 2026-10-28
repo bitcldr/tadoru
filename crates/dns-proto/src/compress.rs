@@ -11,6 +11,9 @@
 
 use crate::Name;
 
+#[cfg(test)]
+mod scan;
+
 /// Wire layout of a compression pointer.
 mod wire {
     /// The two bits that mark a pointer.
@@ -552,6 +555,7 @@ mod tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod measure {
+    use super::scan::ScanOffsets;
     use super::*;
     use crate::Name;
     use std::collections::HashMap;
@@ -589,25 +593,44 @@ mod measure {
         map: HashMap<Vec<u8>, u16, S>,
     }
 
-    /// What the walk of a name asks of the structure that holds the targets.
-    trait Targets {
-        fn find(&self, out: &[u8], suffix: &[u8]) -> Option<u16>;
-        fn record(&mut self, out_len: usize, suffix: &[u8]);
+    /// A structure that writes names against the targets it holds.
+    trait Writer {
         /// Write one name the way the structure's own writer does.
         fn write(&mut self, out: &mut Vec<u8>, name: &Name<'_>);
     }
 
-    impl Targets for NameOffsets {
+    /// What the walk of a name asks of a structure that is asked one suffix at a time. The
+    /// table of the writer is only a [`Writer`]: it takes the whole name.
+    trait Targets: Writer {
+        fn find(&self, out: &[u8], suffix: &[u8]) -> Option<u16>;
+        fn record(&mut self, out_len: usize, suffix: &[u8]);
+    }
+
+    impl Writer for NameOffsets {
+        fn write(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
+            self.write_compressed(out, name);
+        }
+    }
+
+    impl Writer for ScanOffsets {
+        fn write(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
+            self.write_compressed(out, name);
+        }
+    }
+
+    impl Targets for ScanOffsets {
         fn find(&self, out: &[u8], suffix: &[u8]) -> Option<u16> {
-            NameOffsets::find(self, out, suffix).map(|(offset, _)| offset)
+            ScanOffsets::find(self, out, suffix).map(|(offset, _)| offset)
         }
 
         fn record(&mut self, out_len: usize, _suffix: &[u8]) {
-            NameOffsets::record(self, out_len);
+            ScanOffsets::record(self, out_len);
         }
+    }
 
+    impl<S: BuildHasher> Writer for ByteMap<S> {
         fn write(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
-            name.write_compressed(out, self);
+            write_walk(self, out, name.wire());
         }
     }
 
@@ -620,10 +643,6 @@ mod measure {
             if self.map.len() < MAX_ENTRIES && out_len <= wire::MAX_OFFSET {
                 self.map.insert(suffix.to_vec(), out_len as u16);
             }
-        }
-
-        fn write(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
-            write_walk(self, out, name.wire());
         }
     }
 
@@ -712,7 +731,7 @@ mod measure {
     const HEADER: usize = 12;
 
     /// A structure that holds `names`, written through the walk, and the buffer they went into.
-    fn filled<T: Targets>(mut table: T, names: &[Name<'_>]) -> (T, Vec<u8>) {
+    fn filled<T: Writer>(mut table: T, names: &[Name<'_>]) -> (T, Vec<u8>) {
         let mut out = vec![0u8; HEADER];
         for name in names {
             table.write(&mut out, name);
@@ -758,7 +777,7 @@ mod measure {
         names.extend(chains().into_iter().take(28 * 8));
 
         let mut real_out = vec![0u8; HEADER];
-        let mut real = NameOffsets::new(0);
+        let mut real = ScanOffsets::new(0);
         let (mut sip, mut sip_out) = (sip(), vec![0u8; HEADER]);
         let (mut fnv, mut fnv_out) = (fnv(), vec![0u8; HEADER]);
         for name in &names {
@@ -844,7 +863,7 @@ mod measure {
     }
 
     /// The work of looking up `suffix` where nothing matches: every entry the lookup offers.
-    fn scan_work(table: &NameOffsets, out: &[u8], suffix: &[u8]) -> Work {
+    fn scan_work(table: &ScanOffsets, out: &[u8], suffix: &[u8]) -> Work {
         let message = &out[table.origin..];
         let mut work = Work::default();
         for entry in table.entries.iter().filter(|entry| entry.chain < MAX_CHAIN) {
@@ -857,7 +876,7 @@ mod measure {
     }
 
     /// The work of writing a name that misses at every label: one lookup for each suffix.
-    fn write_work(table: &NameOffsets, out: &[u8], name: &Name<'_>) -> Work {
+    fn write_work(table: &ScanOffsets, out: &[u8], name: &Name<'_>) -> Work {
         let wire = name.wire();
         let (mut work, mut pos) = (Work::default(), 0);
         while wire[pos] != 0 {
@@ -880,8 +899,8 @@ mod measure {
     #[test]
     fn a_miss_on_names_of_many_labels_compares_up_to_every_label_of_every_entry() {
         let candidate = long("a", 126, "z");
-        let (plain, plain_out) = filled(NameOffsets::new(0), &long_names());
-        let (chained, chained_out) = filled(NameOffsets::new(0), &long_chain_names());
+        let (plain, plain_out) = filled(ScanOffsets::new(0), &long_names());
+        let (chained, chained_out) = filled(ScanOffsets::new(0), &long_chain_names());
         assert_eq!(plain.suffix_count(), MAX_ENTRIES);
         assert_eq!(chained.suffix_count(), MAX_ENTRIES);
 
@@ -938,7 +957,7 @@ mod measure {
     }
 
     /// Nanoseconds for one name written, in messages of `names` written from an empty start.
-    fn message_cost<T: Targets>(new: impl Fn() -> T, names: &[Name<'_>]) -> f64 {
+    fn message_cost<T: Writer>(new: impl Fn() -> T, names: &[Name<'_>]) -> f64 {
         const MESSAGES: usize = 20_000;
         median_ns(MESSAGES * names.len(), || {
             for _ in 0..MESSAGES {
@@ -954,7 +973,7 @@ mod measure {
     /// Nanoseconds for one name written, where `names` all miss in a full `table`, `repeats`
     /// times over. The table learns nothing, so one table serves every run.
     fn full_table_cost(
-        table: &mut impl Targets,
+        table: &mut impl Writer,
         start: &[u8],
         names: &[Name<'_>],
         repeats: usize,
@@ -1030,7 +1049,7 @@ mod measure {
             lookups,
         } in &rows
         {
-            let (real, out) = filled(NameOffsets::new(0), names);
+            let (real, out) = filled(ScanOffsets::new(0), names);
             let (sip, _) = filled(sip(), names);
             let (fnv, _) = filled(fnv(), names);
             for (label, candidate) in probes {
@@ -1060,7 +1079,7 @@ mod measure {
         println!(
             "{:<48}{:>10.1}{:>10.1}{:>10.1}",
             "30 writes of 10 hosts, empty start",
-            message_cost(|| NameOffsets::new(0), &small),
+            message_cost(|| ScanOffsets::new(0), &small),
             message_cost(self::sip, &small),
             message_cost(self::fnv, &small),
         );
@@ -1103,7 +1122,7 @@ mod measure {
             ),
         ];
         for (label, filler, late, repeats) in fills {
-            let (mut real, start) = filled(NameOffsets::new(0), &filler);
+            let (mut real, start) = filled(ScanOffsets::new(0), &filler);
             let (mut sip, _) = filled(sip(), &filler);
             let (mut fnv, _) = filled(fnv(), &filler);
             assert_eq!(real.suffix_count(), MAX_ENTRIES);
