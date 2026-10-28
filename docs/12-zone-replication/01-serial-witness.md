@@ -329,6 +329,14 @@ transfer sends, so that one serial names one content for every reader, a seconda
 - Its second part covers the ANAME records of a zone, each as its owner, its lifetime and its
   target, after a type mark of its own. ADR-068 keeps such a zone out of every transfer, and its
   ANAME records are still content of the zone. A test of this file holds this part apart.
+- The ANAME part takes the form in which the zone serves an ANAME, which task 1 found to be one set
+  per owner. The zone keeps the smallest lifetime of the records of an owner, and each answer at the
+  owner takes that lifetime. It keeps each target once, in the first spelling, and a target that
+  differs from another in case alone is the same target. No answer carries the spelling of an
+  ANAME name. So each ANAME form is the owner and the target in lower case, with the lifetime of
+  the set. Two files that write one set in other lifetimes above the smallest, in other spellings or
+  in another order give one digest, and a test shows that each such pair holds the same set. The
+  transferable part keeps the case, because a transfer carries it.
 - A record turned off with `;off` is out, because the zone does not serve it (ADR-069). The time of
   aging is out, because it is no part of a record on the wire (ADR-156).
 - The forms are sorted, then hashed with a length in front of each. So the digest is the same
@@ -1056,7 +1064,7 @@ sees. Its line says so with "(ADR-194)".
 - [x] 0. Documents. ADR-191 and ADR-194 in the log. The row of `serials.sqlite`, with the line of
       "What the guarantee covers", in `docs/00-project/05-storage-layout.md`. Case B of
       `09-authoritative-zones/08-zone-defaults.md` points here.
-- [ ] 1. `zone`: `ContentDigest`, `Zone::digest` and `Zone::transferable`, version 1.
+- [x] 1. `zone`: `ContentDigest`, `Zone::digest` and `Zone::transferable`, version 1.
       - The transferable part with the case kept, the ANAME part, the sort and the lengths.
       - Tests: a zone built in two orders gives one digest. A change of one record, of one lifetime,
         of the case of one name, and of the serial each gives another digest. A record turned off

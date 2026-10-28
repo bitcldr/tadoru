@@ -3,7 +3,7 @@ name = "zone"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Compiles an RFC 1035 master file into the zone a query is answered from, gives the lookup its four answers, applies an RFC 2136 update or a change of records through the API to a zone, and reads the lines of such a change. It writes and reads the bytes of the journal of a zone, and reads the servers of a stub zone and the text that keeps what a stub learned. Pure: no filesystem, no async, and no cache."
+description = "Compiles an RFC 1035 master file into the zone a query is answered from, gives the lookup its four answers, applies an RFC 2136 update or a change of records through the API to a zone, and reads the lines of such a change. It writes and reads the bytes of the journal of a zone, and reads the servers of a stub zone and the text that keeps what a stub learned. It digests the records that a zone serves. Pure: no filesystem, no async, and no cache."
 
 [dependencies]
 thiserror.workspace = true
@@ -20,7 +20,8 @@ toml.workspace = true
 # The zone lookup against a map from an apex to its zone, which
 # `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number, and the
 # cost of an update, of a replay and of the readers of a journal
-# (`docs/09-authoritative-zones/05-dynamic-updates.md`).
+# (`docs/09-authoritative-zones/05-dynamic-updates.md`), and the cost of the digest of a zone
+# (`docs/12-zone-replication/01-serial-witness.md`).
 criterion.workspace = true
 
 [features]
@@ -53,4 +54,8 @@ harness = false
 
 [[bench]]
 name = "journal"
+harness = false
+
+[[bench]]
+name = "digest"
 harness = false

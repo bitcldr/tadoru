@@ -1723,3 +1723,28 @@ an order that it pays for: 4.0 milliseconds for the message of the index, 5.7 fo
 siblings here are labels of 63 bytes that share 62, so each comparison reads the whole label. The
 test `many_siblings_cost_the_index_a_comparison_each` counts it: a hit on the oldest of 240
 siblings is 245 label comparisons and 15,431 bytes. That case is open in `02-name-compression.md`.
+
+## The digest of the content of a zone
+
+Measured 2026-10-28 in release mode, on the machine of the sections above, at a load average of 2
+to 2.4. The code is the commit that records it, on top of `dfe8be34`. The digest is the one of
+`12-zone-replication/01-serial-witness.md` and ADR-194 Decision 3: the wire form of each record,
+sorted, and hashed with BLAKE3 after the count and the lengths. The benchmark is
+`crates/zone/benches/digest.rs`: `cargo bench -p zone --bench digest`. Each run gives the median
+estimate of criterion.
+
+A zone of each size holds exactly that many records: the SOA, the NS of the apex and its address,
+and the hosts, two labels below the apex. The benchmark checks the size before it times anything.
+
+| Case          | Run 1    | Run 2    | Run 3    | Median   |
+| ------------- | -------- | -------- | -------- | -------- |
+| `digest/1k`   | 193.1 µs | 195.5 µs | 191.8 µs | 193.1 µs |
+| `digest/10k`  | 2.994 ms | 3.005 ms | 2.991 ms | 2.994 ms |
+| `digest/100k` | 53.81 ms | 54.50 ms | 53.40 ms | 53.81 ms |
+
+The digest of a zone of 100,000 records, `zone::MAX_RECORDS`, costs about 54 ms. The design
+estimated 50 ms. One build of such a zone costs about 600 ms (ADR-095), so the digest adds about a
+tenth to each publish of a full zone. The cost grows faster than the records: ten times the records
+of 10,000 cost eighteen times as much. The sort of the forms and their many small allocations are
+the likely cause, and these runs do not split the time between the steps. An earlier run at a
+load of 7 to 11 gave 59 ms for 100,000 records.
