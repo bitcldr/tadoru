@@ -37,6 +37,7 @@
 //! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
 
 mod civil;
+mod digest;
 mod document;
 mod edit;
 mod expire;
@@ -57,6 +58,7 @@ mod stub_set;
 mod testing;
 mod update;
 
+pub use digest::ContentDigest;
 pub use document::{Document, Rewrite};
 #[cfg(fuzzing)]
 pub use document::{MarksSeen, marks_for_fuzzing};
