@@ -591,7 +591,7 @@ fn changes(
         // The walk says which directories of zones are there, for the rule of a frozen zone moved
         // away (`Waiting::saw`).
         waiting.saw(&path);
-        if ignored(&path) {
+        if skipped(&path).is_some() {
             return Ok(());
         }
         seen.insert(path.clone());
@@ -651,7 +651,7 @@ fn changes(
     }
 
     for path in running.keys() {
-        if seen.contains(path) || ignored(path) || waiting.waits(path).is_some() {
+        if seen.contains(path) || skipped(path).is_some() || waiting.waits(path).is_some() {
             continue;
         }
         if record.matches(path, None) {
@@ -762,34 +762,76 @@ fn command_of(mut group: Vec<Change>, revision: u64) -> Command {
     }
 }
 
-/// Whether a path is something an editor left behind rather than a config file.
+/// Why the walk of the config root skips a path, where it does.
 ///
-/// Anything beginning with a dot, which covers `.swp` files and `.#lock` links,
-/// plus the tilde files editors leave and the temporary names this server's own
-/// atomic write uses.
-pub(crate) fn ignored(path: &Path) -> bool {
+/// The walk, the watcher, the readers of a revision and the write path all ask [`skipped`], so a
+/// command cannot write a file that the next read of the set drops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Skipped {
+    /// `bootstrap.toml` at the top of the config root, or a path inside a directory of that name.
+    Bootstrap,
+    /// A name that starts with this entry of [`SKIPPED_STARTS`].
+    Starts(&'static str),
+    /// A name that ends with this entry of [`SKIPPED_ENDS`].
+    Ends(&'static str),
+}
+
+impl std::fmt::Display for Skipped {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Bootstrap => write!(
+                out,
+                "is {} or a path inside it, and that file says where the roots are and is no \
+                 file of a revision",
+                crate::Bootstrap::FILE
+            ),
+            Self::Starts(start) => write!(out, "has a name that starts with `{start}`"),
+            Self::Ends(end) => write!(out, "has a name that ends with `{end}`"),
+        }
+    }
+}
+
+/// Why the walk of the config root skips `path`, a path from the config root, or `None` where the
+/// walk reads it.
+///
+/// Anything beginning with a dot, which covers `.swp` files and `.#lock` links, plus the tilde
+/// files editors leave and the temporary names this server's own atomic write uses.
+pub(crate) fn skipped(path: &Path) -> Option<Skipped> {
     // `bootstrap.toml` says where everything lives and nothing else. It is
     // root-owned and read-only to the service account
     // (`00-project/05-storage-layout.md`), so it is not a file this server writes:
     // outside the generation model, no revision carries it, and a rollback or a
     // restore cannot move the roots underneath a running server. Found by review.
-    if path == Path::new(crate::Bootstrap::FILE) {
-        return true;
+    // The first component, and not the whole path: the walk skips a top-level entry of that
+    // name before it looks inside, so `bootstrap.toml/x` is skipped too. Review WN-001.
+    let mut components = path.components();
+    if components.next().map(|first| first.as_os_str())
+        == Some(std::ffi::OsStr::new(crate::Bootstrap::FILE))
+    {
+        return Some(Skipped::Bootstrap);
     }
     path.components()
-        .any(|component| ignored_name(component.as_os_str()))
+        .find_map(|component| skipped_name(component.as_os_str()))
 }
 
-/// Whether one name is something an editor left behind.
+/// Why one name is something an editor left behind, or `None` where it is not.
 ///
-/// [`ignored`] takes a path from the config root, and this takes one name. A caller walking a
+/// [`skipped`] takes a path from the config root, and this takes one name. A caller walking a
 /// directory has the name and not the path, and the whole path is what the `bootstrap.toml` rule
-/// above needs: that rule is about one file at the top of the config root, so a zone directory
-/// holding a file of that name must not skip it. Review found the two disagreeing.
-pub(crate) fn ignored_name(name: &std::ffi::OsStr) -> bool {
+/// above needs: that rule is about the top of the config root, so a zone directory holding a file
+/// of that name must not skip it. Review found the two disagreeing.
+pub(crate) fn skipped_name(name: &std::ffi::OsStr) -> Option<Skipped> {
     let name = name.to_string_lossy();
-    IGNORED_STARTS.iter().any(|start| name.starts_with(start))
-        || IGNORED_ENDS.iter().any(|end| name.ends_with(end))
+    SKIPPED_STARTS
+        .iter()
+        .find(|start| name.starts_with(*start))
+        .map(|start| Skipped::Starts(start))
+        .or_else(|| {
+            SKIPPED_ENDS
+                .iter()
+                .find(|end| name.ends_with(*end))
+                .map(|end| Skipped::Ends(end))
+        })
 }
 
 /// How the name of a file an editor has not finished starts.
@@ -797,10 +839,10 @@ pub(crate) fn ignored_name(name: &std::ffi::OsStr) -> bool {
 /// Two lists rather than a chain of calls, because `manual/zones.md` publishes this rule to
 /// whoever writes a zone, and a test in [`crate::zones`] holds the page to these two names.
 /// Review asked for it: the page promised a skip that nothing held the code to.
-pub(crate) const IGNORED_STARTS: [&str; 1] = ["."];
+pub(crate) const SKIPPED_STARTS: [&str; 1] = ["."];
 
 /// How the name of a file an editor left behind ends. Published the same way.
-pub(crate) const IGNORED_ENDS: [&str; 2] = ["~", ".tmp"];
+pub(crate) const SKIPPED_ENDS: [&str; 2] = ["~", ".tmp"];
 
 /// Watches the config directory and reconciles when something happens.
 ///
@@ -3815,6 +3857,37 @@ mod tests {
         );
     }
 
+    /// Each rule by a literal name, so the lists and these cases cannot move together. The rule of
+    /// `bootstrap.toml` is about the first component of a path, and a name alone never meets it.
+    #[test]
+    fn why_a_path_is_skipped() {
+        let cases: [(&str, Option<Skipped>); 8] = [
+            (".x", Some(Skipped::Starts("."))),
+            ("x~", Some(Skipped::Ends("~"))),
+            ("x.tmp", Some(Skipped::Ends(".tmp"))),
+            ("bootstrap.toml", Some(Skipped::Bootstrap)),
+            ("bootstrap.toml/x", Some(Skipped::Bootstrap)),
+            ("notes/.x", Some(Skipped::Starts("."))),
+            ("zones/a/bootstrap.toml", None),
+            ("server.toml", None),
+        ];
+        for (path, why) in cases {
+            assert_eq!(skipped(Path::new(path)), why, "{path}");
+        }
+        for (name, skip) in [
+            (".x", true),
+            ("x~", true),
+            ("x.tmp", true),
+            ("bootstrap.toml", false),
+        ] {
+            assert_eq!(
+                skipped_name(std::ffi::OsStr::new(name)).is_some(),
+                skip,
+                "{name}"
+            );
+        }
+    }
+
     #[test]
     fn what_is_ignored_and_what_is_not() {
         for name in [
@@ -3825,10 +3898,16 @@ mod tests {
             "zones/.git/config",
             ".server.toml.123.4.tmp",
         ] {
-            assert!(ignored(Path::new(name)), "{name} should be ignored");
+            assert!(
+                skipped(Path::new(name)).is_some(),
+                "{name} should be ignored"
+            );
         }
         for name in ["server.toml", "node.toml", "zones/home-arpa/zone.toml"] {
-            assert!(!ignored(Path::new(name)), "{name} should not be ignored");
+            assert!(
+                skipped(Path::new(name)).is_none(),
+                "{name} should not be ignored"
+            );
         }
     }
 
@@ -3839,22 +3918,22 @@ mod tests {
     /// so a build that read the first ending alone still passed it. Review found that.
     #[test]
     fn each_leftover_name_shape_is_skipped_on_its_own() {
-        for start in IGNORED_STARTS {
+        for start in SKIPPED_STARTS {
             let name = format!("{start}records.zone");
             assert!(
-                ignored_name(std::ffi::OsStr::new(&name)),
+                skipped_name(std::ffi::OsStr::new(&name)).is_some(),
                 "{name} is not skipped"
             );
         }
-        for end in IGNORED_ENDS {
+        for end in SKIPPED_ENDS {
             let name = format!("records.zone{end}");
             assert!(
-                ignored_name(std::ffi::OsStr::new(&name)),
+                skipped_name(std::ffi::OsStr::new(&name)).is_some(),
                 "{name} is not skipped"
             );
         }
         assert!(
-            !ignored_name(std::ffi::OsStr::new("records.zone")),
+            skipped_name(std::ffi::OsStr::new("records.zone")).is_none(),
             "a file somebody wrote is not skipped"
         );
     }

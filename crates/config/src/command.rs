@@ -399,6 +399,9 @@ mod remake;
 mod rollback;
 mod room;
 mod row_changes;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod skipped_names;
 mod thaw;
 mod updates;
 pub mod view;
@@ -896,7 +899,7 @@ impl ConfigManager {
             && path
                 .components()
                 .all(|part| matches!(part, std::path::Component::Normal(_)));
-        if !inside || crate::watcher::ignored(path) {
+        if !inside || crate::watcher::skipped(path).is_some() {
             return Ok(None);
         }
         if let Some(entry) = generation.manifest.iter().find(|entry| entry.path == path) {
@@ -965,7 +968,7 @@ impl ConfigManager {
             let path: PathBuf = entry.path.components().collect();
             let of_this_zone =
                 path.parent() == Some(inside.as_path()) && path.components().count() == 3;
-            if !of_this_zone || crate::watcher::ignored(&path) {
+            if !of_this_zone || crate::watcher::skipped(&path).is_some() {
                 continue;
             }
             let contents = read_recorded(&directory, entry).map_err(CommandError::Invalid)?;
@@ -989,7 +992,7 @@ impl ConfigManager {
                 CommandError::Invalid(ConfigError::unreadable(&on_disk, &error))
             })?;
             let path = inside.join(entry.file_name());
-            if crate::watcher::ignored(&path) || files.contains_key(&path) {
+            if crate::watcher::skipped(&path).is_some() || files.contains_key(&path) {
                 continue;
             }
             return Err(CommandError::Invalid(ConfigError::invalid(
@@ -1558,7 +1561,7 @@ impl ConfigManager {
         let mut running = FileSet::new();
         for entry in &generation.manifest {
             let path: PathBuf = entry.path.components().collect();
-            if crate::watcher::ignored(&path) || !touched.contains(&path) {
+            if crate::watcher::skipped(&path).is_some() || !touched.contains(&path) {
                 continue;
             }
             let Ok(contents) = read_recorded(&source, entry) else {
@@ -2417,6 +2420,11 @@ impl ConfigManager {
             return Ok(self.rollback_serials(files, current, now));
         }
 
+        // A name that the walk of the config root skips, before the base is read: the stage would
+        // write it and the manifest record it, and the next command, which reads the set by the
+        // walk, would drop it (`04-command-write-path.md`).
+        refuse_skipped_names(&command.payload, &self.roots)?;
+
         // This command's content is the current generation's content plus a change, so
         // the current one has to be what was recorded for it. Without this check, a
         // command on a server whose running generation was damaged copied the damage
@@ -2679,7 +2687,7 @@ fn collect_into(
         // pass over the configuration for as long as a file was open in an
         // editor. Found by review.
         if let Ok(relative) = path.strip_prefix(root)
-            && crate::watcher::ignored(relative)
+            && crate::watcher::skipped(relative).is_some()
         {
             continue;
         }
@@ -3215,14 +3223,14 @@ fn refuse_no_revision(payload: &Payload, roots: &Roots) -> Result<(), CommandErr
 /// in a batch. [`apply_payload`] touches no other entry of a set, which is what lets
 /// [`ConfigManager::already_running`] compare these alone. Every variant is named, so a new one
 /// says which files it touches here or does not build.
-fn touched_paths(payload: &Payload, paths: &mut BTreeSet<PathBuf>) {
+fn touched_paths(payload: &Payload, paths: &mut impl Extend<PathBuf>) {
     match payload {
         Payload::ReplaceFile { path, .. }
         | Payload::Set { path, .. }
         | Payload::Unset { path, .. }
         | Payload::CreateFile { path, .. }
         | Payload::DeleteFile { path } => {
-            paths.insert(path.clone());
+            paths.extend([path.clone()]);
         }
         Payload::Batch(members) | Payload::Thaw { files: members, .. } => {
             for member in members {
@@ -3238,6 +3246,49 @@ fn touched_paths(payload: &Payload, paths: &mut BTreeSet<PathBuf>) {
         | Payload::RecordChange(_)
         | Payload::Rollback { .. } => {}
     }
+}
+
+/// Refuse a payload that names a file under a name that the walk of the config root skips
+/// ([`crate::watcher::skipped`]): a name that starts with `.`, or ends with `~` or `.tmp`, or
+/// `bootstrap.toml` at the top. The walk, the watcher and the readers of a revision skip such a
+/// name, so a revision that held one would lose it at the next command, and a rollback could not
+/// put it back.
+///
+/// Each path is first held to the rule of a path of a file set (`generation::stays_inside`), so a
+/// path that leaves the config root, or starts with `./`, keeps the words it had. Every payload is
+/// read through [`touched_paths`], which names the paths of every variant.
+fn refuse_skipped_names(payload: &Payload, roots: &Roots) -> Result<(), CommandError> {
+    // In the order of the payload, so the first member of a batch that is refused is the one
+    // named.
+    let mut paths = Vec::new();
+    touched_paths(payload, &mut paths);
+    for path in &paths {
+        crate::generation::stays_inside(path).map_err(CommandError::Invalid)?;
+        if let Some(skipped) = crate::watcher::skipped(path) {
+            return Err(CommandError::Invalid(skipped_name_refusal(
+                &roots.config.path,
+                path,
+                skipped,
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The refusal of `path`, under the config root `root`, whose name the walk skips.
+pub(crate) fn skipped_name_refusal(
+    root: &Path,
+    path: &Path,
+    skipped: crate::watcher::Skipped,
+) -> ConfigError {
+    ConfigError::invalid(
+        &root.join(path),
+        "payload",
+        format!(
+            "{skipped}, and the walk of the config root skips such a name, so a command cannot \
+             write this path. Choose another name"
+        ),
+    )
 }
 
 /// Change a file set the way a payload says.
@@ -8992,19 +9043,6 @@ mod tests {
                 110,
             )
             .unwrap();
-        // A name the walk skips, which a command can still create (`04-command-write-path.md`).
-        manager
-            .submit(
-                command(
-                    "c3",
-                    Payload::CreateFile {
-                        path: PathBuf::from("notes/draft.md~"),
-                        content: "# left behind\n".into(),
-                    },
-                ),
-                120,
-            )
-            .unwrap();
         let revision = manager.generations.current().unwrap().unwrap();
         let node_text = String::from_utf8(
             manager.files_of(revision).unwrap()[Path::new("node.toml")]
@@ -9321,30 +9359,24 @@ mod tests {
     }
 
     /// A name the walk skips is no file of a revision to the reader of one file, as it is none to
-    /// the reader of the whole set, though a command can create one (`04-command-write-path.md`).
+    /// the reader of the whole set, even where such a file sits in the directory of the revision.
+    /// A command cannot write one any more (`04-command-write-path.md`), so the test puts it there.
     #[test]
     fn a_file_of_a_revision_is_none_where_the_walk_skips_its_name() {
         let (_dir, manager) = manager();
-        let draft = PathBuf::from("notes/draft.md~");
-        let applied = manager
-            .submit(
-                command(
-                    "c1",
-                    Payload::CreateFile {
-                        path: draft.clone(),
-                        content: "# left behind\n".into(),
-                    },
-                ),
-                100,
-            )
-            .unwrap();
-        assert!(
-            !manager
-                .files_of(applied.revision)
-                .unwrap()
-                .contains_key(&draft)
-        );
-        assert_eq!(manager.file_of(applied.revision, &draft).unwrap(), None);
+        let revision = manager.adopt(100).unwrap().unwrap();
+        let draft = PathBuf::from("draft.md~");
+        let there = manager.generations.directory(revision).join(&draft);
+        let directory = manager.generations.directory(revision);
+        let mode = std::fs::metadata(&directory).unwrap().permissions();
+        let mut open = mode.clone();
+        #[allow(clippy::permissions_set_readonly_false)]
+        open.set_readonly(false);
+        std::fs::set_permissions(&directory, open).unwrap();
+        std::fs::write(&there, "# left behind\n").unwrap();
+        std::fs::set_permissions(&directory, mode).unwrap();
+        assert!(!manager.files_of(revision).unwrap().contains_key(&draft));
+        assert_eq!(manager.file_of(revision, &draft).unwrap(), None);
     }
 
     /// One file of a revision is read alone, as its manifest records it: the bytes of a file the

@@ -3303,10 +3303,35 @@ fn read_passphrase(file: Option<&Path>) -> Result<Option<tadoru_core::Secret>, S
 /// A failure is a message on standard error and a non-zero code, because these
 /// run in a shell and in a deployment script.
 pub fn run(command: ConfigCommand, roots: &Roots) -> std::process::ExitCode {
+    match outcome_of(command, roots) {
+        Outcome::Done => std::process::ExitCode::SUCCESS,
+        Outcome::Failed(problem) => {
+            eprintln!("tadoru config: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+        Outcome::FailedQuietly => std::process::ExitCode::FAILURE,
+    }
+}
+
+/// What one `tadoru config` command ended as, for [`run`] and for a test that reads the words.
+fn outcome_of(command: ConfigCommand, roots: &Roots) -> Outcome {
+    // A name that the walk of the config root skips, such as `notes~`, is refused by the write
+    // path whatever the text holds, so `apply` and `edit` say so first: before the socket is
+    // probed, the file or standard input is read, `$EDITOR` is looked up or the state root is
+    // claimed, and so before a revision number is spent (`04-command-write-path.md`).
+    let named = match &command {
+        ConfigCommand::Apply { file, as_file } => submission_name(file, as_file.as_deref())
+            .and_then(|name| check_name(&roots.config.path, &name)),
+        ConfigCommand::Edit { file } => check_name(&roots.config.path, file),
+        _ => Ok(()),
+    };
+    if let Err(problem) = named {
+        return Outcome::Failed(problem);
+    }
     // The socket is asked about only by the commands that would use it. `validate`
     // reads one file alone where the socket cannot be reached, and `show` reads the
     // generation, so neither stops because a socket cannot be reached. Found by review.
-    let outcome = match command {
+    match command {
         ConfigCommand::Validate { file, json, alone } => validate(&file, roots, json, alone),
         ConfigCommand::Show { setting, json } => show(roots, setting.as_deref(), json).into(),
         ConfigCommand::Apply { file, as_file } => match answering(roots) {
@@ -3324,15 +3349,6 @@ pub fn run(command: ConfigCommand, roots: &Roots) -> std::process::ExitCode {
             Ok(None) => rollback(roots, revision).into(),
             Err(problem) => Outcome::Failed(problem),
         },
-    };
-
-    match outcome {
-        Outcome::Done => std::process::ExitCode::SUCCESS,
-        Outcome::Failed(problem) => {
-            eprintln!("tadoru config: {problem}");
-            std::process::ExitCode::FAILURE
-        }
-        Outcome::FailedQuietly => std::process::ExitCode::FAILURE,
     }
 }
 
@@ -6081,25 +6097,38 @@ fn may_be_absent(name: &str) -> bool {
     name == config::blocking::FILE || name == config::clients::FILE
 }
 
+/// The name a submission carries, from `--as-file` or the name of the path, without reading it.
+fn submission_name(from: &str, as_file: Option<&str>) -> Result<String, String> {
+    if from == "-" {
+        return as_file.map(ToString::to_string).ok_or_else(|| {
+            "reading standard input needs --as-file to say which config file it is".to_string()
+        });
+    }
+    Ok(as_file.map(ToString::to_string).unwrap_or_else(|| {
+        Path::new(from).file_name().map_or_else(
+            || from.to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }))
+}
+
+/// Refuse a name that a command cannot write, under the config root `root`, with the words of the
+/// write path (`config::check_file_name`).
+fn check_name(root: &Path, name: &str) -> Result<(), String> {
+    config::check_file_name(Path::new(name), root).map_err(|error| error.to_string())
+}
+
 /// The name and the text a submission carries, from a path or from standard input.
 fn read_submission(from: &str, as_file: Option<&str>) -> Result<(String, String), String> {
+    let name = submission_name(from, as_file)?;
     if from == "-" {
-        let name = as_file
-            .ok_or("reading standard input needs --as-file to say which config file it is")?;
         let mut text = String::new();
         std::io::stdin()
             .read_to_string(&mut text)
             .map_err(|error| format!("standard input: {error}"))?;
-        return Ok((name.to_string(), text));
+        return Ok((name, text));
     }
-    let path = Path::new(from);
-    let name = as_file.map(ToString::to_string).unwrap_or_else(|| {
-        path.file_name().map_or_else(
-            || from.to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        )
-    });
-    let text = std::fs::read_to_string(path).map_err(|error| format!("{from}: {error}"))?;
+    let text = std::fs::read_to_string(from).map_err(|error| format!("{from}: {error}"))?;
     Ok((name, text))
 }
 
@@ -10251,6 +10280,39 @@ mod tests {
 
         let problem = show(&roots, Some("nodots"), false).expect_err("not a setting");
         assert!(problem.contains("<file>.<setting>"), "{problem}");
+    }
+
+    /// `config apply` and `config edit` of a name that the walk of the config root skips are
+    /// refused with the words of the write path, with the server stopped, before a revision number
+    /// is spent: the running revision stays 1 and the next change is revision 2. The file and the
+    /// editor are not asked for, so neither a missing file nor a missing `$EDITOR` comes first.
+    #[test]
+    fn apply_and_edit_refuse_a_name_the_walk_skips() {
+        let (dir, roots) = adopted();
+        // A file that is not there: the name is refused before the file is read.
+        let file = dir.path().join("no-such-file");
+        let skipped = ConfigCommand::Apply {
+            file: file.to_str().unwrap().to_string(),
+            as_file: Some(String::from("notes~")),
+        };
+        assert_eq!(
+            outcome_of(skipped, &roots).problem().unwrap(),
+            format!(
+                "{}, setting payload: has a name that ends with `~`, and the walk of the config \
+                 root skips such a name, so a command cannot write this path. Choose another name",
+                roots.config.path.join("notes~").display()
+            )
+        );
+        let edit = ConfigCommand::Edit {
+            file: String::from(".server.toml"),
+        };
+        let refused = outcome_of(edit, &roots).problem().unwrap();
+        assert!(refused.contains("starts with `.`"), "{refused}");
+        let server = dir.path().join("server.toml");
+        std::fs::write(&server, "# after\n").unwrap();
+        apply(&roots, server.to_str().unwrap(), None).unwrap();
+        let manager = ConfigManager::open(&roots).unwrap();
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
     }
 
     /// A file goes in as a command, so it gets a revision and an audit row with

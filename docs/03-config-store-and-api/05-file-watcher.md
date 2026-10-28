@@ -109,6 +109,10 @@ a symbolic link anywhere in the config root. Refusing it before checking whether
 the name is ignored stopped every pass for as long as a file was open in an
 editor, which is exactly when passes matter. So the name is checked first.
 
+The command path refuses a change that names such a file, through the same
+function (`watcher::skipped`), so a command cannot write what the next pass would
+not see (`04-command-write-path.md`).
+
 ### One unreadable thing stops the whole pass
 
 Anything in the config root that is neither a plain file nor a directory refuses the pass. A

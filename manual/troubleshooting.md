@@ -47,6 +47,34 @@ They are the way out of a bad configuration. They take effect, and the log says
 `A rollback, a restore or the recovery of a staged revision activates all the same`, with the same
 names. Each update that grows a zone is then refused until there is room again.
 
+## A file name the configuration skips
+
+The config root skips what an editor leaves behind, so a change cannot write a file under such a
+name. The server refuses it, and the last good configuration keeps serving:
+
+```
+tadoru config: ./data/config/notes~, setting payload: has a name that ends with `~`, and the walk of the config root skips such a name, so a command cannot write this path. Choose another name
+```
+
+| The refusal says                         | The name                                                    |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| has a name that starts with `.`          | Any part of the path starts with a dot, such as `.notes`    |
+| has a name that ends with `~`            | Any part of the path ends with `~`, such as `notes~`        |
+| has a name that ends with `.tmp`         | Any part of the path ends with `.tmp`                       |
+| is bootstrap.toml or a path inside it    | `bootstrap.toml` at the top, which says where the roots are |
+
+Choose another name. `tadoru config apply` and `tadoru config edit` say this before they look for a
+server on the socket, read the file or look up the editor, so no revision number is spent. The API
+has no route today that takes a file name from a request. Where a change names such a file another
+way, the server refuses it, and the change is a revision of its own, which says `failed`. Through
+the API that refusal is a `422` whose `type` is `/problems/invalid-configuration`, with the `file`
+and the `setting` `payload`.
+
+A path that leaves the config root, such as `../notes`, or that starts with `./`, is refused
+before this check with words of its own, which say that the path leaves the directory or holds a
+`.` component. A delete of such a path is refused this way too, with the same `422`, rather than
+as a file that is not there.
+
 ## A blocklist this server will not take
 
 `blocking.toml` holds entries rather than settings. So a refusal names the source or the

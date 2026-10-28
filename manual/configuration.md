@@ -1827,7 +1827,8 @@ A file under `zones/` that is neither `zone.toml` nor `records.zone` is refused,
 directory inside a zone. A note beside `server.toml` costs nobody an answer, and a stray file
 under `zones/` looks like a zone this server answers for. What your editor leaves behind is the
 exception: a name that starts with `.`, or ends with `~` or `.tmp`, is skipped here and
-everywhere else in the config root.
+everywhere else in the config root. A change cannot write a file under such a name:
+`tadoru config apply` and `tadoru config edit` refuse it, and so does the server.
 
 The limits: 200 zones, 100,000 records in one zone, 300,000 names in one zone, 1,000,000 records
 in all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A revision past one of them is refused, and the

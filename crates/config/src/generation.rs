@@ -1226,7 +1226,7 @@ pub(crate) fn digest_of(contents: &[u8]) -> [u8; 32] {
 /// would rewrite a generation that is meant to be immutable. Both would still
 /// verify afterwards, because the manifest would describe what was written.
 /// Found by review.
-fn stays_inside(path: &Path) -> Result<(), ConfigError> {
+pub(crate) fn stays_inside(path: &Path) -> Result<(), ConfigError> {
     use std::path::Component;
 
     let mut components = path.components().peekable();

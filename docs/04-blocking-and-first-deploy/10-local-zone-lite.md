@@ -481,7 +481,7 @@ that task is ticked a zone is checked and answers nothing.
       link reference definition. Markdown renders the last one as nothing, so a claim written that
       way is a claim no reader sees. These tests match text rather than parse Markdown, so refusing
       is the honest answer.
-- [x] A test putting each skipped name shape through `ignored_name` on its own, which the review
+- [x] A test putting each skipped name shape through `skipped_name` (then `ignored_name`) on its own, which the review
       asked for after the list test landed. The lists hold what the page names, and this holds the
       code to the lists. The older test does not: each of its names starts with a dot or ends with a
       tilde, so a build that read the first ending alone still passed it. `records.zone.tmp` is the

@@ -529,6 +529,27 @@ mod tests {
         assert_eq!(invalid.status, 422);
     }
 
+    /// A change of a file under a name that the walk of the config root skips is a 422 of an
+    /// invalid configuration that names the file and the payload. The write path and
+    /// `config::check_file_name` refuse it with the same words; no route builds such a name, so
+    /// this holds the mapping, not a route.
+    #[test]
+    fn a_name_the_walk_skips_is_an_invalid_configuration() {
+        let root = std::path::Path::new("/etc/tadoru");
+        let error = config::check_file_name(std::path::Path::new("notes~"), root)
+            .expect_err("a name that ends with ~");
+        let problem = Problem::from(&CommandError::Invalid(error));
+        assert_eq!(problem.status, 422);
+        assert_eq!(problem.kind, "/problems/invalid-configuration");
+        assert_eq!(problem.file.as_deref(), Some("/etc/tadoru/notes~"));
+        assert_eq!(problem.setting.as_deref(), Some("payload"));
+        assert_eq!(
+            problem.detail,
+            "has a name that ends with `~`, and the walk of the config root skips such a name, \
+             so a command cannot write this path. Choose another name"
+        );
+    }
+
     /// A media type is case-insensitive, and a parameter after it changes nothing.
     #[test]
     fn a_json_type_is_recognized_however_it_is_spelled() {

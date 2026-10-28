@@ -239,6 +239,19 @@ pub fn checked_files() -> [&'static str; 5] {
     ]
 }
 
+/// Refuse a path, from the config root `root`, that a command cannot write: one that is not a plain
+/// relative path, or whose name the walk of the config root skips (a name that starts with `.`, or
+/// ends with `~` or `.tmp`, or `bootstrap.toml` at the top). The same rule the write path applies
+/// first (`04-command-write-path.md`), called by `tadoru config apply` and `edit` so the refusal
+/// comes before a revision number is spent on it.
+pub fn check_file_name(path: &Path, root: &Path) -> Result<(), ConfigError> {
+    generation::stays_inside(path)?;
+    match watcher::skipped(path) {
+        Some(skipped) => Err(command::skipped_name_refusal(root, path, skipped)),
+        None => Ok(()),
+    }
+}
+
 /// Check one config file's text, the way the write path checks it.
 ///
 /// By the file's **name**, because that is what says how to read it. A file this
