@@ -62,7 +62,7 @@ pub struct InFlight<T> {
     /// Whether this one feeds the coalescing metrics. The pipeline's does. Root priming has one of
     /// its own with one slot, and its gauge of one or zero would overwrite the pipeline's.
     counted: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-flight"))]
     after_send: AfterSend,
     /// Every join, the leaders' included, so a test can count how often a caller joined.
     #[cfg(test)]
@@ -226,7 +226,7 @@ impl<T> InFlight<T> {
             asking: Mutex::new(HashMap::new()),
             limit,
             counted: true,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-flight"))]
             after_send: AfterSend(Mutex::new(None)),
             #[cfg(test)]
             joins: std::sync::atomic::AtomicUsize::new(0),
@@ -367,7 +367,7 @@ impl<T> Leader<T> {
     pub fn finish(self, answer: T) {
         self.asking.tally.answered.store(true, Ordering::Relaxed);
         self.asking.answer.send_modify(|slot| *slot = Some(answer));
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-flight"))]
         self.flight.after_send.run();
         // `self` is dropped here, which forgets the question.
     }
@@ -380,10 +380,10 @@ impl<T> Drop for Leader<T> {
 }
 
 /// What a test runs inside the next leader's finish, after the send and before the leader leaves.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-flight"))]
 struct AfterSend(Mutex<Option<Box<dyn FnOnce() + Send>>>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-flight"))]
 impl AfterSend {
     fn run(&self) {
         let hook = locked(&self.0).take();
@@ -393,17 +393,18 @@ impl AfterSend {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-flight"))]
 impl std::fmt::Debug for AfterSend {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("AfterSend")
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-flight"))]
 impl<T> InFlight<T> {
     /// Run `hook` once, in the next leader's finish, after its answer went out and before it
-    /// leaves. A test joins there, which no ordering of tasks can arrange.
+    /// leaves. A test joins there, which no ordering of tasks can arrange. Only in tests, and with
+    /// the `test-flight` feature for the tests of the pipeline.
     pub fn after_send(&self, hook: impl FnOnce() + Send + 'static) {
         *locked(&self.after_send.0) = Some(Box::new(hook));
     }
@@ -631,6 +632,114 @@ mod tests {
         };
         assert!(flight.is_empty(), "the leader left");
         assert_eq!(late.recv().await, Some(9));
+    }
+
+    /// What one join came to, once every leader has finished or gone.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Came {
+        Took(u32),
+        Closed,
+        Led,
+    }
+
+    /// Play one flight for `asked` with two waiters, the first joining at point `at[0]` and the
+    /// second at `at[1]`. Point 0 is before the finish, 1 is between the send and the leader
+    /// leaving, and 2 is after it left. A leader that leaves without an answer has points 0 and 1
+    /// alone. A waiter that leads the next flight leaves it without an answer.
+    async fn play(answer: Option<u32>, at: [u8; 2]) -> [Came; 2] {
+        let flight = flight();
+        let asked = request("www");
+        let joins = Arc::new(Mutex::new(Vec::new()));
+        let join_at = |point: u8, into: &Mutex<Vec<Joined<u32>>>| {
+            for when in at {
+                if when == point {
+                    into.lock().unwrap().push(flight.join(&asked));
+                }
+            }
+        };
+        let Joined::Leader(leader) = flight.join(&asked) else {
+            panic!("lead");
+        };
+        join_at(0, &joins);
+        match answer {
+            Some(answer) => {
+                let inside = at.iter().filter(|when| **when == 1).count();
+                let joined = join_after_the_send(&flight, &asked, inside);
+                leader.finish(answer);
+                joins.lock().unwrap().append(&mut joined.lock().unwrap());
+                join_at(2, &joins);
+            }
+            None => {
+                drop(leader);
+                join_at(1, &joins);
+            }
+        }
+
+        let joins = std::mem::take(&mut *joins.lock().unwrap());
+        let mut leaders = Vec::new();
+        let mut waiting = Vec::new();
+        for joined in joins {
+            match joined {
+                Joined::Leader(leader) => {
+                    leaders.push(leader);
+                    waiting.push(None);
+                }
+                Joined::Waiter(waiter) => waiting.push(Some(waiter)),
+                Joined::Refused => panic!("one question is far below the bound"),
+            }
+        }
+        drop(leaders);
+        let mut came = Vec::new();
+        for waiter in waiting {
+            came.push(match waiter {
+                None => Came::Led,
+                Some(mut waiter) => {
+                    let heard = tokio::time::timeout(Duration::from_secs(5), waiter.recv())
+                        .await
+                        .expect("every leader is gone, so every waiter hears something");
+                    heard.map_or(Came::Closed, Came::Took)
+                }
+            });
+        }
+        assert!(flight.is_empty(), "a question outlived its leaders");
+        came.try_into().expect("two waiters")
+    }
+
+    /// Every place two waiters can join one flight. Each takes the answer, hears that the leader
+    /// went away without one, or leads the next flight. A second waiter that joins after the first
+    /// one led waits on that next flight, and none of the cases loses a waiter.
+    #[tokio::test]
+    async fn every_join_point_takes_the_answer_or_leads_the_next_flight() {
+        use Came::{Closed, Led, Took};
+        let answered = [
+            ([0, 0], [Took(7), Took(7)]),
+            ([0, 1], [Took(7), Took(7)]),
+            ([0, 2], [Took(7), Led]),
+            ([1, 1], [Took(7), Took(7)]),
+            ([1, 2], [Took(7), Led]),
+            // The first leads the next flight and the second waits on it. That flight ends with
+            // no answer here, so the second hears it close.
+            ([2, 2], [Led, Closed]),
+        ];
+        for (at, expected) in answered {
+            assert_eq!(
+                play(Some(7), at).await,
+                expected,
+                "an answer, joined at {at:?}"
+            );
+        }
+        let vanished = [
+            ([0, 0], [Closed, Closed]),
+            ([0, 1], [Closed, Led]),
+            ([1, 1], [Led, Closed]),
+        ];
+        for (at, expected) in vanished {
+            assert_eq!(
+                play(None, at).await,
+                expected,
+                "no answer, joined at {at:?}"
+            );
+        }
     }
 
     /// The answer kept for a late waiter lives as long as that waiter and no longer. The leader
