@@ -29,6 +29,15 @@ impl WitnessCommandKind {
             Self::Reset => "reset",
         }
     }
+
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "accept" => Some(Self::Accept),
+            "raise" => Some(Self::Raise),
+            "reset" => Some(Self::Reset),
+            _ => None,
+        }
+    }
 }
 
 /// What a row of the witness says: F, W, the digest, its version and the state. The zone and the

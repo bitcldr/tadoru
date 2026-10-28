@@ -22,6 +22,7 @@ use crate::open::{Durability, Migration, open};
 
 mod ledger_prune;
 mod record_changes;
+mod witness_commands;
 
 pub use ledger_prune::{
     LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS, LEDGER_MARGIN_SECONDS,
@@ -353,6 +354,11 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 16,
         statements: "ALTER TABLE commands ADD COLUMN changes TEXT;",
+    },
+    // The audit rows of the commands of the serial witness, and its mark (ADR-194).
+    Migration {
+        version: 17,
+        statements: witness_commands::MIGRATION_17,
     },
 ];
 
