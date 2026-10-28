@@ -1571,8 +1571,10 @@ the comparison of a label is a slice comparison that reads the whole label eithe
 case the design text feared, and it is not the bad one.
 
 **The bad case is many labels in a full table.** The scan compares label by label, so it pays once
-for each label an entry shares with the candidate. One lookup of the candidate above makes 16,384 label
-comparisons, counted by walking the entries by hand: 8,254 for the entries that end in `a`, 8,128 for those that end in `b`, and 2 for the
+for each label an entry shares with the candidate. The test
+`a_miss_on_names_of_many_labels_compares_up_to_every_label_of_every_entry` counts these, which does
+not move with the load of the machine. One lookup of the candidate above makes 16,384 label
+comparisons: 8,254 for the entries that end in `a`, 8,128 for those that end in `b`, and 2 for the
 short ones. It costs 60 microseconds, about 3.7 ns a comparison, against 63 nanoseconds for the map,
 which is 950 times. Written as chains, the same lookup makes the same comparisons and follows 56
 pointers, and costs 64 microseconds. A name of 127 labels that misses everywhere is 127 lookups,
@@ -1601,5 +1603,6 @@ costs the owner a few labels. Any client that the server answers can ask for the
 transport, and makes the server pay: 35 milliseconds over UDP, and over a stream transport (TCP,
 DoT, DoH, DoQ) the whole cost of the message, with padding on an encrypted transport writing
 the plan again, up to three more times (`08-encrypted-transports/05-padding.md`). The message needs the two long names
-first, to fill the table, and every other name must differ from them. This is open. The choices are a cap on the work for one name, or a map in place of the
+first, to fill the table, and every other name must differ from them. This is open, and is an item of
+`02-name-compression.md`. The choices are a cap on the work for one name, or a map in place of the
 scan once the table is large.

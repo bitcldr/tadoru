@@ -246,7 +246,7 @@ that is 127 lookups, 5.5 milliseconds. The bound by arithmetic is twice that
 entries bounds one lookup, not a message: about 246 such names fit in 65,535
 bytes, and `write_within` writes the answer twice when it overflows. That is 2.6
 seconds over a stream transport and 35 milliseconds in a datagram of 1232 bytes.
-That is open.
+The task list holds that as an open item.
 
 **The table has a size limit.** A lookup is a linear scan, so an unbounded table
 makes a large message cost quadratic time to write. The table stops at 256
@@ -309,7 +309,19 @@ the name the failed one recorded.
       a prefix and on a full table. The scan wins on a small message, and a
       prefix shared inside a label costs it nothing extra. It loses by 950 times
       on names of many labels in a full table. The measurement is an ignored test
-      in `compress.rs`, and the numbers are in `docs/99-reference/benchmarks.md`.
+      in `compress.rs`, a normal test counts the comparisons of the worst case,
+      and the numbers are in `docs/99-reference/benchmarks.md`.
+- [ ] Bound the work of the offsets table on names of many labels. A full table
+      and names of 127 labels that share their leading labels with it cost 5.5
+      ms a name (1,390,015 label comparisons; the bound by arithmetic is
+      2,080,768), against 6 microseconds for a map. An answer of such names costs
+      35 ms in a datagram of 1232 bytes and 2.6 s in a stream message of 65,535
+      bytes (TCP, DoT, DoH, DoQ), which `write_within` writes twice, and padding
+      can write again. The owner of a zone, or an upstream, supplies the names;
+      any client that the server answers triggers the write. Choose between a cap
+      on the lookups for one name, and a map once the table is large. The test
+      `a_miss_on_names_of_many_labels_compares_up_to_every_label_of_every_entry`
+      holds the count of the worst case, and the fix has to lower it.
 - [x] Fuzz target: `Name::parse` on arbitrary buffers at every offset, asserting the
       end offset stays in the buffer and that a parsed name survives a write and
       reparse. See `08-fuzzing.md`; first run was clean over about 2.3 million
