@@ -4,7 +4,7 @@ use super::*;
 
 const HALF: u32 = 1 << 31;
 
-fn store() -> (tempfile::TempDir, SerialWitness) {
+pub(super) fn store() -> (tempfile::TempDir, SerialWitness) {
     let dir = tempfile::tempdir().unwrap();
     let (store, opened) = SerialWitness::open(dir.path()).unwrap();
     assert_eq!(opened, WitnessOpened::New);
@@ -12,7 +12,7 @@ fn store() -> (tempfile::TempDir, SerialWitness) {
 }
 
 /// The lowercased wire form of `text`, such as `home.arpa`.
-fn apex(text: &str) -> Vec<u8> {
+pub(super) fn apex(text: &str) -> Vec<u8> {
     let mut wire = Vec::new();
     for label in text.split('.').filter(|label| !label.is_empty()) {
         wire.push(u8::try_from(label.len()).unwrap());
@@ -24,7 +24,13 @@ fn apex(text: &str) -> Vec<u8> {
 
 /// A row of `name` with F `first`, W `serial`, the digest of 32 octets `digest` of version 1,
 /// and `state`.
-fn row(name: &str, first: u32, serial: u32, digest: u8, state: WitnessState) -> WitnessRow {
+pub(super) fn row(
+    name: &str,
+    first: u32,
+    serial: u32,
+    digest: u8,
+    state: WitnessState,
+) -> WitnessRow {
     WitnessRow {
         apex: apex(name),
         first,
@@ -37,12 +43,12 @@ fn row(name: &str, first: u32, serial: u32, digest: u8, state: WitnessState) -> 
     }
 }
 
-fn served(name: &str, first: u32, serial: u32) -> WitnessRow {
+pub(super) fn served(name: &str, first: u32, serial: u32) -> WitnessRow {
     row(name, first, serial, 1, WitnessState::Served)
 }
 
 /// A connection of its own to the file of `dir`, as a hand edit would use.
-fn by_hand(dir: &tempfile::TempDir) -> Connection {
+pub(super) fn by_hand(dir: &tempfile::TempDir) -> Connection {
     Connection::open(dir.path().join(FILE)).unwrap()
 }
 
@@ -77,7 +83,7 @@ fn rows(store: &SerialWitness) -> Vec<WitnessRow> {
 }
 
 /// The problem of a refused write of `kind`, or a panic naming what came instead.
-fn refusal(result: Result<(), StoreError>, kind: &str) -> String {
+pub(super) fn refusal(result: Result<(), StoreError>, kind: &str) -> String {
     match result {
         Err(StoreError::WitnessRefused {
             kind: refused,
@@ -93,6 +99,32 @@ fn lose_history(dir: &tempfile::TempDir) {
     by_hand(dir)
         .execute("UPDATE store SET history_lost = 50", [])
         .unwrap();
+}
+
+/// When the audited commands of these tests run, in seconds since 1970: 2026-10-28.
+pub(super) const NOW: i64 = 1_793_188_800;
+
+/// Write `writes` as one audited command of a fresh id, with the intent that the store gives for
+/// them, and settle its entry `applied` where the rows landed.
+pub(super) fn audited(store: &SerialWitness, writes: &[WitnessWrite]) -> Result<(), StoreError> {
+    let kind = writes
+        .first()
+        .and_then(WitnessWrite::command_kind)
+        .unwrap_or(WitnessCommandKind::Reset);
+    let intent = store.intent_of(kind, writes)?;
+    let file = store.file().unwrap();
+    let command = AppliedCommand {
+        command: new_command_id(),
+        kind,
+        lineage: file.lineage,
+        history_lost: file.history_lost,
+        fingerprint: intent.fingerprint(),
+    };
+    store.record_command(&command, writes, NOW)?;
+    store
+        .settle_applied(command.command, AppliedState::Applied, NOW)
+        .unwrap();
+    Ok(())
 }
 
 /// A file opened again is `Existing`, and gives the same rows, each column read back, the same
@@ -235,11 +267,13 @@ fn rows_past_the_bound_read_apart_and_the_good_rows_still_read() {
     }
 
     // The way out: a reset takes the row, and F becomes W.
-    store
-        .record(&[WitnessWrite::Reset {
+    audited(
+        &store,
+        &[WitnessWrite::Reset {
             apex: apex("c.test"),
-        }])
-        .unwrap();
+        }],
+    )
+    .unwrap();
     let read = store.read_all().unwrap();
     assert_eq!(read.past_bound, [past("a.test", 5, 5 + HALF)]);
     let reset = read
@@ -520,13 +554,15 @@ fn each_way_in_past_the_limit_is_refused() {
     store
         .record(&[WitnessWrite::Serve(served("h7.test", 1, 2))])
         .unwrap();
+    audited(
+        &store,
+        &[WitnessWrite::Forget {
+            apex: apex("h8.test"),
+        }],
+    )
+    .unwrap();
     store
-        .record(&[
-            WitnessWrite::Forget {
-                apex: apex("h8.test"),
-            },
-            WitnessWrite::Serve(served("new.test", 1, 1)),
-        ])
+        .record(&[WitnessWrite::Serve(served("new.test", 1, 1))])
         .unwrap();
     assert_eq!(rows(&store).len(), MAX_WITNESS_ROWS);
 }
@@ -628,18 +664,22 @@ fn a_reset_moves_the_first_serial_and_drops_the_row_of_an_apex_with_no_zone() {
     let (_dir, store) = store();
     let fenced = row("home.arpa", 10, 20, 1, WitnessState::Fenced);
     store.record(&[WitnessWrite::Import(fenced)]).unwrap();
-    store
-        .record(&[WitnessWrite::Reset {
-            apex: apex("home.arpa"),
-        }])
-        .unwrap();
+    let reset = WitnessWrite::Reset {
+        apex: apex("home.arpa"),
+    };
+    // A reset is audited, so a batch of a writer does not take it.
+    let problem = refusal(store.record(std::slice::from_ref(&reset)), "reset");
+    assert!(problem.contains("audited"), "{problem}");
+    audited(&store, &[reset]).unwrap();
     assert_eq!(rows(&store), [served("home.arpa", 20, 20)]);
 
-    store
-        .record(&[WitnessWrite::Forget {
+    audited(
+        &store,
+        &[WitnessWrite::Forget {
             apex: apex("home.arpa"),
-        }])
-        .unwrap();
+        }],
+    )
+    .unwrap();
     assert_eq!(rows(&store), []);
     for write in [
         WitnessWrite::Reset {
@@ -649,7 +689,7 @@ fn a_reset_moves_the_first_serial_and_drops_the_row_of_an_apex_with_no_zone() {
             apex: apex("home.arpa"),
         },
     ] {
-        let problem = refusal(store.record(&[write]), "reset");
+        let problem = refusal(audited(&store, &[write]), "reset");
         assert!(problem.contains("no row"), "{problem}");
     }
 }
