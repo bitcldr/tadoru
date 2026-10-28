@@ -673,3 +673,70 @@ async fn a_viewer_reads_the_difference() {
     let (status, _, _) = call(&router, unsigned).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+/// A revision that an older build recorded with `.notes`, a name that the walk of the config root
+/// skips: the list says it is not restorable, the difference answers the rollback's 422, and the
+/// rollback refuses it with the same words and the same file, under the state root, also where its
+/// directory holds a file that the record does not name. Control: the revision before it stays
+/// restorable. The switch of an older build needs debug assertions.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_revision_with_a_skipped_name_is_refused_alike_by_the_list_the_difference_and_the_rollback()
+ {
+    let (_dir, _state, router, manager) = served();
+    let before = submit(&manager, "before", replace("server.toml", "# before\n"));
+    manager.older_build_for_tests(true);
+    let legacy = submit(&manager, "legacy", create(".notes", "# a note\n"));
+    manager.older_build_for_tests(false);
+    submit(&manager, "next", replace("server.toml", "# next\n"));
+
+    let (status, _, body) = call(&router, get("/api/revisions")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows: Value = serde_json::from_str(&body).unwrap();
+    let restorable = |revision: u64| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["revision"] == revision)
+            .map(|row| row["restorable"].clone())
+    };
+    assert_eq!(restorable(legacy), Some(json!(false)), "{rows}");
+    assert_eq!(restorable(before), Some(json!(true)), "control: {rows}");
+
+    let detail = format!(
+        "has a name that starts with `.`, and the walk of the config root skips such a name. \
+         Revision {legacy} was recorded with the file, so a rollback cannot put back all that it \
+         held. Choose another revision"
+    );
+    let uri = format!("/api/revisions/{legacy}/difference");
+    // Then with an ordinary file in its directory that the record does not name, which a rollback
+    // refuses for a reason of its own: the reason of the name still comes first, in both.
+    for damaged in [false, true] {
+        if damaged {
+            let extra = manager.generations().directory(legacy).join("extra.toml");
+            std::fs::write(extra, "# extra\n").unwrap();
+            // A change in between, so the rollback is a command of its own rather than a retry
+            // that the first refusal answers.
+            submit(&manager, "between", replace("server.toml", "# between\n"));
+        }
+        let (status, _, body) = call(&router, get(&uri)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let difference: Value = serde_json::from_str(&body).unwrap();
+        let (status, body) = rollback(&router, legacy, None).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        let refused: Value = serde_json::from_str(&body).unwrap();
+        for answer in [&difference, &refused] {
+            assert_eq!(
+                answer["type"], "/problems/invalid-configuration",
+                "{answer}"
+            );
+            assert_eq!(answer["detail"], detail.as_str(), "{damaged}: {answer}");
+            assert_eq!(
+                answer["file"],
+                format!("generations/{legacy}/.notes"),
+                "{answer}"
+            );
+            assert_eq!(answer["setting"], "generation", "{answer}");
+        }
+    }
+}

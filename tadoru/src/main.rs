@@ -319,7 +319,8 @@ impl Args {
 /// zero rather than a panic: a wrong timestamp in an audit row is better than a
 /// server that will not start.
 /// A line at debug of target `tadoru::start` that names a step of the start, so a test reads
-/// their order from the log: the recovery done, the revision published, the prunes of the start
+/// their order from the log: the recovery done, the pass over the config root done, the revision
+/// published, the prunes of the start
 /// run, the updates answered, the timer of the checkpoints started (task 9b of `07-zone-types.md`,
 /// task L2c of `10-dynamic-updates-later.md`).
 fn start_step(step: &'static str) {
@@ -866,6 +867,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         );
     }
 
+    // A file that the running revision records under a name that the walk skips, which an older
+    // build could write: said once, before the adoption and the pass below read by the walk and
+    // leave it out (`04-command-write-path.md`).
+    cli::skipped_names_at_start(&manager);
+
     // The configuration files as they stand become the first generation, if
     // there is not one already. Everything after this compares against a
     // generation, and on a first boot there is none to compare against.
@@ -901,6 +907,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             tracing::error!(%error, "could not read the configuration files at startup");
         }
     }
+    start_step("reconciled");
 
     // No fallback to the defaults here, and that is the point. Once a
     // generation is running, a file that is missing is somebody's deletion:

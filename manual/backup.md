@@ -57,6 +57,16 @@ the revision and says to run the backup again.
 Both archives restore, and both give a server that starts. The difference is how far back
 a rollback can reach afterwards.
 
+An older build could write a revision that records a file under a name that the config root
+skips, such as `.notes`. A backup, with the server running or stopped, carries that revision with
+its history, and says on a line of its own that a rollback to it is refused, with the words of
+that refusal. A restore of the archive does not change that:
+
+```
+revision 2 is in the archive with its history, and a rollback to it is refused, after a
+restore too: generations/2/.notes, setting generation: has a name that starts with `.`, ...
+```
+
 A backup beside a running server holds `prune.lock` in the state root while it copies. That
 lock keeps the prune of a journal out of the copy. Where the server prunes a journal
 at that moment, the backup waits for the prune to end. The server makes the file at its start,
@@ -126,6 +136,11 @@ restore leaves such a journal as it is.
 It also compares the files of one generation against each other. A group that names a source
 `blocking.toml` does not define is refused here too, and nothing in your state root is
 touched. [When something is refused](troubleshooting.md) has that refusal and the way out.
+
+An older build could write a revision that records a file under a name that the config root
+skips, such as `.notes` or `notes~`. The restore says so on a line of its own, with the
+revision it records, which leaves that file out. A file at that path in the config root is left as
+it is, and none is made where there was none.
 
 An older generation of the archive, which a rollback can make active again, is checked with less
 than the newest one. It is not refused because a `[[forward]]` or a stub zone sits below a cut

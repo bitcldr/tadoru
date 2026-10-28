@@ -2178,6 +2178,25 @@ fn backup(
     passphrase_file: Option<&Path>,
     version: &str,
 ) -> Result<(), String> {
+    backup_reporting(
+        roots,
+        output,
+        telemetry,
+        passphrase_file,
+        version,
+        &mut std::io::stdout(),
+    )
+}
+
+/// Everything `backup` does, with its report written to `report`, so a test reads it.
+fn backup_reporting(
+    roots: &Roots,
+    output: Option<PathBuf>,
+    telemetry: bool,
+    passphrase_file: Option<&Path>,
+    version: &str,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
 
     // The lock when nothing holds it, and no lock when a server does. A backup does not
@@ -2326,8 +2345,11 @@ fn backup(
         ));
     }
 
-    println!("wrote {}", backed.archive.display());
-    println!(
+    let mut say = |line: String| {
+        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))
+    };
+    say(format!("wrote {}", backed.archive.display()))?;
+    say(format!(
         "revision {}, {} files, {} of them encrypted",
         backed.manifest.revision,
         backed.manifest.entries.len(),
@@ -2337,7 +2359,7 @@ fn backup(
             .iter()
             .filter(|entry| entry.encrypted)
             .count()
-    );
+    ))?;
     // The revisions the archive holds, from the archive rather than from the list this
     // asked for. Pruning can take one while the copy runs, and a generation copied part
     // way through a delete is left out whole, so the two counts differ. Reporting the
@@ -2350,30 +2372,59 @@ fn backup(
         } else {
             "revisions"
         };
-        println!(
+        say(format!(
             "taken beside a running server, carrying {carried} {plural} of the \
              configuration. One it left out is one a restore of this archive cannot roll \
              back to"
-        );
+        ))?;
         if let Some(asked) = asked
             && asked > carried
         {
-            println!(
+            say(format!(
                 "{} more changed while this ran and are not in the archive. The server \
                  deletes old revisions as changes land, and a revision this leaves out \
                  is one a restore of this archive cannot roll back to",
                 asked - carried
-            );
+            ))?;
+        }
+    }
+    // A revision in the archive whose record names a file under a name that the walk of the
+    // config root skips, which an older build could write. It verifies, so it travels with its
+    // history, and a rollback to it is refused before and after a restore, with these words
+    // (`04-command-write-path.md`).
+    for revision in archived_revisions(&backed.manifest) {
+        if let Some(refused) = manager
+            .skipped_refusal(revision)
+            .map_err(|error| error.to_string())?
+        {
+            say(format!(
+                "revision {revision} is in the archive with its history, and a rollback to it \
+                 is refused, after a restore too: {refused}"
+            ))?;
         }
     }
     if backed.manifest.encryption.is_some() {
-        println!(
+        say(String::from(
             "the secrets are encrypted with the passphrase you gave. It is not stored, \
              and an archive whose passphrase is lost is a backup of the configuration \
-             and not of the secrets"
-        );
+             and not of the secrets",
+        ))?;
     }
     Ok(())
+}
+
+/// The revisions whose generations `manifest` carries, oldest first.
+fn archived_revisions(manifest: &state::backup::Manifest) -> std::collections::BTreeSet<u64> {
+    manifest
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let mut parts = entry.path.components();
+            (parts.next()?.as_os_str() == "generations")
+                .then(|| parts.next()?.as_os_str().to_str()?.parse().ok())
+                .flatten()
+        })
+        .collect()
 }
 
 /// Put an archive back.
@@ -2726,6 +2777,11 @@ fn restore_reporting(
     let manager = open(roots)?;
     restore_step("after the manager")?;
 
+    // A file of the restored revision under a name that the walk skips, read before the adoption,
+    // which reads the restored revision by the walk and so leaves the file out of the revision it
+    // records. Said once the adoption has named that revision.
+    let skipped = skipped_names(&manager);
+
     // The restore itself becomes a revision, so it is in the history rather than an
     // event outside it. The command log came from the archive, so this is the first
     // entry after whatever the archive held.
@@ -2770,6 +2826,10 @@ fn restore_reporting(
             ));
         }
     };
+
+    for line in skipped_names_at_restore(skipped.as_ref(), revision) {
+        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
+    }
 
     restore_step("after the adoption")?;
 
@@ -7101,6 +7161,67 @@ const CONFIG_WAY_OUT: &str = "Use the management API while the server runs, or s
 const RESTORE_WAY_OUT: &str = "Stop the process that holds it, which is usually the \
                                server. Run this again, and start the server afterwards";
 
+/// The files that the running revision records under a name that the walk of the config root
+/// skips, which a build before the write path refused such a name could write. Read before
+/// anything is adopted, because an adoption reads by the walk and so leaves the file out.
+fn skipped_names(manager: &ConfigManager) -> Option<config::SkippedFiles> {
+    manager.skipped_in_current().unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not read the record of the running revision");
+        None
+    })
+}
+
+/// One line for each path of `found`, in the words `say` gives it, each logged as a warning once
+/// and returned for a caller that prints them.
+fn said_of_skipped(
+    found: Option<&config::SkippedFiles>,
+    say: impl Fn(u64, &Path) -> String,
+) -> Vec<String> {
+    let Some(found) = found else {
+        return Vec::new();
+    };
+    found
+        .paths
+        .iter()
+        .map(|path| {
+            let line = say(found.revision, path);
+            tracing::warn!(revision = found.revision, path = %path.display(), "{line}");
+            line
+        })
+        .collect()
+}
+
+/// What a start says of each such file, before it adopts or reconciles: it serves the revision, and
+/// a copy of the file may remain in the config root, where nothing deletes it.
+pub(crate) fn skipped_names_at_start(manager: &ConfigManager) -> Vec<String> {
+    said_of_skipped(skipped_names(manager).as_ref(), |revision, path| {
+        format!(
+            "revision {revision} records {}, a name that the walk of the config root skips: the \
+             next change leaves it out of the configuration, a rollback to revision {revision} \
+             is refused, and a copy of it may remain in the config root, outside every revision",
+            path.display()
+        )
+    })
+}
+
+/// What a restore says of each such file of the revision it restored, `found` as it read them
+/// before its adoption, once the adoption made `recorded` the running revision: the revision that
+/// runs leaves the file out, and a file at that path in the config root is left as it is.
+fn skipped_names_at_restore(found: Option<&config::SkippedFiles>, recorded: u64) -> Vec<String> {
+    said_of_skipped(found, |revision, path| {
+        let path = path.display();
+        let after = if recorded == revision {
+            format!("the restore keeps revision {revision}, whose files leave it out")
+        } else {
+            format!("the restore records revision {recorded} without it")
+        };
+        format!(
+            "revision {revision} records {path}, a name that the walk of the config root skips: \
+             {after}, and a file at that path in the config root is left as it is"
+        )
+    })
+}
+
 /// A manager for a stopped server, with the refusals that belong to this node installed.
 ///
 /// The preflight here runs `crate::node_refusals` and binds nothing. This command line has no
@@ -10690,6 +10811,146 @@ mod tests {
             audit.iter().map(|row| row.id.as_str()).collect::<Vec<_>>()
         );
         assert!(manager.generations().current().unwrap().is_some());
+    }
+
+    /// A restore of an archive whose running revision an older build wrote with `.notes`, a name
+    /// that the walk of the config root skips, says so once, with the revision that runs after it:
+    /// over the same root, and onto a new machine whose config root never held the file. The file
+    /// that the projection wrote stays where it is, and none appears where there was none. The
+    /// switch of an older build needs debug assertions.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_restore_says_once_that_the_restored_revision_records_a_skipped_name() {
+        let (dir, roots) = adopted();
+        {
+            let manager = open(&roots).unwrap();
+            manager.older_build_for_tests(true);
+            let created = config::Command {
+                id: config::CommandId::new("older-build").unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: Payload::CreateFile {
+                    path: PathBuf::from(".notes"),
+                    content: "# a note\n".into(),
+                },
+            };
+            assert_eq!(manager.submit(created, 100).unwrap().revision, 2);
+        }
+        let archive = dir.path().join("backup.tar.gz");
+        backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+
+        let fresh = tempfile::tempdir().unwrap();
+        let elsewhere = |name: &str| Decided {
+            path: fresh.path().join(name),
+            source: Source::Flag,
+        };
+        let new_machine = Roots {
+            config: elsewhere("config"),
+            state: elsewhere("state"),
+            runtime: elsewhere("run"),
+        };
+        for (target, copy) in [(&roots, true), (&new_machine, false)] {
+            let mut report = Vec::new();
+            restore_reporting(target, &archive, None, true, "0.1.0", &mut report).unwrap();
+            let report = String::from_utf8(report).unwrap();
+            let lines: Vec<&str> = report
+                .lines()
+                .filter(|line| line.contains(".notes"))
+                .collect();
+            // The adoption records revision 3, without the file: read after it, nothing would
+            // be said.
+            let running = open(target).unwrap().generations().current().unwrap();
+            assert_eq!(running, Some(3));
+            assert_eq!(
+                lines,
+                [
+                    "revision 2 records .notes, a name that the walk of the config root skips: the \
+                  restore records revision 3 without it, and a file at that path in the config \
+                  root is left as it is"
+                ],
+                "{report}"
+            );
+            assert_eq!(target.config.path.join(".notes").exists(), copy);
+        }
+    }
+
+    /// A backup beside a running server carries a revision that an older build wrote with
+    /// `.notes`, with its history, and says on a line of its own that a rollback to it is refused,
+    /// with the words of that rollback. After a restore of the archive, the rollback gives the
+    /// same words. Review found the online backup reported it as one to roll back to (RWC-001).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_backup_says_which_revision_a_rollback_after_its_restore_refuses() {
+        let (dir, roots) = adopted();
+        {
+            let manager = open(&roots).unwrap();
+            manager.older_build_for_tests(true);
+            let created = config::Command {
+                id: config::CommandId::new("older-build").unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: Payload::CreateFile {
+                    path: PathBuf::from(".notes"),
+                    content: "# a note\n".into(),
+                },
+            };
+            assert_eq!(manager.submit(created, 100).unwrap().revision, 2);
+            manager.older_build_for_tests(false);
+            let next = config::Command {
+                id: config::CommandId::new("next").unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: Payload::Set {
+                    path: PathBuf::from("server.toml"),
+                    setting: String::from("max_retries"),
+                    value: String::from("7"),
+                },
+            };
+            assert_eq!(manager.submit(next, 200).unwrap().revision, 3);
+        }
+        let archive = dir.path().join("backup.tar.gz");
+        let mut said = Vec::new();
+        {
+            // The lock held, the lock of pruning made and a server on the socket, as a running
+            // server has them.
+            let _server = state::Owner::take(&roots.state.path).unwrap();
+            state::prune_lock::PruneLock::make(&roots.state.path).unwrap();
+            fake_server(&roots.runtime.path, |_| http("200 OK", "", ""));
+            backup_reporting(
+                &roots,
+                Some(archive.clone()),
+                false,
+                None,
+                "0.1.0",
+                &mut said,
+            )
+            .unwrap();
+            std::fs::remove_file(roots.runtime.path.join(crate::socket::SOCKET)).unwrap();
+        }
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            said.contains("taken beside a running server, carrying 3 revisions"),
+            "{said}"
+        );
+        let refused = "generations/2/.notes, setting generation: has a name that starts with `.`, \
+                       and the walk of the config root skips such a name. Revision 2 was recorded \
+                       with the file, so a rollback cannot put back all that it held. Choose \
+                       another revision";
+        let lines: Vec<&str> = said
+            .lines()
+            .filter(|line| line.contains(".notes"))
+            .collect();
+        assert_eq!(
+            lines,
+            [format!(
+                "revision 2 is in the archive with its history, and a rollback to it is \
+                 refused, after a restore too: {refused}"
+            )],
+            "{said}"
+        );
+
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        assert_eq!(rollback(&roots, 2).unwrap_err(), refused);
     }
 
     /// A restore of an older archive over a state root with later generations finishes: the
