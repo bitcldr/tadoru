@@ -379,6 +379,12 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       `bootstrap.toml` or a path inside it at the top). Before, the stage wrote it and the manifest
       recorded it, and the next command, which reads the set by the walk, dropped it. Found by
       review in phase 09, in `04-zone-files.md`.
+- [ ] Keep every test hook of the `test-support` feature out of a release build. A build with
+      `cargo build --release --all-targets` turns the feature on through the dev-dependencies, so
+      hooks such as `note_due_for_tests` (`command/checkpoint.rs`) and
+      `fail_journal_step_for_tests` (`command/remake.rs`) compile into it. Gate each one on
+      `debug_assertions` as well, as the switch of an older build already is, and test that a
+      release build has none. Found by the review of the task above.
 - [x] `Rollback`, as a new revision copying an old one's content, checked against
       the manifest that revision was recorded with. A generation that has grown or
       lost a file since is refused rather than restored. ADR-019 records why a
