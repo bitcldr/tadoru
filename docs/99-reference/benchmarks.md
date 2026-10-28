@@ -1486,3 +1486,120 @@ criterion, the median of three runs. The journals are those of the section above
 
 `read` costs the same: it runs the one loop of the outline now. The outline costs 27% to 31% less
 than `read`. It checks every record as `read` does, and keeps none.
+
+## The offsets table of the name writer: a scan against a byte-keyed map
+
+Measured 2026-10-27 in release mode, on the code of the commit that records it, on top of
+`ad5e4115`. The machine is an AMD EPYC 9R14 with 16 cores, Linux 5.10. Other builds ran beside it, at
+a load average of 3 to 4, so the scan moves by up to 25 percent from run to run, and the map by less
+than 3. Each process was pinned to one core. The numbers come from
+`cargo test --release -p dns-proto --lib -- --ignored measure_the_offsets_table --nocapture`, which
+is `crates/dns-proto/src/compress.rs`, three runs and the median of the three. Each figure in a run
+is the median of seven timings, and the two figures of the whole writer the median of five.
+
+The question is the one `02-name-compression.md` left open. `NameOffsets` keeps a vector of
+offsets and scans it, comparing the candidate with the bytes already in the output buffer, label
+by label, and following a pointer where it meets one. The other side is a `HashMap` keyed by the
+bytes of the suffix, which allocates one key per entry and stops learning at the same 256
+entries. It runs with SipHash, the default, and with FNV-1a, which the test writes out itself so
+that it adds no dependency. Both sides walk a name one suffix at a time, and every name is parsed
+once before the timing, so neither side pays for the parse. The test
+`the_map_walk_writes_what_the_table_writes` checks that the map walk writes the same bytes as
+`Name::write_compressed`, chains included. The walk of the map has no chain depths, so it is a
+little cheaper than a real map table would be.
+
+Four kinds of name fill a table of 256 entries:
+
+- Hosts of 24 bytes under `example.com`, such as `mail-server-cluster-0001`. Any two share their
+  first 20 bytes, so a comparison reads far into a label before it fails. 254 hosts and the two
+  entries of `example.com` fill the table.
+- Long names: `a.a. ... a.a.` of 127 labels, the most a name can hold, and `a.a. ... a.b.` of 127
+  labels, and two names of one label. The entries are the suffixes of the long names, 127 and 126
+  labels down to 1. A candidate of 127 labels, `a.a. ... a.z.`, shares its leading labels with
+  every entry for as long as the entry lasts.
+- Long names as chains: the same 256 entries, written the way a message writes them when the longer
+  names come last. A name of 120 labels in full, then each longer name as a label and a pointer to
+  the one before, up to 127 labels. The seven longest names of each run are chains of 1 to 7 pointers,
+  which is as deep as the chain limit of 8 offers as a target.
+- Chains of 8: 32 groups of 8 names, each a label and a pointer to the one before, so the depths
+  run from 0 to 7. The candidate shares 7 labels with the entries and differs in the last.
+
+Lookups, in nanoseconds for one call of `find`:
+
+| Case                                          | Entries | Offsets | SipHash map | FNV map |
+| --------------------------------------------- | ------- | ------- | ----------- | ------- |
+| Hosts, miss that shares 20 bytes              | 16      | 93      | 23          | 41      |
+| Hosts, miss that shares 20 bytes              | 64      | 383     | 23          | 41      |
+| Hosts, miss that shares 20 bytes              | 256     | 1,475   | 23          | 41      |
+| Hosts, miss that differs in the first byte    | 256     | 1,235   | 22          | 41      |
+| Hosts, hit on the first host                  | 256     | 18      | 27          | 39      |
+| Hosts, hit on the last host                   | 256     | 1,555   | 26          | 39      |
+| Long names, miss, 126 labels shared           | 256     | 60,263  | 63          | 273     |
+| Long names, miss, first label differs         | 256     | 1,177   | 64          | 280     |
+| Long names as chains, miss, 126 labels shared | 256     | 63,744  | 64          | 274     |
+| Chains of 8, miss, 7 labels shared            | 256     | 6,308   | 21          | 20      |
+
+Writing names, in nanoseconds for one name written:
+
+| Case                                                 | Offsets   | SipHash map | FNV map |
+| ---------------------------------------------------- | --------- | ----------- | ------- |
+| 30 writes of 10 hosts, from an empty start           | 66        | 80          | 101     |
+| 2,000 late hosts, full table of hosts                | 1,522     | 50          | 61      |
+| 8 late names of 8 labels, full table of chains       | 38,312    | 186         | 191     |
+| 8 late names of 127 labels, full table of long names | 5,476,441 | 5,589       | 19,101  |
+| The same, the longest names as chains                | 6,912,524 | 5,566       | 18,907  |
+
+A late name is one that comes after the table filled, so none of them is ever recorded and each
+write is a miss that every entry has to refuse. A name of 127 labels is 127 suffix lookups, one for
+each label that misses. Whole answers, through `write_within`, in milliseconds for one query, with
+the two long names first and 246 names of 125 labels after them, each in a set of its own:
+
+| Limit                | Milliseconds |
+| -------------------- | ------------ |
+| 1232, a UDP datagram | 34.6         |
+| 65,535, a stream     | 2,611        |
+
+**The scan is right for a small message.** For the 10 hosts of a small answer it is the fastest of
+the three, 66 ns a name against 80 for the map with SipHash, with the runs of the scan at 66 to 67
+and those of the map at 78 to 80. It allocates nothing per name. The cached target of 512 byte
+answers writes a few names, so this is the case that the server lives in. FNV loses to SipHash
+because it hashes one byte at a time, and a name is tens of bytes.
+
+**Inside one label, a shared prefix costs nothing extra.** A miss that shares 20 bytes costs the
+scan no more than one that differs in the first byte (1,475 against 1,235 for 256 entries), because
+the comparison of a label is a slice comparison that reads the whole label either way. That is the
+case the design text feared, and it is not the bad one.
+
+**The bad case is many labels in a full table.** The scan compares label by label, so it pays once
+for each label an entry shares with the candidate. One lookup of the candidate above makes 16,384 label
+comparisons, counted by walking the entries by hand: 8,254 for the entries that end in `a`, 8,128 for those that end in `b`, and 2 for the
+short ones. It costs 60 microseconds, about 3.7 ns a comparison, against 63 nanoseconds for the map,
+which is 950 times. Written as chains, the same lookup makes the same comparisons and follows 56
+pointers, and costs 64 microseconds. A name of 127 labels that misses everywhere is 127 lookups,
+1,390,015 comparisons, and 5.5 milliseconds, against 5.6 microseconds for the map. As chains it
+costs 6.9 milliseconds. The pointers of the chains of 8 cost less, 6.3 microseconds for one lookup,
+about 25 ns for each entry: a pointer adds a jump and not the comparison of a label.
+
+These are close to the worst case that a table of 256 entries can be made to cost, and that case is
+bounded by arithmetic. No entry is walked past the end of the candidate, so a lookup makes at most
+256 times 127 comparisons, which is 32,512, and a name of 127 labels at most 256 times (1 + 2 + ...
++ 127), which is 2,080,768, or about 8 milliseconds at this speed. The entries are suffixes of names,
+which shorten by one label each, and a pointer chain adds at most seven entries to a run, so a fill
+cannot reach the bound. The fill above reaches half of it: 16,384 and 1,390,015.
+
+The limit of 256 entries bounds one lookup, not a message. A name of 127 labels is 255 bytes, so a
+message of 65,535 bytes holds about 246 of them, and about 31,000 suffix lookups. Written through
+`write_within`, which writes the answer once to find where it overflows and once more without the
+record that did, a stream message of that kind costs 2.6 seconds, on this machine. A datagram of
+1232 bytes holds four such records. The writer finds the overflow at the fifth and writes the first
+four again, which is about six name writes of the long kind, and takes 35 milliseconds. A cached or
+forwarded answer with such names costs that much on every query that it answers.
+
+Who supplies the names and who makes the server write them are two parties. The owner of a zone
+that this server serves, or an upstream that it forwards to, supplies the names, and a long name
+costs the owner a few labels. Any client that the server answers can ask for them, over any
+transport, and makes the server pay: 35 milliseconds over UDP, and over a stream transport (TCP,
+DoT, DoH, DoQ) the whole cost of the message, with padding on an encrypted transport writing
+the plan again, up to three more times (`08-encrypted-transports/05-padding.md`). The message needs the two long names
+first, to fill the table, and every other name must differ from them. This is open. The choices are a cap on the work for one name, or a map in place of the
+scan once the table is large.

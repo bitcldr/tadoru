@@ -231,10 +231,22 @@ vector of `(offset, chain depth)` scanned in order. Two reasons:
 - A message holds tens of distinct names. A vector of offsets holds no name
   bytes at all, because the bytes are already in the output buffer.
 
-This is a judgement, not a measurement. There is no benchmark comparing it with
-a map, and the cases that would decide it are misses that share a prefix, deep
-chains, and a full table. `docs/99-reference/benchmarks.md` is where such a
-result goes.
+This began as a judgement and is now measured
+(`docs/99-reference/benchmarks.md`, "The offsets table of the name writer"). For
+a small message the scan is the faster, 66 ns a name against 80 for a map with
+the default hasher, and it allocates nothing. A miss that shares a prefix inside
+one label costs no more than any other miss. Chains are measured too, up to the
+7 pointers that the chain limit offers: a pointer adds a jump, not a comparison.
+What costs is the number of entries, and the number of labels they share with the
+name. The scan compares label by label, so a name of 127 labels that shares its
+leading labels with the entries of two such names makes 16,384 comparisons for one
+lookup, 60 microseconds, 950 times the map. It makes 1,390,015 to write, because
+that is 127 lookups, 5.5 milliseconds. The bound by arithmetic is twice that
+(256 entries of 127 labels: 2,080,768 comparisons for a name). The limit of 256
+entries bounds one lookup, not a message: about 246 such names fit in 65,535
+bytes, and `write_within` writes the answer twice when it overflows. That is 2.6
+seconds over a stream transport and 35 milliseconds in a datagram of 1232 bytes.
+That is open.
 
 **The table has a size limit.** A lookup is a linear scan, so an unbounded table
 makes a large message cost quadratic time to write. The table stops at 256
@@ -293,9 +305,11 @@ the name the failed one recorded.
       `example.com` costs one label plus a pointer.
 - [x] Bound the chain of pointers the writer builds, so it cannot produce a
       message its own parser rejects with `TooManyPointerJumps`.
-- [ ] Benchmark the offsets table against a byte-keyed map, on misses that share
-      a prefix and on a full table. The current choice is reasoned, not
-      measured (see the Design section).
+- [x] Benchmark the offsets table against a byte-keyed map, on misses that share
+      a prefix and on a full table. The scan wins on a small message, and a
+      prefix shared inside a label costs it nothing extra. It loses by 950 times
+      on names of many labels in a full table. The measurement is an ignored test
+      in `compress.rs`, and the numbers are in `docs/99-reference/benchmarks.md`.
 - [x] Fuzz target: `Name::parse` on arbitrary buffers at every offset, asserting the
       end offset stays in the buffer and that a parsed name survives a write and
       reparse. See `08-fuzzing.md`; first run was clean over about 2.3 million
