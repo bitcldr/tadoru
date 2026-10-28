@@ -216,53 +216,103 @@ impl<'a> Name<'a> {
 - Hashing/equality case-folds ASCII only; bytes 0x80+ pass through untouched (IDNA,
   phase 18, works on the presentation layer, never the wire).
 - The writer keeps a `NameOffsets` table of the names already in the message
-  (`compress.rs`). It stores offsets only, not name bytes, so it allocates
-  nothing per name: a lookup compares the candidate against the bytes already in
-  the output buffer, following a pointer when it meets one.
+  (`compress.rs`). It stores offsets only, not name bytes: a lookup compares the
+  candidate with the bytes already in the output buffer.
 
-The plan said a `HashMap<u64, u16>` of name-hash to offset. The built table is a
-vector of `(offset, chain depth)` scanned in order. Two reasons:
+The plan said a `HashMap<u64, u16>` of name-hash to offset. The table is first
+built as a vector of `(offset, chain depth)` scanned in order, and is now a
+suffix index. Two reasons hold for both forms:
 
 - Comparing against the buffer keeps the comparison exact. A hash of the name
   cannot say whether two spellings that differ only in case are the same bytes,
   and the 0x20 defense in phase 05 depends on the case the sender chose
   surviving. A byte-keyed map can do this too, so this is a reason to compare
   bytes, not a reason against a map.
-- A message holds tens of distinct names. A vector of offsets holds no name
-  bytes at all, because the bytes are already in the output buffer.
+- A message holds tens of distinct names. Offsets hold no name bytes at all,
+  because the bytes are already in the output buffer.
 
-This began as a judgement and is now measured
-(`docs/99-reference/benchmarks.md`, "The offsets table of the name writer"). For
-a small message the scan is the faster, 66 ns a name against 80 for a map with
-the default hasher, and it allocates nothing. A miss that shares a prefix inside
-one label costs no more than any other miss. Chains are measured too, up to the
-7 pointers that the chain limit offers: a pointer adds a jump, not a comparison.
-What costs is the number of entries, and the number of labels they share with the
-name. The scan compares label by label, so a name of 127 labels that shares its
-leading labels with the entries of two such names makes 16,384 comparisons for one
-lookup, 60 microseconds, 950 times the map. It makes 1,390,015 to write, because
-that is 127 lookups, 5.5 milliseconds. The bound by arithmetic is twice that
-(256 entries of 127 labels: 2,080,768 comparisons for a name). The limit of 256
-entries bounds one lookup, not a message: about 246 such names fit in 65,535
-bytes, and `write_within` writes the answer twice when it overflows. That is 2.6
-seconds over a stream transport and 35 milliseconds in a datagram of 1232 bytes.
-The task list holds that as an open item.
+**Why the scan went.** The scan was measured
+(`docs/99-reference/benchmarks.md`, "The offsets table of the name writer"). It
+won on a small message, 66 ns a name against 80 for a map with the default
+hasher. But it asked for each suffix of a name in turn and compared it with
+every entry, label by label. A name of 127 labels that shares its leading
+labels with the entries of two such names makes 1,390,015 comparisons, 5.5
+milliseconds. About 246 such names fit in 65,535 bytes, and `write_within`
+writes the answer twice when it overflows: 2.6 seconds over a stream transport
+and 35 milliseconds in a datagram of 1232 bytes. The owner of a zone or an
+upstream supplies such names, and any client that the server answers triggers
+the write.
 
-**The table has a size limit.** A lookup is a linear scan, so an unbounded table
-makes a large message cost quadratic time to write. The table stops at 256
-entries. The count is of suffixes, not of names: a name of `n` labels adds up to
-`n` entries, so a few names with very many labels fill it on their own. A full
-table still matches, so compression continues against everything already in it;
-what stops is learning new targets. In the worst case a name that first appears
-after the table filled is written in full every time it repeats.
+**The suffix index.** Every name in the table is one label and the name it is a
+label of, its parent. The parent is in the table too, or it is the root. So the
+names form a tree from the root, one node for each distinct name, and two copies
+of a name are one node. A node holds where its label sits in the buffer, its
+newest child, its next older sibling, and its target: the first copy of the name,
+by offset, below the chain limit.
+
+A write walks the candidate from its last label to its first, one child a level,
+and stops at the first label that has no node. Of the nodes it passed, the one of
+the longest suffix with a target becomes the pointer. That is the copy the scan
+chose: the scan took the first entry, by offset, that held the longest suffix
+below the chain limit. The labels before the pointer are written out and recorded
+as the scan recorded them, in order, until the table holds 256 suffixes or offset
+16383 passes. Nodes are made only for the labels below the first miss; a label
+whose node the walk found gives that node a target where it had none. A name is
+put in the tree only after it is written, so it never points into itself.
+
+The walk compares a label with each node it passes, once, and the nodes it
+passes are children of different parents. The read back compares each label of
+the suffix and the root. So a name of `n` labels costs at most the node count
+and `n + 1` comparisons. The late name of 127 labels costs 4 comparisons and
+about 360 ns, against 5.5 ms for the scan, about 15,000 times less. The answer
+of such names that took 2.6 s over a stream transport takes 0.5 ms. What the
+index does not improve is many siblings under one parent: a late name among 254
+hosts under one name still compares with every host, 1.2 to 1.5 microseconds,
+as the scan did; a map takes 50 ns. The task list holds that as an open item.
+
+**The pointer is read back.** Before the writer emits a pointer, it reads the
+copy at the target from the buffer and compares it with the suffix, as the scan
+did for every entry (`matches_at` in `compress.rs`). A wrong node therefore
+costs compression, never a wrong name. On a machine at a load of 1, a small
+message costs 81 to 84 ns a name against 59 to 64 for the scan, 27 to 42
+percent more. Without the read back the index took 72 ns, so the read back is
+about 10 ns of the difference. It stays, by a choice of 2026-10-27: about 20 ns
+a name on a small answer, for a worst case about 15,000 times smaller.
+
+The index writes the same bytes as the scan for every sequence of names,
+checkpoints and rewinds. The scan stays as a reference for the tests
+(`compress/scan.rs`), and the golden tests of the pipeline and the third attempt
+of the truncating writer did not move. A caller that cuts the buffer without a
+rewind leaves targets in removed bytes. The read back refuses such a target and
+drops it, so that a later copy can take its place, and the cut only loses
+compression. The scan can still find a copy that the index has forgotten, so
+after such a cut the bytes can differ. No writer in the crate cuts a buffer
+under a live table: the truncating writer starts a new table for each attempt,
+and the record writer rewinds.
+
+**The table has a size limit.** The table records at most 256 suffixes. The count
+is of suffixes, not of names: a name of `n` labels adds up to `n`, so a few names
+with very many labels fill it on their own. A full table still matches, so
+compression continues against everything already in it; what stops is learning
+new targets. In the worst case a name that first appears after the table filled
+is written in full every time it repeats. The limit came from the cost of the
+scan; it stays because the bytes depend on it.
+
+The index holds at most 382 nodes: one for each recorded suffix, and at most 126
+for the labels of the one name inside which the recording stopped. Those labels
+are the parents of the ones it did record. Recording never starts again once it
+stops, and a rewind returns to an earlier state, so no second name adds more.
+So 382 cannot be passed: 255 names of one label and then a new name of 127
+labels reach it exactly. A name that would pass it records nothing, which keeps
+every node whole.
 
 **The table has a chain limit.** A pointer can aim at a name that itself ends in
 a pointer, which builds a chain. Every reader limits how far it follows one, ours
 at 64 jumps, so a writer that ignores the depth produces a message its own parser
 rejects. Sixty-six records named `a.`, `a.a.`, up to 66 labels do exactly that in
-about 1200 bytes. Each entry therefore carries the depth of the name written
-there, and a name already at the limit is not offered as a target. The limit is
-8, far inside every reader's budget.
+about 1200 bytes. Each copy that the table records therefore carries the depth
+of the name written there, and the target of a node is only a copy below the
+limit. The limit is 8, far inside every reader's budget.
 
 `NameOffsets` also holds where the message starts inside the output buffer,
 because a pointer names an offset from the start of the message and TCP puts a
@@ -331,7 +381,11 @@ new table on an empty buffer.
 - [x] Step 2 of 6: keep the scan as a reference, and a test that compares the
       bytes of the table with those of the scan on many sequences of names
       (`compress/scan.rs`).
-- [ ] Step 3 of 6: the suffix index in place of the scan.
+- [x] Step 3 of 6: the suffix index in place of the scan. It writes the same
+      bytes, and a late name of 127 labels costs about 360 ns in place of 5.5 ms.
+      A small message costs 81 to 84 ns a name against 59 to 64 for the scan,
+      because the writer reads each pointer back from the buffer before it
+      writes it.
 - [ ] Step 4 of 6: hold the index to the rules that the scan kept by reading
       every entry back: a node is not made twice, the node limit leaves no node
       half made, a target that does not hold the name is refused, and a cut
