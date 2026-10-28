@@ -4,7 +4,7 @@
 //! It stays to hold the table to it. The table must write the same bytes as
 //! this scan for every sequence of names, and the tests check that.
 
-use super::{MAX_CHAIN, MAX_ENTRIES, NameOffsets, matches_at, wire};
+use super::{Comparisons, MAX_CHAIN, MAX_ENTRIES, NameOffsets, matches_at, wire};
 use crate::Name;
 
 /// One suffix already written, and what it costs to point at it.
@@ -28,6 +28,8 @@ pub(crate) struct ScanCheckpoint {
 pub(crate) struct ScanOffsets {
     pub(super) entries: Vec<Entry>,
     pub(super) origin: usize,
+    /// What the scan compared.
+    pub(super) comparisons: Comparisons,
 }
 
 impl ScanOffsets {
@@ -36,6 +38,7 @@ impl ScanOffsets {
         Self {
             entries: Vec::new(),
             origin,
+            comparisons: Comparisons::default(),
         }
     }
 
@@ -101,7 +104,13 @@ impl ScanOffsets {
         self.entries
             .iter()
             .find(|entry| {
-                entry.chain < MAX_CHAIN && matches_at(message, usize::from(entry.offset), suffix)
+                entry.chain < MAX_CHAIN
+                    && matches_at(
+                        message,
+                        usize::from(entry.offset),
+                        suffix,
+                        &self.comparisons,
+                    )
             })
             .map(|entry| (entry.offset, entry.chain))
     }
