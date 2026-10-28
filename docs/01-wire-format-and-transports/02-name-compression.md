@@ -328,8 +328,9 @@ new table on an empty buffer.
       upstream, supplies the names; any client that the server answers triggers
       the write. The plan is a suffix index keyed by the parent name, which
       writes the same bytes as the scan.
-- [ ] Step 2 of 6: keep the scan as a reference, and a test that compares the
-      bytes of the table with those of the scan on many sequences of names.
+- [x] Step 2 of 6: keep the scan as a reference, and a test that compares the
+      bytes of the table with those of the scan on many sequences of names
+      (`compress/scan.rs`).
 - [ ] Step 3 of 6: the suffix index in place of the scan.
 - [ ] Step 4 of 6: hold the index to the rules that the scan kept by reading
       every entry back: a node is not made twice, the node limit leaves no node
