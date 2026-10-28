@@ -408,3 +408,491 @@ mod tests {
         assert!(!matches_at(cycle, 0, &[b'a'; 300]));
     }
 }
+
+/// The measurement behind the table of offsets: a linear scan of offsets against a map keyed by the
+/// bytes of a suffix. The result is in `docs/99-reference/benchmarks.md`.
+///
+/// Run it with
+/// `cargo test --release -p dns-proto --lib -- --ignored measure_the_offsets_table --nocapture`.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod measure {
+    use super::*;
+    use crate::Name;
+    use std::collections::HashMap;
+    use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    /// FNV-1a, which a map of short keys can use in place of SipHash. Written here so the
+    /// measurement adds no dependency.
+    struct Fnv(u64);
+
+    impl Default for Fnv {
+        fn default() -> Self {
+            Self(0xcbf2_9ce4_8422_2325)
+        }
+    }
+
+    impl Hasher for Fnv {
+        fn finish(&self) -> u64 {
+            self.0
+        }
+
+        fn write(&mut self, bytes: &[u8]) {
+            for byte in bytes {
+                self.0 ^= u64::from(*byte);
+                self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+
+    /// The names already written, as a map from the bytes of a suffix to where it starts. Each
+    /// key is an allocation of its own, because the map cannot read it from the output buffer.
+    /// It stops learning at the same 256 entries as the table.
+    struct ByteMap<S> {
+        map: HashMap<Vec<u8>, u16, S>,
+    }
+
+    /// What the walk of a name asks of the structure that holds the targets.
+    trait Targets {
+        fn find(&self, out: &[u8], suffix: &[u8]) -> Option<u16>;
+        fn record(&mut self, out_len: usize, suffix: &[u8]);
+        /// Write one name the way the structure's own writer does.
+        fn write(&mut self, out: &mut Vec<u8>, name: &Name<'_>);
+    }
+
+    impl Targets for NameOffsets {
+        fn find(&self, out: &[u8], suffix: &[u8]) -> Option<u16> {
+            NameOffsets::find(self, out, suffix).map(|(offset, _)| offset)
+        }
+
+        fn record(&mut self, out_len: usize, _suffix: &[u8]) {
+            NameOffsets::record(self, out_len);
+        }
+
+        fn write(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
+            name.write_compressed(out, self);
+        }
+    }
+
+    impl<S: BuildHasher> Targets for ByteMap<S> {
+        fn find(&self, _out: &[u8], suffix: &[u8]) -> Option<u16> {
+            self.map.get(suffix).copied()
+        }
+
+        fn record(&mut self, out_len: usize, suffix: &[u8]) {
+            if self.map.len() < MAX_ENTRIES && out_len <= wire::MAX_OFFSET {
+                self.map.insert(suffix.to_vec(), out_len as u16);
+            }
+        }
+
+        fn write(&mut self, out: &mut Vec<u8>, name: &Name<'_>) {
+            write_walk(self, out, name.wire());
+        }
+    }
+
+    /// The walk of `Name::write_compressed` without its chain depths, over either structure. The
+    /// map side skips the depths, so it is measured a little cheaper than a real map table would be.
+    fn write_walk(table: &mut impl Targets, out: &mut Vec<u8>, name: &[u8]) {
+        let mut pos = 0;
+        while pos < name.len() {
+            let suffix = &name[pos..];
+            if suffix == [0] {
+                out.push(0);
+                return;
+            }
+            if let Some(at) = table.find(out, suffix) {
+                out.extend_from_slice(&NameOffsets::pointer(at));
+                return;
+            }
+            table.record(out.len(), suffix);
+            let end = pos + 1 + usize::from(name[pos]);
+            out.extend_from_slice(&name[pos..end]);
+            pos = end;
+        }
+    }
+
+    /// A name from text. Every name is parsed once, before any timing, so that the two sides
+    /// are timed on the walk and not on the parse.
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    /// `n` hosts of 24 bytes under `example.com`. Any two of them share their first 20 bytes.
+    fn hosts(n: usize) -> Vec<Name<'static>> {
+        (0..n)
+            .map(|n| name(&format!("mail-server-cluster-{n:04}.example.com.")))
+            .collect()
+    }
+
+    /// `labels` labels of `letter`, then `last`: a name of `labels + 1` labels that shares its
+    /// leading labels with every other made from the same letter.
+    fn long(letter: &str, labels: usize, last: &str) -> Name<'static> {
+        name(&format!("{}{last}.", format!("{letter}.").repeat(labels)))
+    }
+
+    /// 32 chains of 8 names, as a message writes them: `gNN.` in full, then `l.gNN.` as a label and
+    /// a pointer to it, up to `l.l.l.l.l.l.l.gNN.`, whose pointer leads through 7 more. That is 256
+    /// entries, and the chain depths run from 0 to 7. The last label is what tells chains apart.
+    fn chains() -> Vec<Name<'static>> {
+        (0..32)
+            .flat_map(|g| (0..8).map(move |k| long("l", k, &format!("g{g:02}"))))
+            .collect()
+    }
+
+    /// Two names of 127 labels, the most a name can hold, `a.a. ... a.a.` and `a.a. ... a.b.`, and
+    /// two of one label: 256 entries. Every suffix of the long ones is a run of `a` that ends in
+    /// `a` or `b`, so it shares its leading labels with `long("a", 126, _)` until it ends.
+    fn long_names() -> Vec<Name<'static>> {
+        vec![
+            long("a", 126, "a"),
+            long("a", 126, "b"),
+            name("c."),
+            name("d."),
+        ]
+    }
+
+    /// The same 256 entries as [`long_names`], written as a message writes them when the longer
+    /// names come after the shorter: a name of 120 labels in full, then each longer name as one
+    /// label and a pointer to the one before it, up to 127 labels. The last seven entries of each
+    /// long name are chains of 1 to 7 pointers, which is as deep as the chain limit offers.
+    fn long_chain_names() -> Vec<Name<'static>> {
+        let mut names = Vec::new();
+        for last in ["a", "b"] {
+            names.extend((119..=126).map(|labels| long("a", labels, last)));
+        }
+        names.extend([name("c."), name("d.")]);
+        names
+    }
+
+    /// A table to look names up in, and the names to look up.
+    struct Lookups {
+        names: Vec<Name<'static>>,
+        probes: Vec<(&'static str, Name<'static>)>,
+        lookups: usize,
+    }
+
+    /// The header gap that a message has in front of its first name.
+    const HEADER: usize = 12;
+
+    /// A structure that holds `names`, written through the walk, and the buffer they went into.
+    fn filled<T: Targets>(mut table: T, names: &[Name<'_>]) -> (T, Vec<u8>) {
+        let mut out = vec![0u8; HEADER];
+        for name in names {
+            table.write(&mut out, name);
+        }
+        (table, out)
+    }
+
+    fn sip() -> ByteMap<RandomState> {
+        ByteMap {
+            map: HashMap::new(),
+        }
+    }
+
+    fn fnv() -> ByteMap<BuildHasherDefault<Fnv>> {
+        ByteMap {
+            map: HashMap::default(),
+        }
+    }
+
+    /// The median of `ROUNDS` runs of `body`, in nanoseconds per operation, where a run does `ops`.
+    fn median_ns(ops: usize, mut body: impl FnMut()) -> f64 {
+        const ROUNDS: usize = 7;
+        let mut samples: Vec<f64> = (0..ROUNDS)
+            .map(|_| {
+                let start = Instant::now();
+                body();
+                start.elapsed().as_secs_f64() * 1e9 / ops as f64
+            })
+            .collect();
+        samples.sort_by(f64::total_cmp);
+        samples[ROUNDS / 2]
+    }
+
+    /// The map walk has to write the bytes that `Name::write_compressed` writes, and answer a
+    /// lookup as the table does, or the numbers below compare two different jobs.
+    #[test]
+    fn the_map_walk_writes_what_the_table_writes() {
+        // Twenty-five hosts, then the same twenty-five again, so a repeat is a pointer. Then the
+        // chains, whose names end in pointers.
+        let mut names: Vec<Name<'static>> = hosts(25);
+        names.extend(hosts(25));
+        // 27 entries for the hosts and 224 for 28 chains stay under the 256 of the table.
+        names.extend(chains().into_iter().take(28 * 8));
+
+        let mut real_out = vec![0u8; HEADER];
+        let mut real = NameOffsets::new(0);
+        let (mut sip, mut sip_out) = (sip(), vec![0u8; HEADER]);
+        let (mut fnv, mut fnv_out) = (fnv(), vec![0u8; HEADER]);
+        for name in &names {
+            real.write(&mut real_out, name);
+            sip.write(&mut sip_out, name);
+            fnv.write(&mut fnv_out, name);
+        }
+
+        // The first host writes its label, `example.com` and the root. The other 24 write their
+        // label and a pointer to `example.com`. The 25 repeats are a pointer each. A chain name
+        // of k labels is `k - 1` letters and `gNN`, each a label and a pointer to the one before.
+        let hosts_bytes = (1 + 24 + "\x07example\x03com\x00".len()) + 24 * (1 + 24 + 2) + 25 * 2;
+        let per_chain = 5 + 7 * (2 + 2); // `gNN` and the root, then 7 times a letter and a pointer
+        assert_eq!(real_out.len(), HEADER + hosts_bytes + 28 * per_chain);
+        assert!(
+            sip_out == real_out,
+            "the siphash walk differs from the table"
+        );
+        assert!(fnv_out == real_out, "the fnv walk differs from the table");
+
+        let missing = name("mail-server-cluster-9999.example.com.");
+        let present = name("mail-server-cluster-0007.example.com.");
+        let deep_miss = long("l", 7, "zzz");
+        for name in [&missing, &present, &deep_miss] {
+            let found = Targets::find(&real, &real_out, name.wire());
+            assert_eq!(Targets::find(&sip, &real_out, name.wire()), found);
+            assert_eq!(Targets::find(&fnv, &real_out, name.wire()), found);
+        }
+        assert_eq!(Targets::find(&real, &real_out, missing.wire()), None);
+        assert_eq!(Targets::find(&real, &real_out, deep_miss.wire()), None);
+        assert!(Targets::find(&real, &real_out, present.wire()).is_some());
+    }
+
+    /// Nanoseconds for one `find` of `wire`, over `lookups` calls a run.
+    fn lookup_cost(table: &impl Targets, out: &[u8], wire: &[u8], lookups: usize) -> f64 {
+        median_ns(lookups, || {
+            for _ in 0..lookups {
+                black_box(table.find(black_box(out), black_box(wire)));
+            }
+        })
+    }
+
+    /// Nanoseconds for one name written, in messages of `names` written from an empty start.
+    fn message_cost<T: Targets>(new: impl Fn() -> T, names: &[Name<'_>]) -> f64 {
+        const MESSAGES: usize = 20_000;
+        median_ns(MESSAGES * names.len(), || {
+            for _ in 0..MESSAGES {
+                let (mut table, mut out) = (new(), vec![0u8; HEADER]);
+                for name in names {
+                    table.write(&mut out, name);
+                }
+                black_box(&out);
+            }
+        })
+    }
+
+    /// Nanoseconds for one name written, where `names` all miss in a full `table`, `repeats`
+    /// times over. The table learns nothing, so one table serves every run.
+    fn full_table_cost(
+        table: &mut impl Targets,
+        start: &[u8],
+        names: &[Name<'_>],
+        repeats: usize,
+    ) -> f64 {
+        median_ns(repeats * names.len(), || {
+            for _ in 0..repeats {
+                let mut out = start.to_vec();
+                for name in names {
+                    table.write(&mut out, name);
+                }
+                black_box(&out);
+            }
+        })
+    }
+
+    /// Prints the tables of the benchmark record.
+    #[test]
+    #[ignore = "a measurement for docs/99-reference/benchmarks.md, not a check"]
+    fn measure_the_offsets_table() {
+        println!("\nlookups, ns for one find, median of 7 runs");
+        println!(
+            "{:<44}{:>8}{:>10}{:>10}{:>10}",
+            "case", "entries", "offsets", "siphash", "fnv"
+        );
+        let mut rows = vec![];
+        for count in [14, 62, 254] {
+            let names = hosts(count);
+            rows.push(Lookups {
+                probes: vec![
+                    (
+                        "miss, shares 20 bytes with every entry",
+                        name("mail-server-cluster-9999.example.com."),
+                    ),
+                    (
+                        "miss, differs in the first byte",
+                        name("zzzz-server-cluster-0001.example.com."),
+                    ),
+                    ("hit on the first host", names[0].clone()),
+                    ("hit on the last host", names[count - 1].clone()),
+                ],
+                names,
+                lookups: 200_000,
+            });
+        }
+        // Two names of 127 labels and two short ones: 256 entries, and every suffix of the long
+        // ones shares its leading labels with the candidate. Then the same entries with the
+        // longest names as chains of pointers.
+        for names in [long_names(), long_chain_names()] {
+            rows.push(Lookups {
+                names,
+                probes: vec![
+                    (
+                        "miss, 126 shared labels, last label differs",
+                        long("a", 126, "z"),
+                    ),
+                    ("miss, first label differs", long("z", 126, "z")),
+                ],
+                lookups: 2_000,
+            });
+        }
+        // Chains of 8, whose names end in pointers: the walk follows up to 7 per entry.
+        rows.push(Lookups {
+            names: chains(),
+            probes: vec![(
+                "miss, 7 shared labels, chains up to depth 7",
+                long("l", 7, "zzz"),
+            )],
+            lookups: 20_000,
+        });
+        for Lookups {
+            names,
+            probes,
+            lookups,
+        } in &rows
+        {
+            let (real, out) = filled(NameOffsets::new(0), names);
+            let (sip, _) = filled(sip(), names);
+            let (fnv, _) = filled(fnv(), names);
+            for (label, candidate) in probes {
+                let wire = candidate.wire();
+                let found = Targets::find(&real, &out, wire);
+                assert_eq!(Targets::find(&sip, &out, wire), found, "{label}");
+                assert_eq!(Targets::find(&fnv, &out, wire), found, "{label}");
+                println!(
+                    "{label:<44}{:>8}{:>10.1}{:>10.1}{:>10.1}",
+                    real.len(),
+                    lookup_cost(&real, &out, wire, *lookups),
+                    lookup_cost(&sip, &out, wire, *lookups),
+                    lookup_cost(&fnv, &out, wire, *lookups),
+                );
+            }
+        }
+
+        println!("\nwriting names, ns for one name written, median of 7");
+        println!(
+            "{:<48}{:>10}{:>10}{:>10}",
+            "case", "offsets", "siphash", "fnv"
+        );
+
+        // 30 writes over 10 hosts from an empty start, which is what a small answer costs.
+        let ten = hosts(10);
+        let small: Vec<Name<'static>> = (0..30).map(|n| ten[n % 10].clone()).collect();
+        println!(
+            "{:<48}{:>10.1}{:>10.1}{:>10.1}",
+            "30 writes of 10 hosts, empty start",
+            message_cost(|| NameOffsets::new(0), &small),
+            message_cost(self::sip, &small),
+            message_cost(self::fnv, &small),
+        );
+
+        // A full table, then names that come too late to be recorded. Each write of one is a
+        // miss that every entry has to refuse, and the table stays as it is.
+        let all = hosts(5008);
+        let late_hosts: Vec<Name<'static>> =
+            (0..2_000).map(|n| all[5000 + n % 8].clone()).collect();
+        let late_long: Vec<Name<'static>> = "pqrstuvw"
+            .chars()
+            .map(|last| long("a", 126, &last.to_string()))
+            .collect();
+        let late_chain: Vec<Name<'static>> =
+            (0..8).map(|n| long("l", 7, &format!("z{n}"))).collect();
+        let fills = [
+            (
+                "2,000 late hosts, full table of hosts",
+                hosts(254),
+                late_hosts,
+                200,
+            ),
+            (
+                "8 late names of 127 labels, full table of those",
+                long_names(),
+                late_long.clone(),
+                5,
+            ),
+            (
+                "the same, the longest names as chains",
+                long_chain_names(),
+                late_long,
+                5,
+            ),
+            (
+                "8 late names of 8 labels, full table of chains",
+                chains(),
+                late_chain,
+                200,
+            ),
+        ];
+        for (label, filler, late, repeats) in fills {
+            let (mut real, start) = filled(NameOffsets::new(0), &filler);
+            let (mut sip, _) = filled(sip(), &filler);
+            let (mut fnv, _) = filled(fnv(), &filler);
+            assert_eq!(real.len(), MAX_ENTRIES);
+            println!(
+                "{label:<48}{:>10.1}{:>10.1}{:>10.1}",
+                full_table_cost(&mut real, &start, &late, repeats),
+                full_table_cost(&mut sip, &start, &late, repeats),
+                full_table_cost(&mut fnv, &start, &late, repeats),
+            );
+            assert_eq!(real.len(), MAX_ENTRIES, "a full table learns nothing");
+        }
+
+        // The whole truncating writer on an answer of those names: the two long names that fill
+        // the table, and then names of 126 labels, each in a set of its own. The attempts of the
+        // writer count: a datagram stops at its limit, a stream message at 65,535 bytes.
+        println!("\nwrite_within of the answer, ms, median of 5");
+        for (label, limit) in [("UDP, limit 1232", 1232), ("stream, limit 65535", 65_535)] {
+            let ms = median_of(5, || {
+                let answer = long_answer();
+                let start = Instant::now();
+                let mut out = Vec::new();
+                let written = answer.write_within(&mut out, limit).unwrap();
+                black_box((&out, written));
+                start.elapsed().as_secs_f64() * 1e3
+            });
+            println!("{label:<48}{ms:>10.1}");
+        }
+    }
+
+    /// The median of `rounds` calls of `time`.
+    fn median_of(rounds: usize, mut time: impl FnMut() -> f64) -> f64 {
+        let mut samples: Vec<f64> = (0..rounds).map(|_| time()).collect();
+        samples.sort_by(f64::total_cmp);
+        samples[rounds / 2]
+    }
+
+    /// An answer of 248 A records on names of 125 or 127 labels, which is more than 65,535 bytes:
+    /// the names `long_names` holds, then 246 that each differ in their last label.
+    fn long_answer() -> crate::Message<'static> {
+        use crate::{Class, Edns, Message, Opcode, Question, RData, Record, RecordType, Ttl};
+        let query = Message::query(
+            0x1234,
+            Opcode::QUERY,
+            Question {
+                name: name("q."),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            },
+        );
+        let mut answer = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE).into_owned();
+        let names = long_names().into_iter().take(2);
+        let late = (0..246).map(|n| long("a", 124, &format!("n{n:03}")));
+        for name in names.chain(late) {
+            answer.answers.push(Record::new(
+                name,
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A(std::net::Ipv4Addr::new(10, 0, 0, 1)),
+            ));
+        }
+        answer
+    }
+}
