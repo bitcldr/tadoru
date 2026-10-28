@@ -103,7 +103,16 @@ impl DnsService {
       questions in 345 bytes came back as 586 against a budget of 512, an
       amplification of 1.7 for a spoofed source address. When even the failure
       does not fit, the query gets silence.
-- [ ] Golden tests: byte-exact expected responses for a matrix of queries.
+- [x] Golden tests: byte-exact expected responses for a matrix of queries.
+      `crates/pipeline/tests/golden.rs` holds 24 cases against the zone
+      `example.test`, each a query and the whole response as hex, worked out by
+      hand from the RFCs with the meaning of each group beside it. They cover the
+      address, alias, glue, SOA, NODATA, NXDOMAIN and empty non-terminal answers;
+      the OPT record, with and without DO, and BADVERS; Extended DNS Error 20;
+      REFUSED for a client outside the recursion list; the TC bit under 512, and
+      the whole set over TCP; the flags a response may carry; NOTIMP, FORMERR and
+      the two silent drops. The cases are hex in the source and not files, so the
+      diff of a changed case shows the change next to its reason.
 - [x] Build a `Name` from text. `Name::from_text` landed with the master file reader of phase 04
       (`04-blocking-and-first-deploy/10-local-zone-lite.md`), which needed it before phase 09.
 - [ ] Decide whether response assembly wants a `Message` builder (ADR-017). This is
@@ -173,8 +182,10 @@ sends, and a budget large enough that the answer goes out over UDP whole.
 
 ## Testing
 
-- Golden-file tests: hex dumps of query and expected response, diffed byte-exact -
-  these become the regression net for every later pipeline change.
+- Golden tests: hex dumps of query and expected response, diffed byte-exact -
+  these become the regression net for every later pipeline change. They are
+  cases in `crates/pipeline/tests/golden.rs`, not files, and one run prints every
+  case that differs, with both sides.
 - Same query over UDP and TCP paths yields identical answers modulo TC.
 - Deadline test with an artificially slow stage hook.
 
