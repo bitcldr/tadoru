@@ -333,13 +333,15 @@ HTTP/1.1 serves one request at a time per connection, as hyper does. A client th
 parallel queries opens more connections, inside the per-client cap.
 
 The idle timeout is 30 seconds, the value of DoT, for the same phone. The connection task counts
-the requests in flight and notes the time of the last one. At 30 seconds with none in flight, it
-calls `close` on the `ConnectionGate` of feature 07. It then calls the graceful shutdown of the
-connection. A request that reaches `handle` after `close` gets a reset. The time to read a
-request header is 30 seconds, the idle timeout. The plan said 10. But hyper starts the header timer
-whenever it waits for a request head, the wait for the next request of a kept-alive HTTP/1.1
-connection as well, so 10 seconds closed a phone's connection at 10 seconds. The test of the idle
-timeout found it. A response that the client does not read for 10 seconds closes the
+the requests in flight and notes the time of the last one. When its sleep ends, it reads that time
+again. A request that started and ended meanwhile moved the moment of idleness, so the task
+sleeps again. The timeout measures idleness and not the age of the connection. At 30 seconds with
+none in flight, it calls `close` on the `ConnectionGate` of feature 07. It then calls the graceful
+shutdown of the connection. A request that reaches `handle` after `close` gets a reset. The time to
+read a request header is 30 seconds, the idle timeout. The plan said 10. But hyper starts the
+header timer whenever it waits for a request head, the wait for the next request of a kept-alive
+HTTP/1.1 connection as well, so 10 seconds closed a phone's connection at 10 seconds. The test of
+the idle timeout found it. A response that the client does not read for 10 seconds closes the
 connection, the `WRITE_TIMEOUT` of `tcp.rs`.
 
 Every graceful shutdown of an HTTP/2 connection has a hard bound. The graceful shutdown of hyper
@@ -501,12 +503,16 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
       because the code implements the encodings it needs, and not every part of the RFC.
 - [ ] The live check: Firefox on mobile data with the DoH URL of this server opens a page. The
       query log shows `https` (needs a public host name and its certificate).
-- [ ] The idle timeout of a connection measures idleness, not age. `serve_http` reads the moment
-      of idleness only when its sleep starts, and closes at that moment if nothing is in flight, so
-      a client that asks every 15 seconds loses its connection 30 seconds after it opened. Look at
-      the clock again when the sleep ends, as `api::tcp` does. A test asks every third of the idle
-      timeout across two timeouts and holds the connection open. Found by the review of the TCP
-      doors of the management API.
+- [x] The idle timeout of a connection measures idleness, not age. `serve_http` read the moment
+      of idleness only when its sleep started, and closed at that moment if nothing was in
+      flight, so a client that asked every 15 seconds lost its connection 30 seconds after it
+      opened. The sleep now looks at the clock again when it ends, as `api::tcp` does. The test
+      `a_connection_that_is_asked_often_stays_open_and_an_idle_one_closes` asks every third of the
+      idle timeout across two timeouts, over HTTP/1.1 and HTTP/2, and the connection stays open.
+      Its control stops asking, and the connection closes a whole timeout after the last answer.
+      Over HTTP/1.1 the header timer of hyper does that close, so only the HTTP/2 control tests
+      the close of the loop in `serve_http`. The paused clock of tokio decides both. Found by the review of the TCP doors of the
+      management API.
 
 ## Testing
 
@@ -523,7 +529,8 @@ packaging test counts an address of `https_listen` and `http_listen` among its f
   and a client inside it gets an answer through the same proxy.
 - A header with two entries from a trusted proxy decides by the last entry.
 - A client header from a peer outside `http_trust` on `https_listen` changes nothing.
-- A connection idle for 30 seconds closes.
+- A connection idle for 30 seconds closes. A connection that a client asks every 10 seconds stays
+  open across two timeouts.
 
 **Fuzzing.** `doh_request` in `crates/server/fuzz/` and `freshness` in `crates/dns-proto/fuzz/`.
 
