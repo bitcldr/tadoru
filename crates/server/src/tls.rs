@@ -223,7 +223,7 @@ pub async fn serve_bound(
 async fn serve_handshake<S>(
     mut stream: S,
     mut admission: Admission,
-    (client, arrived_on, listed): (SocketAddr, SocketAddr, bool),
+    (client, arrived_on, listed): (pipeline::PeerAddress, SocketAddr, bool),
     service: DnsService,
     max_udp_payload: u16,
     (certificate, challenges): (Live, Challenges),
@@ -271,7 +271,7 @@ pub(crate) async fn accept_tls<S>(
     stream: S,
     certificate: &Live,
     challenges: &Challenges,
-    client: SocketAddr,
+    client: pipeline::PeerAddress,
     deadline: tokio::time::Instant,
 ) -> Option<TlsStream<S>>
 where
@@ -411,7 +411,7 @@ fn challenge_for(hello: &rustls::server::ClientHello<'_>, challenges: &Challenge
 pub(crate) async fn serve_handshaken<S>(
     stream: TlsStream<S>,
     admission: Admission,
-    client: SocketAddr,
+    client: pipeline::PeerAddress,
     arrived_on: SocketAddr,
     service: DnsService,
     max_udp_payload: u16,
@@ -905,7 +905,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_client_that_sends_nothing_is_closed_at_the_handshake_deadline() {
         let service = DnsService::new().with_zones(zones());
-        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let client_address = crate::testing::peer("192.0.2.1:53535");
         let slots = Arc::new(Semaphore::new(1));
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
@@ -988,7 +988,7 @@ mod tests {
                 ..pipeline::Settings::default()
             },
         );
-        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let client_address = crate::testing::peer("192.0.2.1:53535");
         let slots = Arc::new(Semaphore::new(2));
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
@@ -1171,7 +1171,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_client_that_never_closes_is_dropped_after_a_second() {
         let service = DnsService::new().with_zones(zones());
-        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let client_address = crate::testing::peer("192.0.2.1:53535");
         let slots = Arc::new(Semaphore::new(1));
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
@@ -1216,7 +1216,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_leaves_a_full_socket_without_a_second_query() {
         let service = DnsService::new().with_zones(zones());
-        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let client_address = crate::testing::peer("192.0.2.1:53535");
         let slots = Arc::new(Semaphore::new(1));
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),

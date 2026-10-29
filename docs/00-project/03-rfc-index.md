@@ -143,6 +143,7 @@ Status values: `planned`, `in-progress`, `done`, `partial`.
 | [RFC 4648](https://datatracker.ietf.org/doc/html/rfc4648)                     | The Base16, Base32, and Base64 Data Encodings       | 07, 08 | partial |
 | [RFC 6724](https://datatracker.ietf.org/doc/html/rfc6724)                     | Default Address Selection for IPv6                  | 05     | partial |
 | [RFC 6890](https://datatracker.ietf.org/doc/html/rfc6890)                     | Special-Purpose IP Address Registries               | 05     | partial |
+| [RFC 4291](https://datatracker.ietf.org/doc/html/rfc4291)                     | IP Version 6 Addressing Architecture                | 04     | partial |
 | [PROXY protocol](https://github.com/haproxy/haproxy/blob/master/doc/proxy-protocol.txt) | HAProxy PROXY protocol v1 and v2 | 08 | done |
 | [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)                     | ACME (Automatic Certificate Management Environment) | 08, 09 | partial |
 | [RFC 8737](https://datatracker.ietf.org/doc/html/rfc8737)                     | ACME TLS Application-Layer Protocol Negotiation (ALPN) Challenge Extension | 08 | done |

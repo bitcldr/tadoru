@@ -43,7 +43,7 @@ Crate: `pipeline`. Depends on `dns-proto` and `core`; knows nothing about socket
 ```rust
 /// Everything a transport knows about the query's origin.
 pub struct QueryContext {
-    pub client: SocketAddr,
+    pub client: PeerAddress,        // never in ::ffff:0:0/96 (04-blocking-and-first-deploy/05-client-identity.md)
     pub transport: Transport,       // Udp | Tcp | Tls | Https | Quic
     pub size_budget: usize,         // max serialized response size
     pub received_at: Instant,

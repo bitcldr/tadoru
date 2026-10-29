@@ -53,7 +53,7 @@ impl Identity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Observed {
     /// The source address and port of the packet.
-    pub client: SocketAddr,
+    pub client: PeerAddress,
     /// The local address the packet was sent to, which names the listener.
     ///
     /// A selector on this address is how an operator says "the guest link"
@@ -69,7 +69,8 @@ pub struct Observed {
 /// Every listener of this server is IPv4, or IPv6 only, so the kernel never reports a real IPv4
 /// client in the mapped form. A peer in that form is an IPv6 packet whose source was written to
 /// look like an IPv4 address. Unmapping it would give that source the rules of the IPv4 address,
-/// so [`PeerAddress::new`] refuses it, and the reader of the socket drops what it sent
+/// so [`PeerAddress::new`] refuses it, and a transport drops it at the read. Every rule that reads
+/// the peer reads this type, so none of them can meet the mapped form
 /// (`04-blocking-and-first-deploy/05-client-identity.md`).
 ///
 /// Only that range is refused. The NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, the
@@ -177,7 +178,8 @@ mod tests {
 
     fn observed() -> Observed {
         Observed {
-            client: "192.0.2.10:53535".parse().expect("a valid address"),
+            client: PeerAddress::new("192.0.2.10:53535".parse().expect("a valid address"))
+                .expect("not mapped"),
             arrived_on: "10.0.5.53:53".parse().expect("a valid address"),
             transport: Transport::Udp,
         }

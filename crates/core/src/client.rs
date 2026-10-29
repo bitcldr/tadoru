@@ -685,7 +685,7 @@ mod tests {
         let address =
             |text: &str, port| std::net::SocketAddr::new(text.parse().expect("an address"), port);
         Observed {
-            client: address(client, 53535),
+            client: crate::PeerAddress::new(address(client, 53535)).expect("not mapped"),
             arrived_on: address(arrived_on, 53),
             transport: Transport::Udp,
         }
@@ -1368,7 +1368,8 @@ mod tests {
                     .any(|(_, held)| held.addresses().contains(&address))
             };
             let ask = |source: IpAddr, on: IpAddr| Observed {
-                client: std::net::SocketAddr::new(source, 53535),
+                client: crate::PeerAddress::new(std::net::SocketAddr::new(source, 53535))
+                    .expect("not mapped"),
                 arrived_on: std::net::SocketAddr::new(on, 53),
                 transport: Transport::Udp,
             };

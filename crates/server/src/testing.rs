@@ -406,3 +406,8 @@ pub(crate) fn ipv6_loopback() -> bool {
     }
     up
 }
+
+/// The peer at `text`, which a test writes in a form that is not mapped.
+pub(crate) fn peer(text: &str) -> pipeline::PeerAddress {
+    pipeline::PeerAddress::new(text.parse().expect("an address")).expect("not mapped")
+}

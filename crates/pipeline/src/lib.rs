@@ -58,6 +58,10 @@ use dns_proto::{
 // (`05-client-identity.md`).
 pub use tadoru_core::Transport;
 
+// `QueryContext` carries this type, so a transport reads its peer through it once, and no rule can
+// meet an address in the mapped form (`05-client-identity.md`).
+pub use tadoru_core::PeerAddress;
+
 pub use gate::ConnectionGate;
 pub use search::{
     Bypass, Decision, Search, SearchAsk, SearchClient, SearchMatch, SearchRule, Searched,
@@ -66,7 +70,10 @@ pub use search::{
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone)]
 pub struct QueryContext {
-    pub client: SocketAddr,
+    /// The peer, as the socket reported it. The transport reads it through [`PeerAddress::new`]
+    /// and drops a peer in the mapped form, which no socket of this server gives for a real
+    /// client. The address a datagram is answered to stays with the transport, outside this type.
+    pub client: PeerAddress,
     /// The local address the query was sent to, which names the listener.
     ///
     /// Every transport knows it: a UDP worker reads it from its own socket, and
@@ -11860,6 +11867,11 @@ mod tests {
     use dns_proto::Edns;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// The peer at `address`, which a test writes in a form that is not mapped.
+    pub(crate) fn peer(address: SocketAddr) -> PeerAddress {
+        PeerAddress::new(address).expect("not mapped")
+    }
+
     /// The seconds a chase took come off each time to live the client gets, and a time to live
     /// shorter than them becomes zero.
     #[test]
@@ -11877,7 +11889,7 @@ mod tests {
 
     fn context(transport: Transport) -> QueryContext {
         QueryContext {
-            client: "192.0.2.1:53535".parse().expect("valid address"),
+            client: crate::tests::peer("192.0.2.1:53535".parse().expect("valid address")),
             arrived_on: "192.0.2.53:53".parse().expect("valid address"),
             transport,
             max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
@@ -12044,7 +12056,7 @@ mod tests {
         let query = query_with_dnssec_ok(b"\x04home\x04arpa\x00", RecordType::DS);
 
         let outside = QueryContext {
-            client: "198.51.100.9:53535".parse().expect("valid address"),
+            client: crate::tests::peer("198.51.100.9:53535".parse().expect("valid address")),
             ..context(Transport::Udp)
         };
         let mut out = Vec::new();
@@ -16420,7 +16432,7 @@ mod tests {
         let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
         // A stranger, for a name a zone of this server holds.
         let outside = QueryContext {
-            client: "198.51.100.7:53535".parse().expect("valid address"),
+            client: crate::tests::peer("198.51.100.7:53535".parse().expect("valid address")),
             ..context(Transport::Udp)
         };
 
@@ -17186,7 +17198,7 @@ mod tests {
         // not turn into a socket address text cannot tell from a v4 one with extra colons.
         let ip: std::net::IpAddr = client.parse().expect("a valid address");
         let ctx = QueryContext {
-            client: SocketAddr::new(ip, 53535),
+            client: crate::tests::peer(SocketAddr::new(ip, 53535)),
             ..context(Transport::Udp)
         };
         let outcome = service.handle(query, ctx, &mut out).await;
@@ -18437,7 +18449,7 @@ mod tests {
             },
         );
         let ctx = QueryContext {
-            client: "192.0.2.40:4000".parse().unwrap(),
+            client: crate::tests::peer("192.0.2.40:4000".parse().unwrap()),
             relays: Relays::Ip {
                 proxy_header: true,
                 http: None,
@@ -23910,7 +23922,7 @@ mod tests {
 
         // A stranger on the internet, for the same name.
         let outside = QueryContext {
-            client: "198.51.100.7:53535".parse().expect("valid address"),
+            client: crate::tests::peer("198.51.100.7:53535".parse().expect("valid address")),
             ..context(Transport::Udp)
         };
         let mut out = Vec::new();
@@ -23924,7 +23936,7 @@ mod tests {
 
         // The same name, for a client of the house, reaches the router.
         let inside = QueryContext {
-            client: "10.0.0.5:53535".parse().expect("valid address"),
+            client: crate::tests::peer("10.0.0.5:53535".parse().expect("valid address")),
             ..context(Transport::Udp)
         };
         let mut out = Vec::new();
@@ -26119,7 +26131,8 @@ mod tests {
             async move {
                 let mut out = Vec::new();
                 let mut ctx = context(Transport::Udp);
-                ctx.client = format!("{client}:53535").parse().expect("an address");
+                ctx.client =
+                    crate::tests::peer(format!("{client}:53535").parse().expect("an address"));
                 service.handle(&add, ctx, &mut out).await;
             }
         };
@@ -26602,7 +26615,7 @@ mod tests {
         let query = query_for(b"\x07example\x03com\x00", RecordType::A);
         let mut out = Vec::new();
         let ctx = QueryContext {
-            client: "198.51.100.7:53535".parse().expect("a valid address"),
+            client: crate::tests::peer("198.51.100.7:53535".parse().expect("a valid address")),
             ..context(Transport::Udp)
         };
 
@@ -26641,7 +26654,7 @@ mod tests {
     async fn a_compressed_question_expands_when_the_refusal_writes_it_out() {
         let service = housebound(Vec::new());
         let ctx = || QueryContext {
-            client: "198.51.100.7:53535".parse().expect("a valid address"),
+            client: crate::tests::peer("198.51.100.7:53535".parse().expect("a valid address")),
             ..context(Transport::Udp)
         };
 
@@ -28767,7 +28780,10 @@ mod tests {
 
         fn from_proxy() -> QueryContext {
             QueryContext {
-                client: SocketAddr::new(PROXY.parse().expect("an address"), 40000),
+                client: crate::tests::peer(SocketAddr::new(
+                    PROXY.parse().expect("an address"),
+                    40000,
+                )),
                 ..context(Transport::Https)
             }
         }
@@ -29075,7 +29091,10 @@ mod tests {
             });
             let gate = Arc::new(ConnectionGate::default());
             let relayed = || QueryContext {
-                client: SocketAddr::new(BALANCER.parse().expect("an address"), 40000),
+                client: crate::tests::peer(SocketAddr::new(
+                    BALANCER.parse().expect("an address"),
+                    40000,
+                )),
                 relays: Relays::Ip {
                     proxy_header: true,
                     http: None,
@@ -29131,7 +29150,10 @@ mod tests {
 
         fn from_balancer() -> QueryContext {
             QueryContext {
-                client: SocketAddr::new(BALANCER.parse().expect("an address"), 40000),
+                client: crate::tests::peer(SocketAddr::new(
+                    BALANCER.parse().expect("an address"),
+                    40000,
+                )),
                 ..context(Transport::Tcp)
             }
         }
@@ -29216,7 +29238,10 @@ mod tests {
                 .built_with(zoned_settings());
             let header = service.settings().http_client_header.clone();
             let socket = QueryContext {
-                client: SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), 0),
+                client: crate::tests::peer(SocketAddr::new(
+                    std::net::Ipv4Addr::LOCALHOST.into(),
+                    0,
+                )),
                 relays: Relays::UnixSocket { header },
                 ..context(Transport::Https)
             }
@@ -29733,7 +29758,10 @@ mod tests {
 
         fn from(client: &str) -> QueryContext {
             QueryContext {
-                client: SocketAddr::new(client.parse().expect("an address"), 53535),
+                client: crate::tests::peer(SocketAddr::new(
+                    client.parse().expect("an address"),
+                    53535,
+                )),
                 ..context(Transport::Udp)
             }
         }
@@ -30218,7 +30246,10 @@ mod tests {
                 async move {
                     let mut out = Vec::new();
                     let ctx = QueryContext {
-                        client: SocketAddr::new(INSIDE.parse().expect("an address"), 53535),
+                        client: crate::tests::peer(SocketAddr::new(
+                            INSIDE.parse().expect("an address"),
+                            53535,
+                        )),
                         ..context(transport)
                     };
                     service
@@ -30381,7 +30412,7 @@ mod tests {
         ) -> Message<'static> {
             let mut out = Vec::new();
             let ctx = QueryContext {
-                client: "203.0.113.1:40000".parse().expect("an address"),
+                client: crate::tests::peer("203.0.113.1:40000".parse().expect("an address")),
                 ..context(Transport::Tcp)
             }
             .with_client_address(claimed.parse().expect("an address"))
@@ -30681,7 +30712,7 @@ mod tests {
             );
             let behind = |client: &str| {
                 QueryContext {
-                    client: "192.0.2.200:40000".parse().expect("an address"),
+                    client: crate::tests::peer("192.0.2.200:40000".parse().expect("an address")),
                     ..context(Transport::Https)
                 }
                 .with_client_address(client.parse().expect("an address"))
@@ -32945,7 +32976,7 @@ mod tests {
             let service = service.built_with(settings);
             let query = query_with_edns(b"\x07example\x03com\x00", RecordType::A, 1232);
             let stranger = |transport| QueryContext {
-                client: "198.51.100.7:53535".parse().expect("a valid address"),
+                client: crate::tests::peer("198.51.100.7:53535".parse().expect("a valid address")),
                 ..context(transport)
             };
 
@@ -34234,7 +34265,7 @@ mod tests {
             }
             let ip: std::net::IpAddr = client.parse().expect("a valid address");
             let ctx = QueryContext {
-                client: SocketAddr::new(ip, 53535),
+                client: crate::tests::peer(SocketAddr::new(ip, 53535)),
                 ..context(transport)
             };
             let mut out = Vec::new();
@@ -34731,7 +34762,7 @@ mod tests {
         ) -> Vec<u8> {
             let ip: std::net::IpAddr = client.parse().expect("a valid address");
             let ctx = QueryContext {
-                client: SocketAddr::new(ip, 53535),
+                client: crate::tests::peer(SocketAddr::new(ip, 53535)),
                 ..context(Transport::Udp)
             };
             let mut out = Vec::new();
@@ -34855,7 +34886,7 @@ mod tests {
         async fn raw(service: &DnsService, query: &[u8], client: &str) -> Vec<u8> {
             let ip: std::net::IpAddr = client.parse().expect("a valid address");
             let ctx = QueryContext {
-                client: SocketAddr::new(ip, 53535),
+                client: crate::tests::peer(SocketAddr::new(ip, 53535)),
                 ..context(Transport::Udp)
             };
             let mut out = Vec::new();
@@ -35159,7 +35190,7 @@ mod tests {
             ] {
                 let peer: std::net::IpAddr = peer.parse().expect("an address");
                 let ctx = QueryContext {
-                    client: SocketAddr::new(peer, 53535),
+                    client: crate::tests::peer(SocketAddr::new(peer, 53535)),
                     relays: Relays::Ip {
                         proxy_header: true,
                         http: None,

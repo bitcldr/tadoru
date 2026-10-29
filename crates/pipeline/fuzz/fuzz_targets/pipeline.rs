@@ -157,7 +157,8 @@ fuzz_target!(|data: &[u8]| {
         // The quotient of the first byte picks the sender of an update: the client that the rule
         // of `home.arpa` names, or one it does not. The seeds of 0 to 4 keep the first, and so
         // does every query that is not an update.
-        client: SocketAddr::from((sender(named), 53535)),
+        client: pipeline::PeerAddress::new(SocketAddr::from((sender(named), 53535)))
+            .expect("not mapped"),
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport,
         max_udp_payload: server_limit,

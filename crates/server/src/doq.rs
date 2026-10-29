@@ -69,6 +69,9 @@ enum Next {
     Ended(Ended),
     /// A stream signalled the close before it sent its last answer, and that stream still runs.
     Drain,
+    /// The connection moved to a peer in the mapped form, which is a forged path on an IPv6 only
+    /// socket (`04-blocking-and-first-deploy/05-client-identity.md`).
+    Forged,
 }
 
 /// Check the frame of one stream: the length field must equal the octets after it, and the ID of
@@ -133,8 +136,12 @@ async fn serve_within(
                     // The client closed the connection, or it timed out. Nothing is left to do.
                     break Next::Ended(Ended::Done);
                 };
+                // Read for each stream, because a QUIC connection can move to a new address.
+                let Some(client) = crate::peer_of(connection.remote_address(), "quic") else {
+                    break Next::Forged;
+                };
                 let context = QueryContext {
-                    client: connection.remote_address(),
+                    client,
                     arrived_on,
                     transport: Transport::Quic,
                     max_udp_payload,
@@ -163,6 +170,7 @@ async fn serve_within(
 
     match next {
         Next::Ended(Ended::Done) => {}
+        Next::Forged => connection.close(Protocol::Doq.no_error(), b""),
         Next::Ended(Ended::Broken(broken)) => close_broken(&connection, broken),
         // The stream of the last answer ended, so its answer was acknowledged or its wait ran out.
         Next::Ended(Ended::Close) => connection.close(Protocol::Doq.excessive_load(), b""),

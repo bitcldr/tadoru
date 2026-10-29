@@ -64,7 +64,8 @@ fn zones() -> Arc<zone::Zones> {
 
 async fn run(case: &Case) -> (Response, Vec<u8>) {
     let ctx = QueryContext {
-        client: SocketAddr::from((case.client, 53535)),
+        client: pipeline::PeerAddress::new(SocketAddr::from((case.client, 53535)))
+            .expect("not mapped"),
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport: case.transport,
         max_udp_payload: 1232,

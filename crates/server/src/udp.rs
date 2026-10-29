@@ -72,6 +72,8 @@ struct Counters {
     proxy_header: Counter,
     /// A datagram the pipeline answered with silence.
     silent: Counter,
+    /// A datagram whose source is in the mapped form, which [`crate::peer_of`] also counts.
+    forged: Counter,
 }
 
 impl Counters {
@@ -95,6 +97,7 @@ impl Counters {
             oversized: dropped("oversized"),
             proxy_header: dropped("proxy_header"),
             silent: dropped("silent"),
+            forged: dropped("forged"),
         }
     }
 }
@@ -296,7 +299,7 @@ fn bind(address: SocketAddr, share_address: bool) -> io::Result<std::net::UdpSoc
 /// balancer helps nobody, so a refused header is dropped with no answer too.
 fn unwrap_relay<'a>(
     datagram: &'a [u8],
-    client: SocketAddr,
+    client: pipeline::PeerAddress,
     service: &DnsService,
 ) -> Option<(&'a [u8], crate::tcp::Relayed)> {
     use metrics::counter;
@@ -412,7 +415,9 @@ async fn worker(
             return Ok(()); // The semaphore is closed, so this worker is done.
         };
 
-        let (len, client) = match socket.recv_from(&mut query).await {
+        // `reply_to` is the address the kernel gave, which the answer goes back to on this socket,
+        // and nothing else reads it. Every rule reads `peer` (`05-client-identity.md`).
+        let (len, reply_to) = match socket.recv_from(&mut query).await {
             Ok(received) => {
                 failures.cleared();
                 counters.received.increment(1);
@@ -429,20 +434,24 @@ async fn worker(
             }
         };
 
+        let Some(peer) = crate::peer_of(reply_to, "udp") else {
+            counters.forged.increment(1);
+            continue;
+        };
         // A source in `proxy_protocol_from` puts a PROXY header in front of each datagram, and a
         // source outside it never has one read (`08-encrypted-transports/07-proxy-protocol.md`).
-        let Some((dns, relayed)) = unwrap_relay(&query[..len], client, &service) else {
+        let Some((dns, relayed)) = unwrap_relay(&query[..len], peer, &service) else {
             counters.proxy_header.increment(1);
             continue;
         };
         if dns.len() > MAX_DATAGRAM {
-            debug!(%client, len, "dropped an oversized datagram");
+            debug!(client = %peer, len, "dropped an oversized datagram");
             counters.oversized.increment(1);
             continue;
         }
 
         let mut context = QueryContext {
-            client,
+            client: peer,
             arrived_on,
             transport: Transport::Udp,
             max_udp_payload,
@@ -492,23 +501,25 @@ async fn worker(
                 // A query the policy closes on gets the same silence: a datagram has no
                 // connection to close (`08-encrypted-transports/07-proxy-protocol.md`).
                 if matches!(outcome, Response::Drop | Response::Close) {
-                    debug!(%client, "dropped a datagram");
+                    debug!(client = %peer, "dropped a datagram");
                     silent.increment(1);
                     return;
                 }
 
-                match tokio::time::timeout(SEND_TIMEOUT, socket.send_to(&answer, client)).await {
+                match tokio::time::timeout(SEND_TIMEOUT, socket.send_to(&answer, reply_to)).await {
                     Ok(Ok(_)) => {}
                     // One failed send says nothing about the next one.
-                    Ok(Err(error)) => warn!(%client, %error, "could not send a UDP response"),
-                    Err(_) => warn!(%client, "gave up sending a UDP response"),
+                    Ok(Err(error)) => {
+                        warn!(client = %reply_to, %error, "could not send a UDP response");
+                    }
+                    Err(_) => warn!(client = %reply_to, "gave up sending a UDP response"),
                 }
 
                 // Held until the answer is sent, so the bound covers the whole
                 // query rather than only the part before the reply.
                 drop(permit);
             }
-            .instrument(trace_span!("query", %client, transport = "udp")),
+            .instrument(trace_span!("query", client = %peer, transport = "udp")),
         );
     }
 }

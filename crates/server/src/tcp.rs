@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use metrics::{counter, gauge};
 use pipeline::telemetry;
-use pipeline::{DnsService, QueryContext, Response, Transport};
+use pipeline::{DnsService, PeerAddress, QueryContext, Response, Transport};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -219,7 +219,7 @@ pub(crate) const PROXY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) async fn read_proxy_header<S: AsyncRead + Unpin>(
     stream: &mut S,
     deadline: tokio::time::Instant,
-    client: SocketAddr,
+    client: PeerAddress,
 ) -> Option<crate::proxy::Header> {
     let mut input = Vec::new();
     let read = tokio::time::timeout_at(deadline, async {
@@ -269,7 +269,7 @@ pub(crate) async fn read_proxy_header<S: AsyncRead + Unpin>(
 /// why its clients get nothing. A first octet that starts neither form answers at once. A client
 /// that sends nothing for the idle timeout is closed here, as the connection loop would close it,
 /// so the wait is not paid twice.
-async fn starts_as_dns(stream: &tokio::net::TcpStream, client: SocketAddr) -> bool {
+async fn starts_as_dns(stream: &tokio::net::TcpStream, client: PeerAddress) -> bool {
     let deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
     let mut seen = [0u8; 12];
     loop {
@@ -316,7 +316,7 @@ pub(crate) async fn relay<S: AsyncRead + Unpin>(
     stream: &mut S,
     admission: &mut Admission,
     service: &DnsService,
-    client: SocketAddr,
+    client: PeerAddress,
     deadline: tokio::time::Instant,
 ) -> Option<Relayed> {
     match read_proxy_header(stream, deadline, client).await? {
@@ -473,7 +473,7 @@ pub(crate) async fn accept_loop<F, Fut, E>(
     mut serve: F,
 ) -> io::Result<()>
 where
-    F: FnMut(tokio::net::TcpStream, Admission, SocketAddr, SocketAddr, bool) -> Fut,
+    F: FnMut(tokio::net::TcpStream, Admission, PeerAddress, SocketAddr, bool) -> Fut,
     E: Fn(std::net::IpAddr) -> bool,
     Fut: Future<Output = ()> + Send + 'static,
 {
@@ -505,6 +505,13 @@ where
                 failures.absorb(transport, &error).await;
                 continue;
             }
+        };
+
+        // A peer in the mapped form is a forged IPv6 source, which this IPv6 only socket cannot
+        // have from a real IPv4 client. It is closed before the caps count it
+        // (`04-blocking-and-first-deploy/05-client-identity.md`).
+        let Some(client) = crate::peer_of(client, transport) else {
+            continue;
         };
 
         // The connection's own local address, not the listener's. They differ for
@@ -598,7 +605,7 @@ impl Drop for Counted {
 pub(crate) async fn serve_admitted<S, C, F>(
     stream: S,
     admission: Admission,
-    (client, arrived_on): (SocketAddr, SocketAddr),
+    (client, arrived_on): (PeerAddress, SocketAddr),
     service: DnsService,
     max_udp_payload: u16,
     profile: Profile<C>,
@@ -636,7 +643,7 @@ pub(crate) async fn serve_admitted<S, C, F>(
 /// The stream is generic, so DNS over TLS passes its stream to the same code.
 async fn serve_connection<S, C, F>(
     stream: S,
-    client: SocketAddr,
+    client: PeerAddress,
     arrived_on: SocketAddr,
     service: DnsService,
     max_udp_payload: u16,
@@ -917,6 +924,10 @@ pub async fn serve_stream<S>(
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
+    // The peer is read as the accept loop reads it, before the cap.
+    let Some(client) = crate::peer_of(client, "tcp") else {
+        return Ok(());
+    };
     // A stream that did not come through the accept loop is held to the client's connection cap
     // here instead, so no caller can pass round it. Found by review.
     let Some(_admitted) = service.admit_connection(client.ip()) else {
@@ -1078,7 +1089,7 @@ mod tests {
     /// no port. The same code serves a TLS stream in phase 08.
     fn connected() -> (DuplexStream, tokio::task::JoinHandle<()>) {
         let (client, server) = tokio::io::duplex(64 * 1024);
-        let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let address = crate::testing::peer("192.0.2.1:53535");
         let arrived_on: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let task = tokio::spawn(async move {
             serve_connection(
@@ -1107,7 +1118,7 @@ mod tests {
         let task = tokio::spawn(async move {
             serve_connection(
                 server,
-                "192.0.2.1:53535".parse().unwrap(),
+                crate::testing::peer("192.0.2.1:53535"),
                 "192.0.2.53:53".parse().unwrap(),
                 serving,
                 1232,
@@ -1151,7 +1162,7 @@ mod tests {
         let task = tokio::spawn(async move {
             serve_connection(
                 server,
-                "192.0.2.1:53535".parse().unwrap(),
+                crate::testing::peer("192.0.2.1:53535"),
                 "192.0.2.53:53".parse().unwrap(),
                 service,
                 1232,
@@ -1275,7 +1286,7 @@ mod tests {
         let task = tokio::spawn(async move {
             serve_connection(
                 server,
-                "192.0.2.1:53535".parse().unwrap(),
+                crate::testing::peer("192.0.2.1:53535"),
                 "192.0.2.53:53".parse().unwrap(),
                 service,
                 1232,
@@ -1515,7 +1526,7 @@ mod tests {
         // A small pipe fills quickly, which is what a peer that never reads
         // looks like from this side.
         let (mut client, server) = tokio::io::duplex(64);
-        let address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let address = crate::testing::peer("192.0.2.1:53535");
         let arrived_on: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let task = tokio::spawn(async move {
             serve_connection(
@@ -1586,7 +1597,7 @@ mod tests {
         };
         let task = tokio::spawn(serve_connection(
             server,
-            "192.0.2.1:53535".parse().unwrap(),
+            crate::testing::peer("192.0.2.1:53535"),
             "192.0.2.53:53".parse().unwrap(),
             service,
             1232,
@@ -1825,7 +1836,7 @@ mod tests {
     #[test]
     fn a_source_that_stays_silent_before_the_loop_is_counted_as_idle() {
         let tally = timed(async {
-            let client: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+            let client = crate::testing::peer("127.0.0.1:40000");
             // Nothing at all, which ends in the wait of the peek.
             let (server, _silent) = socket_pair().await;
             assert!(!starts_as_dns(&server, client).await);
@@ -1838,7 +1849,7 @@ mod tests {
         assert_eq!(tally.total(telemetry::TCP_TIMEOUTS), 2, "another kind");
 
         let tally = timed(async {
-            let client: SocketAddr = "127.0.0.1:40000".parse().unwrap();
+            let client = crate::testing::peer("127.0.0.1:40000");
             let (server, mut client_half) = socket_pair().await;
             client_half.write_all(&[0x00, 0x1d]).await.unwrap();
             assert!(starts_as_dns(&server, client).await, "a length field");
@@ -1907,7 +1918,7 @@ mod tests {
         };
         let task = tokio::spawn(serve_connection(
             recording,
-            "192.0.2.1:53535".parse().unwrap(),
+            crate::testing::peer("192.0.2.1:53535"),
             "192.0.2.53:53".parse().unwrap(),
             DnsService::new().with_zones(zones()),
             1232,
@@ -1954,7 +1965,7 @@ mod tests {
                 ..pipeline::Settings::default()
             },
         );
-        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let client_address = crate::testing::peer("192.0.2.1:53535");
         let slots = Arc::new(Semaphore::new(2));
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
@@ -2008,7 +2019,7 @@ mod tests {
     #[tokio::test]
     async fn the_slot_is_held_until_the_close_ends() {
         let service = DnsService::new().with_zones(zones());
-        let client_address: SocketAddr = "192.0.2.1:53535".parse().unwrap();
+        let client_address = crate::testing::peer("192.0.2.1:53535");
         let slots = Arc::new(Semaphore::new(1));
         let admission = Admission::new(
             service.admit_connection(client_address.ip()).unwrap(),
@@ -2076,7 +2087,7 @@ mod tests {
         };
         let task = tokio::spawn(serve_connection(
             server,
-            "192.0.2.1:53535".parse().unwrap(),
+            crate::testing::peer("192.0.2.1:53535"),
             "192.0.2.53:53".parse().unwrap(),
             DnsService::new().with_zones(zones()),
             1232,
@@ -2312,7 +2323,7 @@ mod tests {
             ];
             metrics::with_local_recorder(&tally, || {
                 runtime.block_on(async {
-                    let client: SocketAddr = "203.0.113.1:40000".parse().unwrap();
+                    let client = crate::testing::peer("203.0.113.1:40000");
                     let deadline = || tokio::time::Instant::now() + Duration::from_secs(5);
                     for input in &read {
                         let mut stream = input.as_slice();
@@ -2431,7 +2442,7 @@ mod tests {
                     let read = read_proxy_header(
                         &mut server,
                         start + PROXY_HEADER_TIMEOUT,
-                        "127.0.0.1:40000".parse().unwrap(),
+                        crate::testing::peer("127.0.0.1:40000"),
                     )
                     .await;
                     assert_eq!(read, None);
@@ -2564,7 +2575,7 @@ mod tests {
                     &mut server,
                     &mut admission,
                     &reading,
-                    "127.0.0.1:40000".parse().unwrap(),
+                    crate::testing::peer("127.0.0.1:40000"),
                     tokio::time::Instant::now() + PROXY_HEADER_TIMEOUT,
                 )
                 .await
