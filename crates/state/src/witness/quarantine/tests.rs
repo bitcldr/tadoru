@@ -3,8 +3,8 @@ use rusqlite::params;
 use super::*;
 use crate::witness::tests::{EXPIRE, NOW, apex, by_hand, served, store};
 use crate::witness::{
-    AppliedCommand, AppliedState, FreezeHead, SerialWitness, WitnessCommandKind, WitnessRow,
-    WitnessWrite, new_command_id,
+    AppliedCommand, AppliedState, FreezeHead, MAX_WITNESS_ROWS, SerialWitness, WitnessCommandKind,
+    WitnessRow, WitnessWrite, new_command_id,
 };
 
 /// `row` with the EXPIRE `max_expire`.
@@ -340,6 +340,106 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
     );
 }
 
+/// A later command never moves the deadline of an apex back, and never lowers its EXPIRE: a reset
+/// at a clock that went back keeps the deadline, and a reset of a zone made again with a smaller
+/// EXPIRE keeps the EXPIRE of the quarantine row. The control: a later reset moves the deadline
+/// ahead, by the EXPIRE of the quarantine row and not by the smaller one of the witness row.
+#[test]
+fn the_deadline_of_an_apex_never_moves_back() {
+    let (_dir, store) = store();
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 1, 1))])
+        .unwrap();
+    command_at(&store, &[forget("home.arpa")], NOW).unwrap();
+    let first = NOW + i64::from(EXPIRE);
+    let serve = |first: u32, serial: u32| {
+        store
+            .record(&[WitnessWrite::Serve(expiring(
+                served("home.arpa", first, serial),
+                Some(100),
+            ))])
+            .unwrap();
+    };
+    serve(1, 1);
+    serve(1, 2);
+    let back = command_at(&store, &[reset("home.arpa")], NOW - 5_000).unwrap();
+    let read = quarantine(&store);
+    assert_eq!(
+        (read[0].until, read[0].max_expire, read[0].command),
+        (first, Some(EXPIRE), back),
+        "a clock that went back"
+    );
+
+    serve(2, 3);
+    command_at(&store, &[reset("home.arpa")], NOW + 10).unwrap();
+    let read = quarantine(&store);
+    assert_eq!(
+        (read[0].until, read[0].max_expire),
+        (NOW + 10 + i64::from(EXPIRE), Some(EXPIRE))
+    );
+}
+
+/// A deadline that no row, no statement and no quarantine row sets counts 2^32 - 1 seconds, and
+/// the quarantine row holds no EXPIRE: a reset of a row from before migration 3. The controls: a
+/// stated EXPIRE counts, a later reset of the same row counts the EXPIRE that the quarantine row
+/// keeps from that statement (R5AA-002), and the EXPIRE of a row counts.
+#[test]
+fn a_deadline_with_no_expire_counts_the_largest_value() {
+    let (_dir, store) = store();
+    store
+        .write_row_as_is(&expiring(served("home.arpa", 1, 5), None))
+        .unwrap();
+    command_at(&store, &[reset("home.arpa")], NOW).unwrap();
+    let read = quarantine(&store);
+    assert_eq!(
+        (read[0].until, read[0].max_expire),
+        (NOW + 4_294_967_295, None)
+    );
+
+    store
+        .write_row_as_is(&expiring(served("lab.test", 1, 5), None))
+        .unwrap();
+    let raise = WitnessWrite::Raise {
+        row: expiring(
+            WitnessRow {
+                digest: None,
+                ..served("lab.test", 1, 6)
+            },
+            None,
+        ),
+        head: FreezeHead::NotFrozen,
+        stated_expire: Some(7_200),
+    };
+    command_at(&store, &[raise], NOW).unwrap();
+    store
+        .record(&[WitnessWrite::Serve(served("new.test", 1, 1))])
+        .unwrap();
+    command_at(&store, &[forget("new.test")], NOW).unwrap();
+    let deadline = |name: &str| {
+        let row = quarantine(&store)
+            .into_iter()
+            .find(|row| row.apex == apex(name))
+            .unwrap();
+        (row.until, row.max_expire)
+    };
+    assert_eq!(deadline("lab.test"), (NOW + 7_200, Some(7_200)));
+    assert_eq!(
+        deadline("new.test"),
+        (NOW + i64::from(EXPIRE), Some(EXPIRE))
+    );
+    // The row of lab.test still holds no EXPIRE, as a raise keeps it.
+    let lab = store
+        .read_all()
+        .unwrap()
+        .rows
+        .into_iter()
+        .find(|row| row.apex == apex("lab.test"))
+        .unwrap();
+    assert_eq!(lab.max_expire, None);
+    command_at(&store, &[reset("lab.test")], NOW + 1).unwrap();
+    assert_eq!(deadline("lab.test"), (NOW + 7_201, Some(7_200)));
+}
+
 /// `accept` and `raise` keep the largest EXPIRE that the row served (R5A-001): a write that
 /// carries another, larger or smaller, is refused, the no-op `accept` included, and the row keeps
 /// its EXPIRE. The controls: the stored EXPIRE is taken, and so is no EXPIRE, which keeps it. A
@@ -532,6 +632,44 @@ fn a_full_quarantine_refuses_a_new_quarantine_row() {
     );
 }
 
+/// The prune deletes a quarantine row at or past its deadline and keeps one before it. Each
+/// audited command prunes first. The control: a row before its deadline stays through both.
+#[test]
+fn a_row_past_its_deadline_is_pruned() {
+    let (_dir, store) = store();
+    let names = ["a.test", "b.test", "c.test", "d.test"];
+    for name in names {
+        store
+            .record(&[WitnessWrite::Serve(expiring(served(name, 1, 1), Some(100)))])
+            .unwrap();
+        command_at(&store, &[forget(name)], NOW).unwrap();
+    }
+    let at = |name: &str, until: i64| {
+        store
+            .lock()
+            .execute(
+                "UPDATE quarantine SET until = ?1 WHERE apex = ?2",
+                params![until, apex(name)],
+            )
+            .unwrap();
+    };
+    at("a.test", NOW - 1);
+    at("b.test", NOW);
+    at("c.test", NOW + 1);
+    at("d.test", NOW + 10);
+    assert_eq!(store.prune_quarantine(NOW).unwrap(), 2);
+    let left = |store: &SerialWitness| -> Vec<Vec<u8>> {
+        quarantine(store).into_iter().map(|row| row.apex).collect()
+    };
+    assert_eq!(left(&store), [apex("c.test"), apex("d.test")]);
+
+    store
+        .record(&[WitnessWrite::Serve(served("e.test", 1, 1))])
+        .unwrap();
+    command_at(&store, &[reset("e.test")], NOW + 1).unwrap();
+    assert_eq!(left(&store), [apex("d.test")], "the command pruned first");
+}
+
 /// A command that fails before its commit writes neither its witness rows nor its quarantine
 /// rows. The control: the same command again writes both.
 #[test]
@@ -551,4 +689,33 @@ fn a_failed_command_writes_neither_its_rows_nor_its_quarantine() {
     command_at(&store, &[forget("home.arpa")], NOW).unwrap();
     let read = store.read_all().unwrap();
     assert_eq!((read.rows.len(), read.quarantine.len()), (0, 1));
+}
+
+/// The preflight of a merge counts the witness rows alone: a reset of an apex with no zone frees
+/// its place for a merge at once, though its quarantine row stays (ADR-177). The control: the same
+/// merge before the reset is refused.
+#[test]
+fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
+    let (_dir, store) = store();
+    let full: Vec<WitnessWrite> = (0..MAX_WITNESS_ROWS)
+        .map(|at| WitnessWrite::Serve(served(&format!("h{at}.test"), 1, 1)))
+        .collect();
+    store.record(&full).unwrap();
+    let ledger_dir = tempfile::tempdir().unwrap();
+    let ledger = crate::ControlStore::open(ledger_dir.path()).unwrap();
+    let copy_dir = tempfile::tempdir().unwrap();
+    let (copy, _) = SerialWitness::open(copy_dir.path()).unwrap();
+    copy.record(&[WitnessWrite::Serve(served("new.test", 1, 1))])
+        .unwrap();
+    match store.merge(&copy, &ledger, NOW) {
+        Err(StoreError::WitnessFull { rows, .. }) => {
+            assert_eq!(rows, MAX_WITNESS_ROWS + 1);
+        }
+        other => panic!("not full: {other:?}"),
+    }
+    command_at(&store, &[forget("h8.test")], NOW).unwrap();
+    store.merge(&copy, &ledger, NOW).unwrap();
+    let read = store.read_all().unwrap();
+    assert_eq!(read.rows.len(), MAX_WITNESS_ROWS);
+    assert_eq!(read.quarantine.len(), 1);
 }
