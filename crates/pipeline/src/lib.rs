@@ -6888,8 +6888,8 @@ impl DnsService {
                 }
                 Answer::code(Rcode::SERVFAIL)
             }
-            (Cut::Rewritten, names) => {
-                let reason = "an answer that rewrites a name by a DNAME this server cannot follow";
+            (Cut::Crowded, names) => {
+                let reason = "an answer whose alias owns other data, which has no one chain";
                 match names {
                     true => tracing::warn!(name = %question.name, "{reason}"),
                     false => tracing::warn!("{reason}"),
@@ -7961,9 +7961,10 @@ impl DnsService {
         // on exactly that name. `cloaked` refuses such an answer already, but only where a rule
         // tests the question at all, so a server that blocks nothing serves it. This check is not
         // about blocking, so it reads every record of the answer instead. Found by review.
+        let walked: Vec<&Name<'_>> = chain.targets.iter().collect();
         let reach = match chain.stop {
-            Cut::Ended => tadoru_core::Reach::Walked(&chain.targets),
-            Cut::TooLong | Cut::Ambiguous | Cut::Rewritten => tadoru_core::Reach::Unknown,
+            Cut::Ended => tadoru_core::Reach::Walked(&walked),
+            Cut::TooLong | Cut::Ambiguous | Cut::Crowded => tadoru_core::Reach::Unknown,
         };
         // The subtree this destination is allowed to answer private addresses for, and `None` for
         // every other query. A `[[forward]]` to a resolver on this network exists to answer those,
@@ -9219,7 +9220,7 @@ fn negative_codes(
     if verdict.sets.is_empty() && !standing.is_empty() {
         let now = std::time::SystemTime::now();
         let chain = chain_of(question, &answer.records);
-        for name in std::iter::once(&question.name).chain(chain.targets) {
+        for name in std::iter::once(&question.name).chain(chain.targets.iter()) {
             let Some(entry) = standing.covering(name, now) else {
                 continue;
             };
@@ -10307,15 +10308,15 @@ const MAX_CHAIN: usize = 16;
 
 /// The alias chain inside an answer, from the question's name forward.
 ///
-/// The names are borrowed from the answer, so an answer with no CNAME builds an empty one and
-/// allocates nothing. That is nearly every answer.
+/// An answer with no alias builds an empty one and allocates nothing for it. That is nearly every
+/// answer. A target is owned, because a DNAME leads to a name that no record of the answer holds.
 ///
 /// The question's own name is not a target. The first test read it before the lookup, and reading
 /// it twice is work with no answer in it (`08-cname-cloaking.md`).
 #[derive(Debug, Default)]
-struct Chain<'a> {
+struct Chain {
     /// The targets, in the order the chain reaches them.
-    targets: Vec<&'a Name<'a>>,
+    targets: Vec<Name<'static>>,
     /// Why the walk stopped where it did.
     stop: Cut,
 }
@@ -10332,10 +10333,11 @@ enum Cut {
     Ended,
     /// A CNAME continued past [`MAX_CHAIN`], so there is a target no rule was read against.
     TooLong,
-    /// Two CNAMEs of one name point at two targets, so the answer has no one chain to walk.
+    /// A link cannot be read: two CNAMEs of one name with two targets, two DNAMEs above it that
+    /// disagree, or a CNAME that disagrees with its DNAME. The answer has no one chain to walk.
     Ambiguous,
-    /// A DNAME rewrites the name the walk stopped at, and this server cannot say into what.
-    Rewritten,
+    /// A name the walk reached is an alias and owns other data.
+    Crowded,
 }
 
 /// The first rewrite in this answer that leads into this network, if any.
@@ -10930,11 +10932,7 @@ fn without_volunteered<'a>(request: &Request<'_>, mut answer: Answer<'a>) -> Ans
             if chain.stop != Cut::Ended {
                 return answer;
             }
-            chain
-                .targets
-                .iter()
-                .map(|target| (*target).clone().into_owned())
-                .collect()
+            chain.targets
         }
     };
     let reached = Reached {
@@ -11097,123 +11095,31 @@ fn type_covered(rdata: &RData<'_>) -> Option<RecordType> {
     }
 }
 
-/// The chain of an answer, walked by CNAME owner from the question's name.
+/// The chain of an answer, from the question's name, on the walk of `resolver::AliasWalk`.
 ///
 /// Owners rather than the order of the answer section. A section holds the records a resolver
 /// collected, and their order is not the chain's order. A forwarded answer can hold a record about
 /// a name the chain never reaches, and testing that name blocks an answer for a reason nobody can
 /// see in it. Review asked for this correction (`08-cname-cloaking.md`).
 ///
-/// A DNAME record itself is not walked. The walk follows CNAME owners alone, and phase 09 owns
-/// the rewrite that a DNAME implies. A server that answers from a DNAME can send the CNAME it
-/// synthesized beside it (RFC 6672 section 3.1), and this walks that CNAME the same as any other.
-/// A DNAME with no CNAME beside it is a permitted answer as well (RFC 6672 section 5.3.1), and a
-/// resolver that knows the type follows it. So such an answer carries a rewrite this walk cannot
-/// compute, and [`rewritten`] sets [`Cut::Rewritten`] for it rather than calling the chain ended.
-/// Review corrected this twice: the first wording called a tracker behind a DNAME invisible here,
-/// and the second called a bare DNAME an answer that leads a client nowhere.
+/// The link rule is the resolver's, so a DNAME means one thing here and there (RFC 6672). A DNAME
+/// above the name is a link whether the answer sent the CNAME it implies or not, so the name it
+/// rewrites into is a target, and a rule is read against it. The first versions followed CNAME
+/// owners alone, and refused an answer whose DNAME had no CNAME beside it, as one this server could
+/// not read. The maintainer chose the resolver's rule on 2026-10-29.
 ///
-/// The class travels with the question, the same as in `resolver::cacheable`: an alias in one
-/// class does not carry a query in another to a name it could not otherwise reach.
-fn chain_of<'a>(question: &Question<'a>, records: &'a [Record<'a>]) -> Chain<'a> {
-    let mut chain = Chain::default();
-    // The name the walk stopped at, which is what the DNAME test below reads. It leaves the walk
-    // with the reason rather than after it, because every way out of the loop stops somewhere.
-    let mut at = &question.name;
-    let stopped = 'walk: {
-        for _ in 0..MAX_CHAIN {
-            let target = match alias_at(records, at, question.qclass) {
-                Alias::One(target) => target,
-                Alias::None => break 'walk at,
-                Alias::Many => {
-                    chain.stop = Cut::Ambiguous;
-                    break 'walk at;
-                }
-            };
-            // A chain that returns to a name it has been to is a loop, and an upstream sends what
-            // it likes. The bound below would stop it, and stopping here says why.
-            if *target == question.name || chain.targets.contains(&target) {
-                break 'walk at;
-            }
-            chain.targets.push(target);
-            at = target;
-        }
-        // A hop past the bound, which the caller refuses the answer for. A hop that comes back to
-        // a name the walk already read is not one: every name in the answer went through a rule,
-        // so there is nothing untested to refuse the answer over. Found by review.
-        chain.stop = match alias_at(records, at, question.qclass) {
-            Alias::One(target) if *target != question.name && !chain.targets.contains(&target) => {
-                Cut::TooLong
-            }
-            Alias::Many => Cut::Ambiguous,
-            _ => Cut::Ended,
-        };
-        at
-    };
-
-    // Only where the walk read every name it found. The other two reasons refuse the answer
-    // already, and a third reason for the same refusal buys nothing but a second log line.
-    if chain.stop == Cut::Ended && rewritten(records, stopped, question.qclass) {
-        chain.stop = Cut::Rewritten;
-    }
-    chain
-}
-
-/// Whether the answer rewrites the name the walk stopped at, by a DNAME this cannot follow.
-///
-/// A DNAME rewrites every name strictly below its owner and never the owner itself (RFC 6672
-/// section 2.3). So the owner has to be a proper ancestor of the name the walk stopped at.
-///
-/// The answer is a refusal rather than another hop. The walk follows CNAME owners alone, and a
-/// bare DNAME gives it no name to read a rule against.
-/// Where the answer also carries the synthesized CNAME, the walk follows it and stops at a name
-/// the DNAME owner does not cover, so this finds nothing. Found by review, which was right that a
-/// bare DNAME is an answer a DNAME-aware client acts on (RFC 6672 section 5.3.1).
-fn rewritten(records: &[Record<'_>], stopped: &Name<'_>, qclass: Class) -> bool {
-    records.iter().any(|record| {
-        record.record_type() == RecordType::DNAME
-            && record.class == qclass
-            && *stopped != record.name
-            && stopped.is_subdomain_of(&record.name)
-    })
-}
-
-/// What an answer says the name `name` is an alias of.
-#[derive(Debug)]
-enum Alias<'a> {
-    /// No CNAME owns the name, so the chain ends here.
-    None,
-    /// One target, which is the next hop.
-    One(&'a Name<'a>),
-    /// Two CNAMEs of this name point at two targets.
-    Many,
-}
-
-/// What the answer makes of `name`: one alias, none, or an answer that cannot be walked.
-///
-/// A name owns one CNAME and nothing beside it (RFC 1034 section 3.6.2). Two of them with two
-/// targets are a bypass rather than a shape to pick from: whichever record this read first would
-/// decide the answer, so an upstream that puts a harmless target above a blocked one gets the
-/// blocked one past the test. `resolver::cacheable` refuses the same shape, and this refuses it
-/// too (`08-cname-cloaking.md`). Found by review.
-///
-/// Two records of one name and one target are the same alias written twice. That has one next hop,
-/// so it is walked rather than refused.
-fn alias_at<'a>(records: &'a [Record<'a>], name: &Name<'_>, qclass: Class) -> Alias<'a> {
-    let mut found: Option<&'a Name<'a>> = None;
-    for target in records.iter().filter_map(|record| match &record.rdata {
-        RData::Cname(target) if record.name == *name && record.class == qclass => Some(target),
-        _ => None,
-    }) {
-        match found {
-            None => found = Some(target),
-            Some(seen) if *seen == *target => {}
-            Some(_) => return Alias::Many,
-        }
-    }
-    match found {
-        Some(target) => Alias::One(target),
-        None => Alias::None,
+/// A question for every type walks on past an ordinary CNAME, because a forwarder can answer one
+/// with the chain walked and the address in it. A question for a CNAME reads its own name alone.
+fn chain_of(question: &Question<'_>, records: &[Record<'_>]) -> Chain {
+    let walk = resolver::AliasWalk::of(records, question);
+    Chain {
+        targets: walk.targets,
+        stop: match walk.end {
+            resolver::WalkEnd::Ended => Cut::Ended,
+            resolver::WalkEnd::TooLong => Cut::TooLong,
+            resolver::WalkEnd::Ambiguous => Cut::Ambiguous,
+            resolver::WalkEnd::Crowded => Cut::Crowded,
+        },
     }
 }
 
@@ -11230,7 +11136,7 @@ fn alias_at<'a>(records: &'a [Record<'a>], name: &Name<'_>, qclass: Class) -> Al
 /// its bound, and a cut JSON array is a column no reader can parse, so a chain that does not fit
 /// is left out whole. Sixteen names of escaped labels can pass four kilobytes. The row still names
 /// the target that matched, which is the part an operator acts on. Found by review.
-fn chain_json(question: &Question<'_>, chain: &Chain<'_>) -> Option<String> {
+fn chain_json(question: &Question<'_>, chain: &Chain) -> Option<String> {
     if chain.targets.is_empty() {
         return None;
     }
@@ -14993,10 +14899,13 @@ mod tests {
                 let message = answer_from(&service, &query).await;
                 let expected = (Rcode::NOERROR, MAX_CHAIN + 2);
                 assert_eq!(sized(&message), expected, "fan-out {check} {stopped}");
+                // The DNAME that rewrites the name asked for is a step of the walk, so the scrub
+                // reads the answer and keeps that DNAME alone: the rest rewrite no name of it. While
+                // a DNAME with no CNAME stopped the walk, the scrub left all of them in.
                 let (service, _) = forwarding_into(unrelated_dnames(), stopped, check).await;
                 let query = query_for(&wire_of("host.old.example.com"), RecordType::A);
                 let message = answer_from(&service, &query).await;
-                let expected = (Rcode::NOERROR, MAX_CHAIN + 1);
+                let expected = (Rcode::NOERROR, 1);
                 assert_eq!(sized(&message), expected, "unrelated {check} {stopped}");
                 // The check of rebinding reads ANY as a question for an address, and refuses the
                 // alias into the stopped zone on its own.
@@ -20580,29 +20489,81 @@ mod tests {
         );
     }
 
-    /// A DNAME with no CNAME beside it is refused. It is a permitted answer (RFC 6672 section
-    /// 5.3.1), a client that knows the type follows it, and this build reads the payload as
-    /// opaque bytes. So the name it leads to is a name no rule was read against.
+    /// A DNAME with no CNAME beside it is walked. It is a permitted answer (RFC 6672 section
+    /// 5.3.1), and a client that knows the type follows it, so the name it rewrites into is a
+    /// target like any other: a rule that blocks it blocks the answer, and the row names it. The
+    /// same answer with no rule for the target is sent, the DNAME in it.
     ///
-    /// Review corrected this twice. The first version called a tracker behind a DNAME invisible
-    /// here. The second sent the answer through, on the claim that a bare DNAME leads a client
-    /// nowhere, which is not true.
+    /// Review corrected this four times. The first version called a tracker behind a DNAME
+    /// invisible here. The second sent the answer through untested, on the claim that a bare DNAME
+    /// leads a client nowhere. The third refused it, as a rewrite this build could not read. The
+    /// maintainer chose on 2026-10-29 to walk it on the resolver's rule.
     #[tokio::test]
-    async fn a_dname_with_no_alias_beside_it_is_refused() {
+    async fn a_dname_with_no_alias_beside_it_is_walked() {
         // The DNAME and nothing else, which is the answer this is about. The first version added
         // an address for the rewritten name, which no server sends and which made the test a
         // test of another answer. Found by review.
-        let (upstream, _) =
-            answering_upstream(vec![dname_record("example.com", "tracker.adtech.test")]).await;
-        let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+        let bare = || vec![dname_record("example.com", "tracker.adtech.test")];
+        let (upstream, _) = answering_upstream(bare()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = cloaking(&["metrics.tracker.adtech.test"], &[], upstream)
+            .with_query_log(telemetry.log.clone());
 
         let message = answer_from(&service, &cloaked_query()).await;
 
         assert_eq!(
-            message.rcode(),
-            Rcode::SERVFAIL,
-            "an answer rewritten by a DNAME this server cannot follow was sent"
+            message.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "a target behind a DNAME went untested"
         );
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(
+            rows[0].block_name.as_deref(),
+            Some("metrics.tracker.adtech.test.")
+        );
+        assert_eq!(
+            rows[0].chain.as_deref(),
+            Some(r#"["metrics.example.com.","metrics.tracker.adtech.test."]"#)
+        );
+
+        let (upstream, _) = answering_upstream(bare()).await;
+        let service = cloaking(&["elsewhere.test"], &[], upstream);
+        let message = answer_from(&service, &cloaked_query()).await;
+        assert_eq!(message.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            message.answers.len(),
+            1,
+            "the DNAME, which explains the step"
+        );
+        assert_eq!(message.answers[0].record_type(), RecordType::DNAME);
+    }
+
+    /// A question for every type is tested through the chain, on the walk the resolver reads. The
+    /// walk stops `ChainEnd` at an ordinary CNAME for such a question, which is where its answer
+    /// is, and this walks on, because a forwarder can answer it with the chain walked and the
+    /// address in it (`08-cname-cloaking.md`).
+    #[tokio::test]
+    async fn an_any_question_is_tested_through_the_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
+        let service =
+            cloaking(&["tracker.adtech.test"], &[], upstream).with_query_log(telemetry.log.clone());
+        let query = query_for(&wire_of("metrics.example.com"), RecordType::ANY);
+
+        let message = answer_from(&service, &query).await;
+
+        assert!(
+            !message
+                .answers
+                .iter()
+                .any(|record| record.name == name_of("tracker.adtech.test")),
+            "the tracker behind the alias reached the client: {message:?}"
+        );
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].source, state::telemetry::Source::Blocked);
+        assert_eq!(rows[0].block_name.as_deref(), Some("tracker.adtech.test."));
     }
 
     /// A DNAME of a name the question is not under changes nothing. Only a rewrite of the name
@@ -20753,6 +20714,11 @@ mod tests {
             alias("h0.example.com", "b.example.net"),
             address_of("a.example.net", [203, 0, 113, 5]),
         ];
+        let crowded = vec![
+            alias("h0.example.com", "a.example.net"),
+            alias("a.example.net", "b.example.net"),
+            address_of("a.example.net", [203, 0, 113, 5]),
+        ];
         let empty: &[&str] = &[];
         for (block, rcode) in [
             (empty, Rcode::NOERROR),
@@ -20763,7 +20729,7 @@ mod tests {
             let policy = service.policy.load_full();
             let held = service.sources.load_full();
             let group = policy.settings.group_of(tadoru_core::ClientId::default());
-            for records in [long_chain(17), forked.clone()] {
+            for records in [long_chain(17), forked.clone(), crowded.clone()] {
                 let answer = service.cloaked(
                     question,
                     Answer {
@@ -21174,7 +21140,7 @@ mod tests {
         // (RFC 1035 section 5.1).
         let long: Vec<Name<'static>> = (0..MAX_CHAIN).map(escaping_name).collect();
         let chain = Chain {
-            targets: long.iter().collect(),
+            targets: long.clone(),
             stop: Cut::Ended,
         };
         let wire = cloaked_query();
@@ -21188,7 +21154,7 @@ mod tests {
         );
         // One hop of the same size fits, so the bound rather than the shape is what left it out.
         let one = Chain {
-            targets: vec![&long[0]],
+            targets: vec![long[0].clone()],
             stop: Cut::Ended,
         };
         assert!(chain_json(&request.questions[0], &one).is_some());
@@ -28750,6 +28716,16 @@ mod tests {
                 vec![
                     alias("h0.example.com", "a.example.net"),
                     alias("h0.example.com", "b.example.net"),
+                    address_of("a.example.net", [203, 0, 113, 5]),
+                    private.clone(),
+                ],
+                true,
+            ),
+            (
+                "crowded",
+                vec![
+                    alias("h0.example.com", "a.example.net"),
+                    alias("a.example.net", "b.example.net"),
                     address_of("a.example.net", [203, 0, 113, 5]),
                     private.clone(),
                 ],

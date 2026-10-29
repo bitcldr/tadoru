@@ -106,41 +106,26 @@ An allow entry exempts the name it is about and nothing else. An allowed name in
 middle of a chain therefore does not clear a blocked target after it. Review found that
 laundering. A publisher who owns one allowed name otherwise carries any tracker behind it.
 
-### A DNAME this server cannot follow is refused
+### A DNAME is walked as the resolver walks it
 
 A DNAME rewrites a subtree rather than one name ([RFC
-6672](https://datatracker.ietf.org/doc/html/rfc6672)). This server does not synthesize a
-CNAME from one. `dns-proto` keeps the payload as opaque bytes (RFC 3597), and the query path reads
-the target out of it where a rule needs that name. Phase 09 is where a zone engine gains the
-rewrite.
+6672](https://datatracker.ietf.org/doc/html/rfc6672)). The walk of this test is
+`resolver::alias_chain::AliasWalk`, which reads the link rule of the resolver: a DNAME strictly
+above the name first (RFC 6672 section 2.3), then a CNAME at it. The alias a DNAME implies is a
+link whether the answer carries the CNAME a server synthesized for it (RFC 6672 section 3.1) or not
+(section 5.3.1). So the name a DNAME rewrites into is a target like any other, and a rule is read
+against it. A CNAME that disagrees with the DNAME above it is no chain, and neither are two DNAMEs
+above one name that disagree: the forwarder and the walk take such an answer from no server.
 
-Most answers built from a DNAME are tested anyway. A server that answers from one sends the CNAME it
-synthesized beside it (RFC 6672 section 3.1). The walk follows that CNAME like any other.
+The answer scrub of `02-forwarder-and-cache/02-l1-cache.md` reads the same walk. A DNAME reaches
+the client only where it explains a step of the chain. So an upstream cannot add a rewrite of a
+subtree to an answer the chain already explains.
 
-The answer with no such CNAME is the one this feature refuses. RFC 6672 section 5.3.1 permits it, and
-a client that knows the type follows the DNAME itself. The name it reaches is a name no rule was
-read against, and this build cannot even read that name. So the answer gets SERVFAIL, with a
-journal line, rather than going out untested.
-
-The test is narrow. Only a DNAME whose owner is a proper ancestor of the name the walk stopped at
-rewrites that name (RFC 6672 section 2.3). A DNAME of another subtree, or of the stopping name
-itself, changes nothing.
-
-Review corrected this three times. The first draft's test claimed the DNAME target was treated as a
+Review corrected this five times. The first draft's test claimed the DNAME target was treated as a
 name in the answer, which contradicted the algorithm. The second claimed a tracker behind a DNAME
-was invisible here, which contradicted RFC 6672. The third sent a bare DNAME through, on the claim
-that it leads a client nowhere, which contradicts RFC 6672 section 5.3.1.
-
-The answer scrub of `02-forwarder-and-cache/02-l1-cache.md` reads the same payload for a second
-purpose. A DNAME reaches the client only where the answer carries the alias that DNAME implies. So
-an upstream cannot add a rewrite of a subtree to an answer the chain already explains. That is a
-test of the pair rather than a synthesis.
-
-So this phase holds part of RFC 6672 and names the rest. It reads the target out of a DNAME payload.
-It refuses an answer rewritten by a DNAME the walk cannot follow. It keeps a DNAME only beside the
-alias it implies. It does not synthesize an alias of its own, and a served zone gains that in
-phase 09. It does not follow a DNAME while it resolves either, because a forwarder reads the chain
-the upstream returned.
+was invisible here, which contradicted RFC 6672. The third sent a bare DNAME through untested. The
+fourth refused it, as a rewrite this build could not read, when the resolver already followed it.
+The maintainer chose on 2026-10-29 to walk it on the resolver's rule.
 
 ### The decision is not cached, and the answer is
 
@@ -266,7 +251,8 @@ bypass rather than a shape to choose from: the record the walk reads first decid
 harmless target above a blocked one carries the blocked one through. `resolver::cacheable`
 refuses the same shape. The same alias written twice has one next hop, so it is walked.
 `Chain::cut` became `Chain::stop`, which is a `Cut`, because each refusal logs a different line.
-The DNAME refusal of the next round made it a fourth value.
+Since the walk is `resolver::AliasWalk`, its values are `Ended`, `TooLong`, `Ambiguous` and
+`Crowded`, a name that is an alias and owns other data.
 
 Where `store_names` is on, the refusal line carries the name. Where it is off, the line carries the
 hop count and no name. A line in the journal is a name
@@ -284,7 +270,7 @@ reading the storage format.
 A second round of review then found four more.
 
 A query for a CNAME is answered rather than chased, which the "Where the second test runs" section
-above describes. A bare DNAME is refused, which the DNAME section describes.
+above describes. A bare DNAME was refused, and the DNAME section above says what replaced that.
 
 `tests_nothing` reads whether a rule can block rather than whether a container is empty. Reading
 emptiness refused a long chain for a group that blocks nothing. Five shapes are full containers that
@@ -356,6 +342,10 @@ about. `resolver::cacheable` treats a loop the same way.
       the name is read, not only the type asked for. An NSEC and the signatures over the CNAME and
       the NSEC may sit there (RFC 4035 section 2.5), and nothing else may. It is refused with the
       task above. Found by review.
+- [x] A DNAME is walked on the resolver's link rule, with its CNAME or without it, and the name it
+      leads to is tested like any target. It replaces the refusal of a DNAME with no CNAME beside
+      it, which the line above "A CNAME query is answered" records. The maintainer chose it on
+      2026-10-29.
 - [ ] A local alias to a blocked target is blocked once. The chase out of a local zone blocks the
       target and keeps the aliases in front. For a NOERROR block, the answer-side test then walks
       that answer, blocks the same target again and counts it a second time. Its answer replaces the
@@ -385,8 +375,9 @@ about. `resolver::cacheable` treats a loop the same way.
 - **The cache holds the real answer.** Block a cloaked name for one group, then ask as a group with
   no blocking, and assert the second answer came from the cache and holds the chain.
 - **A policy change takes effect on the next query**, not at the next expiry.
-- **A DNAME with no alias beside it is refused**, **a DNAME that covers no name in the answer is
-  answered**, and **the alias a DNAME answer carries is walked**. **A conforming DNAME answer is
+- **A DNAME with no alias beside it is walked**: a rule on the name it leads to blocks the answer and
+  the row names that name, and with no rule the answer goes out with the DNAME. **A DNAME that
+  covers no name in the answer is answered**, and **the alias a DNAME answer carries is walked**. **A conforming DNAME answer is
   answered whole**, with the DNAME, the alias and the address all in it. That holds the refusal to
   the case the RFC calls wrong.
 - **Two aliases of one name are refused**, with one alias of that name answered, and **the same
@@ -427,4 +418,5 @@ dig @127.0.0.1 metrics.example.com A +short
 - `00-project/02-decisions.md` - ADR-004, and why the decision is not cached.
 - [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 3.6.2 and
   [RFC 2181](https://datatracker.ietf.org/doc/html/rfc2181) section 10.1 - what a CNAME is.
-- [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) - DNAME, which this does not follow.
+- [RFC 6672](https://datatracker.ietf.org/doc/html/rfc6672) - DNAME, which the walk follows on the
+  resolver's rule.
