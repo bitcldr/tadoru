@@ -1,0 +1,360 @@
+//! The serial witness at a start (ADR-194 Decisions 2, 11 and 12,
+//! `docs/12-zone-replication/01-serial-witness.md`, "The start" and "A lost or damaged witness").
+//!
+//! The start opens `serials.sqlite` before it recovers anything
+//! ([`ConfigManager::open_witness`]): it makes the store at the first start of this build, makes
+//! it again with the mark of a lost history where it was lost, settles each audited command that
+//! the last run did not finish, and prunes `applied`. The manager then holds the store and every
+//! row in memory.
+//!
+//! Inside the replay of the start, before its publish, a first start seeds a row for each zone that
+//! serves, and writes the mark `witness_since` ([`ConfigManager::seed_witness`]).
+
+use std::collections::BTreeMap;
+
+use state::{
+    AuditState, PastBoundRow, SerialWitness, SettledCommand, WitnessFound, WitnessRow,
+    WitnessState, WitnessWrite,
+};
+use zone::Origin;
+
+use super::{CommandError, ConfigManager};
+
+/// The witness that this process holds from its start.
+pub(super) struct Held {
+    store: SerialWitness,
+    /// Whether the store holds the mark of a lost history. It stays for good.
+    lost: bool,
+    /// Every good row, by its apex in lowercased wire form.
+    rows: BTreeMap<Vec<u8>, WitnessRow>,
+    /// Every row past the bound, by its apex.
+    past_bound: BTreeMap<Vec<u8>, PastBoundRow>,
+    /// The time of the start: the time of the rows that it seeds and of the mark.
+    at: i64,
+    /// Whether the seed is still owed: a first start, or a first start that stopped before its
+    /// mark, until the replay of the start seeds and marks.
+    seed_owed: bool,
+    /// Stop the seed before the mark, as a crash there leaves it.
+    #[cfg(test)]
+    crash_before_mark: bool,
+}
+
+/// Why the start of the witness failed, by the stage that failed. Each message says what the
+/// start left behind, so an operator knows where the history stands.
+#[derive(Debug, thiserror::Error)]
+pub enum WitnessStartError {
+    /// The file cannot be opened for a cause that is no damage, and nothing moved.
+    #[error(
+        "the serial witness {} cannot be opened, and nothing was moved: {error}. Fix the cause \
+         and start again. Where the file cannot come back, move it aside with the server \
+         stopped: the next start then reads the witness as lost",
+        path.display()
+    )]
+    Open {
+        path: std::path::PathBuf,
+        error: state::StoreError,
+    },
+    /// The witness was lost, and its remake failed. The error names each file moved aside, and
+    /// the next start takes the remake up where this one stopped.
+    #[error("{0}. The next start takes it up where this one stopped")]
+    Remake(state::StoreError),
+    /// A command of the witness that the last run left could not be settled. Each settle in
+    /// `settled` was written before the failure and stands, and the log names each. No row of the
+    /// witness changed: a settle writes the audit rows and the entries alone.
+    #[error(
+        "the start could not settle the commands of the serial witness that the last run did not \
+         finish: {error}. It settled {} before the failure, and the log names each. The next \
+         start settles the rest. No row of the witness changed",
+        settled.len()
+    )]
+    Settle {
+        settled: Vec<SettledCommand>,
+        error: state::StoreError,
+    },
+    /// The prune of `applied` failed. The commands settled, and no row of the witness changed.
+    #[error(
+        "the start could not prune the entries of the serial witness, and no row of the witness \
+         changed: {0}"
+    )]
+    Prune(state::StoreError),
+}
+
+/// What the start of the witness found and did, for the log of the binary and for a test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitnessStarted {
+    pub found: WitnessFound,
+    /// Each audited command that the start settled, for its log line.
+    pub settled: Vec<SettledCommand>,
+    /// How many settled entries of `applied` the prune deleted.
+    pub pruned: usize,
+    /// The good rows, and the rows past the bound.
+    pub rows: usize,
+    pub past_bound: usize,
+    /// Whether the store holds the mark of a lost history.
+    pub history_lost: bool,
+}
+
+/// The apex of `zone` as the witness keys it: the wire form, lowercased. A length octet is at most
+/// 63, below every capital letter, so the octets lowercase as text.
+fn apex_of(zone: &zone::Zone) -> Vec<u8> {
+    zone.apex().wire().to_ascii_lowercase()
+}
+
+/// Whether the witness covers `zone`: a zone of an operator that is turned on. A zone that this
+/// build serves itself has no row, and a zone turned off serves nothing.
+fn witnessed(zone: &zone::Zone) -> bool {
+    zone.origin() == Origin::Operator && zone.enabled()
+}
+
+impl ConfigManager {
+    /// Open the serial witness for the start of the server, at `now`, before the recovery: make
+    /// it at the first start of this build, or again with the mark of a lost history where it was
+    /// lost, settle each audited command that the last run did not finish, and prune `applied`.
+    /// The manager holds the store and its rows from then on. Each settle and a lost history get
+    /// a log line.
+    ///
+    /// # Errors
+    ///
+    /// [`WitnessStartError`], by the stage that failed: the open, the remake of a lost store, the
+    /// settle, or the prune. The start refuses then, and serves nothing.
+    pub fn open_witness(&self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
+        let path = self.roots.state.path.join(state::witness::FILE);
+        let start = SerialWitness::open_at_start(&self.roots.state.path, &self.control, now)
+            .map_err(|error| match error {
+                state::StoreError::WitnessRemake { .. } => WitnessStartError::Remake(error),
+                error => WitnessStartError::Open {
+                    path: path.clone(),
+                    error,
+                },
+            })?;
+        let mut settled = Vec::new();
+        let settling =
+            state::settle_witness_commands_into(&self.control, &start.store, now, &mut settled);
+        for one in &settled {
+            log_settle(one);
+        }
+        settling.map_err(|error| WitnessStartError::Settle {
+            settled: settled.clone(),
+            error,
+        })?;
+        let pruned = start
+            .store
+            .prune_applied(now)
+            .map_err(WitnessStartError::Prune)?;
+        let lost = start
+            .store
+            .file()
+            .map_err(|error| WitnessStartError::Open {
+                path: path.clone(),
+                error,
+            })?
+            .history_lost
+            .is_some();
+        let path = path.display().to_string();
+        let shown = |moved: &[std::path::PathBuf]| -> Vec<String> {
+            moved
+                .iter()
+                .map(|moved| moved.display().to_string())
+                .collect()
+        };
+        match &start.found {
+            WitnessFound::Damaged { moved, problem } => tracing::error!(
+                %path,
+                moved = ?shown(moved),
+                %problem,
+                way_out = WAY_OUT,
+                "the serial witness is lost, and every zone with no row stops"
+            ),
+            WitnessFound::Lost { moved } => tracing::error!(
+                %path,
+                moved = ?shown(moved),
+                way_out = WAY_OUT,
+                "the serial witness is lost, and every zone with no row stops"
+            ),
+            _ if lost => tracing::error!(
+                %path,
+                way_out = WAY_OUT,
+                "the serial witness is lost, and every zone with no row stops"
+            ),
+            _ => {}
+        }
+        let started = WitnessStarted {
+            found: start.found.clone(),
+            settled,
+            pruned,
+            rows: start.rows.rows.len(),
+            past_bound: start.rows.past_bound.len(),
+            history_lost: lost,
+        };
+        let seed_owed = matches!(start.found, WitnessFound::First | WitnessFound::Unmarked);
+        let held = Held {
+            store: start.store,
+            lost,
+            rows: start
+                .rows
+                .rows
+                .into_iter()
+                .map(|row| (row.apex.clone(), row))
+                .collect(),
+            past_bound: start
+                .rows
+                .past_bound
+                .into_iter()
+                .map(|row| (row.apex.clone(), row))
+                .collect(),
+            at: now,
+            seed_owed,
+            #[cfg(test)]
+            crash_before_mark: false,
+        };
+        *self.witness_lock() = Some(held);
+        Ok(started)
+    }
+
+    /// The seed and the mark of a first start, inside the replay of the start, after its checks
+    /// and before its publish: a row for each apex of a zone of `zones` that the witness covers,
+    /// that `stopped` does not name and that has no row, from its serial and its digest, in one
+    /// write and one sync. Then the mark `witness_since`. A row that exists stays as it is. A
+    /// store whose history is lost takes no seed, and gets the mark alone. Nothing where no seed
+    /// is owed.
+    ///
+    /// # Errors
+    ///
+    /// A failed write of the rows or of the mark. The start refuses then: the next start finds
+    /// the store with no mark, and seeds again.
+    pub(super) fn seed_witness(
+        &self,
+        zones: &zone::Zones,
+        stopped: &[(zone::ZoneId, String)],
+    ) -> Result<(), CommandError> {
+        let mut held = self.witness_lock();
+        let Some(held) = held.as_mut() else {
+            return Ok(());
+        };
+        if !held.seed_owed {
+            return Ok(());
+        }
+        let mut seeds: BTreeMap<Vec<u8>, WitnessRow> = BTreeMap::new();
+        if !held.lost {
+            for zone in zones.iter().filter(|zone| witnessed(zone)) {
+                let apex = apex_of(zone);
+                let held_back = zone.stopped().is_some()
+                    || stopped.iter().any(|(id, _)| id == zone.id())
+                    || held.rows.contains_key(&apex)
+                    || held.past_bound.contains_key(&apex);
+                if held_back || seeds.contains_key(&apex) {
+                    continue;
+                }
+                let serial = zone.soa().serial;
+                seeds.insert(
+                    apex.clone(),
+                    WitnessRow {
+                        apex,
+                        first: serial,
+                        serial,
+                        digest: Some(zone.digest().octets()),
+                        digest_version: zone::ContentDigest::VERSION,
+                        state: WitnessState::Served,
+                        zone_id: Some(zone.id().to_string()),
+                        served_at: held.at,
+                    },
+                );
+            }
+            let writes: Vec<WitnessWrite> =
+                seeds.values().cloned().map(WitnessWrite::Serve).collect();
+            if !writes.is_empty() {
+                held.store.record(&writes).map_err(|error| {
+                    CommandError::Storage(state::StoreError::Failed {
+                        operation: "seeding the serial witness at its first start",
+                        problem: error.to_string(),
+                    })
+                })?;
+            }
+            let path = held.store.path().display().to_string();
+            match seeds.len() {
+                0 => tracing::info!(
+                    %path,
+                    zones = 0,
+                    kept = held.rows.len(),
+                    "made the serial witness, and no zone starts its history now"
+                ),
+                zones => tracing::warn!(
+                    %path,
+                    zones,
+                    kept = held.rows.len(),
+                    "made the serial witness, and the zones start their history now"
+                ),
+            }
+        }
+        held.rows.extend(seeds);
+        #[cfg(test)]
+        if held.crash_before_mark {
+            return Err(CommandError::Storage(state::StoreError::Refused {
+                problem: String::from("the test stops the start before the mark"),
+            }));
+        }
+        self.control.mark_witness_since(held.at).map_err(|error| {
+            CommandError::Storage(state::StoreError::Failed {
+                operation: "writing the mark that the serial witness exists",
+                problem: error.to_string(),
+            })
+        })?;
+        held.seed_owed = false;
+        Ok(())
+    }
+
+    fn witness_lock(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
+        self.witness
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The way out of a lost witness, for its log line.
+const WAY_OUT: &str = "stop the server, and run `tadoru zone witness accept` for the zones that \
+                       serve now, or `tadoru zone witness raise <apex> <serial>` for each apex \
+                       with the serial that its secondaries hold";
+
+/// The log line of one settle of an audited command at a start.
+fn log_settle(settled: &SettledCommand) {
+    let command: String = settled
+        .command
+        .iter()
+        .map(|octet| format!("{octet:02x}"))
+        .collect();
+    let Some(intent) = settled.summary.as_deref() else {
+        // An entry whose audit row is gone, as with a `control.sqlite` made again: the rows that
+        // its command intended went with the row.
+        tracing::error!(
+            %command,
+            "the start settled an entry of the serial witness as unknown: its audit row is gone, \
+             so nothing says which rows its command intended. Read the rows of the witness, and \
+             run the command again where they are not what you meant"
+        );
+        return;
+    };
+    match settled.state {
+        AuditState::Applied => tracing::info!(
+            %command,
+            %intent,
+            "the start settled a command of the serial witness that the last run did not \
+             finish: it landed"
+        ),
+        AuditState::Failed => tracing::warn!(
+            %command,
+            %intent,
+            "the start settled a command of the serial witness that the last run did not \
+             finish: it did not land, so run it again"
+        ),
+        AuditState::Unknown | AuditState::Received => tracing::error!(
+            %command,
+            %intent,
+            "the start settled a command of the serial witness as unknown: nothing proves \
+             whether it landed, so read the rows of the witness against the rows it intended"
+        ),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

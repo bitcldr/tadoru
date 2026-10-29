@@ -2836,6 +2836,9 @@ impl ConfigManager {
                 None => replayed.stopped.push((id, reason.to_string())),
             }
         }
+        // The zones as the replay leaves them, before the stops take their records: the seed of
+        // a first start reads their serials and their digests.
+        let replayed_zones = Arc::clone(&snapshot.zones);
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
         // journal, which can hold an answered update that they lack, or take away a record that
         // they hold, so the zone answers SERVFAIL rather than either.
@@ -2871,6 +2874,9 @@ impl ConfigManager {
             .filter(|zone| zone.origin() == Origin::Operator && zone.stopped().is_none())
             .map(|zone| (zone.id().clone(), zone.policy().is_some()))
             .collect();
+        // The seed and the mark of a first start, after the checks and before the publish, so no
+        // zone serves before its row (ADR-194 Decision 11).
+        self.seed_witness(&replayed_zones, &replayed.stopped)?;
         if replayed.needs_publish(live, revision) {
             publish(snapshot)?;
         }
