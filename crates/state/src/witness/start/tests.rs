@@ -1,6 +1,6 @@
 use super::*;
 use crate::witness::tests::{apex, by_hand, served};
-use crate::witness::{MAX_WITNESS_ROWS, WitnessWrite};
+use crate::witness::{MAX_QUARANTINE_ROWS, MAX_WITNESS_ROWS, WitnessWrite};
 
 const NOW: i64 = 1_791_374_400;
 
@@ -640,5 +640,87 @@ fn a_file_of_the_second_migration_opens_marked_with_the_third() {
             })
             .unwrap();
         assert_eq!(version, 3);
+    }
+}
+
+/// A quarantine of more rows than any write makes is damaged, as a witness of more rows is. Each
+/// table has its limit (ADR-177), so a full witness beside a full quarantine of other apexes reads.
+/// The control: a quarantine at the limit beside that witness reads.
+#[test]
+fn a_quarantine_past_the_limit_of_rows_is_damaged() {
+    for (rows, damaged) in [
+        (MAX_QUARANTINE_ROWS, false),
+        (MAX_QUARANTINE_ROWS + 1, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        with_a_row(&dir);
+        let fill = |table: &str, columns: &str, values: &str, rows: usize| {
+            by_hand(&dir)
+                .execute(
+                    &format!(
+                        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                         INSERT INTO {table} ({columns})
+                         SELECT CAST(x'07' || CAST(printf('{values}%06d', i) AS BLOB) || x'00'
+                           AS BLOB), printf('{values}%06d.', i), {rest} FROM n",
+                        rest = if table == "witness" {
+                            "1, 1, NULL, 1, 'served', NULL, 0"
+                        } else {
+                            "10, NULL, zeroblob(16)"
+                        },
+                    ),
+                    rusqlite::params![i64::try_from(rows).unwrap()],
+                )
+                .unwrap();
+        };
+        fill(
+            "witness",
+            "apex, name, first, serial, digest, digest_version, state, zone_id, served_at",
+            "w",
+            MAX_WITNESS_ROWS - 1,
+        );
+        fill(
+            "quarantine",
+            "apex, name, until, max_expire, command",
+            "z",
+            rows,
+        );
+        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        let found = start(&dir);
+        assert_eq!(
+            matches!(found.found, WitnessFound::Damaged { .. }),
+            damaged,
+            "{rows}: {:?}",
+            found.found
+        );
+        if !damaged {
+            assert_eq!(found.rows.rows.len(), MAX_WITNESS_ROWS);
+            assert_eq!(found.rows.quarantine.len(), rows);
+        }
+    }
+}
+
+/// A file whose quarantine lacks its column `name` is damaged: the check of the schema reads each
+/// column that a write writes (R5AA-005). The control: the whole table reads.
+#[test]
+fn a_quarantine_with_a_column_gone_is_damaged() {
+    for drop_name in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        with_a_row(&dir);
+        if drop_name {
+            by_hand(&dir)
+                .execute_batch("ALTER TABLE quarantine DROP COLUMN name")
+                .unwrap();
+        }
+        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        let found = start(&dir);
+        match drop_name {
+            false => assert_eq!(found.found, WitnessFound::Marked),
+            true => {
+                let WitnessFound::Damaged { problem, .. } = &found.found else {
+                    panic!("{:?}", found.found);
+                };
+                assert!(problem.contains("name"), "{problem}");
+            }
+        }
     }
 }

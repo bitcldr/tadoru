@@ -1,5 +1,7 @@
+use rusqlite::params;
+
 use super::*;
-use crate::witness::tests::{EXPIRE, apex, served, store};
+use crate::witness::tests::{EXPIRE, apex, by_hand, served, store};
 use crate::witness::{SerialWitness, WitnessRow, WitnessWrite};
 
 /// `row` with the EXPIRE `max_expire`.
@@ -99,4 +101,98 @@ fn an_import_keeps_the_larger_expire() {
     assert_eq!(import(6, None), Some(1_000));
     assert_eq!(import(6, Some(4_000)), Some(4_000));
     assert_eq!(home(&store).serial, 6);
+}
+
+/// The tables hold each EXPIRE to the range of the field and each id of a command to 16 octets.
+/// The control: the edges of the range are taken.
+#[test]
+fn the_tables_refuse_an_expire_out_of_range() {
+    let (dir, store) = store();
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 1, 1))])
+        .unwrap();
+    let hand = by_hand(&dir);
+    let witness = |value: i64| {
+        hand.execute(
+            "UPDATE witness SET max_expire = ?1 WHERE apex = ?2",
+            params![value, apex("home.arpa")],
+        )
+    };
+    let quarantine = |value: i64, command: &[u8]| {
+        hand.execute(
+            "INSERT OR REPLACE INTO quarantine (apex, name, until, max_expire, command)
+             VALUES (?1, 'home.arpa.', 10, ?2, ?3)",
+            params![apex("home.arpa"), value, command],
+        )
+    };
+    let refused = |result: rusqlite::Result<usize>| {
+        matches!(
+            result,
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::ConstraintViolation
+        )
+    };
+    for out in [-1, 1 << 32] {
+        assert!(refused(witness(out)), "{out}");
+        assert!(refused(quarantine(out, &[1; 16])), "{out}");
+    }
+    assert!(refused(quarantine(10, &[1; 15])));
+    for edge in [0, i64::from(u32::MAX)] {
+        witness(edge).unwrap();
+        quarantine(edge, &[1; 16]).unwrap();
+    }
+    assert_eq!(home(&store).max_expire, Some(u32::MAX));
+}
+
+/// The quarantine rows read with the witness rows, in the order of the wire apex, an apex with no
+/// witness row included. A quarantine row whose apex is no lowercased name fails the read of the
+/// whole file, because it can hide the deadline of a name. The control: its lowercased form reads.
+#[test]
+fn the_quarantine_rows_read_with_the_witness_rows() {
+    let (dir, store) = store();
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 1, 1))])
+        .unwrap();
+    let put = |wire: &[u8], until: i64, max_expire: Option<u32>| {
+        by_hand(&dir)
+            .execute(
+                "INSERT OR REPLACE INTO quarantine (apex, name, until, max_expire, command)
+                 VALUES (?1, 'x.', ?2, ?3, ?4)",
+                params![wire, until, max_expire, [7u8; 16].as_slice()],
+            )
+            .unwrap();
+    };
+    put(&apex("lab.test"), 20, None);
+    put(&apex("home.arpa"), 10, Some(EXPIRE));
+    let read = store.read_all().unwrap();
+    assert_eq!(read.rows.len(), 1);
+    assert_eq!(
+        read.quarantine,
+        [
+            QuarantineRow {
+                apex: apex("lab.test"),
+                until: 20,
+                max_expire: None,
+                command: [7; 16],
+            },
+            QuarantineRow {
+                apex: apex("home.arpa"),
+                until: 10,
+                max_expire: Some(EXPIRE),
+                command: [7; 16],
+            },
+        ]
+    );
+
+    let mut capitals = apex("lab.test");
+    capitals[1] = b'L';
+    put(&capitals, 30, None);
+    match store.read_all() {
+        Err(StoreError::Unreadable { table, .. }) => assert_eq!(table, "quarantine"),
+        other => panic!("read: {other:?}"),
+    }
+    by_hand(&dir)
+        .execute("DELETE FROM quarantine WHERE apex = ?1", params![capitals])
+        .unwrap();
+    assert_eq!(store.read_all().unwrap().quarantine.len(), 2);
 }
