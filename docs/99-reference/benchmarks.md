@@ -1748,3 +1748,34 @@ tenth to each publish of a full zone. The cost grows faster than the records: te
 of 10,000 cost eighteen times as much. The sort of the forms and their many small allocations are
 the likely cause, and these runs do not split the time between the steps. An earlier run at a
 load of 7 to 11 gave 59 ms for 100,000 records.
+
+## The store of TLS sessions of DoT and DoH
+
+Measured 2026-10-29 in release mode, on the machine of the sections above: an AMD EPYC 9R14
+virtual machine with 16 cores and Linux 5.10, at a load average of 3 to 6. The source measured is
+that of `ee82dd89`, a commit of the lane on top of `76734014`. The commit that records this
+section differs from it in comments and text alone. The store is `server::sessions::Sessions` of
+ADR-175. The measurement is the ignored test `measure_the_store` in
+`crates/server/src/sessions/tests.rs`: `cargo test --release -p server --lib measure_the_store -- --ignored --nocapture`.
+
+It measures three things:
+
+1. Full TLS 1.3 handshakes on one thread, in memory, the client side included. The first 4096
+   fill an empty store, and the next 1000 each push out the oldest entry.
+2. A store filled to 4096 entries, and eight threads that each put 100,000 keys of their own, so
+   every put pushes out an entry under the one lock.
+3. A store of 4096 entries that all end at once, and the one call that drops them. Each run does
+   this 20 times and gives the median.
+
+| Case                                     | Run 1    | Run 2    | Run 3    |
+| ---------------------------------------- | -------- | -------- | -------- |
+| Handshakes that fill the store, a second | 3057     | 3047     | 3056     |
+| Handshakes that each evict, a second     | 3028     | 3057     | 3058     |
+| An evicting put over 8 threads           | 1.38 µs  | 1.55 µs  | 1.44 µs  |
+| The expiry of 4096 entries in one call   | 974 µs   | 938 µs   | 942 µs   |
+
+One thread fills the store in about 1.3 seconds, so a flood of new clients pushes out every
+session in about a second, and a larger store only delays that. An eviction adds little to a
+handshake: about 1.5 µs a put with eight threads on the lock, against about 330 µs for a
+handshake. The handshake that drops a whole store at once waits about 1 ms, once per 12 hours at
+most.
