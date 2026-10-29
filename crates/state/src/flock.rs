@@ -73,22 +73,160 @@ thread_local! {
 
 /// Make the lock file where it is missing, with mode 0644 whatever the umask. A file that this
 /// user owns gets mode 0644 again. A link in its place, and a file that is not a regular one, are
-/// refused. Two makers at once make one file, because the create is not exclusive.
+/// refused. Two makers at once make one file: the name is never replaced.
+///
+/// A file made under the name and given its mode after would be there with the mode of the umask
+/// until then, and for good where its maker dies in between: a file of root with mode 0600, which
+/// the user of the server cannot open, so no account command and no restore could run. So a new
+/// file is made under a name of its own, gets its mode, and is then linked to the name. A maker
+/// that dies leaves the new file under its own name, empty, and deleting it costs nothing. Found by
+/// review (RAL-003).
 pub(crate) fn make(state_root: &Path, lock: LockFile) -> Result<(), StoreError> {
-    use rustix::fs::OFlags;
     let path = state_root.join(lock.name);
     let directory = directory(state_root)?;
-    let file = rustix::fs::openat(
-        &directory,
+    if there(&directory, &path, lock)? {
+        return Ok(());
+    }
+    publish(&directory, &path, lock)?;
+    if there(&directory, &path, lock)? {
+        return Ok(());
+    }
+    Err(StoreError::Unopenable {
+        path,
+        problem: format!(
+            "went right after this made it. Something removes {}, which {}",
+            lock.noun, lock.made_by
+        ),
+    })
+}
+
+/// Whether the lock file is there, a regular file, with mode 0644 where this user owns it.
+fn there(directory: &OwnedFd, path: &Path, lock: LockFile) -> Result<bool, StoreError> {
+    use rustix::fs::{Mode, OFlags};
+    let file = match rustix::fs::openat(
+        directory,
         lock.name,
-        OFlags::RDONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        crate::open::rustix_mode(MODE),
-    )
-    .map_err(|error| refused_open(&path, lock, error))?;
-    let stat = regular(&file, &path, lock)?;
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(file) => file,
+        Err(rustix::io::Errno::NOENT) => return Ok(false),
+        Err(error) => return Err(refused_open(path, lock, error)),
+    };
+    let stat = regular(&file, path, lock)?;
     if stat.st_uid == rustix::process::geteuid().as_raw() {
         rustix::fs::fchmod(&file, crate::open::rustix_mode(MODE))
-            .map_err(|error| StoreError::unopenable(&path, &error))?;
+            .map_err(|error| StoreError::unopenable(path, &error))?;
+    }
+    Ok(true)
+}
+
+/// Counts the new files of this process, so two threads that make one lock at once use two names.
+static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Put a new lock file with mode 0644 under the name, where nothing took the name first.
+fn publish(directory: &OwnedFd, path: &Path, lock: LockFile) -> Result<(), StoreError> {
+    use rustix::fs::{AtFlags, OFlags};
+    let fresh = format!(
+        "{}.{}-{}.new",
+        lock.name,
+        std::process::id(),
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let create = || {
+        rustix::fs::openat(
+            directory,
+            fresh.as_str(),
+            OFlags::RDONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            crate::open::rustix_mode(MODE),
+        )
+    };
+    // A name of this one is left only by a process that had the same number and died, and no one
+    // locks a new file, so it goes.
+    let file = match create() {
+        Err(rustix::io::Errno::EXIST) => {
+            let _ = rustix::fs::unlinkat(directory, fresh.as_str(), AtFlags::empty());
+            create()
+        }
+        made => made,
+    }
+    .map_err(|error| refused_open(path, lock, error))?;
+    #[cfg(test)]
+    stopped_for_tests(&file)?;
+    rustix::fs::fchmod(&file, crate::open::rustix_mode(MODE))
+        .map_err(|error| StoreError::unopenable(path, &error))?;
+    drop(file);
+    let linked = link_for_tests().and_then(|()| {
+        rustix::fs::linkat(
+            directory,
+            fresh.as_str(),
+            directory,
+            lock.name,
+            AtFlags::empty(),
+        )
+    });
+    // Gone whether the link took or not: the name holds the file now, or another maker's.
+    let _ = rustix::fs::unlinkat(directory, fresh.as_str(), AtFlags::empty());
+    match linked {
+        // Another maker linked its file first, which has the same mode.
+        Ok(()) | Err(rustix::io::Errno::EXIST) => Ok(()),
+        // A file system with no hard links. A make under the name would leave a file of the mode of
+        // the umask there where its maker dies before its mode is set, which is the defect this
+        // rule removes, so the make fails and says why. Review found the fallback (RALC-001).
+        Err(
+            error @ (rustix::io::Errno::PERM
+            | rustix::io::Errno::OPNOTSUPP
+            | rustix::io::Errno::NOSYS),
+        ) => Err(StoreError::Unopenable {
+            path: path.to_path_buf(),
+            problem: format!(
+                "is made by a hard link, and the file system of the state root refuses one \
+                 ({error}). {} needs a file system that allows hard links, so put the state root \
+                 on one",
+                capitalized(lock.noun)
+            ),
+        }),
+        Err(error) => Err(StoreError::unopenable(path, &error)),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Where a test set it, a make of this thread stops right after it made its new file, with
+    /// mode 0600 as a umask of 077 gives, as a maker killed there would.
+    pub(crate) static STOP_AFTER_CREATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Where a test set it, the link of a make of this thread fails, as on a file system with no
+    /// hard links.
+    pub(crate) static NO_LINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The stop of a test right after the new file of a make.
+#[cfg(test)]
+fn stopped_for_tests(file: &OwnedFd) -> Result<(), StoreError> {
+    if !STOP_AFTER_CREATE.with(std::cell::Cell::get) {
+        return Ok(());
+    }
+    let _ = rustix::fs::fchmod(file, crate::open::rustix_mode(0o600));
+    Err(StoreError::failed(
+        "making a lock file",
+        &std::io::Error::other("a test stopped the make"),
+    ))
+}
+
+/// `noun` with its first letter in upper case, to start a sentence.
+fn capitalized(noun: &str) -> String {
+    let mut letters = noun.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+/// The link of a make, which a test can fail. Outside tests it does nothing.
+fn link_for_tests() -> rustix::io::Result<()> {
+    #[cfg(test)]
+    if NO_LINK.with(std::cell::Cell::get) {
+        return Err(rustix::io::Errno::PERM);
     }
     Ok(())
 }
@@ -204,5 +342,100 @@ fn refused_open(path: &Path, lock: LockFile, error: rustix::io::Errno) -> StoreE
             problem: format!("is not a regular file, and {} needs one", lock.noun),
         },
         error => StoreError::unopenable(path, &error),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const TEST: LockFile = LockFile {
+        name: "test.lock",
+        noun: "the lock of the test",
+        taking: "taking the lock of the test",
+        made_by: "the test makes",
+    };
+
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The mode of the file of the lock in `dir`.
+    fn mode(dir: &Path) -> u32 {
+        std::fs::symlink_metadata(dir.join(TEST.name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    /// A maker that dies right after it made its file, with the mode that a umask of 077 gives,
+    /// leaves no file under the name, so the next maker makes it with mode 0644. Made under the
+    /// name, a file of root stayed there with mode 0600, which the user of the server could not
+    /// open (RAL-003).
+    #[test]
+    fn a_maker_that_dies_leaves_no_file_under_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        STOP_AFTER_CREATE.with(|stop| stop.set(true));
+        let stopped = make(dir.path(), TEST);
+        STOP_AFTER_CREATE.with(|stop| stop.set(false));
+        let stopped = stopped.expect_err("the make stopped");
+        assert!(
+            stopped.to_string().contains("stopped the make"),
+            "{stopped}"
+        );
+        assert!(
+            !dir.path().join(TEST.name).exists(),
+            "the name holds the file"
+        );
+        let left = names(dir.path());
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!(left[0].starts_with("test.lock.") && left[0].ends_with(".new"));
+
+        make(dir.path(), TEST).unwrap();
+        assert_eq!(mode(dir.path()), 0o644);
+        assert_eq!(names(dir.path()).len(), 2, "the next make left a file");
+        assert!(matches!(
+            hold(dir.path(), TEST, Hold::ExclusiveNow, &mut || {}).unwrap(),
+            Found::Held(_)
+        ));
+    }
+
+    /// A make keeps the file that is there, and leaves no other file. On a file system with no hard
+    /// links the make fails, says why, and leaves no file: a make under the name would bring back
+    /// the file of the umask that a maker killed in between leaves (RALC-001).
+    #[test]
+    fn a_make_keeps_the_file_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path(), TEST).unwrap();
+        let inode = |dir: &Path| {
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(dir.join(TEST.name)).unwrap())
+        };
+        let before = inode(dir.path());
+        make(dir.path(), TEST).unwrap();
+        assert_eq!(inode(dir.path()), before);
+        assert_eq!(names(dir.path()), [TEST.name]);
+
+        let dir = tempfile::tempdir().unwrap();
+        NO_LINK.with(|no| no.set(true));
+        let made = make(dir.path(), TEST);
+        NO_LINK.with(|no| no.set(false));
+        let refused = made.expect_err("no hard links");
+        let text = refused.to_string();
+        assert!(
+            text.contains("test.lock")
+                && text.contains("refuses one")
+                && text.contains("The lock of the test needs a file system that allows hard links"),
+            "{text}"
+        );
+        assert!(names(dir.path()).is_empty(), "{:?}", names(dir.path()));
     }
 }
