@@ -76,7 +76,8 @@ fn put(dir: &tempfile::TempDir, rows: &[WitnessRow]) {
         transaction
             .execute(
                 &format!(
-                    "INSERT INTO witness ({COLUMNS}) VALUES (?1, 'x.', ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+                    "INSERT INTO witness ({COLUMNS})
+                     VALUES (?1, 'x.', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
                 ),
                 params![
                     row.apex,
@@ -87,6 +88,7 @@ fn put(dir: &tempfile::TempDir, rows: &[WitnessRow]) {
                     row.state.label(),
                     row.zone_id,
                     row.served_at,
+                    row.max_expire,
                 ],
             )
             .unwrap();

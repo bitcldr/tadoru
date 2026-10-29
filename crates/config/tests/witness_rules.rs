@@ -26,6 +26,7 @@ fn row(first: u32, serial: u32) -> WitnessRow {
         state: WitnessState::Served,
         zone_id: Some(String::from("home-arpa")),
         served_at: 0,
+        max_expire: Some(604_800),
     }
 }
 

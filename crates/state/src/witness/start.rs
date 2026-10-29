@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    COLUMNS, FILE, MAX_APPLIED, MAX_WITNESS_ROWS, MIGRATIONS, SerialWitness, WitnessRows, applied,
+    COLUMNS, FILE, MAX_APPLIED, MAX_QUARANTINE_ROWS, MAX_WITNESS_ROWS, MIGRATIONS, SerialWitness,
+    WitnessRows, applied, quarantine,
 };
 use crate::ControlStore;
 use crate::error::StoreError;
@@ -36,11 +37,14 @@ pub const DAMAGED_FILE: &str = "serials.sqlite.damaged";
 /// stay together.
 pub const ASIDE_FILE: &str = "serials.sqlite.aside";
 
-/// The most octets that the file and its `-wal` hold together: room for [`MAX_WITNESS_ROWS`] rows
-/// of 2 KiB with their index, and [`MAX_APPLIED`] entries of 512 octets. The longest row holds two
-/// names of 255 octets, a digest and a zone id, well under that. A larger file is damage, which
-/// the start reads with no integrity check, so the check of a start has a bound.
-pub const MAX_FILE_BYTES: u64 = MAX_WITNESS_ROWS as u64 * 2048 + MAX_APPLIED as u64 * 512;
+/// The most octets that the file and its `-wal` hold together: room for [`MAX_WITNESS_ROWS`]
+/// witness rows and [`MAX_QUARANTINE_ROWS`] quarantine rows, each of 2 KiB with its index, and
+/// [`MAX_APPLIED`] entries of 512 octets. The longest witness row holds the apex and its text, a
+/// digest and a zone id, and the longest quarantine row the apex, its text and an id, each well
+/// under that. A larger file is damage, which the start reads with no integrity check, so the
+/// check of a start has a bound.
+pub const MAX_FILE_BYTES: u64 =
+    (MAX_WITNESS_ROWS + MAX_QUARANTINE_ROWS) as u64 * 2048 + MAX_APPLIED as u64 * 512;
 
 /// How many names of [`DAMAGED_FILE`] a start tries before it refuses.
 const MAX_DAMAGED: usize = 1000;
@@ -199,7 +203,12 @@ impl SerialWitness {
                     clear_record(state_root);
                     return Ok(WitnessStart { store, found, rows });
                 }
-                Err(error @ StoreError::Unreadable { .. }) => Loss::Damaged(error.to_string()),
+                // A migration that meets another schema than its version names, such as a table
+                // that is gone, is damage too (R5AA-004). Any other failure of it moves nothing.
+                Err(
+                    error @ (StoreError::Unreadable { .. }
+                    | StoreError::MigrationFailed { schema: true, .. }),
+                ) => Loss::Damaged(error.to_string()),
                 Err(error) => return Err(error),
             },
         };
@@ -337,6 +346,7 @@ impl SerialWitness {
             format!("SELECT {COLUMNS} FROM witness"),
             String::from("SELECT made_at, lineage, history_lost FROM store"),
             format!("SELECT {} FROM applied", applied::COLUMNS),
+            format!("SELECT {} FROM quarantine", quarantine::SCHEMA),
         ];
         for read in reads {
             let lacks = match connection.prepare(&read) {

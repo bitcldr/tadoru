@@ -375,6 +375,7 @@ impl ConfigManager {
                         state: WitnessState::Served,
                         zone_id: Some(zone.id().to_string()),
                         served_at: held.at,
+                        max_expire: Some(zone.soa().expire),
                     },
                 );
             }
