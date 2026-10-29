@@ -9,14 +9,21 @@
 //! A copy of another lineage, or of a store with a lost history, says nothing that this node
 //! served. So each row that it adds or changes comes in fenced. A copy with a lost history carries
 //! its mark into this witness, so every apex with no row stops too (ADR-197).
+//!
+//! The same transaction takes the union of the table `applied` by id, and settles for good each
+//! open entry of the copy, so no entry waits for an audit row of a ledger that the restore
+//! replaced (SWG-002).
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, Transaction, params};
 
+use super::applied::{self, AppliedEntry, AppliedState, MAX_RESTORED_APPLIED};
+use super::audit::{AuditState, SettledCommand, WitnessAudit};
 use super::{
     MAX_WITNESS_ROWS, SerialWitness, WitnessContent, WitnessFile, WitnessRow, WitnessState,
-    WitnessWrite, apex_text, apply, content, inside_bound, is_ahead, is_inside_bound, read_file,
-    stored,
+    WitnessWrite, apex_text, apply, content, hex, inside_bound, is_ahead, is_inside_bound,
+    read_file, stored,
 };
+use crate::ControlStore;
 use crate::error::StoreError;
 
 /// Which rule of the merge a row took.
@@ -64,6 +71,10 @@ pub struct WitnessMerge {
     /// The merge set the mark of a lost history of this witness, because the copy holds one and
     /// this witness did not.
     pub marked_lost: bool,
+    /// Each open entry of the copy in `applied` that the merge settled, for its log line:
+    /// `unknown` with no summary where the ledger holds no audit row of it, and else the state
+    /// that the audit row proves, with its summary.
+    pub settled: Vec<SettledCommand>,
 }
 
 /// Whether a merge keeps what it wrote.
@@ -75,7 +86,8 @@ enum Run {
 
 impl SerialWitness {
     /// Merge `copy`, the witness of an archive, into this one, in one transaction, at `now`, and
-    /// give what changed. The lineage of this witness stays.
+    /// give what changed. `ledger` is the `control.sqlite` that the restore puts in place. The
+    /// lineage of this witness stays.
     ///
     /// Before any write, it counts the union of the apexes of the two, and refuses a union past
     /// [`MAX_WITNESS_ROWS`]. Where the copy holds a mark of a lost history and this witness does
@@ -85,37 +97,69 @@ impl SerialWitness {
     /// history, and for a copy of another lineage (SWC-002), a row that the merge adds or changes
     /// comes in fenced, and a row that it leaves as it was keeps its state (RSA-005).
     ///
+    /// The union of `applied` by id: each entry of this witness stays, and each entry of the copy
+    /// comes in. Then the prune, and the settle of each open entry of the copy for good: the
+    /// state of its audit row in `ledger` where that row settled and names the same command,
+    /// lineage, mark and fingerprint, and else `unknown`. Last, the count: where the merge adds
+    /// entries, the table holds at most [`MAX_RESTORED_APPLIED`] after it.
+    ///
+    /// The restore runs [`crate::settle_witness_commands`] on its own stores before it replaces
+    /// `control.sqlite`, so no entry of this witness is open, and
+    /// [`crate::settle_restored_witness_commands`] on `ledger` before this.
+    ///
     /// # Errors
     ///
     /// [`StoreError::WitnessFull`] for a union past the limit, [`StoreError::WitnessCopyPastBound`]
     /// for a row of the copy at or past the bound, and [`StoreError::WitnessPastBound`] for a row
-    /// of this witness past the bound that a row of the copy meets. Each changes nothing.
-    pub fn merge(&self, copy: &SerialWitness, now: i64) -> Result<WitnessMerge, StoreError> {
-        self.merge_copy(copy, now, Run::Commit)
+    /// of this witness past the bound that a row of the copy meets.
+    /// [`StoreError::WitnessCommandOpen`] for an open entry of this witness, and for an audit row
+    /// of `ledger` at `received`: each settle comes first. [`StoreError::WitnessCommandConflict`]
+    /// for an id that both hold with two fingerprints, and [`StoreError::WitnessAppliedFull`] for
+    /// entries added past [`MAX_RESTORED_APPLIED`]. Each changes nothing.
+    pub fn merge(
+        &self,
+        copy: &SerialWitness,
+        ledger: &ControlStore,
+        now: i64,
+    ) -> Result<WitnessMerge, StoreError> {
+        self.merge_copy(copy, ledger, now, Run::Commit)
     }
 
     /// What [`SerialWitness::merge`] would do, from a transaction that is rolled back, with the
     /// same refusals: the preview of a restore reads it. It writes nothing that stays, the mark of
     /// a lost history included, and spends no armed seam. It gives the answer of the merge only
-    /// where neither witness changes between the two.
+    /// where neither witness changes between the two. It runs before the restore settles anything,
+    /// so it does not refuse an audit row of `ledger` at `received`, and counts it as the
+    /// `unknown` that its settle gives. Nor does it refuse an open entry of this witness, which
+    /// the settle of the stores in place proves before the merge: it leaves that entry out.
     pub fn preview_merge(
         &self,
         copy: &SerialWitness,
+        ledger: &ControlStore,
         now: i64,
     ) -> Result<WitnessMerge, StoreError> {
-        self.merge_copy(copy, now, Run::Preview)
+        self.merge_copy(copy, ledger, now, Run::Preview)
     }
 
     fn merge_copy(
         &self,
         copy: &SerialWitness,
+        ledger: &ControlStore,
         now: i64,
         run: Run,
     ) -> Result<WitnessMerge, StoreError> {
+        if run == Run::Commit
+            && let Some(audit) = ledger.received_witness_commands()?.first()
+        {
+            return Err(StoreError::WitnessCommandOpen {
+                command: hex(&audit.command),
+            });
+        }
         // The copy reads whole before this witness locks, so a copy that is this witness does not
         // wait on its own lock.
         let copy_file = copy.file()?;
         let archive = copy.read_all()?;
+        let entries = copy.entries()?;
         if let Some(row) = archive.past_bound.first() {
             return Err(StoreError::WitnessCopyPastBound {
                 apex: apex_text(&row.apex).unwrap_or_default(),
@@ -173,6 +217,7 @@ impl SerialWitness {
             rows: Vec::new(),
             copy: copy_file,
             marked_lost,
+            settled: merge_entries(&transaction, &entries, &copy_file, ledger, (now, run))?,
         };
         for (archived, local) in archive.rows.into_iter().zip(locals) {
             let local = local.map(inside_bound).transpose()?;
@@ -201,6 +246,167 @@ impl SerialWitness {
             .map_err(|error| StoreError::failed("committing the serial witness", &error))?;
         Ok(merge)
     }
+}
+
+/// The union of `applied` with the entries `archived` of the copy, whose store row is
+/// `copy_file`, in `transaction`, and the settle of each open entry of the copy for good against
+/// `ledger`, at `now`. It gives each settle.
+fn merge_entries(
+    transaction: &Transaction<'_>,
+    archived: &[AppliedEntry],
+    copy_file: &WitnessFile,
+    ledger: &ControlStore,
+    (now, run): (i64, Run),
+) -> Result<Vec<SettledCommand>, StoreError> {
+    // An open entry of this witness waits for its audit row in the ledger that the restore
+    // replaces. The settle of the stores in place proves it there, so the merge refuses to guess.
+    // The preview comes before that settle, which it cannot write, so it leaves such an entry out.
+    let open: Option<Vec<u8>> = transaction
+        .query_row(
+            "SELECT command FROM applied WHERE settled = 'open' LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading applied", &error))?;
+    if run == Run::Commit
+        && let Some(open) = open
+    {
+        return Err(StoreError::WitnessCommandOpen {
+            command: hex(&open),
+        });
+    }
+    // The preflight of the union: one id with two fingerprints fails the restore, before any
+    // write.
+    let mut fresh: Vec<&AppliedEntry> = Vec::new();
+    for entry in archived {
+        match entry_of(transaction, entry.command)? {
+            Some(local) if local.fingerprint != entry.fingerprint => {
+                return Err(StoreError::WitnessCommandConflict {
+                    command: hex(&entry.command),
+                });
+            }
+            Some(_) => {}
+            None => fresh.push(entry),
+        }
+    }
+    let from_copy: std::collections::HashSet<[u8; 16]> =
+        fresh.iter().map(|entry| entry.command).collect();
+    applied::prune(transaction, now)?;
+    let before = count_entries(transaction)?;
+    for entry in fresh {
+        transaction
+            .execute(
+                "INSERT INTO applied (command, lineage, fingerprint, at, settled, settled_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    entry.command.as_slice(),
+                    entry.lineage.as_slice(),
+                    entry.fingerprint.as_slice(),
+                    entry.at,
+                    entry.settled.label(),
+                    entry.settled_at,
+                ],
+            )
+            .map_err(|error| StoreError::failed("merging an entry of applied", &error))?;
+    }
+    // An entry of the copy settled 30 days ago or more goes at once, and counts as no addition.
+    applied::prune(transaction, now)?;
+    let after = count_entries(transaction)?;
+
+    let open: Vec<Vec<u8>> = {
+        let mut statement = transaction
+            .prepare("SELECT command FROM applied WHERE settled = 'open' ORDER BY at, command")
+            .map_err(|error| StoreError::failed("reading applied", &error))?;
+        let open = statement
+            .query_map([], |row| row.get(0))
+            .map_err(|error| StoreError::failed("reading applied", &error))?;
+        open.collect::<Result<_, _>>()
+            .map_err(|error| StoreError::failed("reading applied", &error))?
+    };
+    let mut settled = Vec::new();
+    for command in open {
+        let command = <[u8; 16]>::try_from(command.as_slice()).map_err(|_| {
+            StoreError::unreadable("applied", hex(&command), "an id of another size")
+        })?;
+        // Only the preview meets an open local entry, which the settle of the stores in place
+        // settles before the merge.
+        if !from_copy.contains(&command) {
+            continue;
+        }
+        let entry = entry_of(transaction, command)?
+            .ok_or_else(|| StoreError::failed("reading applied", &"an open entry went"))?;
+        let (state, summary) = match ledger.witness_command(command)? {
+            None => (AuditState::Unknown, None),
+            Some(audit) => (proven(&audit, &entry, copy_file), Some(audit.summary)),
+        };
+        let entry_state = state.entry_state().unwrap_or(AppliedState::Unknown);
+        transaction
+            .execute(
+                "UPDATE applied SET settled = ?1, settled_at = ?2 WHERE command = ?3",
+                params![entry_state.label(), now, command.as_slice()],
+            )
+            .map_err(|error| StoreError::failed("settling an entry of applied", &error))?;
+        settled.push(SettledCommand {
+            command,
+            state,
+            summary,
+        });
+    }
+
+    // The last places belong to `accept`, `raise` and `reset`. A table that holds more already,
+    // through that reserve, refuses no restore that adds nothing.
+    if after > before && after > MAX_RESTORED_APPLIED {
+        return Err(StoreError::WitnessAppliedFull {
+            entries: after,
+            limit: MAX_RESTORED_APPLIED,
+        });
+    }
+    Ok(settled)
+}
+
+/// The state that the restored audit row `audit` proves for the open entry `entry` of the copy,
+/// whose store row is `copy_file`. It holds where the row settled and names the command, the
+/// lineage and the fingerprint of the entry, and the lineage and the mark of a lost history of the
+/// copy. Else `unknown`: a row at `received`, or one that names another intent, proves nothing.
+fn proven(audit: &WitnessAudit, entry: &AppliedEntry, copy_file: &WitnessFile) -> AuditState {
+    let same = audit.command == entry.command
+        && audit.lineage == entry.lineage
+        && audit.intent.fingerprint() == entry.fingerprint
+        && entry.lineage == copy_file.lineage
+        && audit.history_lost == copy_file.history_lost;
+    match audit.state {
+        AuditState::Received => AuditState::Unknown,
+        state if same => state,
+        _ => AuditState::Unknown,
+    }
+}
+
+/// The entry of `command` in `transaction`, or `None`.
+fn entry_of(
+    transaction: &Transaction<'_>,
+    command: [u8; 16],
+) -> Result<Option<AppliedEntry>, StoreError> {
+    transaction
+        .query_row(
+            &format!(
+                "SELECT {} FROM applied WHERE command = ?1",
+                applied::COLUMNS
+            ),
+            params![command.as_slice()],
+            applied::read_entry,
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading an entry of applied", &error))?
+        .transpose()
+}
+
+/// How many entries `applied` holds in `transaction`.
+fn count_entries(transaction: &Transaction<'_>) -> Result<usize, StoreError> {
+    let entries: i64 = transaction
+        .query_row("SELECT COUNT(*) FROM applied", [], |row| row.get(0))
+        .map_err(|error| StoreError::failed("counting applied", &error))?;
+    Ok(usize::try_from(entries).unwrap_or(usize::MAX))
 }
 
 /// The row that the merge of `archive` over `local` writes, and the rule that it took. `local`
