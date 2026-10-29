@@ -21,6 +21,8 @@ toml.workspace = true
 # The binary hands over the roots of the trust store, so this crate reads no file.
 tokio.workspace = true
 tokio-rustls.workspace = true
+# The socket of the http-01 responder, which is IPv6 only before its bind (`IPV6_V6ONLY`).
+socket2.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true

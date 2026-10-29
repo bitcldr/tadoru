@@ -340,7 +340,9 @@ impl Bound {
 
 /// Bind the UDP socket of a QUIC endpoint, and serve nothing yet.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
-    let socket = std::net::UdpSocket::bind(address)?;
+    let socket = crate::listening_socket(address, socket2::Type::DGRAM, socket2::Protocol::UDP)?;
+    socket.bind(&address.into())?;
+    let socket = std::net::UdpSocket::from(socket);
     let address = socket.local_addr()?;
     Ok(Bound { address, socket })
 }

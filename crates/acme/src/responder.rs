@@ -103,7 +103,22 @@ impl Bound {
 /// Bind `address` for the responder, and serve nothing yet. A synchronous bind, because the
 /// preflight runs outside the async runtime.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
-    let listener = std::net::TcpListener::bind(address)?;
+    // What `std::net::TcpListener::bind` does on Unix, with the IPv6 only option before the bind,
+    // so an IPv6 socket takes no IPv4 client in the form `::ffff:192.0.2.1`. The listeners of DNS
+    // do the same in `server::listening_socket`. This crate cannot depend on `server`, and the
+    // few lines do not earn a crate of their own (`04-blocking-and-first-deploy/05-client-identity.md`).
+    let socket = socket2::Socket::new(
+        socket2::Domain::for_address(address),
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    if address.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    socket.set_reuse_address(true)?;
+    socket.bind(&address.into())?;
+    socket.listen(128)?;
+    let listener = std::net::TcpListener::from(socket);
     // Tokio requires this of a listener it adopts.
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
@@ -187,6 +202,42 @@ async fn serve_within(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Whether this machine has IPv6 loopback. A test that needs it says so and passes where it
+    /// has none, such as an IPv4-only container, and runs everywhere else.
+    fn ipv6_loopback() -> bool {
+        let up = std::net::UdpSocket::bind("[::1]:0").is_ok();
+        if !up {
+            eprintln!("skipped: this machine has no IPv6 loopback");
+        }
+        up
+    }
+
+    /// The responder is IPv6 only: it refuses a bind to an IPv4 address in the
+    /// mapped form and binds `::1`. The control is a plain IPv6 socket that binds the mapped
+    /// address on the same machine.
+    #[test]
+    fn the_responder_is_ipv6_only() {
+        if !ipv6_loopback() {
+            return;
+        }
+        let mapped: SocketAddr = "[::ffff:127.0.0.1]:0".parse().unwrap();
+        let plain =
+            socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None).unwrap();
+        plain.set_only_v6(false).unwrap();
+        assert!(
+            plain.bind(&mapped.into()).is_ok(),
+            "the control did not bind"
+        );
+        assert!(
+            bind(mapped).is_err(),
+            "the responder bound a mapped address"
+        );
+        assert!(
+            bind("[::1]:0".parse().unwrap()).is_ok(),
+            "the responder did not bind ::1"
+        );
+    }
 
     /// A GET of a pending token gets its key authorization, and every other request gets 404.
     #[test]

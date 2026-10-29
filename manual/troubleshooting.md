@@ -2396,8 +2396,9 @@ the list allowed the client. This refusal carries Extended DNS Error 20 (Not Aut
 place of 18. So the code tells you which of the two refusals a client got.
 
 If every client on your network is refused, read the `listen` entry you wrote. The server
-refuses an IPv4 address written as an IPv6 address. A socket bound to one reports every client
-in that same form, which no IPv4 range in the list holds. Write the plain IPv4 address.
+refuses an IPv4 address written as an IPv6 address. Every IPv6 listener is IPv6 only, so it takes
+no IPv4 traffic, and an IPv4 client reaches only a listener on an IPv4 address. Write the plain
+IPv4 address.
 
 ## REFUSED for a name of your own zone
 

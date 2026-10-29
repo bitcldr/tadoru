@@ -115,15 +115,15 @@ pub fn address(
 
 /// Refuse an IPv4 address written as an IPv6 address.
 ///
-/// `::ffff:192.168.1.5` is how IPv6 writes the IPv4 address `192.168.1.5`. A socket bound to it
-/// serves IPv4 traffic and reports every client in the same mapped form. An access list of IPv4
-/// ranges holds none of those clients, because a range of one family holds no client of the other,
-/// so a listener spelled this way refuses the whole network it was meant to serve. Two spellings of
-/// one address are also two names for one listener in the log.
+/// `::ffff:192.168.1.5` is how IPv6 writes the IPv4 address `192.168.1.5`. The server opens every
+/// IPv6 listener as IPv6 only, and such a socket cannot bind a mapped address, so the listener
+/// would fail at its bind. This refusal says why while the file is read, and names the IPv4 form.
+/// Two spellings of one address are also two names for one listener in the log.
 ///
-/// Review found this through the refusal it caused. The choice is to refuse the spelling here
-/// rather than to unmap each client, which would leave the recursion list, the bypass list and the
-/// client table answering the same address differently.
+/// Review found the first reason: a socket that took the mapped form reported every client in it,
+/// and no IPv4 range of the access list held one. The choice was to refuse the spelling rather
+/// than to unmap each client. Since then the server reads no peer in the mapped form at all
+/// (`04-blocking-and-first-deploy/05-client-identity.md`).
 pub fn not_mapped_ipv4(file: &Path, setting: &str, address: SocketAddr) -> Result<(), ConfigError> {
     let IpAddr::V6(ip) = address.ip() else {
         return Ok(());
@@ -135,9 +135,9 @@ pub fn not_mapped_ipv4(file: &Path, setting: &str, address: SocketAddr) -> Resul
         file,
         setting,
         format!(
-            "{address} is the IPv4 address {ipv4} written as an IPv6 address. A \
-             socket bound to it reports every client in the same form, and \
-             `allow_recursion` then holds none of them. Write {ipv4} instead"
+            "{address} is the IPv4 address {ipv4} written as an IPv6 address. \
+             Every IPv6 listener is IPv6 only, so it cannot listen on an IPv4 \
+             address. Write {ipv4} instead"
         ),
     ))
 }
@@ -463,9 +463,8 @@ mod tests {
 
     /// An IPv4 address written as an IPv6 address is refused, and the message names both forms.
     ///
-    /// A socket bound to `::ffff:192.168.1.5` reports every client in the mapped form, and
-    /// `allow_recursion` holds none of them, so the listener refuses the network it was meant to
-    /// serve. Review found that refusal, and this is where the spelling stops.
+    /// An IPv6 only socket cannot bind `::ffff:192.168.1.5`, so the listener would fail at its
+    /// bind. This is where the spelling stops, with the IPv4 form in the message.
     #[test]
     fn an_ipv4_address_written_as_ipv6_is_refused() {
         let parsed: SocketAddr = "[::ffff:192.168.1.5]:53".parse().unwrap();

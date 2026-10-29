@@ -396,3 +396,13 @@ pub(crate) fn everybody() -> tadoru_core::Recursion {
             .collect(),
     )
 }
+
+/// Whether this machine has IPv6 loopback. A test that needs it says so and passes where it
+/// has none, such as an IPv4-only container, and runs everywhere else.
+pub(crate) fn ipv6_loopback() -> bool {
+    let up = std::net::UdpSocket::bind("[::1]:0").is_ok();
+    if !up {
+        eprintln!("skipped: this machine has no IPv6 loopback");
+    }
+    up
+}
