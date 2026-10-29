@@ -37,7 +37,8 @@ pub use applied::{
 };
 pub(crate) use audit::summary;
 pub use audit::{
-    AuditState, MAX_SUMMARY, SettledCommand, WitnessAudit, settle_of, settle_witness_commands,
+    AuditState, MAX_SUMMARY, SettledCommand, WitnessAudit, settle_of,
+    settle_restored_witness_commands, settle_witness_commands,
 };
 
 /// The file name inside the state root.

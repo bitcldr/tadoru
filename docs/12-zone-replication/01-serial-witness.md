@@ -1052,7 +1052,8 @@ copy, because a restore onto a new machine has no other source.
   - In a store with `history_lost`, the table of transitions decides (RSA-005): each row that the
     import adds or changes comes in `Fenced`, and a merged row equal to the local row stays as it
     is. A local row that an audited command lifted after the loss so keeps its lift. ADR-194
-    Decision 13 says "a lost history gives `Fenced`" in short. Task 6 settles that wording.
+    Decision 13 says "a lost history gives `Fenced`" in short. ADR-197, decided on 2026-10-28,
+    replaces those words with this reading.
   - Where both rows are `Served`, the revision of the restore judges the restored text against the
     local row. A restored text with the local digest serves at W, which is the content that W
     named on this node. A restored text with another digest moves past W. So only the local
@@ -1088,6 +1089,55 @@ A restore that stops after the merge and runs again merges again with the same r
 merge only raises rows. The revision of the first run can raise some rows before the stop. The
 second revision judges against them, so a zone can move one serial more than the first preview said
 (SWA-12). The direction is always ahead.
+
+Task 6 built the merge in `state`, and settled these points:
+
+- ADR-197, decided on 2026-10-28, amends ADR-194 Decision 13. The words "a lost history gives
+  `Fenced`" mean the reading of the table of transitions: in a store with `history_lost`, a row
+  that the merge adds or changes comes in `Fenced`, and a row that it leaves as it was keeps its
+  state (RSA-005).
+- `SerialWitness::merge(copy, ledger, now)` merges the opened copy of the archive. `ledger` is the
+  `control.sqlite` that the restore puts in place. `SerialWitness::preview_merge` gives the same
+  answer and the same refusals from a transaction that is rolled back, for the preview. Each row
+  of the result names its rule, `MergeKind`, with the local row, the row of the archive and the
+  merged row. `MergeKind::TwoFirstsPastBound` is the case of RSA-006, so the preview takes the W of
+  the archive from it. It holds only where that W is ahead of the local W, or exactly 2^31 from it.
+  A W of the archive behind the local W is `TwoFirsts`, because the next serial passes it.
+- The mark and the lineage of the copy (ADR-197). Where the copy holds `history_lost` and the
+  local store does not, the merge sets the local mark at `now`, in its transaction and before the
+  rows. A copy of another lineage fences each row that it adds or changes, as a lost history does.
+  The result gives the store row of the copy, and whether the merge set the mark, to task 17.
+- One transaction of `serials.sqlite` holds every step. First the preflight: the union of the
+  apexes, past 100,000 `StoreError::WitnessFull`, an open entry of the local `applied`, and an id
+  in both with two fingerprints, `StoreError::WitnessCommandConflict`. Then the union of `applied`,
+  the prune, the settle of each open entry of the copy for good, the count, and the rows. Each
+  refusal changes nothing. The merge spends an armed seam of a failed write, and a second merge
+  changes nothing.
+- An open local entry refuses the merge with `StoreError::WitnessCommandOpen` (RG-002). Its audit
+  row is in the ledger that the restore replaces, so only `settle_witness_commands` on the local
+  stores can prove it, and the restore runs that first. The preview comes before that settle and
+  writes nothing, so it leaves such an entry out.
+- The union of `applied` keeps each local entry with its settle, and takes each entry of the
+  archive as it is. Then each open entry of the archive settles for good. It takes the state of
+  its audit row in `ledger` where that row settled and names the command, the lineage and the
+  fingerprint of the entry, and the lineage and the mark of the copy (RG-003). Else it settles
+  `unknown`: no audit row, a row at `received`, or a row that names another intent. So no entry
+  waits for an audit row of a ledger that the restore replaced.
+- The count. Where the merge adds entries that the prune keeps, the table holds at most 99,000
+  after it, or the merge fails with `StoreError::WitnessAppliedFull`. A table that holds more
+  already, through the reserve of the commands, takes a merge that adds none (RGA-003).
+- The order of a restore. It runs `settle_witness_commands` on the local stores before it replaces
+  `control.sqlite`. It runs `settle_restored_witness_commands` on the restored ledger, which settles
+  each audit row there at `received` as `unknown`, by its own rule. `settle_of` can read `failed`
+  there, because an entry of the same lineage that settled and was pruned since the backup reads as
+  no entry. Then it merges. The merge refuses a ledger that still holds a row at `received` with
+  `StoreError::WitnessCommandOpen`, so the order holds. The preview reads such a row as `unknown`.
+- A row of the copy at or past the bound fails the restore with `StoreError::WitnessCopyPastBound`.
+  No write makes such a row, so the copy is damaged, and a row left out could start a new history
+  for its apex. A local row past the bound that the copy names fails it with
+  `StoreError::WitnessPastBound`. Each message names its way out: `tadoru zone witness reset
+  <apex>` for the local row, and another archive, or a reset on the node of the archive, for the
+  copy.
 
 ### Crash points
 
@@ -1325,7 +1375,7 @@ sees. Its line says so with "(ADR-194)".
         `max_expire` and no stated value uses 2^32 - 1 seconds. Each has its control.
       - The row of `serials.sqlite` in `docs/00-project/05-storage-layout.md` names the column and
         the table.
-- [ ] 6. `state`: the merge of a copy (ADR-194).
+- [x] 6. `state`: the merge of a copy (ADR-194).
       - The rules of the rows: a new apex, one F, an equal W with another digest, two F, a fence
         first, and a store with `history_lost`. The reading of the table of transitions wins for a
         lost history: a row that the import adds or changes comes in `Fenced`, and an unchanged row
@@ -1498,6 +1548,9 @@ sees. Its line says so with "(ADR-194)".
         witness of its own (ADR-197). Test: an archive whose copy holds `history_lost` is restored
         onto a node with no such mark. Each apex with no row stops until `accept` or `raise`.
         `manual/backup.md` says so.
+      - Each refusal of the merge names its way out: `tadoru zone witness reset <apex>` for a local
+        row past the bound and for a union past the limit, and another archive for a damaged copy
+        row or an id with two fingerprints. Each settle that the merge gives gets its log line.
 - [ ] 18. The preflight of a restore for frozen journals (ADR-194).
       - The zone id of the header, H from the freeze frame, the apex from the staged `zone.toml` of
         that id, the merged W from the staged merge, and the run again under the lock with `--yes`.

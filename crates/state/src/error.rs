@@ -171,9 +171,29 @@ pub enum StoreError {
     WitnessIntentMismatch { command: String },
 
     /// An audited command of the serial witness that starts while the entry of another is open.
-    /// Every writer settles the open entry first, so one is open at a time.
+    /// Every writer settles the open entry first, so one is open at a time. A merge of a restore
+    /// refuses it too: for an open entry of the witness in place, which the settle of the stores in
+    /// place proves, and for an audit row at `received` in the ledger that the restore puts in
+    /// place.
     #[error("the entry of command {command} of the serial witness is open: settle it first")]
     WitnessCommandOpen { command: String },
+
+    /// The copy of the serial witness in an archive and the witness in place each hold an entry
+    /// of the command with another fingerprint: one id names two intents. A restore merges nothing.
+    #[error(
+        "the archive and the serial witness in place each hold command {command} with another \
+         intent"
+    )]
+    WitnessCommandConflict { command: String },
+
+    /// A merge of a restore that adds entries of audited commands to the serial witness past what a
+    /// restore fills. The last places belong to `accept`, `raise` and `reset`. The merge writes
+    /// nothing.
+    #[error(
+        "a restore would leave {entries} entries of audited commands in the serial witness, past \
+         the {limit} that a restore fills"
+    )]
+    WitnessAppliedFull { entries: usize, limit: usize },
 
     /// An audited command whose id names an entry of the serial witness already.
     #[error("the serial witness holds an entry of command {command} already")]
