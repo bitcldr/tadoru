@@ -914,7 +914,13 @@ pub(crate) fn frame(message: &[u8]) -> Option<Vec<u8>> {
 /// `arrived_on` is the address the listener that accepted this connection is
 /// bound to. A stream with no socket under it, such as the one the tests use, has
 /// no such address, so the caller names the listener it stands for.
-pub async fn serve_stream<S>(
+///
+/// For the tests of this crate alone. It reads `client` as the accept loop reads a peer of an IPv6
+/// only socket, so a client in the mapped form is refused as forged. A stream from a socket of both
+/// families, where a real IPv4 client arrives in that form, cannot come here, because no caller
+/// outside the crate can call it (`04-blocking-and-first-deploy/05-client-identity.md`).
+#[cfg(test)]
+pub(crate) async fn serve_stream<S>(
     stream: S,
     client: SocketAddr,
     arrived_on: SocketAddr,
@@ -2607,5 +2613,82 @@ mod tests {
                 "the revoked relay spent the named client's budget"
             );
         }
+    }
+
+    /// Send one query on `stream` and read the answer, or `None` where the connection closed.
+    async fn exchange(stream: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+        let query = query_bytes(0x5566, b"\x07example\x04test\x00");
+        let mut framed = u16::try_from(query.len()).unwrap().to_be_bytes().to_vec();
+        framed.extend_from_slice(&query);
+        stream.write_all(&framed).await.ok()?;
+        let mut length = [0u8; 2];
+        stream.read_exact(&mut length).await.ok()?;
+        let mut answer = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        stream.read_exact(&mut answer).await.ok()?;
+        Some(answer)
+    }
+
+    /// A connection whose peer is in the mapped form is closed at the accept and counted, and a
+    /// stream handed to `serve_stream` from such a peer the same, before the connection cap. The
+    /// listener is a test socket of both families, so a connection from 127.0.0.1 arrives as
+    /// `::ffff:127.0.0.1`. A connection from `::1` to it is the control. The cap of one connection
+    /// is full for both mapped addresses first, so a drop after the cap would count nothing.
+    #[test]
+    fn a_peer_in_the_mapped_form_is_closed_and_counted() {
+        if !crate::testing::ipv6_loopback() {
+            return;
+        }
+        let tally = crate::testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let listener =
+                    std::net::TcpListener::from(crate::testing::dual_stack(socket2::Type::STREAM));
+                listener.set_nonblocking(true).unwrap();
+                socket2::SockRef::from(&listener).listen(8).unwrap();
+                let address = listener.local_addr().unwrap();
+                let bound = Bound { address, listener };
+                let service = DnsService::new();
+                service.reload(
+                    1,
+                    pipeline::Settings {
+                        zones: zones(),
+                        rates: tadoru_core::RateLimits::off().with_connections(1),
+                        ..pipeline::Settings::default()
+                    },
+                );
+                let full = |text: &str| service.admit_connection(text.parse().unwrap()).unwrap();
+                let _held = [full("::ffff:127.0.0.1"), full("::ffff:192.0.2.1")];
+                let _serving = tokio::spawn(serve_bound(bound, service.clone(), 1232));
+
+                let mut native = tokio::net::TcpStream::connect(("::1", address.port()))
+                    .await
+                    .unwrap();
+                assert!(
+                    exchange(&mut native).await.is_some(),
+                    "the control got no answer"
+                );
+                let mut mapped = tokio::net::TcpStream::connect(("127.0.0.1", address.port()))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    exchange(&mut mapped).await,
+                    None,
+                    "the mapped peer was answered"
+                );
+                assert_eq!(tally.of(telemetry::FORGED_PEERS, "transport", "tcp"), 1);
+
+                let (_client, server) = tokio::io::duplex(1024);
+                let forged = "[::ffff:192.0.2.1]:53535".parse().unwrap();
+                let arrived_on = "192.0.2.53:53".parse().unwrap();
+                serve_stream(server, forged, arrived_on, service, 1232)
+                    .await
+                    .unwrap();
+                assert_eq!(tally.of(telemetry::FORGED_PEERS, "transport", "tcp"), 2);
+            });
+        });
     }
 }
