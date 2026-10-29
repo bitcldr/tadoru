@@ -10,9 +10,9 @@
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use dns_proto::{Name, Question, Record, RecordType};
+use dns_proto::{Class, Name, Question, Record, RecordType};
 
-use crate::allowance::Budget;
+use crate::allowance::{Allowance, Budget, Used};
 
 /// The bounds of one resolution.
 ///
@@ -89,6 +89,9 @@ pub struct Spent {
 pub struct Walk {
     limits: Limits,
     spent: Spent,
+    /// The queries of this resolution, counted before each one leaves, by every exchange of it and
+    /// of its nested lookups. `spent.queries` is not used; this is the count.
+    budget: Budget,
     /// Names whose addresses this resolution is already resolving, so a cycle between two zones
     /// ends. A handful at most, because the lookup count bounds how many start, so a scan beats a
     /// hash.
@@ -103,9 +106,11 @@ pub struct Walk {
     /// count by address alone made three unrelated questions to one root address refuse a fourth.
     /// Found by review.
     sent: Vec<Sent>,
-    /// The queries of this resolution, counted before each one leaves, by every exchange of it and
-    /// of its nested lookups. `spent.queries` is not used; this is the count.
-    budget: Budget,
+    /// What each address may still receive for each question, by transport (RFC 9520 section 3.1).
+    /// Apart from `sent`, because a shortened query spends from the same allowance as a whole one
+    /// with the same name, type and class, and must not stop the walk from asking it whole.
+    /// Found by review.
+    allowances: Vec<(Sent, Allowance)>,
     /// The widest SCOPE a server returned to an EDNS Client Subnet option of this resolution, or
     /// `None` where no reply to one came back. The widest, so an answer built from several
     /// replies is held to the most specific network any of them named
@@ -131,10 +136,11 @@ impl Walk {
         Self {
             limits,
             spent: Spent::default(),
+            budget: Budget::new(limits.queries),
             resolving: Vec::new(),
             fell_back: false,
             sent: Vec::new(),
-            budget: Budget::new(limits.queries),
+            allowances: Vec::new(),
             subnet_scope: None,
             arrived: None,
             seen: None,
@@ -215,28 +221,51 @@ impl Walk {
         }
     }
 
-    /// Whether `address` was already asked `question` in this resolution.
+    /// Whether `address` was already asked `question` whole in this resolution.
     ///
-    /// One exchange per address and question, which is what RFC 9520 section 3.1 bounds. The
-    /// exchange sends five at most, and each is another form of the question rather than the same
-    /// one again: a stream after a truncated datagram, the question without an OPT record after a
-    /// server refused it, and the steps of the case sequence. A count of queries tested before an exchange let a second exchange take
-    /// an address from two to six. Found by review.
+    /// One first exchange per address and whole question. The exchange can send five at most, and
+    /// each is another form of the question rather than the same one again: a stream after a
+    /// truncated datagram, the question without an OPT record after a server refused it, and the
+    /// steps of the case sequence. What the address may still receive is
+    /// [`Self::allowance`], which every exchange to it for the question spends from. A count of
+    /// queries tested before an exchange let a second exchange take an address from two to six.
+    /// Found by review.
     ///
     /// Not a bound on the resolution, because another address can still answer.
     pub fn asked(&self, address: SocketAddr, question: &Question<'_>) -> bool {
         self.sent.iter().any(|sent| sent.is(address, question))
     }
 
-    /// Hold `address` to `question` after one exchange. The budget counted its queries as they
-    /// left.
-    pub fn charge(&mut self, address: SocketAddr, question: &Question<'_>) {
+    /// What `address` may still receive for `question` in this resolution, by transport.
+    pub fn allowance(&self, address: SocketAddr, question: &Question<'_>) -> Allowance {
+        self.allowances
+            .iter()
+            .find(|(sent, _)| sent.is(address, question))
+            .map_or(Allowance::FULL, |(_, allowance)| *allowance)
+    }
+
+    /// Take what one exchange with `address` for the whole `question` sent from the allowance of the
+    /// address, and hold the address to the question. The budget counted the queries as they left.
+    pub fn charge(&mut self, address: SocketAddr, question: &Question<'_>, used: Used) {
+        self.spend_on(address, question, used);
         if !self.asked(address, question) {
-            self.sent.push(Sent {
-                address,
-                name: question.name.clone().into_owned(),
-                qtype: question.qtype,
-            });
+            self.sent.push(Sent::of(address, question));
+        }
+    }
+
+    /// The same, without holding the address to the question. For a shortened query, and for a
+    /// second exchange such as the question again without the client subnet option. The allowance
+    /// spends all the same.
+    pub fn spend_on(&mut self, address: SocketAddr, question: &Question<'_>, used: Used) {
+        match self
+            .allowances
+            .iter_mut()
+            .find(|(sent, _)| sent.is(address, question))
+        {
+            Some((_, allowance)) => *allowance = allowance.after(used),
+            None => self
+                .allowances
+                .push((Sent::of(address, question), Allowance::FULL.after(used))),
         }
     }
 
@@ -317,17 +346,31 @@ impl Walk {
     }
 }
 
-/// One question sent to one address.
+/// One question sent to one address: the name, the type and the class, which is the query RFC 9520
+/// section 3.1 counts.
 #[derive(Debug)]
 struct Sent {
     address: SocketAddr,
     name: Name<'static>,
     qtype: RecordType,
+    qclass: Class,
 }
 
 impl Sent {
+    fn of(address: SocketAddr, question: &Question<'_>) -> Self {
+        Self {
+            address,
+            name: question.name.clone().into_owned(),
+            qtype: question.qtype,
+            qclass: question.qclass,
+        }
+    }
+
     fn is(&self, address: SocketAddr, question: &Question<'_>) -> bool {
-        self.address == address && self.name == question.name && self.qtype == question.qtype
+        self.address == address
+            && self.name == question.name
+            && self.qtype == question.qtype
+            && self.qclass == question.qclass
     }
 }
 
@@ -363,6 +406,7 @@ impl Collected {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::upstream::UpstreamProtocol;
     use std::net::Ipv4Addr;
 
     fn name(text: &str) -> Name<'static> {
@@ -405,10 +449,45 @@ mod tests {
         let mut walk = Walk::new(Limits::default());
         let (asked, other) = (question("www.example.com"), question("ns.example.net"));
         assert!(!walk.asked(address(1), &asked));
-        walk.charge(address(1), &asked);
+        walk.charge(address(1), &asked, Used::default());
         assert!(walk.asked(address(1), &asked));
         assert!(!walk.asked(address(2), &asked));
         assert!(!walk.asked(address(1), &other));
+    }
+
+    /// A shortened query and a whole one with the same name, type and class to one address are one
+    /// query to RFC 9520 section 3.1, so they spend one allowance. The shortened one does not stop
+    /// the walk from asking the question whole. Another class is another query.
+    #[test]
+    fn a_shortened_query_spends_the_allowance_of_the_whole_one() {
+        let mut walk = Walk::new(Limits::default());
+        let asked = question("example.com");
+        let udp = UpstreamProtocol::Udp;
+        let two = Used::one(udp).and(Used::one(udp));
+        walk.spend_on(address(1), &asked, two);
+        assert!(
+            !walk.asked(address(1), &asked),
+            "the shortened query held the address"
+        );
+        assert_eq!(walk.allowance(address(1), &asked).left(udp), 1);
+        walk.charge(address(1), &asked, Used::one(udp));
+        assert!(walk.asked(address(1), &asked));
+        assert_eq!(walk.allowance(address(1), &asked).left(udp), 0);
+        assert_eq!(
+            walk.allowance(address(2), &asked).left(udp),
+            3,
+            "another address"
+        );
+        let chaos = Question {
+            qclass: dns_proto::Class::CH,
+            ..asked.clone()
+        };
+        assert_eq!(
+            walk.allowance(address(1), &chaos).left(udp),
+            3,
+            "another class"
+        );
+        assert!(!walk.asked(address(1), &chaos));
     }
 
     /// The answer's time is the earliest reply it holds, in whatever order the replies are noted.
