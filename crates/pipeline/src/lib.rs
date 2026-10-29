@@ -6307,10 +6307,24 @@ impl DnsService {
             // The aliases stay in front of it. They are this server's own data and they are true,
             // whatever the target turned out to be, and a client that asked for the name in the
             // zone gets the chain that explains the answer.
+            //
+            // This block is the answer-side test's own, moved in front of the query: it marks the
+            // chain judged, so `cloaked` does not test it again, and it fills what that test would
+            // have written in the row, the target and the chain. The second test once blocked the
+            // same target again for a NOERROR mode, counted it twice, and replaced this answer with
+            // one that lost the aliases. Found by review.
+            let mut blocked = blocked;
+            if let Some(carried) = blocked.blocked.as_mut()
+                && policy.settings.store_names
+            {
+                carried.name = Some(target.to_string());
+                carried.chain = chain_json(question, &chain_of(question, &aliased.records));
+            }
             return Answer {
                 arrived: None,
                 records: aliased.records.into_iter().chain(blocked.records).collect(),
                 authoritative,
+                chain_judged: true,
                 ..blocked
             };
         }
@@ -6814,6 +6828,11 @@ impl DnsService {
     ) -> Answer<'a> {
         let blocking = &policy.settings.blocking;
         if !group.cname_blocking {
+            return answer;
+        }
+        // The chase out of a local zone tested this chain before its query left, and the answer is
+        // its block (`DnsService::chase_outside`). Testing it again blocks the same target twice.
+        if answer.chain_judged {
             return answer;
         }
         // A query for the alias itself is answered with the alias, and the chain it starts is not
@@ -8180,6 +8199,7 @@ impl Forwarder {
                     blocked: None,
                     limited: false,
                     skipped: false,
+                    chain_judged: false,
                     costly: None,
                     scope: 0,
                     verdict,
@@ -8660,6 +8680,7 @@ impl Forwarder {
                     blocked: None,
                     limited: false,
                     skipped: false,
+                    chain_judged: false,
                     costly: None,
                 }
             }
@@ -9424,6 +9445,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         blocked: None,
         limited: false,
         skipped: false,
+        chain_judged: false,
         costly: None,
         scope: 0,
         // The weakest state of the links it was read from. No set of it is judged again.
@@ -9955,6 +9977,13 @@ struct Answer<'a> {
     /// moment later, rather than count it as a failure of the target
     /// (`09-authoritative-zones/03-aname.md`).
     skipped: bool,
+    /// Whether the names of this answer's alias chain went through the second blocking test
+    /// already, which makes this answer that test's own. The chase out of a local zone sets it on
+    /// the block it builds, and `cloaked` leaves such an answer alone, so one alias to a blocked
+    /// target is blocked and counted once. A mark rather than the source of the answer: a source
+    /// says where an answer came from, and not which test has read its chain
+    /// (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    chain_judged: bool,
     /// Whether the resolution failed at a cost, and of which kind: it spent its budget, reached
     /// its deadline, or found this server at capacity. Such a failure is not cached, so the same
     /// client asking again walks again, and the one-second suppression is what stops that
@@ -11420,6 +11449,7 @@ impl<'a> Answer<'a> {
             verdict: None,
             held: None,
             skipped: false,
+            chain_judged: false,
         }
     }
 
@@ -11608,6 +11638,7 @@ impl<'a> Answer<'a> {
             blocked,
             limited: false,
             skipped: false,
+            chain_judged: false,
             costly: None,
             scope: 0,
             verdict: None,
@@ -11788,6 +11819,7 @@ impl<'a> Answer<'a> {
             blocked: None,
             limited: false,
             skipped: false,
+            chain_judged: false,
             costly: None,
             scope: 0,
             verdict: None,
@@ -16355,8 +16387,8 @@ mod tests {
             "the query went out anyway"
         );
         assert_eq!(message.rcode(), Rcode::NOERROR);
-        // The blocked shape for the name that was asked, which the answer-side test writes on
-        // the way out. What this test is about is the query that did not leave.
+        // The blocked shape of the target, behind the alias of the zone, which the chase builds.
+        // What this test is about is the query that did not leave.
         assert!(
             message.answers.iter().any(|record| matches!(
                 record.rdata,
@@ -16373,6 +16405,102 @@ mod tests {
             blocking(&["somewhere.else.test"], &[], &[], &[]).with_upstreams(vec![upstream]);
         answer_from(&service, &query).await;
         assert_eq!(asked.load(Ordering::Relaxed), 1, "the chase stopped");
+    }
+
+    /// A local alias to a blocked target is blocked once, by the chase, under every blocking mode.
+    /// The alias of the zone stays in front of the block, `dns_blocked_total` counts one, and the
+    /// row names the target and the chain from the question's name. Nothing reaches the upstream.
+    /// With `store_names` off the row keeps the kind of rule and no name. For a NOERROR mode the
+    /// answer-side test once blocked the same target again, counted it twice and lost the alias.
+    /// Found by the review of `07-dnssec-validation/06-extended-dns-errors.md`.
+    #[test]
+    fn a_local_alias_to_a_blocked_target_is_blocked_once() {
+        let tally = browsing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
+        let four = std::net::Ipv4Addr::new(192, 0, 2, 99);
+        let modes = [
+            (tadoru_core::Blocked::Zero, Rcode::NOERROR, 2),
+            (tadoru_core::Blocked::V4(four), Rcode::NOERROR, 2),
+            (tadoru_core::Blocked::NoData, Rcode::NOERROR, 1),
+            (tadoru_core::Blocked::NxDomain, Rcode::NXDOMAIN, 1),
+        ];
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                for names in [true, false] {
+                    for (mode, rcode, held) in modes {
+                        let dir = tempfile::tempdir().unwrap();
+                        let telemetry = query_log(dir.path());
+                        let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
+                        let service = blocking(&["outside.example.com"], &[], &[], &[]);
+                        let mut settings = settings_of(&service);
+                        settings.store_names = names;
+                        settings.groups = Arc::new(Groups::new(
+                            Group {
+                                blocked: mode,
+                                ..settings.groups.default.clone()
+                            },
+                            Vec::new(),
+                        ));
+                        service.reload(2, settings);
+                        let service = service
+                            .with_upstreams(vec![upstream])
+                            .with_query_log(telemetry.log.clone());
+                        let before = tally.total(blocklist::telemetry::BLOCKED);
+
+                        let message = answer_from(&service, &query).await;
+
+                        let case = format!("{mode:?} {names}");
+                        assert_eq!(
+                            (message.rcode(), message.answers.len()),
+                            (rcode, held),
+                            "{case}: {:?}",
+                            message.answers
+                        );
+                        assert!(
+                            matches!(&message.answers[0].rdata, RData::Cname(target) if target.to_string() == "outside.example.com."),
+                            "{case}: the alias of the zone"
+                        );
+                        assert_eq!(asked.load(Ordering::Relaxed), 0, "{case}");
+                        assert_eq!(
+                            tally.total(blocklist::telemetry::BLOCKED),
+                            before + 1,
+                            "{case}: counted twice, or not at all"
+                        );
+                        let rows = wait_for_rows(&telemetry.store, 1);
+                        assert_eq!(rows[0].source, state::telemetry::Source::Blocked, "{case}");
+                        assert_eq!(
+                            rows[0].block_origin,
+                            Some(state::telemetry::Origin::Source),
+                            "{case}"
+                        );
+                        let (name, chain) = match names {
+                            true => (
+                                Some("outside.example.com."),
+                                Some(r#"["away.example.test.","outside.example.com."]"#),
+                            ),
+                            false => (None, None),
+                        };
+                        assert_eq!(rows[0].block_name.as_deref(), name, "{case}");
+                        assert_eq!(rows[0].chain.as_deref(), chain, "{case}");
+                    }
+                }
+                // The control: a cloaked chain from an upstream, which no chase judged, is still the
+                // answer-side test's to block, once.
+                let (upstream, _) = answering_upstream(cloaked_chain()).await;
+                let service = cloaking(&["tracker.adtech.test"], &[], upstream);
+                let before = tally.total(blocklist::telemetry::BLOCKED);
+                let message = answer_from(&service, &cloaked_query()).await;
+                assert_eq!(
+                    message.answers[0].rdata,
+                    RData::A(std::net::Ipv4Addr::UNSPECIFIED)
+                );
+                assert_eq!(tally.total(blocklist::telemetry::BLOCKED), before + 1);
+            });
+        });
     }
 
     /// The answer-side test does not run for a client this server does not resolve for.
@@ -33464,6 +33592,18 @@ mod tests {
         }
 
         impl Tally {
+            /// The sum of every series of `name`, whatever its labels.
+            pub(super) fn total(&self, name: &str) -> u64 {
+                let labelled = format!("{name}{{");
+                self.counts
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(key, _)| *key == name || key.starts_with(&labelled))
+                    .map(|(_, count)| count.load(Ordering::Relaxed))
+                    .sum()
+            }
+
             pub(super) fn of(&self, name: &str, label: Option<(&str, &str)>) -> u64 {
                 let key = match label {
                     Some((key, value)) => format!("{name}{{{key}={value}}}"),
