@@ -16,6 +16,7 @@ pub mod auth;
 pub mod backup;
 pub mod control;
 pub mod error;
+mod flock;
 /// How a database is opened and migrated.
 ///
 /// Crate-private on purpose. It returns a `rusqlite::Connection`, and a caller
