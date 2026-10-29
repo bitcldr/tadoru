@@ -32,7 +32,7 @@ pub(super) const MIGRATION_2: &str = "
 /// How many entries `applied` holds.
 pub const MAX_APPLIED: usize = 100_000;
 
-/// How many entries a restore leaves in `applied` at most (task 6). The last
+/// How many entries a restore leaves in `applied` at most ([`SerialWitness::merge`]). The last
 /// [`MAX_APPLIED`] - `MAX_RESTORED_APPLIED` places belong to `accept`, `raise` and `reset`, so the
 /// cap never refuses a command of recovery.
 pub const MAX_RESTORED_APPLIED: usize = 99_000;
@@ -195,6 +195,20 @@ impl SerialWitness {
             .map_err(|error| StoreError::failed("settling an entry of applied", &error))
     }
 
+    /// Every entry, in the order of the id: what a merge of a restore takes from a copy.
+    pub(super) fn entries(&self) -> Result<Vec<AppliedEntry>, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare(&format!("SELECT {COLUMNS} FROM applied ORDER BY command"))
+            .map_err(|error| StoreError::failed("reading applied", &error))?;
+        let entries = statement
+            .query_map([], read_entry)
+            .map_err(|error| StoreError::failed("reading applied", &error))?;
+        entries
+            .map(|entry| entry.map_err(|error| StoreError::failed("reading applied", &error))?)
+            .collect()
+    }
+
     /// Delete each settled entry that settled [`APPLIED_KEEP_SECONDS`] or more before `now`, and
     /// give how many went. An open entry stays. The start and the hourly tick run it, and each
     /// audited command runs it first.
@@ -211,9 +225,11 @@ impl SerialWitness {
     }
 }
 
-const COLUMNS: &str = "command, lineage, fingerprint, at, settled, settled_at";
+pub(super) const COLUMNS: &str = "command, lineage, fingerprint, at, settled, settled_at";
 
-fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<AppliedEntry, StoreError>> {
+pub(super) fn read_entry(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<Result<AppliedEntry, StoreError>> {
     let (command, lineage, fingerprint): (Vec<u8>, Vec<u8>, Vec<u8>) =
         (row.get(0)?, row.get(1)?, row.get(2)?);
     let settled: String = row.get(4)?;
@@ -237,7 +253,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<AppliedEntry, 
 }
 
 /// The deletes of [`SerialWitness::prune_applied`], in `transaction`.
-fn prune(transaction: &Transaction<'_>, now: i64) -> Result<usize, StoreError> {
+pub(super) fn prune(transaction: &Transaction<'_>, now: i64) -> Result<usize, StoreError> {
     transaction
         .execute(
             "DELETE FROM applied WHERE settled <> 'open' AND settled_at <= ?1",

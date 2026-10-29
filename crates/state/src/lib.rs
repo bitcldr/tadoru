@@ -58,5 +58,6 @@ pub use witness::{
     IntendedRow, MAX_APPLIED, MAX_RESTORED_APPLIED, MAX_SUMMARY, MAX_WITNESS_ROWS, MergeKind,
     MergedRow, PastBoundRow, SerialWitness, SettledCommand, WitnessAudit, WitnessCommandKind,
     WitnessContent, WitnessFile, WitnessIntent, WitnessMerge, WitnessOpened, WitnessRow,
-    WitnessRows, WitnessState, WitnessWrite, new_command_id, settle_of, settle_witness_commands,
+    WitnessRows, WitnessState, WitnessWrite, new_command_id, settle_of,
+    settle_restored_witness_commands, settle_witness_commands,
 };

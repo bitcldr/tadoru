@@ -239,6 +239,31 @@ pub fn settle_witness_commands(
     Ok(settled)
 }
 
+/// The settle of each audit row at `received` in `ledger`, the `control.sqlite` that a restore
+/// puts in place, at `now`. A restore runs it before it merges the copy of the witness, and gives
+/// each settle for the log.
+///
+/// Each such row settles `unknown`, by its own rule and not by [`settle_of`]. It belongs to a
+/// ledger that the restore replaced, and its command wrote a witness that this one is not: the
+/// node of the archive, maybe after the backup. So an id that `applied` here does not hold proves
+/// no failure, and an entry here proves no landing. The ledger keeps one row at `received` at a
+/// time, so the settle comes before any new command.
+pub fn settle_restored_witness_commands(
+    ledger: &ControlStore,
+    now: i64,
+) -> Result<Vec<SettledCommand>, StoreError> {
+    let mut settled = Vec::new();
+    for audit in ledger.received_witness_commands()? {
+        ledger.settle_witness_command(audit.command, AuditState::Unknown, now)?;
+        settled.push(SettledCommand {
+            command: audit.command,
+            state: AuditState::Unknown,
+            summary: Some(audit.summary),
+        });
+    }
+    Ok(settled)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
