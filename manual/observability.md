@@ -369,6 +369,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_tcp_connections_refused_total`   | counter |                     | TCP connections refused because the server was at its limit   |
 | `dns_tcp_timeouts_total`              | counter | `transport`, `kind` | Connections a timeout ended: `idle` for one that sent no query in 10 seconds (30 for DNS over TLS), `read` for a message whose body did not arrive in 10 seconds, and `write` for a peer that stopped reading, so an answer could not leave in 10 seconds. A peer that closes its side counts nowhere |
 | `dns_tls_handshake_failures_total`    | counter | `reason`            | DNS over TLS handshakes that did not finish: `timeout`, `protocol`, `eof` or `no_certificate` |
+| `dns_tls_sessions_evicted_total`      | counter | `transport`         | TLS sessions of DNS over TLS (`tls`) or DNS over HTTPS (`https`) that a full store dropped before their 12 hours ended. A client that comes back after its session went pays one full handshake. A restart and a new certificate drop sessions without a count |
 | `dns_tls_certificate_expiry_seconds`  | gauge   |                     | When the certificate of DNS over TLS expires                  |
 | `dns_https_responses_total`           | counter | `status`, `version` | Answers of the DNS over HTTPS listeners, by HTTP status and by HTTP version |
 | `dns_quic_connections_open`           | gauge   | `protocol`          | QUIC connections served now: `doq` or `h3`                    |

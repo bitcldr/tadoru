@@ -116,6 +116,14 @@ pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 /// `08-encrypted-transports/06-acme.md`).
 pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 
+/// TLS sessions of DoT and DoH that a full store pushed out before their 12 hours ended, by
+/// `transport`: `tls` or `https`. It counts these evictions alone. A session that it counts may be
+/// one its client had already left, so it costs a full handshake only where the client comes
+/// back. A restart and a new certificate drop every session and count nothing. A steady rise is a
+/// peer that never resumes, such as a probe, a flood of new clients, or more clients than one store
+/// holds (`08-encrypted-transports/01-dot.md`).
+pub const TLS_SESSIONS_EVICTED: &str = "dns_tls_sessions_evicted_total";
+
 /// Responses of the DNS over HTTPS listeners, by HTTP `status` and by `version`: `1.1`, `2` or `3`.
 /// A run of 403 or 400 is most often a client or a proxy set up wrong, and 408 a client too slow to
 /// send its body (`08-encrypted-transports/02-doh.md`).
@@ -373,6 +381,7 @@ mod tests {
         PROXY_HEADER_FAILURES,
         FORGED_PEERS,
         TLS_HANDSHAKE_FAILURES,
+        TLS_SESSIONS_EVICTED,
         TLS_CERTIFICATE_EXPIRY,
         ACME_ORDERS,
         ACME_NEXT_ATTEMPT,
@@ -429,6 +438,7 @@ mod tests {
         PROXY_HEADER_FAILURES,
         FORGED_PEERS,
         TLS_HANDSHAKE_FAILURES,
+        TLS_SESSIONS_EVICTED,
         HTTPS_RESPONSES,
         QUIC_REFUSED,
         QUIC_RETRIES,

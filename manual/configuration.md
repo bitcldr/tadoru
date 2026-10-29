@@ -162,7 +162,9 @@ The health report then lists no certificate.
 A revision that changes either file serves the new certificate from the next handshake. The
 server also reads both files again every hour, so a certificate that certbot renews serves
 without a revision, if the renewed files pass the rules below. A connection that is open keeps its session. A revision that leaves both files as they are keeps the
-TLS session keys, so a phone that reconnects resumes its session rather than starting a new one.
+TLS sessions, so a phone that reconnects resumes its session rather than starting a new one. A
+session of DNS over TLS or DNS over HTTPS resumes for 12 hours at most
+([encrypted DNS](encrypted-dns.md)).
 
 | Setting                     | Default                                                                                                              | Range            | What it does                                                 |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------ |

@@ -141,8 +141,8 @@ pub(crate) struct Built(Certificate);
 enum Certificate {
     /// The revision names no files, so no TLS listener runs after it.
     Unnamed,
-    /// The files hold what is served now. The configuration stays, and so do its ticket keys, so
-    /// no client pays a full handshake for a revision that changed something else.
+    /// The files hold what is served now. The configuration stays, and so do its sessions and
+    /// ticket keys, so no client pays a full handshake for a revision that changed something else.
     Same,
     /// No preflight read the files of this revision, so the commit leaves the certificate and its
     /// problem as they are. Only a commit whose candidate belongs to another revision gets this.
@@ -171,7 +171,8 @@ struct AcmeEntries {
 
 /// The TLS configurations of one certificate: one each for DoT, DoH, the doors of the API, DoQ and
 /// DoH3. They differ in ALPN, and the doors and the two of QUIC take TLS 1.3 alone. Each has its
-/// own ticket keys, so no ticket of one listener resumes on another
+/// own store of sessions (DoT and DoH, ADR-175) or its own ticket keys (the doors and QUIC), so no
+/// session of one listener resumes on another
 /// (`08-encrypted-transports/02-doh.md`, `10-web-console/01-console-listener.md`).
 struct Configurations {
     dot: Arc<rustls::ServerConfig>,
@@ -2193,7 +2194,7 @@ pub(crate) mod tests {
     }
 
     /// A revision that leaves the files alone keeps the TLS configuration, and with it the
-    /// ticket keys, so no client pays a full handshake for it. A revision with other files
+    /// sessions and ticket keys, so no client pays a full handshake for it. A revision with other files
     /// replaces it, and the listener that runs serves the new one without a restart.
     #[tokio::test]
     async fn the_configuration_changes_only_with_the_files() {

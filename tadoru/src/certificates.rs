@@ -119,8 +119,8 @@ pub(crate) enum Refusal {
 pub(crate) struct Loaded {
     pub(crate) key: CertifiedKey,
     /// SHA-256 over both files. A reload that reads the same content builds no new TLS
-    /// configuration, because a new one has new ticket keys and costs every client a full
-    /// handshake. A digest rather than the text, so the key is not kept twice.
+    /// configuration, because a new one has new ticket keys and an empty store of sessions, and
+    /// costs every client a full handshake. A digest rather than the text, so the key is not kept twice.
     pub(crate) content: [u8; 32],
     /// When the leaf starts and expires, for the health report and the expiry gauge.
     pub(crate) validity: tadoru_core::Validity,

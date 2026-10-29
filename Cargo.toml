@@ -119,6 +119,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = [
   "tls12",
 ] }
 rustls-native-certs = "0.8"
+# Wipes the master secret of a stored TLS session when the store drops it (ADR-175). rustls already
+# builds it, so the build gains no crate.
+zeroize = "1.9"
 # QUIC for DNS over QUIC and DNS over HTTP/3 (ADR-001 names quinn). No default features, so
 # `ring` stays the one crypto provider and no platform verifier or logging bridge comes in.
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
