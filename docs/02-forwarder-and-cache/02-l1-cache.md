@@ -281,6 +281,37 @@ Found by review.
 DNSSEC lets signatures and denial records sit beside a CNAME. Nothing stores
 those until phase 07, and this rule is where the exception goes.
 
+A reply that breaks the rule is kept out whole. `resolver::cacheable` reads the
+reply with `alias_chain::AliasWalk`, the walk the pipeline reads too. A name the
+walk reaches that is an alias, by its own CNAME or by a DNAME above it, may own
+nothing but the CNAME, an NSEC and the signatures over those two (RFC 4035
+section 2.5). Every type there is read, not only the type asked for: a CNAME
+and an MX at one name keep nothing, and so do a CNAME and an address for a
+query of the CNAME type, which once kept the alias alone. Two links at one name
+keep nothing either. Found by review.
+
+The NSEC and its signature are allowed beside an ordinary CNAME alone. A name
+below a DNAME is in no zone, so an NSEC there denies a name no zone holds, and
+it keeps nothing, as a question for the NSEC type at that name once stored it.
+The CNAME the DNAME implies, and a signature over it, may sit there. Found by
+review.
+
+A DNAME above the name with no CNAME for it is a link the reply did not spell
+out (RFC 6672 section 5.3.1). The name is somewhere else, so the links before
+it are kept and no denial. Read as a denial, such a reply once stored a NODATA
+for a name that has an answer. Found by review.
+
+A DNAME that rewrites the name past 255 octets ends the chain, and the answer
+is YXDOMAIN (RFC 6672 section 2.2). The name is still below the DNAME, so it owns
+nothing: an address beside that DNAME keeps nothing, and the DNAME alone keeps
+no denial. The walk once read such a name as one with no alias, so the address
+was stored as the direct answer. Found by review.
+
+A question of every class reads every class. The classes a name is an alias in
+are a set over the sixteen bits of a class, so an answer that gives each record
+a class of its own costs one probe per record, and not a scan of a list.
+Found by review.
+
 ### A served TTL is capped by the stored one
 
 Two threads produce a lookup whose clock reading is older than the insert that
