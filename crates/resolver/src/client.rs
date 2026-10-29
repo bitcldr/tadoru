@@ -401,9 +401,6 @@ pub struct UpstreamClient {
     /// The encrypted transports, or `None` where this client speaks plain DNS alone. A query to
     /// an encrypted upstream then fails with `no_transport`.
     encrypted: Option<Encrypted>,
-    /// Whether a query that loses a connection which answered before can go again on a new one.
-    /// `Resolution` turns it off where the address has one send left.
-    resends: bool,
 }
 
 /// What an exchange does when a server's reply comes back with the case of the question changed.
@@ -447,7 +444,6 @@ impl UpstreamClient {
             ports: None,
             sources: std::sync::Arc::from([]),
             encrypted: None,
-            resends: true,
         }
     }
 
@@ -535,15 +531,6 @@ impl UpstreamClient {
     #[must_use]
     pub fn with_budget(mut self, budget: SocketBudget) -> Self {
         self.sockets = budget;
-        self
-    }
-
-    /// Allow, or forbid, the second send of a query that lost a connection which answered before.
-    /// The second send counts against the bound on sends to one address, so `Resolution` forbids
-    /// it where the address has one send left.
-    #[must_use]
-    pub(crate) fn with_resend(mut self, on: bool) -> Self {
-        self.resends = on;
         self
     }
 
@@ -1308,15 +1295,7 @@ impl UpstreamClient {
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = dot
-            .ask(
-                address,
-                &body,
-                deadline,
-                self.timeout,
-                &self.sockets,
-                sends,
-                self.resends,
-            )
+            .ask(address, &body, deadline, self.timeout, &self.sockets, sends)
             .await?;
         stream_reply(
             answer.bytes,
@@ -1348,7 +1327,7 @@ impl UpstreamClient {
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = doh
-            .ask(address, &body, deadline, &self.sockets, sends, self.resends)
+            .ask(address, &body, deadline, &self.sockets, sends)
             .await?;
         let mut reply = stream_reply(answer.bytes, 0, request, &outbound, randomise, target)?;
         aged(&mut reply, answer.age);
@@ -1375,7 +1354,7 @@ impl UpstreamClient {
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
         let answer = doq
-            .ask(address, &body, deadline, &self.sockets, sends, self.resends)
+            .ask(address, &body, deadline, &self.sockets, sends)
             .await?;
         stream_reply(answer, 0, request, &outbound, randomise, target)
     }

@@ -275,20 +275,16 @@ impl Resolution {
             // truncated datagram, the retry without an OPT record and the resend after a lost
             // connection included.
             let sends = Sends::within(allowance);
-            // The resend after a lost connection is a second send, so it needs two left.
-            let client = self
-                .client
-                .clone()
-                .with_resend(allowance.left(protocol) >= 2);
             let outcome = if blind {
-                client
+                self.client
+                    .clone()
                     .without_edns()
                     .resolve_within(request, &rotated, deadline, &sends)
                     .await
             } else {
                 // Each attempt draws a new identifier and binds a new socket,
                 // so an attacker who guessed one does not get a second chance.
-                client
+                self.client
                     .resolve_within(request, &rotated, deadline, &sends)
                     .await
             };
