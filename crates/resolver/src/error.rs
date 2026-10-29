@@ -59,6 +59,16 @@ pub enum UpstreamError {
     #[error("{address} answered with a referral, so it is not a recursive resolver")]
     Referral { address: SocketAddr },
 
+    /// The reply's alias chain cannot be walked: two links at one name, a name that is an alias
+    /// and owns other data, or a chain past sixteen links. A client reading it would follow one of
+    /// two answers, or names no rule of this server read, so it is a failed reply from that server
+    /// and another is asked (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    #[error("{address} sent an answer whose alias chain cannot be walked ({})", fault.label())]
+    Unwalkable {
+        address: SocketAddr,
+        fault: crate::alias_chain::Unreadable,
+    },
+
     /// An encrypted upstream asked of a client built without the encrypted transports. The
     /// binary builds them from the trust store, and refuses an encrypted forwarder where the store
     /// gave no root, so only a caller of the library meets this.
@@ -166,6 +176,7 @@ impl UpstreamError {
             Self::CaseMismatch { .. } => "case_mismatch",
             Self::SubnetMismatch { .. } => "subnet_mismatch",
             Self::Referral { .. } => "referral",
+            Self::Unwalkable { .. } => "unwalkable",
             Self::NoTransport { .. } => "no_transport",
             Self::NoAddresses => "no_addresses",
             Self::NoSocketsLeft { .. } => "no_sockets_left",
@@ -210,6 +221,10 @@ impl UpstreamError {
             },
             Self::SubnetMismatch { address } => Self::SubnetMismatch { address: *address },
             Self::Referral { address } => Self::Referral { address: *address },
+            Self::Unwalkable { address, fault } => Self::Unwalkable {
+                address: *address,
+                fault: *fault,
+            },
             Self::NoTransport { protocol } => Self::NoTransport { protocol },
             Self::NoAddresses => Self::NoAddresses,
             Self::NoSocketsLeft { limit } => Self::NoSocketsLeft { limit: *limit },

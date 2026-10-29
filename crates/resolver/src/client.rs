@@ -701,6 +701,26 @@ impl UpstreamClient {
             });
         }
 
+        // A reply whose alias chain cannot be walked is a failed reply from this upstream, and the
+        // resolution asks another. Two links at one name, a name that is an alias and owns other
+        // data, or a chain past sixteen links: a client would read one of two answers, or names no
+        // rule of this server read, and the scrub, the cache and the blocking test would each mend
+        // it a different way. So it is read here, on the reply as it arrived, before the validation,
+        // the cache and every client see it (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+        // A reply that carries a failure code is not read: its records are not an answer. Every
+        // other code is, YXDOMAIN among them, because the pipeline validates and serves its
+        // records as it does those of an answer. The first version read NOERROR and NXDOMAIN
+        // alone. Found by review.
+        if let Ok(reply) = &outcome.reply
+            && !crate::is_failure_code(reply.rcode())
+            && let Some(fault) = crate::AliasWalk::of(&reply.answers, &request.question).fault()
+        {
+            outcome.reply = Err(UpstreamError::Unwalkable {
+                address: address.socket(),
+                fault,
+            });
+        }
+
         counter!(UPSTREAM_QUERIES, "protocol" => protocol).increment(1);
         match &outcome.reply {
             // The duration is recorded by `health`, which knows which upstream

@@ -14850,17 +14850,20 @@ mod tests {
                 RecordType::ANY,
                 1,
             ),
-            // A DNAME into a name below its own owner makes names without end, and the bound of
-            // the walk refuses it where a zone is stopped.
+        ]
+    }
+
+    /// Answers whose chain of DNAMEs passes the bound of a walk, which no route takes from an
+    /// upstream whatever the zones, because the names past the bound are not read: a DNAME into a
+    /// name below its own owner, which makes names without end, and a chain of DNAMEs past the bound.
+    /// They were answered where the zone was served until the forwarder read a DNAME as a link.
+    fn past_the_bound_answers() -> Vec<(Vec<Record<'static>>, &'static str)> {
+        vec![
             (
                 vec![dname("loop.example.com", "a.loop.example.com")],
                 "host.loop.example.com",
-                RecordType::A,
-                1,
             ),
-            // A chain of DNAMEs past the bound of a walk, which the walk refuses where a zone is
-            // stopped, because the names past the bound are not read.
-            (chained_dnames(), "h.d1.o", RecordType::A, MAX_CHAIN + 1),
+            (chained_dnames(), "h.d1.o"),
         ]
     }
 
@@ -14906,6 +14909,16 @@ mod tests {
                         sized(&message),
                         expected,
                         "{name} {qtype} {check} {stopped}"
+                    );
+                }
+                for (records, name) in past_the_bound_answers() {
+                    let (service, _) = forwarding_into(records, stopped, check).await;
+                    let query = query_for(&wire_of(name), RecordType::A);
+                    let message = answer_from(&service, &query).await;
+                    assert_eq!(
+                        sized(&message),
+                        (Rcode::SERVFAIL, 0),
+                        "{name} {check} {stopped}"
                     );
                 }
                 for (records, name, qtype) in passing.clone() {
@@ -15010,10 +15023,10 @@ mod tests {
     /// Answers that lead into the stopped zone by a record that is no alias it can follow. A
     /// question for the CNAME of a name below `old.example.com DNAME example.test`: the scrub takes
     /// the DNAME out, and the target of the CNAME it made is read, with the SOA of `example.test`
-    /// where the upstream followed it and without. An opaque DNAME, whose payload holds a name and
-    /// a byte more, above the name asked for: this server cannot say where it leads. Each answers
-    /// SERVFAIL where the zone is stopped, with the check of rebinding on or off, and passes where
-    /// it is served.
+    /// where the upstream followed it and without. Each answers SERVFAIL where the zone is stopped,
+    /// with the check of rebinding on or off, and passes where it is served. An opaque DNAME, whose
+    /// payload holds a name and a byte more, above the name asked for, is a link that cannot be
+    /// read, so the forwarder takes it from no upstream and it answers SERVFAIL in both.
     #[tokio::test]
     async fn an_answer_that_names_a_stopped_zone_without_an_alias_answers_servfail() {
         let soa = Record::new(
@@ -15054,7 +15067,9 @@ mod tests {
                         RecordType::CNAME,
                         1,
                     ),
-                    (Vec::new(), Vec::new(), opaque.clone(), RecordType::A, 1),
+                    // A DNAME whose payload is no name is a link that cannot be read, so no route
+                    // takes the answer, whatever the zone.
+                    (Vec::new(), Vec::new(), opaque.clone(), RecordType::A, 0),
                 ] {
                     let upstream = answering_wire(answers, authorities, raw).await;
                     let service = service();
@@ -15074,9 +15089,9 @@ mod tests {
                     );
                     let query = query_for(&wire_of("host.old.example.com"), qtype);
                     let message = answer_from(&service, &query).await;
-                    let expected = match stopped {
-                        true => (Rcode::SERVFAIL, 0),
-                        false => (Rcode::NOERROR, served),
+                    let expected = match (stopped, served) {
+                        (true, _) | (_, 0) => (Rcode::SERVFAIL, 0),
+                        (false, served) => (Rcode::NOERROR, served),
                     };
                     assert_eq!(sized(&message), expected, "{qtype} {check} {stopped}");
                 }
@@ -20694,10 +20709,58 @@ mod tests {
         );
     }
 
-    /// A group with no rule that can block refuses nothing, whatever shape an answer arrives in.
-    /// A fresh install blocks nothing, and a long chain has to reach the client. Found by review.
+    /// The second test leaves an answer it cannot walk alone for a group with no rule that can
+    /// block, and refuses it for a group whose rule could block a name the walk never read. Called
+    /// on the answer itself: the forwarder takes such an answer from no upstream now, so the route
+    /// test below holds the forwarder, and this holds the gate. Found by review.
     #[tokio::test]
-    async fn a_long_chain_is_not_refused_where_the_group_blocks_nothing() {
+    async fn a_group_that_blocks_nothing_refuses_no_chain_it_cannot_walk() {
+        let wire = query_for(&wire_of("h0.example.com"), RecordType::A);
+        let request = Message::parse(&wire).expect("a query this test wrote");
+        let question = &request.questions[0];
+        let forked = vec![
+            alias("h0.example.com", "a.example.net"),
+            alias("h0.example.com", "b.example.net"),
+            address_of("a.example.net", [203, 0, 113, 5]),
+        ];
+        let empty: &[&str] = &[];
+        for (block, rcode) in [
+            (empty, Rcode::NOERROR),
+            (&["nothing.example.com"][..], Rcode::SERVFAIL),
+        ] {
+            let (upstream, _) = answering_upstream(Vec::new()).await;
+            let service = cloaking(block, &[], upstream);
+            let policy = service.policy.load_full();
+            let held = service.sources.load_full();
+            let group = policy.settings.group_of(tadoru_core::ClientId::default());
+            for records in [long_chain(17), forked.clone()] {
+                let answer = service.cloaked(
+                    question,
+                    Answer {
+                        arrived: None,
+                        records: records.clone(),
+                        ..Answer::code(Rcode::NOERROR)
+                    },
+                    group,
+                    &policy,
+                    &held,
+                    false,
+                );
+                assert_eq!(answer.rcode, rcode, "{block:?} {records:?}");
+                if rcode == Rcode::NOERROR {
+                    assert_eq!(answer.records, records, "{block:?}");
+                }
+            }
+        }
+    }
+
+    /// A chain past the bound is refused where the group blocks nothing too. No rule is read
+    /// against it, but the scrub and the cache cannot read it either, so the forwarder takes it
+    /// from no upstream (`08-cname-cloaking.md`). A chain of sixteen links reaches the client. The
+    /// first version sent the long chain to a group with no rule, and that was the open task of
+    /// the cloaking file.
+    #[tokio::test]
+    async fn a_long_chain_is_refused_where_the_group_blocks_nothing_too() {
         let (upstream, _) = answering_upstream(long_chain(17)).await;
         let service = cloaking(&[], &[], upstream.clone());
         // Every way to hold a rule empty, which is what a fresh install looks like. The group of
@@ -20715,8 +20778,22 @@ mod tests {
 
         assert_eq!(
             message.rcode(),
-            Rcode::NOERROR,
-            "a server that blocks nothing refused an answer for hiding something"
+            Rcode::SERVFAIL,
+            "a server that blocks nothing sent a chain nothing can read"
+        );
+        let (upstream, _) = answering_upstream(long_chain(16)).await;
+        let within = cloaking(&[], &[], upstream.clone());
+        within.reload(
+            2,
+            Settings {
+                forwarding: Forwarding::to(vec![upstream]),
+                ..settings()
+            },
+        );
+        let message = answer_from(&within, &query).await;
+        assert_eq!(
+            (message.rcode(), message.answers.len()),
+            (Rcode::NOERROR, 17)
         );
     }
 
@@ -20769,8 +20846,12 @@ mod tests {
         );
     }
 
-    /// A rule that cannot block is not a reason to refuse. Each shape here holds rules, and none
-    /// of them can block this query, so an answer no rule would test is sent as it arrived.
+    /// A rule that cannot block blocks nothing. Each shape here holds rules, and none of them can
+    /// block this query, so a cloaked chain no rule would test is sent as it arrived. The first
+    /// version held this with an answer of two aliases of one name, which the second test refused;
+    /// the forwarder now takes such an answer from no upstream, whatever the group
+    /// (`08-cname-cloaking.md`), so a chain to a target only a group that can block blocks holds it
+    /// instead.
     ///
     /// Review found the first version of the test, which read whether a container was empty.
     /// Allow-only rules, a named source the server does not hold, a held source of exceptions only
@@ -20778,13 +20859,8 @@ mod tests {
     /// second round found the third shape named in the design and missing from here.
     #[tokio::test]
     async fn a_rule_that_cannot_block_leaves_an_answer_alone() {
-        // Two aliases of one name, which a group that can block refuses.
-        let (upstream, _) = answering_upstream(vec![
-            alias("metrics.example.com", "safe.example.net"),
-            alias("metrics.example.com", "tracker.adtech.test"),
-            address_of("safe.example.net", [203, 0, 113, 5]),
-        ])
-        .await;
+        // A chain to a target that a group that can block blocks.
+        let (upstream, _) = answering_upstream(cloaked_chain()).await;
         let name = Group::default().name;
         let mut other_type = rule(r"^tracker\.adtech\.test$", blocklist::Action::Block);
         other_type.qtype = Some(vec![RecordType::AAAA]);
@@ -20856,9 +20932,9 @@ mod tests {
             let message = answer_from(&service, &cloaked_query()).await;
 
             assert_eq!(
-                message.rcode(),
-                Rcode::NOERROR,
-                "{shape} refused an answer it would never have blocked"
+                message.answers.last().map(|record| &record.rdata),
+                cloaked_chain().last().map(|record| &record.rdata),
+                "{shape} blocked an answer it can never block"
             );
         }
 
@@ -20868,9 +20944,9 @@ mod tests {
         let refused = answer_from(&service, &cloaked_query()).await;
 
         assert_eq!(
-            refused.rcode(),
-            Rcode::SERVFAIL,
-            "nothing refuses this answer, so the shapes above prove nothing"
+            refused.answers[0].rdata,
+            RData::A(std::net::Ipv4Addr::UNSPECIFIED),
+            "nothing blocks this answer, so the shapes above prove nothing"
         );
     }
 
@@ -27103,23 +27179,26 @@ mod tests {
     /// A DNAME beside a chain that answers without it does not travel to the client.
     ///
     /// The chain here ends cleanly, at a name the DNAME owner does not cover, so nothing refuses
-    /// the answer. The DNAME rewrites every name under `example.com` for a client that reads it,
-    /// and it explains no step of this chain. Found by review.
+    /// the answer. The DNAME rewrites every name under its owner for a client that reads it, and it
+    /// explains no step of this chain, so the scrub takes it out. A DNAME above the name asked for
+    /// that disagrees with the alias there is the other shape: a reply that says two things about
+    /// one name, which the forwarder takes from no upstream, so the client gets SERVFAIL. The first
+    /// version scrubbed that one too and sent the alias. Found by review.
     #[tokio::test]
     async fn a_dname_beside_an_answer_does_not_travel() {
-        let (upstream, _) = answering_upstream(vec![
-            alias("metrics.example.com", "elsewhere.test"),
-            address_of("elsewhere.test", [203, 0, 113, 12]),
-            dname_record("example.com", "attacker.test"),
-        ])
-        .await;
+        let chain = || {
+            vec![
+                alias("metrics.example.com", "elsewhere.test"),
+                address_of("elsewhere.test", [203, 0, 113, 12]),
+            ]
+        };
+        let mut beside = chain();
+        beside.push(dname_record("other.example.com", "attacker.test"));
+        let (upstream, _) = answering_upstream(beside).await;
         let service = housed(tadoru_core::Rebinding::default(), upstream);
+        let query = query_for(&wire_of("metrics.example.com"), RecordType::A);
 
-        let message = answer_from(
-            &service,
-            &query_for(&wire_of("metrics.example.com"), RecordType::A),
-        )
-        .await;
+        let message = answer_from(&service, &query).await;
 
         assert_eq!(message.rcode(), Rcode::NOERROR);
         assert_eq!(
@@ -27133,6 +27212,17 @@ mod tests {
                 .iter()
                 .any(|record| record.record_type() == RecordType::DNAME),
             "a DNAME nobody can read travelled to the client"
+        );
+
+        let mut above = chain();
+        above.push(dname_record("example.com", "attacker.test"));
+        let (upstream, _) = answering_upstream(above).await;
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
+        let message = answer_from(&service, &query).await;
+        assert_eq!(
+            (message.rcode(), message.answers.len()),
+            (Rcode::SERVFAIL, 0),
+            "an alias that its DNAME contradicts was sent"
         );
     }
 
@@ -27338,27 +27428,29 @@ mod tests {
         );
     }
 
-    /// Two DNAME records at one owner, and only the one the answer explains travels.
+    /// Only the DNAME the answer explains travels, and two DNAME records at one owner are refused.
     ///
     /// Each DNAME is read on its own payload. Reading the owner instead let the DNAME that explains
     /// the answer carry the one beside it, which is the rewrite of a subtree this cannot check.
-    /// Found by review.
+    /// Found by review. A second DNAME of another subtree is taken out by the scrub. A second one at
+    /// the same owner says two things about every name under it (RFC 6672 section 2.4), so the
+    /// forwarder takes that answer from no upstream, and the client gets SERVFAIL.
     #[tokio::test]
     async fn only_the_dname_the_answer_explains_travels() {
-        let (upstream, _) = answering_upstream(vec![
-            dname_record("example.com", "adtech.test"),
-            dname_record("example.com", "attacker.test"),
-            alias("metrics.example.com", "metrics.adtech.test"),
-            address_of("metrics.adtech.test", [203, 0, 113, 5]),
-        ])
-        .await;
+        let answer = |second: Record<'static>| {
+            vec![
+                dname_record("example.com", "adtech.test"),
+                second,
+                alias("metrics.example.com", "metrics.adtech.test"),
+                address_of("metrics.adtech.test", [203, 0, 113, 5]),
+            ]
+        };
+        let query = query_for(&wire_of("metrics.example.com"), RecordType::A);
+        let (upstream, _) =
+            answering_upstream(answer(dname_record("other.example.com", "attacker.test"))).await;
         let service = housed(tadoru_core::Rebinding::default(), upstream);
 
-        let message = answer_from(
-            &service,
-            &query_for(&wire_of("metrics.example.com"), RecordType::A),
-        )
-        .await;
+        let message = answer_from(&service, &query).await;
 
         assert_eq!(message.rcode(), Rcode::NOERROR);
         assert_eq!(
@@ -27376,6 +27468,16 @@ mod tests {
             dnames[0].rdata,
             dname_record("example.com", "adtech.test").rdata,
             "the DNAME that explains nothing travelled"
+        );
+
+        let (upstream, _) =
+            answering_upstream(answer(dname_record("example.com", "attacker.test"))).await;
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
+        let message = answer_from(&service, &query).await;
+        assert_eq!(
+            message.rcode(),
+            Rcode::SERVFAIL,
+            "two DNAMEs of one owner were read"
         );
     }
 
@@ -28554,11 +28656,14 @@ mod tests {
         assert_eq!(asked.load(Ordering::Relaxed), 0, "nobody was asked");
     }
 
-    /// A chain this server cannot walk is refused, on a server that blocks nothing.
+    /// A chain this server cannot walk is refused, on a server that blocks nothing, with the check
+    /// of rebinding off and on.
     ///
     /// Two aliases of one name leave the walk with no chain to follow, so the address can sit on a
-    /// name no walk reached. The cloaking test refuses such an answer already, but only where a
-    /// rule tests the question, and a fresh install has no rules. Review found this open.
+    /// name no walk reached. The check of rebinding refused such an answer for itself, and the
+    /// cloaking test only where a rule tests the question. The forwarder now takes such an answer
+    /// from no upstream, so both checks read it nowhere (`08-cname-cloaking.md`). Review found the
+    /// first hole, and then the second.
     #[tokio::test]
     async fn a_chain_this_server_cannot_walk_is_refused() {
         let answer = vec![
@@ -28579,8 +28684,8 @@ mod tests {
         .await;
         assert_eq!(
             message.rcode(),
-            Rcode::NOERROR,
-            "with the check off this answer is served, so the refusal below is this check's"
+            Rcode::SERVFAIL,
+            "with the check off this answer was served"
         );
 
         let (upstream, _) = answering_upstream(answer).await;
@@ -28591,6 +28696,63 @@ mod tests {
         )
         .await;
         assert_eq!(message.rcode(), Rcode::SERVFAIL);
+    }
+
+    /// The rebinding check reads every record of an answer it cannot walk, called on the answer
+    /// itself. No route brings it one now, because the forwarder takes such an answer from no
+    /// upstream, so the route test above holds the forwarder and this holds the check. For each
+    /// shape that stops the walk, an address inside the network on a name the walk never reached is
+    /// refused. The readable twin holds the same address off its chain, a record no client follows
+    /// a link to, and passes. Found by review.
+    #[tokio::test]
+    async fn the_rebinding_check_reads_every_record_of_a_chain_it_cannot_walk() {
+        let (upstream, _) = answering_upstream(Vec::new()).await;
+        let service = housed(tadoru_core::Rebinding::default(), upstream);
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.as_ref().expect("the ordinary route");
+        let private = address_of("off.example.net", [192, 168, 1, 5]);
+        let mut long = long_chain(17);
+        long.push(private.clone());
+        let shapes = [
+            ("past the bound", long, true),
+            (
+                "forked",
+                vec![
+                    alias("h0.example.com", "a.example.net"),
+                    alias("h0.example.com", "b.example.net"),
+                    address_of("a.example.net", [203, 0, 113, 5]),
+                    private.clone(),
+                ],
+                true,
+            ),
+            (
+                "readable",
+                vec![
+                    alias("h0.example.com", "a.example.net"),
+                    address_of("a.example.net", [203, 0, 113, 5]),
+                    private,
+                ],
+                false,
+            ),
+        ];
+        let request = Request::new(Question {
+            name: name_of("h0.example.com"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        for (shape, records, refused) in shapes {
+            let answer = Answer {
+                arrived: None,
+                records,
+                ..Answer::code(Rcode::NOERROR)
+            };
+            let rebound = service.rebound(&request, &answer, &policy, forwarder);
+            assert_eq!(
+                matches!(rebound, Rebound::Refused),
+                refused,
+                "{shape}: {rebound:?}"
+            );
+        }
     }
 
     /// A failure that carries a private record stays the failure it was.
