@@ -2129,6 +2129,9 @@ pub fn now() -> i64 {
     now_seconds()
 }
 
+/// The start of the line of the mark that names the files a run left sealed, as a JSON list.
+const SEALED: &str = "sealed: ";
+
 /// Where the unfinished-restore mark lives.
 pub fn unfinished_path(state_root: &Path) -> PathBuf {
     state_root.join(UNFINISHED)
@@ -2157,17 +2160,27 @@ fn fingerprint(manifest: &Manifest) -> String {
 /// Written through the pinned state root, as the files are, so the mark is always in the
 /// directory whose files it guards. Review found it written by the path while the files went
 /// through the handle (RWN1-01).
+///
+/// The second line names the files that this run leaves in the archive, because no passphrase
+/// opened them ([`Staged::sealed`]), so a run after it cannot restore fewer ([`mark_allows`]).
 pub fn mark_unfinished(
     root: &PinnedRoot,
     archive: &Path,
     manifest: &Manifest,
+    sealed: &[PathBuf],
 ) -> Result<(), StoreError> {
     use rustix::fs::{AtFlags, OFlags};
     use std::io::Write as _;
+    let sealed: Vec<String> = sealed
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
     let text = format!(
-        "{}\nA restore of {} started and did not finish.\nRun the same archive \
-         again to finish it. This server will not serve until it is gone.\n",
+        "{}\n{SEALED}{}\nA restore of {} started and did not finish.\nRun the same archive \
+         again to finish it, with the passphrase file of the first run where it had one. This \
+         server will not serve until it is gone.\n",
         fingerprint(manifest),
+        serde_json::to_string(&sealed).unwrap_or_default(),
         archive.display()
     );
     let shown = unfinished_path(root.path());
@@ -2212,13 +2225,25 @@ pub fn mark_unfinished(
         .map_err(|error| failed_at("marking a restore as started", &shown, error))
 }
 
-/// Refuse when a mark from a different archive is there.
+/// Refuse when a mark from a different archive is there, or from a run of this archive that
+/// restored files that this run leaves sealed.
 ///
 /// Called before a restore replaces anything. Finishing restore A with archive B
 /// leaves the files of B and whatever of A that B does not carry, and clears the
 /// mark that said so. Found by review. Read through the pinned state root, with no link
 /// followed, as the mark is written.
-pub fn mark_allows(root: &PinnedRoot, manifest: &Manifest) -> Result<(), StoreError> {
+///
+/// A run with a passphrase that stopped among its files, and a run of the same archive without
+/// it, left the secrets and the credentials that the first run had not reached as they were, and
+/// cleared the mark over that mixture. So every file that this run leaves sealed must have been
+/// sealed in the run that left the mark: a run can restore more than that run, never less. A mark
+/// from a build before this rule names no sealed files, so a run after it must seal none. Found by
+/// the plan pass of ADR-176 (AL-003), as a defect older than that decision.
+pub fn mark_allows(
+    root: &PinnedRoot,
+    manifest: &Manifest,
+    sealed: &[PathBuf],
+) -> Result<(), StoreError> {
     use rustix::fs::{Mode, OFlags};
     use std::io::Read as _;
     let shown = unfinished_path(root.path());
@@ -2236,9 +2261,49 @@ pub fn mark_allows(root: &PinnedRoot, manifest: &Manifest) -> Result<(), StoreEr
     std::fs::File::from(opened)
         .read_to_string(&mut text)
         .map_err(|error| StoreError::failed("reading the mark a restore left", &error))?;
-    let held = text.lines().next().unwrap_or_default().trim();
+    let mut lines = text.lines();
+    let held = lines.next().unwrap_or_default().trim();
     if held == fingerprint(manifest) {
-        return Ok(());
+        // `None` for a mark of a build before the rule, which has no such line, or one that does
+        // not read: it names no file, so only a run that seals none finishes it.
+        let sealed_then: Option<Vec<String>> = lines
+            .next()
+            .and_then(|line| line.strip_prefix(SEALED))
+            .and_then(|list| serde_json::from_str(list).ok());
+        let fewer: Vec<&PathBuf> = sealed
+            .iter()
+            .filter(|path| {
+                !sealed_then
+                    .iter()
+                    .flatten()
+                    .any(|then| Path::new(then) == path.as_path())
+            })
+            .collect();
+        let Some(first) = fewer.first() else {
+            return Ok(());
+        };
+        // A mark of an older build cannot say whether its run had the passphrase, so the way out
+        // is a run that opens every file. Review found the text of a new mark here (RALA-003).
+        let way_out = match sealed_then {
+            Some(_) => "Run it again with the passphrase file of the first run",
+            None => {
+                "The mark comes from an older build, which did not note which files its run \
+                 restored, so only a run that opens them all finishes it. Run it again with the \
+                 passphrase file of the archive"
+            }
+        };
+        return Err(StoreError::failed(
+            "checking the mark a restore left",
+            &Message(format!(
+                "a restore of this archive started here and can have restored files that this run \
+                 cannot open, such as {} ({} in all), so this run would leave them as they were \
+                 and clear the mark over part of one installation and part of another. {way_out}. \
+                 The mark is {}",
+                first.display(),
+                fewer.len(),
+                shown.display()
+            )),
+        ));
     }
     Err(StoreError::failed(
         "checking the mark a restore left",
@@ -3426,6 +3491,54 @@ mod tests {
         );
     }
 
+    /// A run may finish the restore of a run that left more files sealed, and never of one that
+    /// left fewer: a run without the passphrase after a run with it would clear the mark over the
+    /// files that the first run had not reached (AL-003). A mark of an older build names no sealed
+    /// file, so only a run that seals none finishes it.
+    #[test]
+    fn a_run_finishes_a_restore_only_where_it_restores_no_less() {
+        let (dir, what) = a_server();
+        let manifest = write(&what, &dir.path().join("first.tar.gz"))
+            .unwrap()
+            .manifest;
+        let pinned = PinnedRoot::open(&what.state_root).unwrap();
+        let auth = PathBuf::from("auth.sqlite");
+        let key = PathBuf::from("secrets/zone.key");
+        let archive = Path::new("an-archive.tar.gz");
+
+        mark_unfinished(&pinned, archive, &manifest, &[]).unwrap();
+        mark_allows(&pinned, &manifest, &[]).unwrap();
+        let refused = mark_allows(&pinned, &manifest, std::slice::from_ref(&auth))
+            .expect_err("a run that restores less");
+        let text = refused.to_string();
+        assert!(text.contains("auth.sqlite (1 in all)"), "{text}");
+        assert!(text.contains("passphrase file of the first run"), "{text}");
+
+        mark_unfinished(&pinned, archive, &manifest, &[auth.clone(), key.clone()]).unwrap();
+        mark_allows(&pinned, &manifest, &[auth.clone(), key.clone()]).unwrap();
+        mark_allows(&pinned, &manifest, std::slice::from_ref(&key)).unwrap();
+        mark_allows(&pinned, &manifest, &[]).unwrap();
+
+        // The mark of a build before the rule: the fingerprint and the text, no sealed line.
+        std::fs::write(
+            unfinished_path(&what.state_root),
+            format!(
+                "{}\nA restore of an archive started and did not finish.\n",
+                fingerprint(&manifest)
+            ),
+        )
+        .unwrap();
+        mark_allows(&pinned, &manifest, &[]).unwrap();
+        let refused =
+            mark_allows(&pinned, &manifest, &[auth]).expect_err("sealed after an old mark");
+        let text = refused.to_string();
+        assert!(
+            text.contains("from an older build") && text.contains("passphrase file of the archive"),
+            "{text}"
+        );
+        assert!(!text.contains("of the first run"), "{text}");
+    }
+
     /// The mark a restore leaves says a restore is under way, clears once, and
     /// clears again without complaining. A start reads it to refuse a state root
     /// that is part one installation and part another.
@@ -3439,17 +3552,17 @@ mod tests {
 
         let pinned = PinnedRoot::open(&what.state_root).unwrap();
         assert!(!unfinished(&what.state_root));
-        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest).unwrap();
+        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest, &[]).unwrap();
         assert!(unfinished(&what.state_root));
 
         // The archive that left the mark may clear it. Another one may not, because
         // finishing one restore with a different archive leaves a mixture of both.
-        mark_allows(&pinned, &manifest).unwrap();
+        mark_allows(&pinned, &manifest, &[]).unwrap();
         let other = Manifest {
             created: manifest.created + 1,
             ..manifest.clone()
         };
-        let refused = mark_allows(&pinned, &other).expect_err("another archive");
+        let refused = mark_allows(&pinned, &other, &[]).expect_err("another archive");
         assert!(refused.to_string().contains("another archive"), "{refused}");
 
         // It says what to do, for the person who finds it.
@@ -3465,7 +3578,7 @@ mod tests {
 
         // And it never travels in an archive, because it describes this machine's
         // half-finished restore and not the installation being carried.
-        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest).unwrap();
+        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest, &[]).unwrap();
         let archive = dir.path().join("backup.tar.gz");
         let backed = write(&what, &archive).unwrap();
         assert!(
@@ -3497,10 +3610,10 @@ mod tests {
         std::os::unix::fs::symlink(&target, &what.state_root).unwrap();
         let theirs = tree(&target);
 
-        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest).unwrap();
+        mark_unfinished(&pinned, Path::new("an-archive.tar.gz"), &manifest, &[]).unwrap();
         assert!(unfinished(&moved));
         assert_eq!(tree(&target), theirs, "the mark went into the target");
-        mark_allows(&pinned, &manifest).unwrap();
+        mark_allows(&pinned, &manifest, &[]).unwrap();
         mark_finished(&pinned).unwrap();
         assert!(!unfinished(&moved));
         assert_eq!(tree(&target), theirs, "the mark of the target went");

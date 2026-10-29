@@ -159,6 +159,10 @@ that is neither a file nor a directory, such as a link, in a directory that woul
 restore before it writes anything, and the preview names it under `this cannot remove`. The
 restore removes and writes each file relative to a directory it opened, and follows no link.
 
+A retry of a restore that stopped needs the passphrase file of the first run, where the first run
+had one: a run without it would leave the credentials and secrets that the first run had not
+reached.
+
 With `--yes`, a restore takes `prune.lock` in the state root before it writes anything, and holds
 it until it is done. A backup that started beside the server and still copies holds that lock, so
 the restore waits for the backup to finish, and says so on standard error. The restore keeps
