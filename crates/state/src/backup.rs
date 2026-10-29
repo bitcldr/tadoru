@@ -1029,6 +1029,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
         .sync_all()
         .map_err(|error| StoreError::failed("flushing a restored file", &error))?;
     drop(fresh);
+    stops::renaming(&entry.path);
     rustix::fs::renameat(&directory, temporary.as_os_str(), &directory, name)
         .map_err(|error| failed_at("putting a restored file in place", &shown, error))?;
     rustix::fs::fsync(&directory)
@@ -1666,13 +1667,34 @@ pub mod stops {
         After,
     }
 
+    /// What a test runs on the thread of a restore, at the file of a path.
+    pub type Run = (PathBuf, Box<dyn FnMut()>);
+
     thread_local! {
         static AT: RefCell<Option<(PathBuf, Side)>> = const { RefCell::new(None) };
+        static RENAMING: RefCell<Option<Run>> = const { RefCell::new(None) };
     }
 
     /// Stop each restore on this thread at the file of `at`, on its side, or nowhere with `None`.
     pub fn stop_at(at: Option<(PathBuf, Side)>) {
         AT.with(|cell| *cell.borrow_mut() = at);
+    }
+
+    /// Run something in each restore on this thread at the file of a path, after the leftovers of a
+    /// database beside it are removed and its copy is written, right before the rename that puts it
+    /// in place, or nowhere with `None`.
+    pub fn run_before_rename(at: Option<Run>) {
+        RENAMING.with(|cell| *cell.borrow_mut() = at);
+    }
+
+    pub(super) fn renaming(path: &Path) {
+        RENAMING.with(|cell| {
+            if let Some((at, run)) = cell.borrow_mut().as_mut()
+                && at == path
+            {
+                run();
+            }
+        });
     }
 
     pub(super) fn reached(path: &Path, side: Side) -> Result<(), StoreError> {
@@ -1709,6 +1731,8 @@ mod stops {
     pub(super) fn reached(_: &Path, _: Side) -> Result<(), StoreError> {
         Ok(())
     }
+
+    pub(super) fn renaming(_: &Path) {}
 }
 
 /// The points where a test of the sweep steps in: after a directory is listed, after each

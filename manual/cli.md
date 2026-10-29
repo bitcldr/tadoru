@@ -43,7 +43,7 @@ one command's own.
 | `config apply`      | Works. The change goes to the server over its socket            |
 | `config edit`       | Works. The same way, and it sends the revision back             |
 | `config rollback`   | Works. The same way                                             |
-| `accounts ...`      | Works. All five, reads and writes alike                         |
+| `accounts ...`      | Works. All five, reads and writes alike. Refused while a restore runs, and after one that stopped half-way |
 | `blocklist export`  | Works. It reads a file and takes no lock                        |
 | `blocklist import`  | Refused. The import does not go through the socket yet          |
 | `blocklist status`  | Works. It reads what the server is serving                      |
@@ -85,10 +85,17 @@ one pointer, and only one writer at a time can do that. A server that answers do
 work, and nobody there means the command does it itself under the lock. A socket it cannot
 reach is refused rather than worked around.
 
-An `accounts` command takes no lock at all. An account is a few statements in a database,
-and the database is what orders them, so the command and the server can both write. The
+An `accounts` command takes no lock of the state root. An account is a few statements in a
+database, and the database is what orders them, so the command and the server can both write. The
 last-administrator rule still holds, because the check and the change are one
 transaction.
+
+A restore can replace `auth.sqlite`, so it keeps the `accounts` commands out while it runs. Each
+command holds `auth.lock` in the state root shared, `list` included, and a restore holds it
+exclusive, behind `auth.gate`, which keeps a new command out while the restore waits for one that
+runs. A command that finds a restore there refuses at once and reads and changes no account. Run
+it again when the restore has finished. After a restore that stopped half-way, the commands refuse
+until the same archive runs again.
 
 What proves the command to a running server is the kernel. The uid on the other end of the
 socket arrives with the connection, and a server accepts its own uid and root. There is no

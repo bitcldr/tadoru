@@ -2558,6 +2558,14 @@ fn restore_reporting(
     // whole point is that the state root may not be there, and the lock lives in it.
     config::make_roots(roots).map_err(|error| error.to_string())?;
     let _claim = claim(roots, RESTORE_WAY_OUT)?;
+    // The gate and the lock of the accounts, exclusive, right after the claim and until this
+    // returns, so the order is the claim, then these, then the lock of the prune (ADR-176). A
+    // preview takes them too. An account command holds the lock shared for its whole run, and a
+    // change that it made during the staging or the checks would go when the files are replaced,
+    // so this waits for one that runs. The gate keeps a new one out while this waits. Nothing
+    // until the return starts another process, which would keep them past this one.
+    let _accounts = accounts_lock(roots)?;
+    restore_step("after the claim")?;
     // The state root, held open with no link followed. The mark, the preflight, the sweep and the
     // restored files go through it, so a state root swapped for a link since it was opened sends
     // none of them into the link's target (RRC1-001, RWN1-01). A state root that the restore made
@@ -2721,6 +2729,7 @@ fn restore_reporting(
     // when the revision is recorded. Found by review.
     state::backup::mark_unfinished(&pinned, archive, &staged.manifest, &staged.sealed)
         .map_err(|error| error.to_string())?;
+    restore_step("before the files")?;
 
     let written =
         state::backup::put_in_place(&staged, &pinned).map_err(|error| error.to_string())?;
@@ -2857,16 +2866,58 @@ fn restore_reporting(
     Ok(())
 }
 
+/// The gate and the lock of the accounts, exclusive, for a restore: it waits for an account command
+/// that holds the lock, and says so once on standard error.
+fn accounts_lock(roots: &Roots) -> Result<state::auth_lock::AuthLock, String> {
+    let lock = roots.state.path.join(state::auth_lock::FILE);
+    state::auth_lock::AuthLock::take_waiting(&roots.state.path, || {
+        #[cfg(test)]
+        RESTORE_WAITS.with(|told| {
+            if let Some(told) = told.borrow_mut().take() {
+                let _ = told.send(());
+            }
+        });
+        eprintln!(
+            "tadoru restore: an account command is using {}, and holds {}. The restore waits for \
+             it to finish",
+            roots.state.path.join(state::auth::FILE).display(),
+            lock.display()
+        );
+    })
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+type Step = (&'static str, Box<dyn FnMut()>);
+
 thread_local! {
     /// The step of a restore at which a test stops it, as a crash would there.
     #[cfg(test)]
     static RESTORE_STOPS_AT: std::cell::Cell<Option<&'static str>> =
         const { std::cell::Cell::new(None) };
+    /// The step of a restore at which a test runs something on the thread of the restore, such as
+    /// an account command.
+    #[cfg(test)]
+    static RESTORE_RUNS_AT: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+    /// Told once, where a test set it, when a restore finds the lock of the accounts held and is
+    /// about to wait for it.
+    #[cfg(test)]
+    static RESTORE_WAITS: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
-/// A step of a restore past the replace of its files, where a test can stop it to hold what a
-/// rerun of the same archive does there. Outside tests it does nothing.
+/// A step of a restore, where a test can stop it to hold what a rerun of the same archive does
+/// there, or run something on its thread. Outside tests it does nothing.
 fn restore_step(step: &'static str) -> Result<(), String> {
+    #[cfg(test)]
+    RESTORE_RUNS_AT.with(|runs| {
+        if let Some((at, run)) = runs.borrow_mut().as_mut()
+            && *at == step
+        {
+            run();
+        }
+    });
     #[cfg(test)]
     if RESTORE_STOPS_AT.with(std::cell::Cell::get) == Some(step) {
         return Err(format!("a test stopped the restore {step}"));
@@ -11477,12 +11528,17 @@ mod tests {
             .len();
         let state_before = digests_under(&roots.state.path);
         let config_before = digests_under(&roots.config.path);
+        // The gate and the lock of the accounts, which a preview makes where they are missing
+        // (ADR-176), and which hold nothing.
         let without_lock = |set: std::collections::BTreeMap<PathBuf, Vec<u8>>| {
             set.into_iter()
-                .filter(|(path, _)| !path.ends_with("lock"))
+                .filter(|(path, _)| {
+                    !path.ends_with(state::auth_lock::FILE)
+                        && !path.ends_with(state::auth_lock::GATE)
+                })
                 .collect::<std::collections::BTreeMap<_, _>>()
         };
-        // The dry run writes the roots and the lock, and nothing else: the staging directory and
+        // The dry run writes the roots and the locks, and nothing else: the staging directory and
         // every octet of the databases stay (review FR2-002).
         restore(&roots, &archive, None, false, "0.1.0").unwrap();
         assert_eq!(
@@ -11507,7 +11563,10 @@ mod tests {
                         .file_name()
                         .and_then(|name| name.to_str())
                         .unwrap_or("");
-                    name != "lock" && !name.starts_with("control.sqlite")
+                    name != "lock"
+                        && name != state::auth_lock::FILE
+                        && name != state::auth_lock::GATE
+                        && !name.starts_with("control.sqlite")
                 })
                 .collect::<std::collections::BTreeMap<_, _>>()
         };

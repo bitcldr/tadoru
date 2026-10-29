@@ -138,3 +138,161 @@ fn a_run_without_the_passphrase_does_not_finish_a_run_with_it() {
         "the archive"
     );
 }
+
+/// What `list` and a change of a role give back, run now on this thread.
+fn both(roots: &Roots) -> [Result<(), String>; 2] {
+    [
+        with_store(AccountCommand::List, roots, 200),
+        with_store(promote(), roots, 200),
+    ]
+}
+
+/// An account command refuses at each point of a restore with `--yes`, from its claim to its end:
+/// after the claim, before the files, right before the rename of `auth.sqlite` (after the leftovers
+/// of the database there are gone), after the sessions, and after the adoption. `list` refuses as
+/// a change does. After the restore, alice is the viewer of the archive, and nothing said that a
+/// change took.
+#[cfg(debug_assertions)]
+#[test]
+fn an_account_command_during_a_restore_is_refused() {
+    let points = [
+        "after the claim",
+        "before the files",
+        "before the rename",
+        "after the sessions",
+        "after the adoption",
+    ];
+    for point in points {
+        let (_dir, roots, archive) = archived();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let run: Box<dyn FnMut()> = {
+            let (roots, seen) = (roots.clone(), std::rc::Rc::clone(&seen));
+            Box::new(move || seen.borrow_mut().extend(both(&roots)))
+        };
+        if point == "before the rename" {
+            state::backup::stops::run_before_rename(Some((PathBuf::from(state::auth::FILE), run)));
+        } else {
+            super::super::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = Some((point, run)));
+        }
+        let restored = restore(&roots, &archive, None, true, "0.1.0");
+        state::backup::stops::run_before_rename(None);
+        super::super::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
+        restored.unwrap();
+        let seen = seen.borrow();
+        assert_eq!(seen.len(), 2, "{point}: the commands did not run");
+        for answer in seen.iter() {
+            let refused = answer.as_ref().expect_err(point);
+            assert!(
+                refused.contains("a restore of this state root holds")
+                    && refused.contains("neither read nor changed an account"),
+                "{point}: {refused}"
+            );
+        }
+        assert_eq!(role_of_alice(&roots), tadoru_core::Role::Viewer, "{point}");
+        // The control: with the restore done, the same change takes.
+        with_store(promote(), &roots, 300).unwrap();
+        assert_eq!(role_of_alice(&roots), tadoru_core::Role::Admin, "{point}");
+    }
+}
+
+/// A restore that stops after its files lets the lock go and leaves its mark, and an account
+/// command refuses on the mark, `list` too. A run of the same archive finishes, and then the same
+/// change takes.
+#[test]
+fn an_account_command_after_a_restore_that_stopped_is_refused() {
+    let (_dir, roots, archive) = archived();
+    super::super::RESTORE_STOPS_AT.with(|at| at.set(Some("after the sessions")));
+    let stopped = restore(&roots, &archive, None, true, "0.1.0");
+    super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+    assert!(stopped.unwrap_err().contains("a test stopped the restore"));
+    assert!(state::backup::unfinished(&roots.state.path));
+    for answer in both(&roots) {
+        let refused = answer.expect_err("under the mark");
+        assert!(
+            refused.contains("started and did not finish")
+                && refused.contains("neither read nor changed an account"),
+            "{refused}"
+        );
+    }
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    with_store(promote(), &roots, 300).unwrap();
+    assert_eq!(role_of_alice(&roots), tadoru_core::Role::Admin);
+}
+
+/// A real account command, paused at its end with the lock and the store still held: a restore
+/// started beside it waits before its mark and before any file, and goes on once the command ends.
+/// The change of the command is part of the installation that the restore then replaces. A second
+/// command that starts while the restore waits is refused, and says so: without the gate it took
+/// the lock beside the first, said that its change took, and the restore then replaced it
+/// (RAL-001).
+#[test]
+fn a_restore_waits_for_an_account_command_to_end() {
+    let (_dir, roots, archive) = archived();
+    let (paused, pause) = std::sync::mpsc::channel::<()>();
+    let (resume, resumed) = std::sync::mpsc::channel::<()>();
+    let command = {
+        let roots = roots.clone();
+        std::thread::spawn(move || {
+            crate::accounts::HELD.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    paused.send(()).unwrap();
+                    resumed.recv().unwrap();
+                }));
+            });
+            with_store(promote(), &roots, 200)
+        })
+    };
+    pause
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the command reached its end");
+    let auth_before = std::fs::read(roots.state.path.join(state::auth::FILE)).unwrap();
+    let (waits, waited) = std::sync::mpsc::channel();
+    let restoring = {
+        let (roots, archive) = (roots.clone(), archive.clone());
+        std::thread::spawn(move || {
+            super::super::RESTORE_WAITS.with(|told| *told.borrow_mut() = Some(waits));
+            restore(&roots, &archive, None, true, "0.1.0")
+        })
+    };
+    waited
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the restore waits for the command");
+    assert!(
+        !state::backup::unfinished(&roots.state.path),
+        "the restore wrote its mark beside the command"
+    );
+    assert_eq!(
+        std::fs::read(roots.state.path.join(state::auth::FILE)).unwrap(),
+        auth_before,
+        "the restore replaced auth.sqlite beside the command"
+    );
+    let second = with_store(add("bob", "viewer"), &roots, 250);
+    let refused = second.expect_err("a command that starts while the restore waits");
+    assert!(
+        refused.contains("a restore of this state root holds")
+            && refused.contains("neither read nor changed an account"),
+        "{refused}"
+    );
+    resume.send(()).unwrap();
+    command.join().unwrap().unwrap();
+    restoring.join().unwrap().unwrap();
+    assert_eq!(
+        role_of_alice(&roots),
+        tadoru_core::Role::Viewer,
+        "the archive"
+    );
+    let store = state::AuthStore::open(&roots.state.path).unwrap();
+    assert!(store.account_named("bob").unwrap().is_none());
+}
+
+/// Account commands beside the claim of the state root, as a running server holds it, and with no
+/// restore: they run, as ADR-026 lets them.
+#[test]
+fn an_account_command_runs_beside_the_claim_of_the_state_root() {
+    let (_dir, roots, _archive) = archived();
+    let _server = config::Owner::take(&roots.state.path).unwrap();
+    for answer in both(&roots) {
+        answer.unwrap();
+    }
+    assert_eq!(role_of_alice(&roots), tadoru_core::Role::Admin);
+}

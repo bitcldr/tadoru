@@ -177,6 +177,16 @@ behind it goes. It flushes each directory that stays once its entries are settle
 A removal that a run made before a crash is then made durable by the next run, which no longer
 finds it, before the mark goes.
 
+Right after its claim, a restore takes `auth.gate` and then `auth.lock` exclusive and holds both
+to its end, a preview too (ADR-176). Each `tadoru accounts` command takes the gate shared, then
+the lock shared, `list` included, lets the gate go, and holds the lock to its end. It refuses at
+once where a restore holds either, or where a restore stopped half-way. So no account command
+reads or writes `auth.sqlite` while a restore can replace it, or leaves a write-ahead log beside
+the restored one. A restore waits for an account command that holds the lock, and says so. A
+`flock` lets a new shared hold go before an exclusive one that waits, so the gate is what keeps a
+new command out while the restore waits, and a steady run of commands cannot hold the restore off.
+The order is the claim, `auth.gate`, `auth.lock`, then `prune.lock`.
+
 The mark names the files that the run leaves sealed, because no passphrase opened them. A run
 finishes the restore only where it leaves no file sealed that the run before it restored. So a run
 without the passphrase does not clear the mark of a run with it over the files that the first run
@@ -441,10 +451,14 @@ Review was right that the layout and the first version of this file disagreed.
 - [x] The mark names its archive, so a different one cannot finish the restore and
       clear it. A backup is refused while it is there, and the removals a restore
       makes are flushed before it is cleared.
-- [ ] `tadoru accounts` takes no lock, so it can write `auth.sqlite` while a restore puts a new
+- [x] `tadoru accounts` takes no lock, so it can write `auth.sqlite` while a restore puts a new
       one in its place, and the change of a password or a role is lost without a word. The account
       commands and the restore take one lock while the database is replaced. Review of the backup
-      of journals found it. Test: an account change during a restore is refused or kept.
+      of journals found it. Test: an account change during a restore is refused or kept. Built as
+      ADR-176: `auth.lock`, shared for each account command and exclusive for a restore from its
+      claim to its end, behind the gate `auth.gate`, which a restore holds from before it waits. The plan pass found two older defects, fixed with it: a start reads the
+      mark again under its claim, and a run without the passphrase cannot finish a run with it.
+      Tests in `tadoru/src/cli/tests/restore_accounts.rs`.
 - [ ] Refuse to restore onto a cluster node without a new epoch. There is no
       cluster and no epoch until phase 14. The rule belongs here once there is
       something to enforce it against.
@@ -468,8 +482,9 @@ Review was right that the layout and the first version of this file disagreed.
   into an archive in the clear.
 - **The secret is not in the archive in the clear**, checked against the archive's
   own bytes.
-- **Without `--yes`, nothing is written.** The files it replaces are listed
-  instead.
+- **Without `--yes`, nothing is replaced.** The files it replaces are listed
+  instead. A preview may make the roots, its claim on the state root, `auth.gate` and
+  `auth.lock` where they are missing, and writes nothing else (ADR-176).
 - **The query log is left out unless it is asked for.**
 - **The restore is a revision**, recorded under an identifier that starts with
   `restore:`. The first version called `adopt`. That does nothing while a

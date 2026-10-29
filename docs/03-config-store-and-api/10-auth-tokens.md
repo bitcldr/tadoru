@@ -451,8 +451,9 @@ browser automatically, and a bearer token is not.
       tokens and the sessions in one place, keyed by an immutable identifier
       (ADR-021). `users.toml` was the first version of this and it is gone.
 - [x] `tadoru accounts list|add|role|password|remove`, for the recovery path and for
-      a first account without the API. It takes no lock, so it runs beside the server
-      and SQLite orders its statements against the server's own (ADR-026).
+      a first account without the API. It takes no lock of the state root, so it runs beside
+      the server and SQLite orders its statements against the server's own (ADR-026). It holds
+      `auth.lock` shared, and refuses while a restore can replace the database (ADR-176).
 - [x] The schema starts at version 1, holding the accounts as they are. This project
       has no release, so there is nothing to migrate from. A state root written by a
       prerelease build records a later version, and this build refuses to open it and
