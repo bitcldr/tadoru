@@ -2,8 +2,9 @@ use super::*;
 use std::sync::Arc;
 
 use rustls::server::StoresServerSessions;
+use rustls::{ClientConfig, ClientConnection, HandshakeKind, ServerConfig, ServerConnection};
 
-use crate::testing::Tally;
+use crate::testing::{Tally, another_certified, client_of_versions, server_name};
 
 /// A key of the length the store takes, made of `mark`.
 fn key(mark: u8) -> Vec<u8> {
@@ -102,4 +103,231 @@ fn a_key_of_another_length_and_a_large_value_are_refused() {
     );
     assert!(sessions.put(key(2), vec![2; VALUE_MAX]));
     assert_eq!(sessions.get(&key(2)), Some(vec![2; VALUE_MAX]));
+}
+
+/// A builder of the configuration of a listener.
+type Build = fn(rustls::sign::CertifiedKey) -> ServerConfig;
+
+/// The two builders of a store of sessions, with the ALPN a client of each offers.
+fn listeners() -> [(&'static str, Build, &'static [u8]); 2] {
+    [
+        ("dot", |key| crate::tls::server_config(key).unwrap(), b"dot"),
+        (
+            "doh",
+            |key| crate::https::server_config(key).unwrap(),
+            b"h2",
+        ),
+    ]
+}
+
+/// A server of `build` and a client that trusts it and speaks `version` alone.
+fn pair(
+    build: Build,
+    alpn: &[u8],
+    version: &'static rustls::SupportedProtocolVersion,
+) -> (Arc<ServerConfig>, Arc<ClientConfig>) {
+    let (certified, root) = another_certified();
+    (
+        Arc::new(build(certified)),
+        client_of_versions(root, &[alpn], &[version]),
+    )
+}
+
+/// Move what `from` has to send into `to`. Whether anything moved.
+fn carry<A, B>(
+    from: &mut rustls::ConnectionCommon<A>,
+    to: &mut rustls::ConnectionCommon<B>,
+) -> bool {
+    let mut wire = Vec::new();
+    while from.wants_write() {
+        from.write_tls(&mut wire).unwrap();
+    }
+    let mut rest = &wire[..];
+    while !rest.is_empty() {
+        to.read_tls(&mut rest).unwrap();
+        to.process_new_packets().unwrap();
+    }
+    !wire.is_empty()
+}
+
+/// One connection, in memory and on this thread, so the store reads the clock of the test. It
+/// runs until neither side has more to send, so a TLS 1.3 ticket reaches the client. What kind
+/// of handshake the server made.
+fn connect(served: &Arc<ServerConfig>, client: &Arc<ClientConfig>) -> HandshakeKind {
+    let mut server = ServerConnection::new(Arc::clone(served)).unwrap();
+    let mut client = ClientConnection::new(Arc::clone(client), server_name()).unwrap();
+    while carry(&mut client, &mut server) | carry(&mut server, &mut client) {}
+    assert!(!server.is_handshaking() && !client.is_handshaking());
+    server.handshake_kind().unwrap()
+}
+
+/// The first flight a client sends: its ClientHello, with the session it would resume.
+fn hello(client: &Arc<ClientConfig>) -> Vec<u8> {
+    let mut client = ClientConnection::new(Arc::clone(client), server_name()).unwrap();
+    let mut wire = Vec::new();
+    while client.wants_write() {
+        client.write_tls(&mut wire).unwrap();
+    }
+    wire
+}
+
+/// The handshake a new server connection starts for the flight `hello`.
+fn answer(served: &Arc<ServerConfig>, hello: &[u8]) -> HandshakeKind {
+    let mut server = ServerConnection::new(Arc::clone(served)).unwrap();
+    let mut rest = hello;
+    while !rest.is_empty() {
+        server.read_tls(&mut rest).unwrap();
+        server.process_new_packets().unwrap();
+    }
+    server.handshake_kind().unwrap()
+}
+
+/// A TLS 1.2 session resumes for 12 hours from its full handshake and not after, on DoT and on
+/// DoH. A resumption inside the 12 hours does not move the end. Before ADR-175, a resumption
+/// renewed the ticket with the same master secret, and the third connection resumed.
+///
+/// The client checks the age of its session on the clock of the system, which the paused clock
+/// of the test does not move, so it still offers the session, and the server alone refuses it.
+#[tokio::test(start_paused = true)]
+async fn a_tls12_session_resumes_for_12_hours_from_its_full_handshake() {
+    for (listener, build, alpn) in listeners() {
+        let (served, client) = pair(build, alpn, &rustls::version::TLS12);
+        assert_eq!(connect(&served, &client), HandshakeKind::Full, "{listener}");
+        tokio::time::advance(LIFETIME - Duration::from_secs(60)).await;
+        assert_eq!(
+            connect(&served, &client),
+            HandshakeKind::Resumed,
+            "{listener}: the control, a minute inside the bound"
+        );
+        tokio::time::advance(Duration::from_secs(120)).await;
+        assert_eq!(
+            connect(&served, &client),
+            HandshakeKind::Full,
+            "{listener}: a session a minute past its 12 hours resumed"
+        );
+    }
+}
+
+/// A TLS 1.3 ticket resumes for 12 hours from the handshake that issued it and not after.
+#[tokio::test(start_paused = true)]
+async fn a_tls13_ticket_resumes_inside_12_hours_and_not_past_them() {
+    for (listener, build, alpn) in listeners() {
+        // Two servers, each with a client of its own: one for the control and one past the bound.
+        let (served, inside) = pair(build, alpn, &rustls::version::TLS13);
+        let (served_past, past) = pair(build, alpn, &rustls::version::TLS13);
+        assert_eq!(connect(&served, &inside), HandshakeKind::Full, "{listener}");
+        assert_eq!(
+            connect(&served_past, &past),
+            HandshakeKind::Full,
+            "{listener}"
+        );
+        tokio::time::advance(LIFETIME - Duration::from_secs(1)).await;
+        assert_eq!(
+            connect(&served, &inside),
+            HandshakeKind::Resumed,
+            "{listener}: the control, a second inside the bound"
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        // `inside` holds the ticket of its resumption, a second old. `past` holds the ticket of
+        // its full handshake, 12 hours and a second old.
+        assert_eq!(
+            connect(&served_past, &past),
+            HandshakeKind::Full,
+            "{listener}: a ticket past its 12 hours resumed"
+        );
+        assert_eq!(
+            connect(&served, &inside),
+            HandshakeKind::Resumed,
+            "{listener}"
+        );
+    }
+}
+
+/// A TLS 1.3 ticket serves once: the very hello that resumed, sent again, gets a full
+/// handshake. This holds that rustls takes the ticket from the store rather than reading it,
+/// which a later rustls could change.
+#[tokio::test]
+async fn one_ticket_resumes_one_handshake() {
+    for (listener, build, alpn) in listeners() {
+        let (served, client) = pair(build, alpn, &rustls::version::TLS13);
+        assert_eq!(connect(&served, &client), HandshakeKind::Full, "{listener}");
+        let resuming = hello(&client);
+        assert_eq!(
+            answer(&served, &resuming),
+            HandshakeKind::Resumed,
+            "{listener}: the control, the first use"
+        );
+        assert_eq!(
+            answer(&served, &resuming),
+            HandshakeKind::Full,
+            "{listener}: a replayed ticket resumed a second time"
+        );
+    }
+}
+
+/// A client that keeps resuming holds one entry of the store, whatever the version: a TLS 1.3
+/// resumption takes one ticket and gets one, and a TLS 1.2 resumption stores nothing. The
+/// capacity still counts sessions that nobody resumed yet, and each full handshake stores one.
+#[tokio::test]
+async fn a_client_that_keeps_resuming_holds_one_entry() {
+    for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+        let (certified, root) = another_certified();
+        let sessions = Arc::new(Sessions::new("tls"));
+        let mut config = crate::tls::server_config(certified).unwrap();
+        config.session_storage = Arc::clone(&sessions) as Arc<dyn StoresServerSessions>;
+        let served = Arc::new(config);
+        let client = client_of_versions(root, &[b"dot"], &[version]);
+        assert_eq!(connect(&served, &client), HandshakeKind::Full);
+        for _ in 0..20 {
+            assert_eq!(
+                connect(&served, &client),
+                HandshakeKind::Resumed,
+                "{version:?}"
+            );
+        }
+        assert_eq!(sessions.locked().len(), 1, "{version:?}");
+    }
+}
+
+/// The capacity counts sessions, not clients. Fifty clients that never resume leave fifty
+/// entries beside the one of a client that resumes. Fill the store to its 4096 with sessions of
+/// other clients, and one more full handshake pushes out the session of that client, the oldest.
+/// The control is one session short of full: the last handshake fills the store, and the client
+/// still resumes.
+#[tokio::test]
+async fn new_clients_past_the_capacity_push_out_a_resuming_client() {
+    for over in [false, true] {
+        let (certified, root) = another_certified();
+        let sessions = Arc::new(Sessions::new("tls"));
+        let mut config = crate::tls::server_config(certified).unwrap();
+        config.session_storage = Arc::clone(&sessions) as Arc<dyn StoresServerSessions>;
+        let served = Arc::new(config);
+        let new_client = || client_of_versions(root.clone(), &[b"dot"], &[&rustls::version::TLS13]);
+        let resuming = new_client();
+        assert_eq!(connect(&served, &resuming), HandshakeKind::Full);
+        for _ in 0..50 {
+            assert_eq!(connect(&served, &new_client()), HandshakeKind::Full);
+        }
+        assert_eq!(
+            sessions.locked().len(),
+            51,
+            "a client that never resumes left no entry"
+        );
+        // The sessions of other clients, put the way rustls puts one, up to one short of full,
+        // or to full.
+        let others = 4096 - 52 + usize::from(over);
+        for turn in 0..u32::try_from(others).unwrap() {
+            let mut id = vec![255; KEY_LENGTH];
+            id[..4].copy_from_slice(&turn.to_be_bytes());
+            assert!(sessions.put(id, vec![0; 200]));
+        }
+        assert_eq!(connect(&served, &new_client()), HandshakeKind::Full);
+        assert_eq!(sessions.locked().len(), 4096, "over: {over}");
+        let expected = if over {
+            HandshakeKind::Full
+        } else {
+            HandshakeKind::Resumed
+        };
+        assert_eq!(connect(&served, &resuming), expected, "over: {over}");
+    }
 }
