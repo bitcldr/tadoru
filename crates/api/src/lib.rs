@@ -794,12 +794,13 @@ pub(crate) mod testing {
     pub(crate) fn with_peer(router: axum::Router) -> axum::Router {
         async fn insert_peer(mut request: axum::extract::Request) -> axum::extract::Request {
             if request.extensions().get::<crate::tcp::TcpPeer>().is_none() {
-                request
-                    .extensions_mut()
-                    .insert(crate::tcp::TcpPeer(std::net::SocketAddr::from((
+                request.extensions_mut().insert(crate::tcp::TcpPeer(
+                    tadoru_core::PeerAddress::new(std::net::SocketAddr::from((
                         [192, 0, 2, 9],
                         40000,
-                    ))));
+                    )))
+                    .expect("not mapped"),
+                ));
             }
             request
         }

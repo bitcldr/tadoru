@@ -213,7 +213,11 @@ async fn the_kernels_word_counts_on_the_socket_alone() {
             pid: None,
         });
         request.extensions_mut().insert(crate::guard::Remote {
-            peer: std::net::SocketAddr::from(([192, 0, 2, 9], 40000)),
+            peer: tadoru_core::PeerAddress::new(std::net::SocketAddr::from((
+                [192, 0, 2, 9],
+                40000,
+            )))
+            .unwrap(),
             client: std::net::IpAddr::from([192, 0, 2, 9]),
         });
         request

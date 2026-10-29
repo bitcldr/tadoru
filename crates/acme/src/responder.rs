@@ -149,10 +149,15 @@ async fn serve_within(
     let mut pause = Duration::from_millis(10);
     loop {
         let stream = match listener.accept().await {
-            Ok((stream, _)) => {
+            // A peer in the IPv4-mapped form is a forged IPv6 source on this IPv6 only socket. It
+            // is closed with nothing read, as every listener closes one
+            // (`04-blocking-and-first-deploy/05-client-identity.md`). Nothing counts it: a token
+            // here is public, and the responder keeps no metric.
+            Ok((stream, peer)) if tadoru_core::PeerAddress::new(peer).is_some() => {
                 pause = Duration::from_millis(10);
                 stream
             }
+            Ok(_) => continue,
             Err(_) => {
                 tokio::time::sleep(pause).await;
                 pause = (pause * 2).min(MAX_ACCEPT_PAUSE);
@@ -334,6 +339,47 @@ mod tests {
         );
         let missing = ask("/.well-known/acme-challenge/nope").await;
         assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+        serving.abort();
+    }
+
+    /// A peer in the mapped form is closed with no answer. The responder runs on a test socket of
+    /// both families, which the server never opens, so 127.0.0.1 reaches it as `::ffff:127.0.0.1`.
+    /// A request from `::1` to the same socket is the control.
+    #[tokio::test]
+    async fn a_peer_in_the_mapped_form_gets_no_answer() {
+        if !ipv6_loopback() {
+            return;
+        }
+        let socket =
+            socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None).unwrap();
+        socket.set_only_v6(false).unwrap();
+        socket
+            .bind(&"[::]:0".parse::<SocketAddr>().unwrap().into())
+            .unwrap();
+        socket.listen(8).unwrap();
+        let listener = std::net::TcpListener::from(socket);
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bound = Bound {
+            address: listener.local_addr().unwrap(),
+            listener,
+        };
+        let serving = tokio::spawn(serve(bound, Http01Tokens::default()));
+        let ask = |to: SocketAddr| async move {
+            let mut stream = tokio::net::TcpStream::connect(to).await.unwrap();
+            let _ = stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n")
+                .await;
+            let mut text = String::new();
+            let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut text))
+                .await
+                .expect("the responder closes the connection");
+            text
+        };
+        let native = ask(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port))).await;
+        assert!(native.starts_with("HTTP/1.1 404"), "the control: {native}");
+        let mapped = ask(SocketAddr::from(([127, 0, 0, 1], port))).await;
+        assert_eq!(mapped, "", "the mapped peer got an answer");
         serving.abort();
     }
 }

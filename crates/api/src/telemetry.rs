@@ -23,6 +23,19 @@ pub const ATTEMPTS_REFUSED: &str = "dns_api_attempts_refused_total";
 /// Answers of 503 `busy`, where the bodies in flight filled their budget, labelled `door`.
 pub const BODIES_WAITING: &str = "dns_api_bodies_waiting_total";
 
+/// Connections of a door closed at the accept because the peer was an IPv4 address written as
+/// IPv6, labelled `door`. Every door is IPv6 only, so no real client arrives in that form
+/// (`04-blocking-and-first-deploy/05-client-identity.md`). The listeners of DNS count theirs in
+/// `dns_forged_peers_total`.
+pub const FORGED_PEERS: &str = "dns_api_forged_peers_total";
+
+/// Count a connection of `door` that the accept closed for its peer in the mapped form.
+pub(crate) fn forged(door: Door) {
+    if let Some(door) = label(door) {
+        metrics::counter!(FORGED_PEERS, "door" => door).increment(1);
+    }
+}
+
 /// The label of `door`, or none for the socket.
 fn label(door: Door) -> Option<&'static str> {
     match door {

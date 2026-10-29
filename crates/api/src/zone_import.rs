@@ -1349,7 +1349,7 @@ mod tests {
         let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
         let router = crate::testing::router(state, crate::Door::Api);
         let remote = crate::guard::Remote {
-            peer: "192.0.2.50:40000".parse().unwrap(),
+            peer: tadoru_core::PeerAddress::new("192.0.2.50:40000".parse().unwrap()).unwrap(),
             client: "192.0.2.50".parse().unwrap(),
         };
         let mut forged = Request::builder()
