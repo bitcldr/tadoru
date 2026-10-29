@@ -71,7 +71,7 @@ pub fn run(command: AccountCommand, roots: &Roots, now: i64) -> std::process::Ex
     }
 }
 
-fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Result<(), String> {
+pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Result<(), String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
 
     // No lock, for a read or for a write. These commands work beside a running server.
