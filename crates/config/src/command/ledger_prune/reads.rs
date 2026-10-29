@@ -3,6 +3,7 @@
 //! which reads it after the writer lock, and a panic in a clock leaves one frame for the process.
 
 #![allow(clippy::unwrap_used)]
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -34,6 +35,7 @@ fn counted(start: Instant) -> impl Fn() -> Instant {
     }
 }
 
+#[cfg(debug_assertions)]
 fn update(manager: &ConfigManager, id: &str) {
     manager
         .control
@@ -45,6 +47,7 @@ fn update(manager: &ConfigManager, id: &str) {
         .unwrap();
 }
 
+#[cfg(debug_assertions)]
 fn kept_from(manager: &ConfigManager, id: &str) -> Option<i64> {
     manager
         .control
@@ -62,6 +65,7 @@ fn kept_from(manager: &ConfigManager, id: &str) -> Option<i64> {
 /// later batch not at all, and the store read it once more, at the frame time of its stamp. After
 /// the store the arm reads it once, for the phase of the hold (reviews L2SN-002, L2BF-002). Break:
 /// the instant read before the store and handed to it as a constant.
+#[cfg(debug_assertions)]
 #[test]
 fn the_store_reads_the_timer_once_after_the_arm() {
     let start = Instant::now();
@@ -118,6 +122,7 @@ fn the_store_reads_the_timer_once_after_the_arm() {
 /// and the next batch sets one and stamps by it. A panic in the timer of the store, after the
 /// writer lock, rolls the batch back and keeps the frame that stands (review L2S-003). Break: the
 /// lock of the frame taken with `unwrap`, which panics at every batch after the first panic.
+#[cfg(debug_assertions)]
 #[test]
 fn a_panic_in_a_clock_leaves_one_frame() {
     let start = Instant::now();

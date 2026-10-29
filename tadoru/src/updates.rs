@@ -279,6 +279,7 @@ pub fn waiting_on(queue: UpdateQueue, allowance: std::time::Duration) -> config:
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -448,6 +449,7 @@ mod tests {
     }
 
     /// The rows of updates in the ledger.
+    #[cfg(debug_assertions)]
     fn update_rows(dir: &tempfile::TempDir) -> i64 {
         let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
         let connection = control.lock_for_tests();
@@ -615,6 +617,7 @@ mod tests {
 
     /// Two identical requests are two commands: the first applies and the second changes nothing.
     /// Both answer NOERROR, the journal holds one transaction, and the ledger two rows.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn two_identical_requests_answer_applied_then_unchanged() {
         let (dir, manager, _live) = served(None);
@@ -652,6 +655,7 @@ mod tests {
 
     /// A request that nobody waits for writes no row: one whose query is gone, and one whose
     /// deadline passed. The control: a request that its query waits for writes one.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn an_abandoned_update_writes_no_row() {
         let (dir, manager, live) = served(None);
@@ -690,6 +694,7 @@ mod tests {
 
     /// The second look at a request, on the blocking thread, drops one that nobody waits for any
     /// more: its query is gone, or its deadline is now. Neither writes a row.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_second_look_drops_a_request_that_nobody_waits_for() {
         let (dir, manager, _live) = served(None);

@@ -7250,6 +7250,7 @@ fn open(roots: &Roots) -> Result<ConfigManager, String> {
         .with_clock(crate::clock::gate(std::time::Duration::ZERO)))
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -7505,6 +7506,7 @@ mod tests {
     /// An edit with the server stopped holds itself to the record of the revision that it read.
     /// A record that does not read is the error of the edit, and not an edit sent against no tag
     /// (ETC2-001).
+    #[cfg(debug_assertions)]
     #[test]
     fn an_offline_edit_says_that_the_record_does_not_read() {
         let (_dir, roots) = adopted();

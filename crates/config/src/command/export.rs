@@ -142,6 +142,7 @@ pub fn zone_at_head(
     }))
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -331,6 +332,7 @@ mod tests {
     /// With no server, the export writes no entry of the state root: over a zone with a journal,
     /// over an older schema of `control.sqlite`, over a log that a crash left, and where
     /// `control.sqlite` is missing, which stays missing.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_export_with_no_server_writes_nothing() {
         let (dir, _journal) = updated();
@@ -445,6 +447,7 @@ mod tests {
     }
 
     /// A torn append is named whatever the zone serves, a zone at its files included.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_torn_append_is_named_at_the_files_too() {
         let (dir, manager, _live) = serving();

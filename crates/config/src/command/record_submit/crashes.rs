@@ -7,6 +7,7 @@
 //! 8b1d) or torn, once it cuts the torn frame (task 8b1a).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 
@@ -347,6 +348,7 @@ fn a_panic_after_the_settlement_holds_nothing() {
 
 /// After a panic, a row of the key that does not read holds every zone, because nothing says which
 /// journal its change can change (T10P-001).
+#[cfg(debug_assertions)]
 #[test]
 fn a_row_that_does_not_read_after_a_panic_holds_every_zone() {
     let (_dir, manager, _live) = served();
@@ -592,6 +594,7 @@ fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
 /// ledger leaves it, holds every zone where the lock meets it, and the answer is `500`
 /// `row-unread`: at the admission of a row that writes a journal, at the start of a row that
 /// writes none (a refusal of the precondition), and at the start of a pending row (task 6b4d).
+#[cfg(debug_assertions)]
 #[test]
 fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
     use crate::command::updates::tests::{add, add_room_zone, command as update, other_command};
@@ -659,6 +662,7 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
 /// journal of another zone, and a zone that is no zone id, hold every zone. A row whose command has
 /// no zone, or two, does not read in `state` at all: the request answers `500` `row-unread`, and
 /// as nothing says which journal the row can change, every zone is held (task 6b4d).
+#[cfg(debug_assertions)]
 #[test]
 fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
     use crate::command::updates::tests::{add, add_room_zone, command as update, other_command};

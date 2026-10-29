@@ -569,6 +569,7 @@ dependencies = [
  "dns-proto",
  "notify",
  "rand 0.9.5",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

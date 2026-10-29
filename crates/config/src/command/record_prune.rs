@@ -42,6 +42,7 @@ impl ConfigManager {
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(super) mod tests {
@@ -304,6 +305,7 @@ pub(super) mod tests {
     }
 
     /// A batch that fails rolls back, gives the failure of the store, and the next batch goes on.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_failed_batch_rolls_back_and_the_next_goes_on() {
         let (_dir, manager) = super::super::tests::manager();
@@ -357,6 +359,7 @@ pub(super) mod tests {
         assert_eq!(rounds.end, crate::command::prune_rounds::RoundsEnd::Closed);
     }
 
+    #[cfg(debug_assertions)]
     fn rows(manager: &ConfigManager) -> i64 {
         manager
             .control
@@ -368,6 +371,7 @@ pub(super) mod tests {
     /// Thirty days of record changes, one an hour, with a tick of the rounds each hour on a clock
     /// of the test, keep about one day of rows: those still in their window (task 9b). Break: a
     /// window that the clock does not move.
+    #[cfg(debug_assertions)]
     #[test]
     fn thirty_days_of_changes_keep_one_day_of_rows() {
         let (_dir, manager) = super::super::tests::manager();

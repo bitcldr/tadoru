@@ -1,6 +1,7 @@
 //! The settlement of the changes of records that the recovery of a start leaves for its replay
 //! (tasks 8b1d and 8b1e): a candidate of a zone that the start does not serve at its journal waits, and a
 //! held zone shows no head while the start settles.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::super::after::AFTER_HEADS;
 use super::pending::{crashed, row};
@@ -18,6 +19,7 @@ use crate::command::updates::tests::{
 /// disagree: a change that landed `applied`, which the ledger then says failed, by hand. The replay
 /// keeps the stop, so the candidate after it waits for the next start, though its frame is whole
 /// and replays, and its head is there (break B9).
+#[cfg(debug_assertions)]
 #[test]
 fn a_candidate_of_a_zone_that_the_start_stops_waits() {
     let (dir, manager, _live) = two_zones();
@@ -173,6 +175,7 @@ fn a_candidate_that_settles_while_every_zone_is_held_keeps_its_head_held() {
 /// candidate to another command once the replay ran, is one of the zones that the replay of the
 /// start stops: the base that a prune raised is not recorded for it, and the caller sees the stop
 /// (R8BA-003).
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_that_the_settlement_stops_joins_the_stops_of_the_replay() {
     let (dir, manager, _live) = two_zones();
@@ -219,6 +222,7 @@ fn a_zone_that_the_settlement_stops_joins_the_stops_of_the_replay() {
 /// raised the base of its file above it and its ledger write did not land: the start records a
 /// raised base only for a zone that it runs, and the stop of the settlement counts (R8BA-003,
 /// R8C-003).
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_that_the_settlement_stops_keeps_the_base_of_the_ledger() {
     let (dir, manager, _live, journal) = crate::command::updates::tests::due_for_a_prune();
@@ -320,6 +324,7 @@ fn a_torn_row_of_a_zone_that_the_start_stops_settles_and_keeps_its_head_held() {
 /// A settled row whose repair fails keeps its zone held after a candidate of the same zone settles
 /// after the replay: the start holds the zone for both, and the entry of the candidate gives way
 /// to the command that still waits (R8BA-011).
+#[cfg(debug_assertions)]
 #[test]
 fn a_repair_that_fails_keeps_its_zone_held_after_a_candidate() {
     let (dir, manager, _live) = two_zones();
@@ -474,6 +479,7 @@ fn tag(version: [u8; 16]) -> String {
 /// `applied` with no version: its stored answer names none, and has no ETag (ADR-095 Decision 6).
 /// A generation before the replay makes the revision of the row an older one, whose record the
 /// test takes away.
+#[cfg(debug_assertions)]
 #[test]
 fn a_record_that_does_not_read_gives_an_answer_with_no_version() {
     let (dir, manager, live) = serving();

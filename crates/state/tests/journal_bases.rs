@@ -43,8 +43,9 @@ fn a_span_from_outside_the_crate_pins_what_it_reads() {
     let dir = tempfile::tempdir().unwrap();
     let store = ControlStore::open(dir.path()).unwrap();
     let id = format!("records:{}:{}", "01".repeat(16), "ab".repeat(16));
-    store
-        .lock_for_tests()
+    // Through a connection of its own, because the hook of the store is not in every build.
+    rusqlite::Connection::open(dir.path().join(state::control::FILE))
+        .unwrap()
         .execute_batch(&format!(
             "INSERT INTO commands (id, origin, actor, summary, state, problem, received_at)
              VALUES ('{id}', 'api', 'operator', 'zone records', 'failed', 'a test', 1);
