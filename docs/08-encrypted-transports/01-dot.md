@@ -522,6 +522,10 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
   client that resumes 20 times holds one entry of the store (`sessions.rs`). Fifty clients that
   never resume leave fifty entries, and new clients past 4096 entries push out the session of a
   client that resumes, beside a control one client short.
+- A ClientHello that offers 800 identities, or one of 60000 octets, gets a full handshake and
+  costs no other client its session. A key of another length is refused while another thread
+  holds the lock of the store. A resumed session of DoT and of DoH takes no early data, beside a
+  control that allows it. A seeded run of 20000 steps holds the bounds of the store.
 - A reload with a changed file serves the next handshake, and a reload of a broken file keeps
   the old one.
 

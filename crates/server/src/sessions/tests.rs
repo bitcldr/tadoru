@@ -331,3 +331,347 @@ async fn new_clients_past_the_capacity_push_out_a_resuming_client() {
         assert_eq!(connect(&served, &resuming), expected, "over: {over}");
     }
 }
+
+/// `body` behind its length in two octets.
+fn sized(body: &[u8]) -> Vec<u8> {
+    let mut out = u16::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+    out.extend_from_slice(body);
+    out
+}
+
+/// A TLS 1.3 ClientHello written by hand, as a client that picks its own identities would send
+/// it: X25519, ECDSA P-256 with SHA-256 (the fixture key), AES-128-GCM, no server name, and a
+/// pre-shared key extension that offers each of `identities` with a binder of 32 zeros. In
+/// records of 16384 octets at most.
+fn hello_offering(identities: &[Vec<u8>]) -> Vec<u8> {
+    let mut extensions = Vec::new();
+    let mut extension = |kind: u16, body: &[u8]| {
+        extensions.extend_from_slice(&kind.to_be_bytes());
+        extensions.extend_from_slice(&sized(body));
+    };
+    extension(0x002b, &[2, 0x03, 0x04]);
+    extension(0x000a, &[0, 2, 0x00, 0x1d]);
+    extension(0x000d, &[0, 2, 0x04, 0x03]);
+    // The base point of X25519, a public key that agrees.
+    let mut share = vec![0x00, 0x1d, 0, 32, 9];
+    share.extend_from_slice(&[0; 31]);
+    extension(0x0033, &sized(&share));
+    extension(0x002d, &[1, 1]);
+    let (mut offered, mut binders) = (Vec::new(), Vec::new());
+    for identity in identities {
+        offered.extend_from_slice(&sized(identity));
+        offered.extend_from_slice(&[0; 4]);
+        binders.push(32);
+        binders.extend_from_slice(&[0; 32]);
+    }
+    // The pre-shared key extension comes last (RFC 8446 section 4.2.11).
+    extension(0x0029, &[sized(&offered), sized(&binders)].concat());
+
+    let mut body = vec![0x03, 0x03];
+    body.extend_from_slice(&[7; 32]);
+    body.push(32);
+    body.extend_from_slice(&[5; 32]);
+    body.extend_from_slice(&[0, 2, 0x13, 0x01, 1, 0]);
+    body.extend_from_slice(&sized(&extensions));
+    let mut message = vec![1];
+    message.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes()[1..]);
+    message.extend_from_slice(&body);
+    message
+        .chunks(16384)
+        .flat_map(|chunk| [&[0x16, 0x03, 0x01][..], &sized(chunk)].concat())
+        .collect()
+}
+
+/// A hello that offers 800 identities of 32 octets, or one of 60000, gets a full handshake, and
+/// the session of another client still resumes after it. Each identity is a lookup under the
+/// lock; the long one is refused before it (`a_key_of_another_length_is_refused_without_the_lock`).
+#[tokio::test]
+async fn a_hello_with_many_or_long_identities_gets_a_full_handshake() {
+    let mut draw = 0x2545_f491_4f6c_dd1d_u64;
+    let many: Vec<Vec<u8>> = (0..800)
+        .map(|_| {
+            (0..KEY_LENGTH)
+                .map(|_| {
+                    draw ^= draw << 13;
+                    draw ^= draw >> 7;
+                    draw ^= draw << 17;
+                    draw.to_be_bytes()[0]
+                })
+                .collect()
+        })
+        .collect();
+    for (offer, identities) in [("many", many), ("long", vec![vec![1; 60000]])] {
+        let (served, client) = pair(
+            |key| crate::tls::server_config(key).unwrap(),
+            b"dot",
+            &rustls::version::TLS13,
+        );
+        assert_eq!(connect(&served, &client), HandshakeKind::Full);
+        let flood = hello_offering(&identities);
+        assert!(
+            flood.len() > 50000,
+            "{offer}: the hello is not the size the test means"
+        );
+        let mut server = ServerConnection::new(Arc::clone(&served)).unwrap();
+        let mut rest = &flood[..];
+        while !rest.is_empty() {
+            server.read_tls(&mut rest).unwrap();
+            server.process_new_packets().unwrap();
+        }
+        assert_eq!(
+            server.handshake_kind(),
+            Some(HandshakeKind::Full),
+            "{offer}"
+        );
+        assert!(server.wants_write(), "{offer}: no ServerHello");
+        assert_eq!(
+            connect(&served, &client),
+            HandshakeKind::Resumed,
+            "{offer}: the hello cost another client its session"
+        );
+    }
+}
+
+/// A key of another length is refused while another thread holds the lock, and a key of the
+/// right length waits for it (the control).
+#[test]
+fn a_key_of_another_length_is_refused_without_the_lock() {
+    let sessions = Arc::new(Sessions::new("tls"));
+    let held = sessions.locked();
+    let (refused, refusal) = std::sync::mpsc::channel();
+    let other = Arc::clone(&sessions);
+    std::thread::spawn(move || {
+        let _ = refused.send(
+            other.take(&[1; 60000]).is_none()
+                && other.get(&[1; KEY_LENGTH - 1]).is_none()
+                && !other.put(vec![1; KEY_LENGTH + 1], vec![1]),
+        );
+    });
+    let (looked, lookup) = std::sync::mpsc::channel();
+    let other = Arc::clone(&sessions);
+    std::thread::spawn(move || {
+        let _ = looked.send(other.take(&key(1)).is_none());
+    });
+    assert_eq!(
+        refusal.recv_timeout(Duration::from_secs(10)),
+        Ok(true),
+        "a refused key waited for the lock"
+    );
+    assert!(
+        lookup.recv_timeout(Duration::from_millis(200)).is_err(),
+        "the control: a key of 32 octets did not wait for the lock"
+    );
+    drop(held);
+    assert_eq!(lookup.recv_timeout(Duration::from_secs(10)), Ok(true));
+}
+
+/// A resumed session takes no early data, on DoT and on DoH. The control is the same
+/// configuration with early data allowed: its ticket lets the client write early, and the server
+/// takes it. The listener's own tickets do not let a client write early at all, and the handshake
+/// does not accept any.
+#[tokio::test]
+async fn a_resumed_session_takes_no_early_data() {
+    for (listener, build, alpn) in listeners() {
+        for allowed in [1024, 0] {
+            let (certified, root) = another_certified();
+            let mut config = build(certified);
+            // The listener's own value stays as the builder made it; the control raises it.
+            if allowed > 0 {
+                config.max_early_data_size = allowed;
+            }
+            let served = Arc::new(config);
+            let mut client =
+                (*client_of_versions(root, &[alpn], &[&rustls::version::TLS13])).clone();
+            client.enable_early_data = true;
+            let client = Arc::new(client);
+            assert_eq!(connect(&served, &client), HandshakeKind::Full);
+
+            let mut server = ServerConnection::new(Arc::clone(&served)).unwrap();
+            let mut resuming = ClientConnection::new(Arc::clone(&client), server_name()).unwrap();
+            let wrote = resuming
+                .early_data()
+                .map(|mut early| std::io::Write::write(&mut early, b"early").unwrap());
+            while carry(&mut resuming, &mut server) | carry(&mut server, &mut resuming) {}
+            let case = format!("{listener}, {allowed}");
+            assert_eq!(
+                server.handshake_kind(),
+                Some(HandshakeKind::Resumed),
+                "{case}"
+            );
+            if allowed > 0 {
+                assert_eq!(wrote, Some(5), "{case}: the control could not write early");
+                assert!(
+                    resuming.is_early_data_accepted(),
+                    "{case}: no early data taken"
+                );
+            } else {
+                assert_eq!(wrote, None, "{case}: the ticket let the client write early");
+                assert!(!resuming.is_early_data_accepted(), "{case}");
+            }
+        }
+    }
+}
+
+/// Over a seeded run of puts, reads, takes and steps of the clock on a store of 8 with 16 keys:
+/// a value comes back only under its own key, as the last one put there and not taken, and
+/// under 12 hours old; a put is read back at once; and the store never holds more than 8.
+#[test]
+fn a_drawn_run_of_the_store_keeps_its_bounds() {
+    let mut draw = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = |bound: u64| {
+        draw ^= draw << 13;
+        draw ^= draw >> 7;
+        draw ^= draw << 17;
+        (draw >> 11) % bound
+    };
+    let origin = start();
+    let mut now = origin;
+    let mut store = Store::new(8);
+    let mut last: HashMap<u8, Vec<u8>> = HashMap::new();
+    let value = |mark: u8, at: Instant| {
+        let mut value = vec![mark];
+        let nanos = u64::try_from((at - origin).as_nanos()).unwrap();
+        value.extend_from_slice(&nanos.to_be_bytes());
+        value
+    };
+    let stored_at = |value: &[u8]| {
+        origin + Duration::from_nanos(u64::from_be_bytes(value[1..9].try_into().unwrap()))
+    };
+    for step in 0..20_000 {
+        let mark = u8::try_from(below(16)).unwrap();
+        let found = match below(4) {
+            0 => {
+                let put = value(mark, now);
+                store.put(now, key(mark), put.clone());
+                assert_eq!(
+                    store.get(now, &key(mark)).as_ref(),
+                    Some(&put),
+                    "step {step}"
+                );
+                last.insert(mark, put);
+                None
+            }
+            1 => store.get(now, &key(mark)),
+            2 => {
+                let taken = store.take(now, &key(mark));
+                if let Some(taken) = &taken {
+                    assert_eq!(
+                        last.get(&mark),
+                        Some(taken),
+                        "step {step}: not the last value"
+                    );
+                }
+                last.remove(&mark);
+                None
+            }
+            _ => {
+                now += Duration::from_secs(below(LIFETIME.as_secs() / 4));
+                None
+            }
+        };
+        if let Some(found) = found {
+            assert_eq!(found[0], mark, "step {step}: a value under another key");
+            assert_eq!(
+                last.get(&mark),
+                Some(&found),
+                "step {step}: not the last value"
+            );
+            assert!(
+                now - stored_at(&found) < LIFETIME,
+                "step {step}: a stale value"
+            );
+        }
+        assert!(store.len() <= 8, "step {step}");
+    }
+}
+
+/// What a flood costs, what the lock costs and what an expiry costs, printed rather than held,
+/// because the numbers belong to the machine (`docs/99-reference/benchmarks.md`). Run with
+/// `cargo test --release -p server --lib measure_the_store -- --ignored --nocapture`.
+///
+/// 1. Full handshakes on one thread, the client side included: the first 4096 fill the store, and
+///    the next 1000 each push out the oldest entry.
+/// 2. A store filled to 4096, and eight threads that each put 100000 keys of their own, so every
+///    put pushes out an entry.
+/// 3. A store of 4096 entries that all end at once, and the one call that drops them, 20 times.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_the_store() {
+    let (certified, root) = another_certified();
+    let sessions = Arc::new(Sessions::new("tls"));
+    let mut config = crate::tls::server_config(certified).unwrap();
+    config.session_storage = Arc::clone(&sessions) as Arc<dyn StoresServerSessions>;
+    let served = Arc::new(config);
+    let client = || client_of_versions(root.clone(), &[b"dot"], &[&rustls::version::TLS13]);
+    let started = std::time::Instant::now();
+    for _ in 0..CAPACITY {
+        assert_eq!(connect(&served, &client()), HandshakeKind::Full);
+    }
+    let filling = started.elapsed();
+    assert_eq!(sessions.locked().len(), CAPACITY);
+    let started = std::time::Instant::now();
+    for _ in 0..1000 {
+        assert_eq!(connect(&served, &client()), HandshakeKind::Full);
+    }
+    let evicting = started.elapsed();
+    println!(
+        "handshakes: {CAPACITY} that fill the store in {:.2} s ({:.0} a second), 1000 that each evict in {:.2} s ({:.0} a second)",
+        filling.as_secs_f64(),
+        CAPACITY as f64 / filling.as_secs_f64(),
+        evicting.as_secs_f64(),
+        1000.0 / evicting.as_secs_f64()
+    );
+
+    let sessions = Arc::new(Sessions::new("tls"));
+    for turn in 0..u32::try_from(CAPACITY).unwrap() {
+        let mut id = vec![255; KEY_LENGTH];
+        id[..4].copy_from_slice(&turn.to_be_bytes());
+        assert!(sessions.put(id, vec![0; 200]));
+    }
+    let per_thread = 100_000_u32;
+    let started = std::time::Instant::now();
+    let threads: Vec<_> = (0..8_u8)
+        .map(|thread| {
+            let sessions = Arc::clone(&sessions);
+            std::thread::spawn(move || {
+                for turn in 0..per_thread {
+                    let mut id = vec![thread; KEY_LENGTH];
+                    id[..4].copy_from_slice(&turn.to_be_bytes());
+                    sessions.put(id, vec![0; 200]);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let elapsed = started.elapsed().as_secs_f64();
+    assert_eq!(sessions.locked().len(), CAPACITY);
+    let puts = 8.0 * f64::from(per_thread);
+    println!(
+        "evicting puts: {:.0} a second over 8 threads, {:.2} us each",
+        puts / elapsed,
+        elapsed * 1e6 / puts
+    );
+
+    let mut expiries = Vec::new();
+    for _ in 0..20 {
+        let at = start();
+        let mut store = Store::new(CAPACITY);
+        for turn in 0..u32::try_from(CAPACITY).unwrap() {
+            let mut id = vec![0; KEY_LENGTH];
+            id[..4].copy_from_slice(&turn.to_be_bytes());
+            store.put(at, id, vec![0; 200]);
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(store.get(at + LIFETIME, &key(1)), None);
+        expiries.push(started.elapsed());
+        assert_eq!(store.len(), 0);
+    }
+    expiries.sort();
+    println!(
+        "expiry of {CAPACITY} entries in one call: median {:.0} us, slowest {:.0} us",
+        expiries[10].as_secs_f64() * 1e6,
+        expiries[19].as_secs_f64() * 1e6
+    );
+}
