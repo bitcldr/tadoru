@@ -213,7 +213,13 @@ which runs no more code, so the read would need a guard that blocks in `Drop`.
 - [ ] Reply from the address the query arrived at (IP_PKTINFO and recvmsg). This
       is what lifts the wildcard refusal above. It needs a dependency, because
       tokio exposes neither call, the option name differs between Linux and
-      macOS, and this workspace denies unsafe code.
+      macOS, and this workspace denies unsafe code. Where it opens a socket of
+      both families rather than an IPv6 only one, that socket gives a real IPv4
+      client as `::ffff:192.0.2.1`. Then the listener reads the peer as IPv4
+      rather than dropping it, `arrived_on` is read for each datagram, and the
+      local address of a TCP or QUIC connection on such a socket is read as IPv4
+      too. Every other listener keeps the drop
+      (`04-blocking-and-first-deploy/05-client-identity.md`).
 - [ ] Prove the kernel spreads datagrams across the workers. The test shows only
       that the sockets bind. Distribution differs between Linux and macOS and
       belongs with the benchmark work in phase 04.

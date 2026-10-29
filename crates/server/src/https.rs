@@ -302,6 +302,12 @@ pub const SOCKET_MODE: u32 = 0o660;
 const SOCKET_PEER: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0);
 
+/// [`SOCKET_PEER`] as the peer of a query.
+const SOCKET_CLIENT: pipeline::PeerAddress = match pipeline::PeerAddress::new(SOCKET_PEER) {
+    Some(peer) => peer,
+    None => panic!("127.0.0.1 is not in the mapped form"),
+};
+
 /// `doh.sock`, bound and accepting nothing yet.
 #[derive(Debug)]
 pub struct SocketBound {
@@ -446,7 +452,7 @@ pub async fn serve_socket_bound(
             "https",
         );
         let peer = Peer {
-            client: SOCKET_PEER,
+            client: SOCKET_CLIENT,
             arrived_on: SOCKET_PEER,
             proxy_only: true,
             on_socket: true,
@@ -499,7 +505,7 @@ fn trusted_sender(http: &LiveHttp) -> impl Fn(std::net::IpAddr) -> bool + use<> 
 /// Who is on the other end of one connection, and which kind of listener it reached.
 #[derive(Debug, Clone, Copy)]
 struct Peer {
-    client: SocketAddr,
+    client: pipeline::PeerAddress,
     arrived_on: SocketAddr,
     /// Whether the listener serves a trusted proxy alone, as `http_listen` and `doh.sock` do.
     proxy_only: bool,
@@ -545,7 +551,7 @@ async fn relay<S: AsyncRead + Unpin>(
     admission: &mut Admission,
     service: &DnsService,
     http: &LiveHttp,
-    peer: SocketAddr,
+    peer: pipeline::PeerAddress,
     deadline: tokio::time::Instant,
 ) -> Option<Relay> {
     let header = crate::tcp::read_proxy_header(stream, deadline, peer).await?;
@@ -1113,7 +1119,7 @@ mod tests {
     async fn over_tcp() -> Vec<u8> {
         let mut out = Vec::new();
         let context = QueryContext {
-            client: "127.0.0.1:40000".parse().unwrap(),
+            client: crate::testing::peer("127.0.0.1:40000"),
             arrived_on: "127.0.0.1:53".parse().unwrap(),
             transport: Transport::Tcp,
             max_udp_payload: 1232,
@@ -1306,7 +1312,7 @@ mod tests {
     ) {
         let service = service();
         let peer = Peer {
-            client: "192.0.2.1:53535".parse().unwrap(),
+            client: crate::testing::peer("192.0.2.1:53535"),
             arrived_on: "192.0.2.53:443".parse().unwrap(),
             proxy_only: false,
             on_socket: false,
@@ -1685,7 +1691,7 @@ mod tests {
         Arc<tokio::sync::Semaphore>,
     ) {
         let peer = Peer {
-            client: "127.0.0.1:53535".parse().unwrap(),
+            client: crate::testing::peer("127.0.0.1:53535"),
             arrived_on: "127.0.0.1:443".parse().unwrap(),
             proxy_only: false,
             on_socket: false,
@@ -1763,7 +1769,7 @@ mod tests {
             .collect();
         let service = trusting(service, &trust);
         let peer = Peer {
-            client: "127.0.0.1:53535".parse().unwrap(),
+            client: crate::testing::peer("127.0.0.1:53535"),
             arrived_on: "127.0.0.1:443".parse().unwrap(),
             proxy_only: on_socket,
             on_socket,
@@ -2659,7 +2665,7 @@ mod tests {
     ) -> Option<HeaderValue> {
         let service = service();
         let peer = Peer {
-            client: "127.0.0.1:53535".parse().unwrap(),
+            client: crate::testing::peer("127.0.0.1:53535"),
             arrived_on: arrived_on.parse().unwrap(),
             proxy_only,
             on_socket: false,

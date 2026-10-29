@@ -59,12 +59,46 @@ pub struct Identity {
 
 pub struct Observed {
     /// The source address and port of the packet.
-    pub client: SocketAddr,
+    pub client: PeerAddress,
     /// The local address the packet was sent to, which names the listener.
     pub arrived_on: SocketAddr,
     pub transport: Transport,
 }
+
+/// The source of a packet, where its address is not in `::ffff:0:0/96`.
+pub struct PeerAddress(SocketAddr);
+
+impl PeerAddress {
+    pub const fn new(reported: SocketAddr) -> Option<Self>; // None for the mapped range
+    pub const fn ip(self) -> IpAddr;
+    pub const fn port(self) -> u16;
+}
 ```
+
+`::ffff:0:0/96` is the IPv4-mapped range of [RFC 4291](https://datatracker.ietf.org/doc/html/rfc4291)
+section 2.5.5.2: an IPv6 socket that takes IPv4 traffic reports an IPv4 client as
+`::ffff:192.0.2.1`. Every listener of this server is IPv4, or IPv6 only (`IPV6_V6ONLY`), so no real
+client arrives in that form. A peer in it is an IPv6 packet whose source was written to look like
+an IPv4 address. Unmapping it would give that source the rules of `192.0.2.1`: its client, its
+group, `allow_recursion` and its rate budget. So `PeerAddress::new` refuses it, and each transport
+drops it at the read and counts it in `dns_forged_peers_total` by `transport`. UDP drops the
+datagram and the TCP accept closes the connection, before the connection cap. A DoQ stream and an
+HTTP/3 request read the address again, because a QUIC connection can move, and a move to such a
+path closes the connection. `QueryContext.client` holds the same type, so the connection cap, the
+client table, recursion, the rate limits, ECS and the query log read no other form. The address a
+UDP answer goes to stays with the worker, which names it `reply_to`.
+
+Only that range is refused. The NAT64 prefixes `64:ff9b::/96` (RFC 6052) and `64:ff9b:1::/48`
+(RFC 8215), the translated form `::ffff:0:0:0/96` and the compatible form `::a.b.c.d` are IPv6
+addresses, and they stay as they are. A claimed address is different: a PROXY header or an HTTP
+header names it, and `with_client_address` reads its mapped form as IPv4, because a trusted
+sender wrote it rather than the kernel.
+
+This is the part of RFC 4291 the server reads, and the index lists it as `partial`. The plan was
+to unmap the peer. The plan pass refused it (MP-001), because no listener opened its socket IPv6
+only, so a forged source would have met the rules of an IPv4 address. A future socket of both
+families, which the `IP_PKTINFO` task of `01-wire-format-and-transports/05-udp-transport.md`
+would bring, is the place where unmapping is right, and that task says so.
 
 Three rather than two, and review is the reason. An EDNS Client Subnet option is a claim inside
 the request, and the sender either is or is not trusted to make it. A MAC address from a DHCP
@@ -374,7 +408,7 @@ content is keyed by the source and its settings rather than by a revision number
       in `::ffff:0:0/96` (RFC 4291 section 2.5.5.2) and keeps every other address as the socket
       gave it. NAT64, the translated and the compatible forms are IPv6 and stay. Split from the
       line below to keep each commit near 400 lines (review RMA-006).
-- [ ] The observed peer is read once, into `PeerAddress`, which cannot hold an address in
+- [x] The observed peer is read once, into `PeerAddress`, which cannot hold an address in
       `::ffff:0:0/96`. On an IPv6 only socket such a peer is forged, so UDP and the TCP accept
       drop it at the read, a DoQ stream and an HTTP/3 request close their connection, and
       `dns_forged_peers_total` counts each by transport. `Observed.client` and
@@ -441,3 +475,5 @@ content is keyed by the source and its settings rather than by a revision number
   11 on trusting a claim.
 - [RFC 8981](https://datatracker.ietf.org/doc/html/rfc8981) - the IPv6 privacy addresses that
   make a `/64` the stable selector.
+- [RFC 4291](https://datatracker.ietf.org/doc/html/rfc4291) section 2.5.5.2 - the IPv4-mapped
+  addresses that `PeerAddress` refuses.

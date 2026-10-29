@@ -261,7 +261,8 @@ mod tests {
         let mut bytes = Vec::new();
         query.write(&mut bytes).unwrap();
         let context = QueryContext {
-            client: SocketAddr::from((Ipv4Addr::LOCALHOST, 5353)),
+            client: pipeline::PeerAddress::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 5353)))
+                .expect("not mapped"),
             arrived_on: SocketAddr::from((Ipv4Addr::LOCALHOST, 53)),
             transport: Transport::Udp,
             max_udp_payload: 1232,

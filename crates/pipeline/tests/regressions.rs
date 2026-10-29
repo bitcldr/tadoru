@@ -68,7 +68,8 @@ fn context(control: &[u8]) -> QueryContext {
         // A client the default `allow_recursion` holds, the same as the fuzz target. A client
         // outside it is refused before the pipeline runs, and every replay would then prove
         // nothing. Found by review.
-        client: SocketAddr::from(([192, 168, 0, 1], 53535)),
+        client: pipeline::PeerAddress::new(SocketAddr::from(([192, 168, 0, 1], 53535)))
+            .expect("not mapped"),
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport: match control[0] % 5 {
             0 => Transport::Udp,

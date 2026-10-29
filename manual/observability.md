@@ -348,7 +348,7 @@ of the worker among those of that address, from 0.
 | Metric                             | Type    | Labels                          | What it counts                                                   |
 | ---------------------------------- | ------- | ------------------------------- | ---------------------------------------------------------------- |
 | `dns_udp_datagrams_received_total` | counter | `address`, `worker`             | Datagrams the worker read from its socket                        |
-| `dns_udp_datagrams_dropped_total`  | counter | `address`, `worker`, `reason`   | Datagrams the worker read and dropped: `oversized` for one past 4096 bytes, `proxy_header` for one whose PROXY header was refused, and `silent` for one the server answered with silence |
+| `dns_udp_datagrams_dropped_total`  | counter | `address`, `worker`, `reason`   | Datagrams the worker read and dropped: `oversized` for one past 4096 bytes, `proxy_header` for one whose PROXY header was refused, `silent` for one the server answered with silence, and `forged` for one whose source was an IPv4 address in IPv6 form |
 | `dns_udp_kernel_drops_total`       | counter | `address`, `worker`             | Datagrams the kernel dropped for the socket of the worker before the worker saw them, nearly always because its receive queue was full |
 
 A `silent` datagram is most often one that does not read, or one from a client over a rate limit.
@@ -379,6 +379,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_padded_responses_total`          | counter | `transport`         | Encrypted answers sent with padding                           |
 | `dns_proxy_headers_total`             | counter | `version`           | PROXY protocol headers read: `1`, `2`, or `local` for one that named no client |
 | `dns_proxy_header_failures_total`     | counter | `reason`            | PROXY protocol headers refused                                |
+| `dns_forged_peers_total`              | counter | `transport`         | Datagrams, connections and QUIC paths dropped because their source was an IPv4 address in IPv6 form, which no real client has here |
 
 ### Upstreams and forwarding
 

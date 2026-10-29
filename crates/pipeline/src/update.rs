@@ -1111,7 +1111,7 @@ mod tests {
 
     fn context(client: &str, transport: Transport) -> QueryContext {
         QueryContext {
-            client: format!("{client}:53535").parse().unwrap(),
+            client: crate::tests::peer(format!("{client}:53535").parse().unwrap()),
             arrived_on: "192.0.2.53:53".parse().unwrap(),
             transport,
             max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
@@ -1427,10 +1427,12 @@ mod tests {
         }
     }
 
-    /// A client that a dual-stack socket gives as an IPv4-mapped IPv6 address is that IPv4 address
-    /// to `query_from`, for a question and for an update alike: inside the list, it gets the answer
-    /// and the answers of a named sender, and outside it the REFUSED of a stranger for both. Review
-    /// found the question read with the address as it came, and the update with it canonical.
+    /// A claimed client in the IPv4-mapped form is that IPv4 address to `query_from`, for a
+    /// question and for an update alike: inside the list, it gets the answer and the answers of a
+    /// named sender, and outside it the REFUSED of a stranger for both. Review found the question
+    /// read with the address as it came, and the update with it canonical. The claim is written
+    /// straight into the field, as a caller without the builder can, from a relay outside the list.
+    /// A peer can no longer be in that form (`PeerAddress`).
     #[tokio::test]
     async fn a_mapped_address_is_read_as_its_ipv4_address_by_query_from() {
         let question = {
@@ -1455,9 +1457,13 @@ mod tests {
             ..service.policy.load().settings.clone()
         };
         let service = service.built_with(settings);
+        let context = |client: &str, transport| QueryContext {
+            client_address: Some(client.parse().unwrap()),
+            ..context("203.0.113.9", transport)
+        };
         for (client, asked, updated) in [
-            ("[::ffff:192.0.2.1]", Rcode::NOERROR, Rcode::NOTAUTH),
-            ("[::ffff:198.51.100.7]", Rcode::REFUSED, Rcode::REFUSED),
+            ("::ffff:192.0.2.1", Rcode::NOERROR, Rcode::NOTAUTH),
+            ("::ffff:198.51.100.7", Rcode::REFUSED, Rcode::REFUSED),
         ] {
             let mut out = Vec::new();
             service
@@ -2465,7 +2471,7 @@ mod tests {
         let proxy: IpAddr = "192.0.2.200".parse().unwrap();
         let claimed = || {
             QueryContext {
-                client: std::net::SocketAddr::new(proxy, 40000),
+                client: crate::tests::peer(std::net::SocketAddr::new(proxy, 40000)),
                 ..context("192.0.2.1", Transport::Tcp)
             }
             .with_client_address("192.0.2.1".parse().unwrap())
