@@ -185,6 +185,8 @@ enum Command {
     /// An account is not configuration (ADR-021), so these are their own commands
     /// rather than settings in a file. All of them work while the server runs, because
     /// the database orders the writers rather than a lock on the state root (ADR-026).
+    /// They refuse while a restore runs, which can replace the accounts, and after a restore that
+    /// stopped half-way, until the same archive runs again (ADR-176).
     Accounts {
         #[command(subcommand)]
         what: accounts::AccountCommand,

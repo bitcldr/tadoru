@@ -159,6 +159,12 @@ that is neither a file nor a directory, such as a link, in a directory that woul
 restore before it writes anything, and the preview names it under `this cannot remove`. The
 restore removes and writes each file relative to a directory it opened, and follows no link.
 
+Right after it takes the state root's lock, a restore takes `auth.gate` and `auth.lock` in the
+state root, a preview too, and holds them until it is done. An `accounts` command holds the lock
+while it runs, and refuses while a restore holds either, so no account changes while the restore
+can replace `auth.sqlite`. Where an `accounts` command runs, the restore waits for it, and says so
+on standard error. A new `accounts` command is refused while it waits.
+
 A retry of a restore that stopped needs the passphrase file of the first run, where the first run
 had one: a run without it would leave the credentials and secrets that the first run had not
 reached.
@@ -168,9 +174,9 @@ it until it is done. A backup that started beside the server and still copies ho
 the restore waits for the backup to finish, and says so on standard error. The restore keeps
 `prune.lock` in place. A preview takes no such lock.
 
-A preview is not a read-only command. It makes the three roots if they are absent, and it
-takes the state root's lock, so a preview against an empty path leaves the directories
-behind.
+A preview is not a read-only command. It makes the three roots if they are absent, it
+takes the state root's lock, and it makes the empty `auth.gate` and `auth.lock` where they are
+missing, so a preview against an empty path leaves the directories behind.
 
 Run a restore as the user of the server, with the server stopped, as `tadoru zone export` runs.
 The files that a restore writes belong to the user that runs it, and the server cannot open files
