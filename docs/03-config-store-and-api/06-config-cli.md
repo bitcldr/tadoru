@@ -54,9 +54,11 @@ that no longer matches its record, so the API is not there to roll back with
 
 An account is not configuration (ADR-021). It has no file to validate, no generation
 to show, and no revision to apply. `tadoru accounts list|add|role|password|remove`
-writes to `auth.sqlite`, and it takes no lock: the state root's lock is about generations,
+writes to `auth.sqlite`, and it takes no lock of the state root: that lock is about generations,
 which are files and one pointer, and a database orders its own writers. So these work
-beside a running server, and the four `config` commands are the ones with two paths.
+beside a running server, and the four `config` commands are the ones with two paths. Each
+command holds `auth.lock` shared, behind `auth.gate`, and refuses while a restore holds them or
+after a restore that stopped half-way, because a restore can replace `auth.sqlite` (ADR-176).
 
 It exists for two moments. One is a first account on a machine where the API is not
 reachable yet. The other is a server nobody can log into, where this is the way back
@@ -252,7 +254,8 @@ argument, including what it refuses and the two limits it carries.
       kernel's peer credential is what proves the command, and the uid goes in the audit
       row (ADR-025).
 - [x] `--json` on `show` and `validate`, for scripts.
-- [x] `tadoru accounts list|add|role|password|remove`, with no lock at all. The state
+- [x] `tadoru accounts list|add|role|password|remove`, with no lock of the state root. ADR-176
+      later added `auth.lock`, shared, against a restore. The state
       root's lock is about configuration generations, which are files and a pointer that
       only one writer can flip. An account is a few statements in `auth.sqlite`, and
       SQLite orders those: each write takes the database's write lock for its whole

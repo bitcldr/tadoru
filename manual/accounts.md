@@ -171,7 +171,9 @@ The routes take the account's identifier rather than its name, because a name mo
 identifier never does. `GET /api/accounts` answers with both, so a person works by name and
 a program works by identifier.
 
-Or use `tadoru accounts`, which works whether or not the server is running.
+Or use `tadoru accounts`, which works whether or not the server is running. It refuses while a
+restore of the state root runs, and after a restore that stopped half-way, because a restore can
+replace the accounts with those of its archive. It then reads and changes no account.
 [The command line](cli.md) has every subcommand and flag.
 
 ## Locked out

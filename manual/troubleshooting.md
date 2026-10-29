@@ -1904,6 +1904,28 @@ A mark that an older build left does not say which files its run opened. Then th
 run that opens them all finishes it`, and only a run with the passphrase file of the archive
 finishes it.
 
+### An account command beside a restore
+
+`tadoru accounts` refuses while a restore runs, and after a restore that stopped half-way. The
+command reads and changes no account then:
+
+```
+tadoru accounts: a restore of this state root holds ./data/state/auth.gate, and it can replace ./data/state/auth.sqlite, so this command neither read nor changed an account. Run it again when the restore has finished
+```
+
+```
+tadoru accounts: a restore of this state root started and did not finish, so ./data/state/auth.sqlite can belong to either installation, and the next run of that restore can replace it. This command neither read nor changed an account. Run the same archive again with tadoru restore --yes, with the passphrase file of the first run where it had one, then this command. The mark is ./data/state/restore-unfinished
+```
+
+Wait for the restore, or finish it, and run the command again. A restore that finds an account
+command running waits for it, and says `an account command is using`. While it waits, a new
+account command is refused, so the restore waits only for the commands that ran before it.
+`auth.gate` and `auth.lock` refuse as `prune.lock` does, with `is a link, and the gate of the
+accounts follows none`, `is a link, and the lock of the accounts follows none` or `is not a regular
+file`: remove what is there, with no account command and no restore running. A file such as
+`auth.lock.1234-0.new` beside them is a new lock file of a command that was killed while it made
+one, and deleting it costs nothing.
+
 A restore refuses before it writes its mark, and before it removes anything, where a directory
 that it would remove holds an entry that is neither a file nor a directory, such as a link:
 

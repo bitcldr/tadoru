@@ -285,7 +285,11 @@ is minted and spent, what a session is worth. Its schema is one migration holdin
 accounts, the tokens, the sessions and the account history. Three migrations walked to
 that shape while this phase was being written, and collapsing them is safe because
 nothing shipped. A database from one of those builds is refused at the door, and the
-message says to delete the file. `TelemetryStore` is whole, because the query
+message says to delete the file. Two processes open it: the server, and `tadoru accounts` beside
+it. A restore replaces the whole file with the server stopped, and holds `auth.gate` and
+`auth.lock` exclusive while it does, so no account command opens the file then, for a read or for
+a write. An open can migrate and makes the files of the write-ahead log, which is why a read is
+kept out too (ADR-176). `TelemetryStore` is whole, because the query
 log is the store whose shape decides its cost: the bounded queue, the writer
 thread, the batching and the retention are here, and `11-query-log.md` is what
 calls `record` and what redacts before it does. `LeaseStore` is not here at all: phase 15

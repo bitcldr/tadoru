@@ -4,9 +4,12 @@
 //! operation and not a configuration change. That is why this does not go through
 //! the config write path the way `tadoru config` does.
 //!
-//! These subcommands take no lock, so they run while the server runs (ADR-026).
-//! SQLite orders their statements against the server's own. They are the way back
-//! in when nobody can log in, and the everyday way is the API.
+//! These subcommands take no lock of the state root, so they run while the server runs
+//! (ADR-026). SQLite orders their statements against the server's own. Each one holds
+//! `auth.lock` shared for the whole command, after it passes `auth.gate`, and refuses at once where
+//! a restore holds either or where a restore stopped half-way, because a restore can replace
+//! `auth.sqlite` (ADR-176).
+//! They are the way back in when nobody can log in, and the everyday way is the API.
 //!
 //! See `docs/03-config-store-and-api/10-auth-tokens.md`.
 
@@ -74,7 +77,29 @@ pub fn run(command: AccountCommand, roots: &Roots, now: i64) -> std::process::Ex
 pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Result<(), String> {
     config::make_roots(roots).map_err(|error| error.to_string())?;
 
-    // No lock, for a read or for a write. These commands work beside a running server.
+    // The lock of the accounts, shared, before anything opens `auth.sqlite`, and held until the
+    // store has closed: `held` is declared before `store`, so it drops after it. A restore holds it
+    // exclusive from its claim on the state root to its end, and replaces `auth.sqlite` in between,
+    // so a command beside it would change a database that is about to go, or leave its write-ahead
+    // log beside the restored one. So this refuses at once rather than waiting for a restore that
+    // can take minutes, and refuses too where a restore waits for the commands that hold the lock
+    // (its gate). A read refuses too: its open makes the files of the write-ahead log, and can
+    // migrate (ADR-176). Nothing in this function starts another process, which would keep the
+    // lock past this one ([`state::auth_lock`]).
+    let _held = match state::auth_lock::AuthLock::share_now(&roots.state.path)
+        .map_err(|error| error.to_string())?
+    {
+        state::auth_lock::Shared::Held(held) => held,
+        state::auth_lock::Shared::Busy => return Err(restore_running(roots)),
+    };
+    // A restore that stopped half-way lets the lock go and leaves its mark. Under the shared lock no
+    // restore can write the mark or clear it, so this answer holds for the whole command.
+    if state::backup::unfinished(&roots.state.path) {
+        return Err(restore_unfinished(roots));
+    }
+
+    // No lock of the state root, for a read or for a write. These commands work beside a running
+    // server, which holds no lock of the accounts.
     //
     // The state root's lock exists because two processes writing configuration
     // generations would each stage directories and flip one pointer without seeing the
@@ -97,7 +122,7 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
         Ok(())
     };
 
-    match command {
+    let outcome = match command {
         AccountCommand::List => list(&store),
         AccountCommand::Add {
             name,
@@ -118,7 +143,51 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
             password_file,
         } => settle(set_password(&store, &name, &password_file, now)),
         AccountCommand::Remove { name } => remove(&store, &name, now),
-    }
+    };
+    held_for_tests();
+    outcome
+}
+
+/// The refusal while a restore holds the gate of the accounts, which it holds from before it waits
+/// for the lock to its end.
+fn restore_running(roots: &Roots) -> String {
+    format!(
+        "a restore of this state root holds {}, and it can replace {}, so this command neither read \
+         nor changed an account. Run it again when the restore has finished",
+        roots.state.path.join(state::auth_lock::GATE).display(),
+        roots.state.path.join(state::auth::FILE).display()
+    )
+}
+
+/// The refusal after a restore that stopped half-way.
+fn restore_unfinished(roots: &Roots) -> String {
+    format!(
+        "a restore of this state root started and did not finish, so {} can belong to either \
+         installation, and the next run of that restore can replace it. This command neither read \
+         nor changed an account. Run the same archive again with tadoru restore --yes, with the \
+         passphrase file of the first run where it had one, then this command. The mark is {}",
+        roots.state.path.join(state::auth::FILE).display(),
+        state::backup::unfinished_path(&roots.state.path).display()
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test runs at the end of an account command on this thread, with the lock and the store
+    /// still held, so it can pause a real command there.
+    pub(crate) static HELD: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The end of an account command, where a test pauses it with the lock and the store still held.
+/// Outside tests it does nothing.
+fn held_for_tests() {
+    #[cfg(test)]
+    HELD.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook();
+        }
+    });
 }
 
 fn list(store: &AuthStore) -> Result<(), String> {
