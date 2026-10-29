@@ -469,11 +469,16 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       settings payload (`com.apple.dnsSettings.managed`, protocol `TLS`), because iOS has no
       setting for it. Either one passes the
       check.
-- [ ] Bound the age of a resumed TLS 1.2 session of DoT and DoH. rustls keeps its cache of sessions
+- [x] Bound the age of a resumed TLS 1.2 session of DoT and DoH. rustls keeps its cache of sessions
       by count and never by age, its ticket key turns only when a ticket is used, and a renewed
       TLS 1.2 ticket keeps the master secret, so a TLS 1.2 client can resume a session of any age,
       against RFC 9325 section 3.4. A test holds a session past the bound to a full handshake.
-      Found by the review of the TLS of the management API (ADR-100).
+      Found by the review of the TLS of the management API (ADR-100). Built as ADR-175: a store of
+      sessions of its own (`crates/server/src/sessions.rs`), 12 hours from the handshake that
+      stored a session, and no ticket that holds its own secret. RFC 9325 stays `partial`:
+      section 3.4 holds for DoT and DoH, and the ticket keys of DoQ, DoH3 and the doors still
+      change only when a ticket is used (the two lines below and `03-doq.md`). RFC 5077 stays
+      `partial`: DoT and DoH issue no RFC 5077 ticket now, and the client of feature 04 takes one.
 - [ ] Bound the whole life of a chain of TLS 1.3 resumptions of DoT and DoH. Each ticket ends 12
       hours after its handshake, but a client that resumes inside every 12 hours never makes a
       full handshake, and RFC 8446 section 4.6.1 recommends a limit on the chain. Each resumption
@@ -511,6 +516,12 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
   ClientHello after it also gets the new certificate.
 - A second connection with the ticket of the first resumes. This holds that the builder installs
   a store of sessions.
+- A TLS 1.2 session resumes a minute before its 12 hours end and not a minute after, on DoT and on
+  DoH, with a resumption in between. A TLS 1.3 ticket resumes a second before its 12 hours and
+  not a second after. The very ClientHello that resumed, sent again, gets a full handshake. A
+  client that resumes 20 times holds one entry of the store (`sessions.rs`). Fifty clients that
+  never resume leave fifty entries, and new clients past 4096 entries push out the session of a
+  client that resumes, beside a control one client short.
 - A reload with a changed file serves the next handshake, and a reload of a broken file keeps
   the old one.
 
