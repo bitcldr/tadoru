@@ -380,7 +380,7 @@ struct Running {
     /// The endpoint of a QUIC listener, closed with the no-error code of its protocol before its
     /// tasks are aborted. A client then learns at once that the connection ended, rather than at
     /// its idle timeout (`08-encrypted-transports/03-doq.md`).
-    quic: Option<(quinn::Endpoint, server::quic::Protocol)>,
+    quic: Option<(server::quic::Listening, server::quic::Protocol)>,
     /// The stop of a door, which is not aborted. Its task closes the listening socket, gives each
     /// open connection the bounded graceful shutdown of `api::tcp`, and ends on its own, so the
     /// answer to a request in flight still arrives (`10-web-console/01-console-listener.md`).
@@ -944,14 +944,14 @@ impl Listeners {
     }
 
     /// Stop installing certificates on `endpoint`, which is about to close.
-    fn forget_endpoint(&self, endpoint: &quinn::Endpoint) {
+    fn forget_endpoint(&self, endpoint: &server::quic::Listening) {
         let mut slots = self.slots();
         let served = &mut slots.served;
         if let Some(served) = served.as_mut() {
             let address = endpoint.local_addr().ok();
             served
                 .endpoints
-                .retain(|live| live.endpoint().local_addr().ok() != address);
+                .retain(|live| live.accepting().local_addr().ok() != address);
         }
     }
 
@@ -1582,7 +1582,7 @@ impl Listeners {
         protocol: server::quic::Protocol,
         tuning: server::quic::Tuning,
         service: DnsService,
-    ) -> Option<(JoinHandle<()>, quinn::Endpoint)> {
+    ) -> Option<(JoinHandle<()>, server::quic::Listening)> {
         let mut slots = self.slots();
         let served = &mut slots.served;
         let Some(served) = served.as_mut() else {
@@ -1600,7 +1600,8 @@ impl Listeners {
             }
         };
         drop(entered);
-        let endpoint = live.endpoint().clone();
+        let endpoint = live.accepting();
+        let accepting = live.accepting();
         served.endpoints.push(live);
         tracing::info!(%address, transport = protocol.label(), "listening");
 
@@ -1608,7 +1609,6 @@ impl Listeners {
         let max_udp_payload = self.max_udp_payload;
         let http = Arc::clone(&self.http);
         let serving = service.clone();
-        let accepting = endpoint.clone();
         let task = self.runtime.spawn(async move {
             match protocol {
                 server::quic::Protocol::Doq => {
@@ -2794,26 +2794,26 @@ pub(crate) mod tests {
             let served = slots.served.as_mut().unwrap();
             let crypto = served.quic.as_ref().unwrap().of(protocol);
             let config = server::quic::server_config(crypto, tuning, protocol);
-            let endpoint =
-                quinn::Endpoint::server(config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+            let bound = server::quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let listening = bound.endpoint(Some(config.clone())).unwrap();
             served.endpoints.push(server::quic::Live::new(
-                endpoint.clone(),
+                listening.clone(),
                 protocol,
                 tuning,
                 Some(config),
             ));
-            endpoint
+            listening
         };
-        let accepting = endpoint.clone();
-        tokio::spawn(async move {
-            while let Some(incoming) = accepting.accept().await {
-                tokio::spawn(async move {
-                    if let Ok(connection) = incoming.await {
-                        connection.closed().await;
-                    }
-                });
-            }
-        });
+        // The accept loop of the server, which holds each connection until the client closes it.
+        tokio::spawn(server::quic::accept(
+            endpoint.clone(),
+            protocol,
+            service.clone(),
+            |connection, admission| async move {
+                connection.closed().await;
+                drop(admission);
+            },
+        ));
         let address = endpoint.local_addr().unwrap();
         assert_eq!(leaf_over_quic(address).await, Some(made(0).leaf.clone()));
 

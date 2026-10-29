@@ -74,6 +74,14 @@ impl Protocol {
         }
     }
 
+    /// The transport of a query on this protocol: DoQ is `quic`, and HTTP/3 is `https`.
+    pub fn transport(self) -> pipeline::Transport {
+        match self {
+            Self::Doq => pipeline::Transport::Quic,
+            Self::Http3 => pipeline::Transport::Https,
+        }
+    }
+
     /// The name of the protocol in a log line.
     pub fn label(self) -> &'static str {
         match self {
@@ -185,6 +193,62 @@ pub fn server_config(
     config
 }
 
+/// An endpoint on a socket that [`bind`] opened, IPv6 only where it is IPv6, so a peer of it in the
+/// IPv4-mapped form is forged. [`Bound::endpoint`] makes one, and [`accept`] takes nothing else,
+/// so an endpoint on a socket of both families, whose IPv4 clients arrive in that form, cannot
+/// reach the accept loop that refuses them (`04-blocking-and-first-deploy/05-client-identity.md`).
+///
+/// It never gives the `quinn::Endpoint` out. A caller with the endpoint could `rebind` it to a
+/// socket of both families, or `set_server_config` it to a configuration that allows migration,
+/// and still hand the same `Listening` to [`accept`] (review RMC-001). So it answers its address
+/// and closes, and nothing else, and the configuration stays with [`Live`]. A caller outside this
+/// crate can read the address and close:
+///
+/// ```no_run
+/// fn stop(listening: &server::quic::Listening) -> std::io::Result<std::net::SocketAddr> {
+///     listening.close(quinn::VarInt::from_u32(0), b"");
+///     listening.local_addr()
+/// }
+/// ```
+///
+/// It cannot make one from a `quinn::Endpoint`:
+///
+/// ```compile_fail
+/// fn wrap(endpoint: quinn::Endpoint) -> server::quic::Listening {
+///     server::quic::Listening(endpoint)
+/// }
+/// ```
+///
+/// It cannot take the endpoint out of one:
+///
+/// ```compile_fail
+/// fn take(listening: &server::quic::Listening) -> quinn::Endpoint {
+///     listening.0.clone()
+/// }
+/// ```
+///
+/// And it cannot reach the endpoint under a running one:
+///
+/// ```compile_fail
+/// fn reach(live: &server::quic::Live) -> &quinn::Endpoint {
+///     live.endpoint()
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Listening(quinn::Endpoint);
+
+impl Listening {
+    /// The address the endpoint is on.
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+
+    /// Close every connection of the endpoint with `code` and `reason`, and accept no more.
+    pub fn close(&self, code: quinn::VarInt, reason: &[u8]) {
+        self.0.close(code, reason);
+    }
+}
+
 /// One running endpoint, with the configuration it started on.
 ///
 /// A change of certificate builds a new TLS configuration, and [`Live::install`] puts it on the
@@ -192,7 +256,7 @@ pub fn server_config(
 /// pointer swap that `tls::Live` does for DoT and DoH.
 #[derive(Clone)]
 pub struct Live {
-    endpoint: quinn::Endpoint,
+    endpoint: Listening,
     protocol: Protocol,
     tuning: Tuning,
     /// The configuration of [`server_config`] that the endpoint runs on. An install replaces its
@@ -206,7 +270,7 @@ impl Live {
     /// The endpoint, the protocol it serves, the tuning it was built with, and the configuration
     /// it started on.
     pub fn new(
-        endpoint: quinn::Endpoint,
+        endpoint: Listening,
         protocol: Protocol,
         tuning: Tuning,
         config: Option<quinn::ServerConfig>,
@@ -234,9 +298,9 @@ impl Live {
         Ok(Self::new(endpoint, protocol, tuning, config))
     }
 
-    /// The endpoint, for the accept loop and for its close.
-    pub fn endpoint(&self) -> &quinn::Endpoint {
-        &self.endpoint
+    /// The endpoint, for [`accept`], for its address and for its close.
+    pub fn accepting(&self) -> Listening {
+        self.endpoint.clone()
     }
 
     /// The protocol the endpoint serves, which picks the TLS configuration to install.
@@ -256,7 +320,7 @@ impl Live {
     /// configuration was served before.
     pub fn install(&mut self, crypto: Option<Arc<QuicServerConfig>>) {
         let Some(crypto) = crypto else {
-            self.endpoint.set_server_config(None);
+            self.endpoint.0.set_server_config(None);
             return;
         };
         let config = match self.config.take() {
@@ -266,7 +330,7 @@ impl Live {
             }
             None => server_config(crypto, self.tuning, self.protocol),
         };
-        self.endpoint.set_server_config(Some(config.clone()));
+        self.endpoint.0.set_server_config(Some(config.clone()));
         self.config = Some(config);
     }
 
@@ -276,7 +340,7 @@ impl Live {
     pub fn retune(&mut self, tuning: Tuning, crypto: Option<Arc<QuicServerConfig>>) {
         self.tuning = tuning;
         self.config = crypto.map(|crypto| server_config(crypto, tuning, self.protocol));
-        self.endpoint.set_server_config(self.config.clone());
+        self.endpoint.0.set_server_config(self.config.clone());
     }
 }
 
@@ -326,7 +390,7 @@ impl Bound {
     }
 
     /// Start the endpoint on the socket, serving `config`. It must run inside the runtime.
-    pub fn endpoint(self, config: Option<quinn::ServerConfig>) -> io::Result<quinn::Endpoint> {
+    pub fn endpoint(self, config: Option<quinn::ServerConfig>) -> io::Result<Listening> {
         let runtime = quinn::default_runtime()
             .ok_or_else(|| io::Error::other("no async runtime for the QUIC endpoint"))?;
         quinn::Endpoint::new(
@@ -335,6 +399,19 @@ impl Bound {
             self.socket,
             runtime,
         )
+        .map(Listening)
+    }
+}
+
+#[cfg(test)]
+impl Bound {
+    /// A socket of both families on `::`, which the server never opens, for a test that needs a
+    /// peer in the mapped form.
+    #[allow(clippy::expect_used)]
+    pub(crate) fn dual_stack() -> Self {
+        let socket = std::net::UdpSocket::from(crate::testing::dual_stack(socket2::Type::DGRAM));
+        let address = socket.local_addr().expect("a bound socket");
+        Self { address, socket }
     }
 }
 
@@ -391,12 +468,8 @@ impl Drop for Handshaking {
 /// Accept connection attempts until the endpoint closes, and serve each one with `serve`, under the
 /// limits of a running server. `serve` gets the connection after its handshake, with the places it
 /// holds. See [`accept_loop`] for the order of the checks.
-pub async fn accept<F, Fut>(
-    endpoint: quinn::Endpoint,
-    protocol: Protocol,
-    service: DnsService,
-    serve: F,
-) where
+pub async fn accept<F, Fut>(endpoint: Listening, protocol: Protocol, service: DnsService, serve: F)
+where
     F: Fn(quinn::Connection, Admission) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
@@ -408,6 +481,7 @@ pub async fn accept<F, Fut>(
 /// A QUIC attempt arrives before anything proves its source address, unlike a TCP accept. So the
 /// checks run in this order (`08-encrypted-transports/03-doq.md`):
 ///
+/// 0. A peer in the IPv4-mapped form is ignored and counted, before anything else reads it.
 /// 1. A full budget refuses the attempt.
 /// 2. An unproven address gets a Retry where the endpoint is busy with handshakes or the client
 ///    is at its cap. A Retry costs this server no state.
@@ -419,7 +493,7 @@ pub async fn accept<F, Fut>(
 /// The permit comes after the handshake, unlike on TCP, so a forged source address cannot spend
 /// the cap of the address it names.
 pub(crate) async fn accept_loop<F, Fut>(
-    endpoint: quinn::Endpoint,
+    Listening(endpoint): Listening,
     protocol: Protocol,
     service: DnsService,
     limits: Limits,
@@ -438,7 +512,14 @@ pub(crate) async fn accept_loop<F, Fut>(
 
     while let Some(incoming) = endpoint.accept().await {
         while serving.try_join_next().is_some() {}
-        let client = incoming.remote_address();
+        // A peer in the mapped form is a forged IPv6 source on this IPv6 only socket. It is ignored
+        // before anything counts it or answers it, so it costs no state and gets no Retry
+        // (`04-blocking-and-first-deploy/05-client-identity.md`).
+        let Some(client) = crate::peer_of(incoming.remote_address(), protocol.transport().label())
+        else {
+            incoming.ignore();
+            continue;
+        };
         let proven = incoming.remote_address_validated();
 
         // Step 1 looks for a free place and takes none. This loop is the one task that takes a
@@ -592,9 +673,18 @@ mod tests {
         root: rustls::pki_types::CertificateDer<'static>,
         protocol: Protocol,
     ) -> quinn::Endpoint {
+        client_on("127.0.0.1:0", root, protocol)
+    }
+
+    /// [`client`], on the address `local`.
+    fn client_on(
+        local: &str,
+        root: rustls::pki_types::CertificateDer<'static>,
+        protocol: Protocol,
+    ) -> quinn::Endpoint {
         let tls = testing::client_trusting(root, &[protocol.alpn()]);
         let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
-        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let mut endpoint = quinn::Endpoint::client(local.parse().unwrap()).unwrap();
         endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
         endpoint
     }
@@ -619,30 +709,30 @@ mod tests {
         let (first, first_root) = testing::another_certified();
         let (second, second_root) = testing::another_certified();
         let config = server_config(crypto(first, Protocol::Doq).unwrap(), TUNING, Protocol::Doq);
-        let endpoint =
-            quinn::Endpoint::server(config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
-        let address = endpoint.local_addr().unwrap();
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let listening = bound.endpoint(Some(config.clone())).unwrap();
         // The server accepts each attempt, so a handshake runs.
-        let accepting = endpoint.clone();
-        tokio::spawn(async move {
-            while let Some(incoming) = accepting.accept().await {
-                tokio::spawn(async move {
-                    if let Ok(connection) = incoming.await {
-                        connection.closed().await;
-                    }
-                });
-            }
-        });
+        tokio::spawn(accept_loop(
+            listening.clone(),
+            Protocol::Doq,
+            DnsService::new(),
+            Limits::SERVED,
+            |connection: quinn::Connection, admission| async move {
+                connection.closed().await;
+                drop(admission);
+            },
+        ));
 
         assert!(connects(first_root.clone(), address).await);
         assert!(!connects(second_root.clone(), address).await);
 
-        let mut live = Live::new(endpoint.clone(), Protocol::Doq, TUNING, Some(config));
+        let mut live = Live::new(listening, Protocol::Doq, TUNING, Some(config));
         live.install(Some(crypto(second, live.protocol()).unwrap()));
 
         assert!(connects(second_root, address).await);
         assert!(!connects(first_root, address).await);
-        endpoint.close(quinn::VarInt::from_u32(0), b"");
+        live.accepting().close(quinn::VarInt::from_u32(0), b"");
     }
 
     /// The limits of the tuning and of the protocol reach the configuration that quinn reads.
@@ -685,7 +775,23 @@ mod tests {
             TUNING,
             Protocol::Doq,
         );
-        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        serving_on(
+            bind("127.0.0.1:0".parse().unwrap()).unwrap(),
+            limits,
+            service,
+            config,
+            root,
+        )
+    }
+
+    /// [`serving`], on `bound`, with `config` and the `root` that signed it.
+    fn serving_on(
+        bound: Bound,
+        limits: Limits,
+        service: DnsService,
+        config: quinn::ServerConfig,
+        root: rustls::pki_types::CertificateDer<'static>,
+    ) -> (SocketAddr, rustls::pki_types::CertificateDer<'static>) {
         let address = bound.address();
         let endpoint = bound.endpoint(Some(config)).unwrap();
         tokio::spawn(accept_loop(
@@ -774,6 +880,63 @@ mod tests {
         });
         assert_eq!(tally.unlabelled(telemetry::QUIC_RETRIES), 1);
         assert_eq!(tally.of(telemetry::QUIC_REFUSED, "reason", "budget"), 0);
+    }
+
+    /// An attempt from a peer in the mapped form is ignored at the accept and counted, before the
+    /// cap and the Retry. The endpoint sends a Retry to every unproven address, with 0 handshakes
+    /// at once, and the cap of one connection is full for that peer, so a drop after either one
+    /// would count nothing, or send a Retry. The endpoint is on a test socket of both families, so
+    /// 127.0.0.1 reaches it as `::ffff:127.0.0.1`. An attempt from `::1`, which gets its Retry and
+    /// connects, is the control.
+    #[test]
+    fn a_peer_in_the_mapped_form_is_ignored_before_the_cap_and_the_retry() {
+        if !testing::ipv6_loopback() {
+            return;
+        }
+        let tally = testing::Tally::default();
+        counted(&tally, async {
+            let service = DnsService::new();
+            service.reload(
+                1,
+                pipeline::Settings {
+                    rates: tadoru_core::RateLimits::off().with_connections(1),
+                    ..pipeline::Settings::default()
+                },
+            );
+            let _held = service.admit_connection("::ffff:127.0.0.1".parse().unwrap());
+            let (certified, root) = testing::another_certified();
+            let config = server_config(
+                crypto(certified, Protocol::Doq).unwrap(),
+                TUNING,
+                Protocol::Doq,
+            );
+            let limits = Limits {
+                handshakes: 0,
+                ..Limits::SERVED
+            };
+            let (address, root) = serving_on(Bound::dual_stack(), limits, service, config, root);
+            let mapped = client_on("127.0.0.1:0", root.clone(), Protocol::Doq);
+            let attempt = mapped.connect(
+                SocketAddr::from(([127, 0, 0, 1], address.port())),
+                "example.test",
+            );
+            let attempt = tokio::time::timeout(Duration::from_secs(1), attempt.unwrap()).await;
+            assert!(attempt.is_err(), "the mapped peer connected");
+            assert_eq!(
+                tally.unlabelled(telemetry::QUIC_RETRIES),
+                0,
+                "a Retry went to it"
+            );
+            let native = client_on("[::1]:0", root, Protocol::Doq);
+            let attempt = native.connect(
+                SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], address.port())),
+                "example.test",
+            );
+            let connected = tokio::time::timeout(Duration::from_secs(5), attempt.unwrap()).await;
+            assert!(connected.expect("the control ends").is_ok(), "the control");
+        });
+        assert!(tally.of(telemetry::FORGED_PEERS, "transport", "quic") >= 1);
+        assert_eq!(tally.unlabelled(telemetry::QUIC_RETRIES), 1);
     }
 
     /// A client at its cap gets a Retry while its address is unproven, and a refusal once it
