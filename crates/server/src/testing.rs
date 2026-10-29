@@ -423,3 +423,49 @@ pub(crate) fn dual_stack(kind: socket2::Type) -> socket2::Socket {
     socket.bind(&any.into()).expect("a free port");
     socket
 }
+
+/// A UDP relay on 127.0.0.1 in front of a QUIC endpoint of both families on `port`. It carries the
+/// packets of its client over `::1` until the flag it answers is set, and over 127.0.0.1 after, so
+/// the endpoint sees the connection move to `::ffff:127.0.0.1`. Every packet of the endpoint goes
+/// back to the client. Answers the address a client connects to.
+pub(crate) async fn moving_relay(
+    port: u16,
+) -> (std::net::SocketAddr, Arc<std::sync::atomic::AtomicBool>) {
+    let bind = |text: &'static str| async move {
+        tokio::net::UdpSocket::bind(text).await.expect("a socket")
+    };
+    let (front, six, four) = (
+        bind("127.0.0.1:0").await,
+        bind("[::1]:0").await,
+        bind("127.0.0.1:0").await,
+    );
+    six.connect(("::1", port)).await.expect("a route");
+    four.connect(("127.0.0.1", port)).await.expect("a route");
+    let relay = front.local_addr().expect("an address");
+    let moved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let moving = Arc::clone(&moved);
+    tokio::spawn(async move {
+        let mut client = None;
+        let mut up = vec![0u8; 65536];
+        let (mut down_six, mut down_four) = (vec![0u8; 65536], vec![0u8; 65536]);
+        loop {
+            let down = tokio::select! {
+                Ok((len, from)) = front.recv_from(&mut up) => {
+                    client = Some(from);
+                    let back = match moving.load(std::sync::atomic::Ordering::SeqCst) {
+                        true => &four,
+                        false => &six,
+                    };
+                    let _ = back.send(&up[..len]).await;
+                    continue;
+                }
+                Ok(len) = six.recv(&mut down_six) => &down_six[..len],
+                Ok(len) = four.recv(&mut down_four) => &down_four[..len],
+            };
+            if let Some(client) = client {
+                let _ = front.send_to(down, client).await;
+            }
+        }
+    });
+    (relay, moved)
+}
