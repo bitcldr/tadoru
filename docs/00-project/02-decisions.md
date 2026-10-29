@@ -7113,3 +7113,85 @@ Findings R5A-004 and R5AA-003 of the review of that task.
   - `01-serial-witness.md`, `03-ixfr.md` and the row of `serials.sqlite` in
     `docs/00-project/05-storage-layout.md` state the two limits. `manual/troubleshooting.md` names
     the refusal of a full quarantine with the commands of task 13.
+
+## ADR-176: An account command and a restore take `auth.gate` and `auth.lock`, shared and exclusive, and a start reads the mark of a restore again under its claim (adds to ADR-026 and ADR-027)
+
+Decided 2026-10-29 by the maintainer, with the task of `03-config-store-and-api/14-backup-restore.md`
+that keeps an account change out of a restore. The lane folded in the plan pass of Codex (AL-001 to
+AL-009), and the review of the code added the gate of point 3 (RAL-001) and the make of point 1
+(RAL-003).
+
+- **Context:**
+  - ADR-026 lets `tadoru accounts` run with no lock, beside a running server, because SQLite
+    orders its statements. A restore replaces `auth.sqlite`: it removes the write-ahead log and
+    the shared-memory file of the database there, copies the restored file beside it and renames
+    it over it. An account command between the claim of the restore and that rename changes a
+    database that is about to go, and says that it worked. One that holds the database open across
+    the rename can leave its write-ahead log beside the restored database, where the next open can
+    replay pages of the other database. A read does it too, because an open makes those files and
+    can migrate.
+  - The running server never meets a restore: both take the lock of the state root, one try and
+    no wait. But a start read the mark of a restore before it took that lock. A restore could
+    claim the root in between, replace files and stop, and the start then served the mixture.
+  - A restore with the passphrase that stopped among its files could be finished by a run without
+    it. That run left the sealed files as they were and cleared the mark over a mixture. The mark
+    named the archive and not what a run restores.
+- **Decision:**
+  1. `auth.lock` and `auth.gate` are empty files in the state root, each with an advisory `flock`,
+     under the rules of `prune.lock` (ADR-151): no link followed, a regular file, the inode checked
+     after a hold that waited. An account command and a restore make them where they are missing,
+     with mode 0644. A maker writes a new file under a name of its own, sets its mode, and links it
+     to the name, so a maker that dies leaves no file of another mode under the name, such as a
+     file of root that the user of the server cannot open. The server neither makes them nor holds
+     them, because the lock of the state root keeps a restore away from a running server. The
+     server makes `prune.lock` the same way. On a file system that refuses a hard link the make
+     fails and says so: the state root must allow hard links, and a make under the name would bring
+     back the file of the umask.
+  2. Every `tadoru accounts` subcommand, `list` included, holds `auth.lock` shared from before it
+     opens `auth.sqlite` until the store has closed. Where a restore holds it, the command refuses
+     at once and says that it neither read nor changed an account. It does not wait, because a
+     restore can take minutes. Under the lock it reads the mark of a restore, and refuses where a
+     restore stopped half-way.
+  3. A restore, a preview included, takes `auth.gate` exclusive and then `auth.lock` exclusive
+     right after its claim on the state root, and holds both to its end. It waits for each, and
+     says so once. An account command takes `auth.gate` shared with no wait, then `auth.lock`
+     shared with no wait, and then lets the gate go. It refuses where either is busy. A `flock`
+     gives an exclusive hold that waits no turn before a new shared hold, so without the gate a
+     command that starts while a restore waits would take `auth.lock` beside the commands that
+     hold it, change a database that the restore then replaces, and a steady run of commands could
+     hold the restore off for ever. Once the restore holds the gate, no new command starts, and the
+     restore waits only for the commands that already hold `auth.lock`. A command holds the gate
+     only for the moment between its two holds. So commands hold a restore off at the gate only
+     where each starts before the one before it has let the gate go, with no gap, for as long as
+     the restore waits, which no person at a shell does. The order is the lock of the state root,
+     then `auth.gate`, then `auth.lock`, then `prune.lock`. An account command holds the gate with
+     no wait and the lock with no wait, and takes no other lock, so no cycle can form.
+  4. A start reads the mark of a restore before it takes the lock of the state root, for a clear
+     refusal, and again after it. Under the claim no restore runs, so the second answer holds.
+  5. The mark of a restore names the files that its run left sealed. A run may finish the restore
+     only where it leaves no file sealed that the first run did not, so a run can restore more than
+     the first, never less. A mark from before this rule names none.
+  6. No code that holds `auth.gate`, `auth.lock` or `prune.lock` starts another process. A forked child keeps
+     the open file, and with it the lock, after its parent ends. `O_CLOEXEC` helps only at an exec.
+- **Why not `auth.lock` alone:** Linux gives no preference to an exclusive `flock` that waits, so
+  a new shared hold goes past it, as point 3 says. Review found it (RAL-001).
+- **Why not `prune.lock`:** only the server makes it, so a state root where no server started has
+  none, and an account command would make the prune skip its ticks.
+- **Why not the mark alone:** a check of the mark and a later write is a race with the restore that
+  writes it, and a change before the mark is lost as well.
+- **Why not a lock on `auth.sqlite`:** the restore renames a new inode over the name. A lock on the
+  old inode stops nobody who opens the new one.
+- **Why not the lock of the state root:** an account command cannot tell a restore from a running
+  server where it is held, and ADR-026 keeps the commands beside a server.
+- **Consequences:**
+  - ADR-026 point 1 stays true: no account command takes the lock of the state root. Its point 6
+    gains `auth.gate` and `auth.lock` in the order of the locks of a restore.
+  - An account command during a restore, or after one that stopped, is refused, and a person runs
+    it again. A change made before the claim of a restore belongs to the installation that the
+    restore replaces, as before.
+  - A restore waits behind a stuck account command, and says so. Ending the restore there replaces
+    nothing. While it waits, a new account command is refused rather than run beside it.
+  - A maker killed between its new file and the link leaves that file, empty, under its own name
+    beside the lock. Deleting it costs nothing.
+  - A retry of a restore needs the passphrase file of the first run where the first run had one.
+  - The fix of points 4 and 5 is older than this decision: the plan pass found both.
