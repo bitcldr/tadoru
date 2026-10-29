@@ -1644,6 +1644,32 @@ A loop is the case no check can catch. If the router forwards that suffix back t
 side waits for the other and the client sees the timeout. Nothing in this server can see the other
 half, so the answer is a rule on the router.
 
+## A name that answers SERVFAIL because of its aliases
+
+One name answers SERVFAIL for every client, whatever its group, and a query with an OPT record
+reads Extended DNS Error 0 with the text `an upstream answer whose alias chain cannot be read`. The
+name's zone is broken, and every server this one asked gave the same broken answer. Three shapes do
+it: a name that is an alias and holds other data as well, which the DNS forbids; a name with two
+CNAMEs that lead to two places; and a chain of more than 16 aliases in one answer. A name is an
+alias where it holds a CNAME, and where a DNAME above it rewrites it, even into a name too long to
+exist. A client would follow
+one of two answers, or names no rule of this server read, so this server takes the answer from
+nobody and asks the next upstream or name server first.
+
+`dig` straight at the upstream shows the answer as it arrives:
+
+```bash
+dig @9.9.9.9 www.example.com A +noall +answer
+```
+
+`dns_upstream_failures_total{reason="unwalkable"}` counts it per upstream reply, and
+`dns_unwalkable_answers_total` per name server reply in the recursive mode. Per question, the
+failure the client got goes to `dns_forward_failures_total{reason="unwalkable"}`, or to
+`dns_recursion_failures_total{reason="unwalkable"}` in the recursive mode. The reason is
+`unwalkable` wherever one upstream sent such an answer and no upstream sent a failure code,
+whatever the others did. The failure is cached like any other, so the name answers SERVFAIL for a
+while after the zone is fixed. The owner of the zone is the one who can fix it.
+
 ## A private address from a forwarded suffix is not refused
 
 `rebind_protection` refuses an answer from outside that points at a private address. A suffix you
@@ -2551,7 +2577,9 @@ the data sends a referral. So that upstream is not a recursive resolver.
 The server does not pass a referral on to the client. It asks the next upstream. If every upstream
 sends a referral, the client gets SERVFAIL. Each referral adds one to `dns_upstream_failures_total`
 with `reason="referral"`. Where every upstream failed, `dns_forward_failures_total` goes up with
-the reason of the last upstream that failed, so `referral` where that one sent a referral. If an
+the reason of the last upstream that failed, so `referral` where that one sent a referral. One
+reason comes first: `unwalkable`, where any upstream sent an answer whose alias chain cannot be
+read ([below](#a-name-that-answers-servfail-because-of-its-aliases)). If an
 upstream answered with a failure code, such as SERVFAIL, the client gets that code. Then
 `dns_upstream_rejections_total` counts the code, and `dns_forward_failures_total` goes up with
 `reason="rejected"`.

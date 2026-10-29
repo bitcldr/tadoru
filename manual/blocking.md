@@ -258,12 +258,16 @@ rather than sent. A longer chain hides a name this server did not test.
 A query whose type is CNAME is the one query with no second test. It asks for the alias record
 itself, so the answer stops there and the chain behind it is the client's business.
 
-Three answers are refused for the same reason. An answer with two different aliases of one name has
-no single chain, because the client picks whichever record comes first. An answer with more hops
-than the walk covers holds a name no rule was read against. An answer rewritten by a DNAME record,
-with no alias beside it, leads a client to a name this server cannot read. A server with no
-blocking rule at all refuses none of them: with nothing to block, there is nothing for a chain to
-hide. A failed answer is not blocked either, because the names it carries resolved for nobody.
+Three answers are refused for every client, whatever its group, and whether or not anything
+blocks. An answer with two different aliases of one name has no single chain, because the client
+picks whichever record comes first. An answer with more hops than the walk covers holds a name no
+rule was read against. A name that holds an alias and other data as well says two things, which the
+DNS forbids. This server asks another upstream or name server for each of them, and answers
+SERVFAIL with Extended DNS Error 0 where none gives a clean answer
+([Troubleshooting](troubleshooting.md#a-name-that-answers-servfail-because-of-its-aliases)). An
+answer rewritten by a DNAME record, with no alias beside it, leads a client to a name this server
+cannot read, and it is refused where a blocking rule could read the chain. A failed answer is not
+blocked either, because the names it carries resolved for nobody.
 
 The first blocked name in chain order is the one that matched. An allow entry exempts the name it
 is about and nothing else. So an allowed name in the middle of a chain does not clear a block
