@@ -85,3 +85,9 @@ caches, fast purge propagation.
 - A move of a serial past the serial witness depends on inputs of one node. So each replicated zone
   change carries its chosen apex, serial and digest, or the witness becomes shared
   (`12-zone-replication/01-serial-witness.md`).
+- Incremental zone transfers are for one node (ADR-195). A cluster keeps `pipeline::Settings::ixfr`
+  at `Whole`, so every IXFR gets the whole zone. This phase opens `Incremental` for a cluster only
+  once each replicated zone change carries its apex, serial and digest. The whole-zone time of each
+  apex, the quarantine rows of `serials.sqlite`, then travels with the witness. A test moves a
+  secondary between two nodes and holds its copy to one served version
+  (`12-zone-replication/03-ixfr.md`).
