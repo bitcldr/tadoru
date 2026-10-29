@@ -30732,6 +30732,131 @@ mod tests {
             }
         }
 
+        /// A claimed client in the IPv4-mapped form meets ECS as the IPv4 address it holds: its
+        /// outbound option is of family 1 at the IPv4 width, 24 bits, and an option it sends is
+        /// honoured by an IPv4 trust range. The NAT64 form and the translated form of the same
+        /// address are IPv6 addresses: no option of family 1 leaves for them, and the IPv4 range
+        /// trusts no option they send, so none leaves either. A peer cannot be in the mapped form
+        /// (`PeerAddress`), so the claim is the one way the form reaches ECS.
+        #[tokio::test]
+        async fn a_mapped_claim_meets_ecs_as_its_ipv4_address() {
+            // The zone at 192.0.2.53 keeps the subnet of each query, and answers with SCOPE 0, so
+            // no answer is tailored and each case asks its own name.
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let zone = socket.local_addr().unwrap();
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let keeping = Arc::clone(&seen);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let option = query.edns.as_ref().and_then(Edns::client_subnet);
+                    let option = option.and_then(Result::ok);
+                    keeping
+                        .lock()
+                        .unwrap()
+                        .push(option.map(|option| (option.address(), option.source())));
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    reply.answers.push(Record::new(
+                        query.questions[0].name.clone().into_owned(),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::A(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+                    ));
+                    if let Some(option) = option {
+                        reply.edns = Some(Edns::new(1232).with_client_subnet(Some(&option)));
+                    }
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), referring_root().await)
+            .with_route(std::net::Ipv4Addr::new(192, 0, 2, 53).into(), zone);
+            let service = DnsService::new();
+            service.reload(
+                1,
+                Settings {
+                    walk: Some(WalkBase::Root(walk)),
+                    encrypted_recursion: everybody(),
+                    subnets: tadoru_core::SubnetPolicy::new(
+                        Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
+                        true,
+                        vec![dns_proto::IpNet::parse("93.184.216.0/24").unwrap()],
+                    ),
+                    ..settings()
+                },
+            );
+            let behind = |client: &str| {
+                QueryContext {
+                    client: crate::tests::peer("192.0.2.200:40000".parse().unwrap()),
+                    ..context(Transport::Https)
+                }
+                .with_client_address(client.parse().unwrap())
+                .unwrap()
+            };
+            let carrying = |text: &str| {
+                let mut message = Message::parse(&query(text)).unwrap().into_owned();
+                let option = subnet("94.1.1.0", 24);
+                message.edns = Some(Edns::new(1232).with_client_subnet(Some(&option)));
+                let mut out = Vec::new();
+                message.write(&mut out).unwrap();
+                out
+            };
+            // Ask `asked` behind the proxy for `client`, see NOERROR, and answer the subnet of the
+            // query that this case sent to the zone, which must be one more than before it.
+            let asking = |asked: &[u8], client: &str, case: &str| {
+                let (asked, ctx, case) = (asked.to_vec(), behind(client), case.to_owned());
+                let (service, seen) = (&service, &seen);
+                async move {
+                    let before = seen.lock().unwrap().len();
+                    let mut out = Vec::new();
+                    service.handle(&asked, ctx, &mut out).await;
+                    let rcode = Message::parse(&out).unwrap().rcode();
+                    assert_eq!(rcode, Rcode::NOERROR, "{case}");
+                    let seen = seen.lock().unwrap();
+                    assert!(seen.len() > before, "{case}: the zone was not asked");
+                    *seen.last().unwrap()
+                }
+            };
+            let mapped = "::ffff:93.184.216.34";
+            let ipv6 = |address: &str| address.parse::<std::net::IpAddr>().unwrap().is_ipv6();
+            for (case, client, asked, sent) in [
+                (
+                    "a",
+                    mapped,
+                    query("a.example.test"),
+                    Some(("93.184.216.0", 24)),
+                ),
+                (
+                    "b",
+                    mapped,
+                    carrying("b.example.test"),
+                    Some(("94.1.1.0", 24)),
+                ),
+                ("c", "64:ff9b::5db8:d822", carrying("c.example.test"), None),
+                ("d", "::ffff:0:5db8:d822", carrying("d.example.test"), None),
+            ] {
+                let last = asking(&asked, client, case).await;
+                let want = sent.map(|(address, bits)| (address.parse().unwrap(), bits));
+                assert_eq!(last, want, "{case}: {client}");
+            }
+            for (case, client) in [("e", "64:ff9b::5db8:d822"), ("f", "::ffff:0:5db8:d822")] {
+                let last = asking(&query(&format!("{case}.example.test")), client, case).await;
+                assert!(
+                    last.is_none_or(|(address, _)| ipv6(&address.to_string())),
+                    "{case}: {client} sent {last:?}"
+                );
+            }
+        }
+
         /// The service of the tailoring tests: the referring root, a zone that echoes SCOPE
         /// `scope`, and the outbound direction on at 24 and 56 bits, with `trusted` honoured.
         pub(super) async fn tailoring_service(

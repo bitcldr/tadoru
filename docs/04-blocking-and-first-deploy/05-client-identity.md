@@ -450,7 +450,7 @@ content is keyed by the source and its settings rather than by a revision number
       that moves from `::1` to 127.0.0.1 see no answer and no query in the pipeline, and fail with
       migration on (review RM-002, RMA-005, RMC-001). `manual/encrypted-dns.md` says a client
       that moves opens a new connection.
-- [ ] A claim in the mapped form, from a PROXY header or an HTTP header, meets ECS as the IPv4
+- [x] A claim in the mapped form, from a PROXY header or an HTTP header, meets ECS as the IPv4
       address it holds: the outbound option is of family 1 at the IPv4 width, and an IPv4 trust
       range honours its inbound option. NAT64 and the translated form are IPv6 (MP-002).
 
@@ -496,6 +496,19 @@ content is keyed by the source and its settings rather than by a revision number
   `kids-tablet` is still on the disk.
 - **A database from before the migration opens.** The row it already held reads back with no
   client name rather than with `default`, because nothing recorded one.
+- **A peer in the mapped form is never a client.** `PeerAddress` refuses every address of
+  `::ffff:0:0/96` in a sample of both families and at both ends of the range, and keeps its
+  neighbours, NAT64, the translated and the compatible forms. On a test socket of both families,
+  UDP, the TCP accept, `serve_stream`, the QUIC accept and the doors of the API each drop it and
+  count it, while `::1` on the same socket is answered. Each drop runs before the cap that a full
+  test sets, and the QUIC drop before the Retry.
+- **A QUIC connection does not move.** A DoQ stream and an HTTP/3 request that end after a move to
+  a mapped path get no answer, and the pipeline never reads their query, also where the
+  configuration given to the endpoint asked for migration.
+- **A mapped claim meets ECS as IPv4.** Behind a trusted proxy, `::ffff:93.184.216.34` sends
+  `93.184.216.0/24`, and its own option is honoured by an IPv4 trust range. Without the unmapping
+  the option left as `::/56`. NAT64 and the translated form send no option of family 1. Each case
+  is answered NOERROR and reaches the zone.
 
 ## References
 
