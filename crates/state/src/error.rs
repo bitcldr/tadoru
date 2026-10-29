@@ -108,13 +108,30 @@ pub enum StoreError {
     /// a write over it fails with this.
     #[error(
         "the serial witness of {apex} holds serial {serial}, at or past 2^31 from its first \
-         serial {first}, which no write of this server makes"
+         serial {first}, which no write of this server makes. Run `tadoru zone witness reset \
+         {apex}` with the server stopped to start its history again"
     )]
     WitnessPastBound {
         /// The apex as text.
         apex: String,
         /// The apex in lowercased wire form, the key of the row.
         wire: Vec<u8>,
+        first: u32,
+        serial: u32,
+    },
+
+    /// A row of the copy of the serial witness in an archive holds a last serial at or past 2^31
+    /// from its first serial. No write makes such a row, so the copy is damaged, and a restore
+    /// merges nothing of it. A row left out could let the apex start a new history.
+    #[error(
+        "the copy of the serial witness in the archive holds serial {serial} of {apex}, at or \
+         past 2^31 from its first serial {first}, which no write of this server makes. Restore \
+         another archive, or run `tadoru zone witness reset {apex}` on the node that made the \
+         archive and back it up again"
+    )]
+    WitnessCopyPastBound {
+        /// The apex as text.
+        apex: String,
         first: u32,
         serial: u32,
     },

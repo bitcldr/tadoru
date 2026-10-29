@@ -1,0 +1,254 @@
+//! The merge of the copy of `serials.sqlite` from an archive into the witness of this node
+//! (ADR-194 Decision 13, `docs/12-zone-replication/01-serial-witness.md`, "Backup and restore").
+//!
+//! A restore never replaces the witness, because the witness says what this node served. It merges
+//! the copy row by row, through the kind `import` of the table of transitions alone. The merge
+//! only raises a row: F stays, W never goes back, the digest stays at an equal W, and a fence stays.
+//! Where two histories of an apex meet, the row is fenced, and only an audited command lifts it.
+//!
+//! A copy of another lineage, or of a store with a lost history, says nothing that this node
+//! served. So each row that it adds or changes comes in fenced. A copy with a lost history carries
+//! its mark into this witness, so every apex with no row stops too (ADR-197).
+
+use rusqlite::params;
+
+use super::{
+    MAX_WITNESS_ROWS, SerialWitness, WitnessContent, WitnessFile, WitnessRow, WitnessState,
+    WitnessWrite, apex_text, apply, content, inside_bound, is_ahead, is_inside_bound, read_file,
+    stored,
+};
+use crate::error::StoreError;
+
+/// Which rule of the merge a row took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeKind {
+    /// The witness had no row of the apex. The row of the copy comes in, fenced where the history
+    /// of the witness is lost (SWF-001) or the copy has another lineage (SWC-002).
+    New,
+    /// Both rows have one first serial. W becomes the one of the two that is ahead, and the digest
+    /// goes with it. At an equal W, the row of the witness stays (SWE-001).
+    OneFirst,
+    /// The two rows have two first serials. The row keeps the first serial of the witness, takes
+    /// the W of the copy where it is ahead and inside the bound, and comes in fenced.
+    TwoFirsts,
+    /// The two rows have two first serials, and the W of the copy lies at or past the bound from
+    /// the first serial of the witness, ahead of the W of the witness or exactly 2^31 from it. The
+    /// row keeps the first serial and W of the witness, and comes in fenced (RSA-006). The preview
+    /// names the W of the copy, which a `raise` or a `reset` must pass. A W of the copy that is
+    /// behind the W of the witness is [`MergeKind::TwoFirsts`]: the next serial passes it.
+    TwoFirstsPastBound,
+}
+
+/// The merge of one apex of the copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedRow {
+    /// The apex in lowercased wire form.
+    pub apex: Vec<u8>,
+    pub kind: MergeKind,
+    /// The row of the witness before the merge, or `None`.
+    pub local: Option<WitnessContent>,
+    /// The row of the copy.
+    pub archive: WitnessContent,
+    /// The row after the merge.
+    pub merged: WitnessContent,
+}
+
+/// What a merge did, or what it would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitnessMerge {
+    /// Each apex of the copy, in the order of the apex.
+    pub rows: Vec<MergedRow>,
+    /// The store row of the copy: its lineage and its mark of a lost history. A lineage other than
+    /// the one of this witness fenced each row that the copy added or changed.
+    pub copy: WitnessFile,
+    /// The merge set the mark of a lost history of this witness, because the copy holds one and
+    /// this witness did not.
+    pub marked_lost: bool,
+}
+
+/// Whether a merge keeps what it wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Run {
+    Commit,
+    Preview,
+}
+
+impl SerialWitness {
+    /// Merge `copy`, the witness of an archive, into this one, in one transaction, at `now`, and
+    /// give what changed. The lineage of this witness stays.
+    ///
+    /// Before any write, it counts the union of the apexes of the two, and refuses a union past
+    /// [`MAX_WITNESS_ROWS`]. Where the copy holds a mark of a lost history and this witness does
+    /// not, the merge sets the mark of this witness at `now`, before the rows (ADR-197). Each row
+    /// of the copy then merges by the rules of [`MergeKind`]. A fence comes first: a fenced row on
+    /// either side, or two first serials, give a fenced row (SWF-002). In a witness with a lost
+    /// history, and for a copy of another lineage (SWC-002), a row that the merge adds or changes
+    /// comes in fenced, and a row that it leaves as it was keeps its state (RSA-005).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::WitnessFull`] for a union past the limit, [`StoreError::WitnessCopyPastBound`]
+    /// for a row of the copy at or past the bound, and [`StoreError::WitnessPastBound`] for a row
+    /// of this witness past the bound that a row of the copy meets. Each changes nothing.
+    pub fn merge(&self, copy: &SerialWitness, now: i64) -> Result<WitnessMerge, StoreError> {
+        self.merge_copy(copy, now, Run::Commit)
+    }
+
+    /// What [`SerialWitness::merge`] would do, from a transaction that is rolled back, with the
+    /// same refusals: the preview of a restore reads it. It writes nothing that stays, the mark of
+    /// a lost history included, and spends no armed seam. It gives the answer of the merge only
+    /// where neither witness changes between the two.
+    pub fn preview_merge(
+        &self,
+        copy: &SerialWitness,
+        now: i64,
+    ) -> Result<WitnessMerge, StoreError> {
+        self.merge_copy(copy, now, Run::Preview)
+    }
+
+    fn merge_copy(
+        &self,
+        copy: &SerialWitness,
+        now: i64,
+        run: Run,
+    ) -> Result<WitnessMerge, StoreError> {
+        // The copy reads whole before this witness locks, so a copy that is this witness does not
+        // wait on its own lock.
+        let copy_file = copy.file()?;
+        let archive = copy.read_all()?;
+        if let Some(row) = archive.past_bound.first() {
+            return Err(StoreError::WitnessCopyPastBound {
+                apex: apex_text(&row.apex).unwrap_or_default(),
+                first: row.first,
+                serial: row.serial,
+            });
+        }
+        // A merge is a write, so it spends an armed seam as a batch does (RSA-009).
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        let fail = run == Run::Commit
+            && self
+                .fail_next
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        let file = read_file(&transaction)?
+            .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))?;
+
+        // The preflight of the union of the apexes, before any write (SWR-005).
+        let locals = archive
+            .rows
+            .iter()
+            .map(|row| stored(&transaction, &row.apex))
+            .collect::<Result<Vec<_>, _>>()?;
+        let held: i64 = transaction
+            .query_row("SELECT COUNT(*) FROM witness", [], |row| row.get(0))
+            .map_err(|error| StoreError::failed("counting the witness", &error))?;
+        let union = usize::try_from(held)
+            .unwrap_or(usize::MAX)
+            .saturating_add(locals.iter().filter(|local| local.is_none()).count());
+        if union > MAX_WITNESS_ROWS {
+            return Err(StoreError::WitnessFull {
+                rows: union,
+                limit: MAX_WITNESS_ROWS,
+            });
+        }
+
+        // A copy with a lost history carries its mark, before the rows, so the rules of a lost
+        // history hold for each of them (ADR-197).
+        let marked_lost = copy_file.history_lost.is_some() && file.history_lost.is_none();
+        if marked_lost {
+            transaction
+                .execute(
+                    "UPDATE store SET history_lost = ?1 WHERE one = 1",
+                    params![now],
+                )
+                .map_err(|error| StoreError::failed("marking a lost history", &error))?;
+        }
+        let lost = marked_lost || file.history_lost.is_some();
+        // What a copy of another lineage, or a lost history, brings in is fenced.
+        let fence_incoming = lost || copy_file.lineage != file.lineage;
+        let mut merge = WitnessMerge {
+            rows: Vec::new(),
+            copy: copy_file,
+            marked_lost,
+        };
+        for (archived, local) in archive.rows.into_iter().zip(locals) {
+            let local = local.map(inside_bound).transpose()?;
+            let (row, kind) = merge_row(local.as_ref(), &archived, fence_incoming);
+            merge.rows.push(MergedRow {
+                apex: row.apex.clone(),
+                kind,
+                local: local.as_ref().map(WitnessRow::content),
+                archive: archived.content(),
+                merged: row.content(),
+            });
+            apply(&transaction, &WitnessWrite::Import(row), fence_incoming)?;
+        }
+        if run == Run::Preview {
+            return Ok(merge);
+        }
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if fail {
+            return Err(StoreError::failed(
+                "committing the serial witness",
+                &"the test seam failed this write",
+            ));
+        }
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("committing the serial witness", &error))?;
+        Ok(merge)
+    }
+}
+
+/// The row that the merge of `archive` over `local` writes, and the rule that it took. `local`
+/// lies inside the bound. `fence_incoming` holds for a witness with a lost history and for a copy
+/// of another lineage: a row that the merge adds or changes comes in fenced.
+pub(super) fn merge_row(
+    local: Option<&WitnessRow>,
+    archive: &WitnessRow,
+    fence_incoming: bool,
+) -> (WitnessRow, MergeKind) {
+    let Some(local) = local else {
+        let mut row = archive.clone();
+        if fence_incoming {
+            row.state = WitnessState::Fenced;
+        }
+        return (row, MergeKind::New);
+    };
+    // A W of the copy inside the bound from the local F, and the local W, are ordered by their
+    // distances from F, and no two of them lie 2^31 apart. With one F, the W of the copy always
+    // lies inside.
+    let from_first = |serial: u32| serial.wrapping_sub(local.first);
+    let inside = is_inside_bound(archive.serial, local.first);
+    let ahead = inside && from_first(archive.serial) > from_first(local.serial);
+    let kind = if archive.first == local.first {
+        MergeKind::OneFirst
+    } else if inside || is_ahead(local.serial, archive.serial) {
+        MergeKind::TwoFirsts
+    } else {
+        MergeKind::TwoFirstsPastBound
+    };
+    let mut row = if ahead {
+        WitnessRow {
+            first: local.first,
+            ..archive.clone()
+        }
+    } else {
+        local.clone()
+    };
+    let fenced = local.state == WitnessState::Fenced
+        || archive.state == WitnessState::Fenced
+        || kind != MergeKind::OneFirst
+        || (fence_incoming && content(&row) != content(local));
+    if fenced {
+        row.state = WitnessState::Fenced;
+    }
+    (row, kind)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
