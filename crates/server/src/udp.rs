@@ -1317,4 +1317,48 @@ mod tests {
             assert_eq!(tally.total(telemetry::UDP_DROPPED), 1);
         }
     }
+
+    /// A datagram whose source is in the mapped form gets no answer and is counted, and no rule
+    /// reads it. The worker runs on a test socket of both families, so a query from 127.0.0.1
+    /// arrives as `::ffff:127.0.0.1`. A query from `::1` to the same socket is the control. Before,
+    /// the mapped peer reached the pipeline and was answered as the `default` client.
+    #[test]
+    fn a_peer_in_the_mapped_form_is_dropped_and_counted() {
+        if !crate::testing::ipv6_loopback() {
+            return;
+        }
+        let tally = crate::testing::Tally::default();
+        counted_by(&tally, async {
+            let socket = crate::testing::dual_stack(socket2::Type::DGRAM);
+            let server = UdpSocket::from_std(socket.into()).unwrap();
+            let port = server.local_addr().unwrap().port();
+            let service = DnsService::new().with_zones(zones());
+            let _running = tokio::spawn(async move { worker(server, service, 1232, 0).await });
+            let query = query_bytes(b"\x07example\x04test\x00");
+            let mut buffer = [0u8; MAX_DATAGRAM];
+
+            let native = UdpSocket::bind("[::1]:0").await.unwrap();
+            native.send_to(&query, ("::1", port)).await.unwrap();
+            let answered =
+                tokio::time::timeout(Duration::from_secs(2), native.recv_from(&mut buffer));
+            assert!(answered.await.is_ok(), "the control got no answer");
+
+            let mapped = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            mapped.send_to(&query, ("127.0.0.1", port)).await.unwrap();
+            until("the mapped peer was not counted", || {
+                tally.of(telemetry::FORGED_PEERS, "transport", "udp") == 1
+            })
+            .await;
+            let silent =
+                tokio::time::timeout(Duration::from_millis(300), mapped.recv_from(&mut buffer));
+            assert!(silent.await.is_err(), "the mapped peer was answered");
+            assert_eq!(tally.total(telemetry::FORGED_PEERS), 1);
+            assert_eq!(tally.of(telemetry::UDP_DROPPED, "reason", "forged"), 1);
+            assert_eq!(
+                tally.total(telemetry::UDP_DROPPED),
+                1,
+                "the control was dropped"
+            );
+        });
+    }
 }

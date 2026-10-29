@@ -411,3 +411,15 @@ pub(crate) fn ipv6_loopback() -> bool {
 pub(crate) fn peer(text: &str) -> pipeline::PeerAddress {
     pipeline::PeerAddress::new(text.parse().expect("an address")).expect("not mapped")
 }
+
+/// A socket on every address of both families, which the server never opens: a query from
+/// 127.0.0.1 reaches it with the peer `::ffff:127.0.0.1`. It stands in for a forged source in the
+/// mapped form, which an IPv6 only socket of the server gets from nowhere else.
+pub(crate) fn dual_stack(kind: socket2::Type) -> socket2::Socket {
+    let socket = socket2::Socket::new(socket2::Domain::IPV6, kind, None).expect("an IPv6 socket");
+    socket.set_only_v6(false).expect("both families");
+    socket.set_nonblocking(true).expect("nonblocking");
+    let any: std::net::SocketAddr = "[::]:0".parse().expect("an address");
+    socket.bind(&any.into()).expect("a free port");
+    socket
+}
