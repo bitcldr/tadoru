@@ -1,0 +1,1087 @@
+# Incremental Zone Transfer (IXFR)
+
+## What
+
+This server answers an IXFR query with the changes since the serial of the client. That is an
+incremental zone transfer, IXFR ([RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995)). Where
+it holds no changes from that serial, it sends the whole zone. `02-axfr.md` does that for every IXFR
+today.
+
+The changes come from what a zone publishes while the server runs. Each change that a zone
+publishes becomes one difference sequence, which the server keeps in memory beside the zone. The
+writers are the journal writers of phase 09, such as an update of RFC 2136, and the generations,
+such as a hand edit. A start begins with no differences.
+
+This feature also teaches the reader of a transfer (`02-axfr.md`) the incremental form. And it
+answers an IXFR over UDP with the SOA record alone. That answer tells the client to ask again over
+TCP.
+
+The design holds for one node. A cluster sends the whole zone for every IXFR until phase 14
+replicates the serial and the digest of each change ("One node").
+
+## Why
+
+- `02-axfr.md` answers each IXFR behind the serial of the zone with the whole zone. A zone that DHCP
+  updates every few minutes then costs each secondary the whole zone at each change.
+- BIND asks for IXFR first, by default, as a secondary. NOTIFY (`04-notify.md`) makes a secondary
+  ask at each change. Without incremental answers, each change costs the size of the zone, times the
+  number of secondaries.
+- The first exit criterion of the phase is a BIND secondary that stays in sync through AXFR, IXFR
+  and NOTIFY.
+
+## Spec
+
+### The query (RFC 1995 section 3)
+
+An IXFR query is a standard query of type IXFR (251) for the apex of the zone. Its authority
+section holds one SOA record: the version of the zone that the client holds. Only its serial
+matters to the server. `02-axfr.md` already checks the shape: exactly one SOA, at the name of the
+question.
+
+### The three forms of an answer (RFC 1995 sections 2 and 4)
+
+| Form        | When                                          | What the answer holds                                  |
+| ----------- | --------------------------------------------- | ------------------------------------------------------ |
+| Current     | The client holds the serial of the server, or a newer one | One SOA record: the current version of the server |
+| Whole       | The server holds no changes from the serial of the client | The form of AXFR: the SOA, every record, the SOA again. The question keeps the type IXFR |
+| Incremental | The server holds the changes                  | The current SOA, then one or more difference sequences, then the current SOA again |
+
+A difference sequence is one change of the zone, from one serial to the next (section 4):
+
+1. The SOA record of the older version.
+2. The records that the change deleted.
+3. The SOA record of the newer version.
+4. The records that the change added.
+
+The rules of the incremental form:
+
+- The sequences come oldest first, newest last. The first one starts at the serial of the client.
+  Each next one starts where the one before ended, and the last one ends at the current serial.
+- So an incremental answer begins with two SOA records: the current SOA, then the SOA of the client.
+  A whole answer begins with the SOA and then a record that is not an SOA. A client tells the two
+  forms apart that way.
+- A changed record is a deletion of the old record and an addition of the new one.
+- A record set can be partial: where one record of a set changes, only that record goes.
+- A client replaces its copy only after it has read every difference whole.
+
+### Purging and condensation (RFC 1995 sections 5 and 6)
+
+- A server can drop old versions at any time. The RFC recommends to drop them where the
+  incremental answer gets longer than the whole zone. So the storage stays at most twice the zone.
+- A server can also drop versions older than the expire time of the SOA.
+- A server can condense several sequences into one, and so drop the versions between them. A client
+  cannot see it. A client that moves between two servers that condense in different ways then holds
+  a serial that the other server does not know.
+- A server that gets an IXFR for a serial it does not know sends the whole zone. It never answers
+  with an error for that.
+
+### IXFR over UDP (RFC 1995 section 2)
+
+A client can send an IXFR over UDP first. The server can answer over UDP where the whole answer fits
+in one message. Where it does not fit, the answer is the current SOA alone, and the client asks again
+over TCP.
+
+### Stable storage (RFC 1995 section 2)
+
+A change goes to stable storage before any answer, IXFR or AXFR, sends it. Else a crash can leave a
+secondary with data that the server lost.
+
+### The expire time (RFC 1035 section 3.3.13, RFC 1034 section 4.3.5)
+
+The EXPIRE field of the SOA is the time after which a secondary that cannot reach its primary stops
+answering for the zone. After that time, no secondary still serves a copy that it took before.
+
+### Serials (RFC 1982)
+
+A serial is a 32-bit number in a circle. S2 is ahead of S1 where S2 minus S1, modulo 2^32, is
+between 1 and 2^31 - 1. A distance of exactly 2^31 has no order. `is_ahead` holds the rule.
+`01-serial-witness.md` keeps every serial that an apex serves on an arc shorter than 2^31 from its
+first serial. On that arc, the order is total.
+
+## Design
+
+### What lands here, and what waits
+
+| Part                                                                      | Feature                      |
+| ------------------------------------------------------------------------- | ---------------------------- |
+| The difference of two versions of a zone, `Zone::difference`              | This one                     |
+| The differences of each zone, kept at each publish, under a total budget  | This one                     |
+| The whole-zone time after a new history, in the witness store             | This one                     |
+| The incremental answer over TCP, and the SOA over UDP                     | This one                     |
+| The incremental form of the reader, with its fuzz target                  | This one                     |
+| The BIND secondary test over IXFR                                         | This one                     |
+| The modes of the reader, its empty messages and its end of stream (ADR-196) | `02-axfr.md`                 |
+| The column `max_expire`, the table `quarantine` and the flag `--max-expire` | `01-serial-witness.md`, tasks 5a, 6a, 13 and 17 |
+| The client exchange: UDP first, then TCP, then AXFR where IXFR fails      | `09-secondary-zone-types.md` |
+| The apply of differences to the copy of a secondary, and its atomic load  | `09-secondary-zone-types.md` |
+| Whether a secondary keeps differences, to serve IXFR of its own           | `09-secondary-zone-types.md` |
+| A signature on each message                                               | `05-tsig.md`                 |
+| IXFR over TLS and QUIC                                                    | `06-xfr-over-tls-quic.md`    |
+| The records that signing makes, in a difference                           | Phase 13                     |
+| Incremental answers in a cluster                                          | Phase 14                     |
+
+Incremental answers stay off until the task that opens them ("The gate"). Each task before it lands
+code that runs in tests alone. The BIND test and the fuzz campaign run in this file. The feature
+needs `01-serial-witness.md` and `02-axfr.md` done.
+
+### The crates
+
+No crate is added, and no dependency rule changes.
+
+| Crate       | Gains                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------- |
+| `dns-proto` | `transfer::Difference`, and the incremental form of `Reader`                            |
+| `zone`      | `Zone::difference`, `Owners`, `DifferenceError`, `Differences`, `Zones::with_published`, `Publish`, `Fresh`, and the test helper `testing::apply_strict` |
+| `state`     | Nothing in this file. `01-serial-witness.md` builds `max_expire` and `quarantine`       |
+| `config`    | The `Publish` of each publish, and the whole-zone time of each apex                     |
+| `pipeline`  | The kind `IxfrIncremental` of a `Transfer`, the IXFR answer over UDP, the gate `Settings::ixfr`, and the metrics |
+| `tadoru`    | The gate set for one node. `01-serial-witness.md` builds `--max-expire`                 |
+
+`dns-proto` stays the wire format with no IO. `is_ahead` moves to `dns-proto` in the reader task of
+`02-axfr.md`, because the reader compares serials (ADR-196). `zone::is_ahead` stays as a re-export.
+
+`pipeline` never reads a journal or a file. It reads the differences that `config` published beside
+each zone, as it reads the zones (`01-architecture.md`). `server` does not change: the TCP loop of
+02 writes the messages of any `Transfer`.
+
+### One node
+
+The differences rest on one rule: a client at serial C holds the content that this server served
+at C. The serial witness holds that rule for one node (ADR-194). It is not replicated:
+`01-serial-witness.md` says that two nodes can serve one content under two serials, and one serial
+with two contents. A secondary that moves between two such nodes can then get from node B a
+difference that it applies to the content of node A. It then holds a zone that no version had.
+
+So incremental answers are for one node. `pipeline::Settings::ixfr` carries the choice:
+
+```rust
+pub enum Ixfr {
+    /// Every IXFR gets the answers of `02-axfr.md`: the whole zone, or one SOA over TCP.
+    Whole,
+    /// The answers of this file.
+    Incremental,
+}
+```
+
+The default is `Whole`. The task that opens this feature sets `Incremental` for a server of one
+node. A cluster keeps `Whole` until phase 14 carries the chosen apex, serial and digest of each
+change in the replicated command. Then one serial names one content on every node, and phase 14
+can open it. `14-clustering/00-phase.md` holds that duty.
+
+### The differences of a zone
+
+`Differences` is the list of difference sequences that a zone can send, oldest first. Each one is a
+`dns_proto::transfer::Difference`. The last one ends at the SOA of the zone.
+
+```rust
+/// One difference sequence of RFC 1995 section 4: one change of a zone, from one serial to the next.
+pub struct Difference {
+    from: Record<'static>,   // the SOA of the older version
+    to: Record<'static>,     // the SOA of the newer version
+    deleted: Vec<Record<'static>>,
+    added: Vec<Record<'static>>,
+}
+
+/// The differences that a zone can send, oldest first, the last one ending at `soa`.
+pub struct Differences {
+    soa: Record<'static>,       // the SOA record of the zone, in full
+    digest: ContentDigest,      // the digest of the zone (`01-serial-witness.md`)
+    whole_octets: usize,        // the octets of the records of a whole answer
+    octets: usize,              // the octets of the records of every difference
+    heap: usize,                // the memory of the list, by `heap_size`
+    list: VecDeque<Arc<Difference>>,
+}
+```
+
+- `Difference::new` refuses a pair of SOA records at two owners, a `to` that is not ahead of `from`,
+  and an SOA record in either list. Each list holds each record once.
+- `Difference::records()` gives the records in the order of RFC 1995: `from`, the deleted records,
+  `to`, the added records. `Difference::octets()` is the sum of their wire lengths, uncompressed.
+- `Difference::heap_size()` is the memory that the difference holds, by the rule of the cache. Each
+  record counts its size in place and the `heap_size` of its name and its data. The value adds its
+  own size and the capacity of its two lists. A benchmark checks it against the allocator.
+- `whole_octets` counts the records that a whole answer sends: the SOA twice, and every other record
+  of `Zone::transferable` once, each by its wire length, uncompressed.
+- `Differences::since(&self, serial)` gives the differences from the one that starts at `serial` to
+  the end, or `None`. The `from` serials lie in order on an arc shorter than 2^31, so a binary search
+  by the distance from the oldest `from` finds it.
+- Each `Difference` sits in an `Arc`, so a new list copies at most 1,000 pointers, and no record.
+
+A list is set only by `Zones::with_published` ("One atomic publish"). Every other code builds an
+empty list or reads one.
+
+The list lives beside the zone, in `Zones`, by `ZoneId`, with the digest of the zone. It is not a
+field of `Zone`, for two reasons. `Zone` compares equal by its records and its states, and `config`
+compares two revisions that way. And a transfer of differences needs no `Arc<Zone>`.
+
+### The difference of two versions (`Zone::difference`)
+
+```rust
+pub enum Owners<'a> {
+    /// Every owner of both versions.
+    All,
+    /// Only these owners. A record changes nowhere else.
+    Of(&'a [Name<'static>]),
+}
+
+pub enum DifferenceError {
+    /// The two versions have other apexes.
+    OtherApex,
+    /// The serial of `after` is not ahead of this one.
+    NotAhead,
+    /// The difference passed `limit` octets, and the walk stopped there.
+    TooLarge,
+}
+
+impl Zone {
+    /// The change from this version to `after`, at `owners`, of `limit` octets at most.
+    pub fn difference(&self, after: &Zone, owners: Owners<'_>, limit: usize)
+        -> Result<Difference, DifferenceError>;
+}
+```
+
+The difference compares the records of `Zone::transferable` at each owner, in both versions:
+
+- A record of the version before that the version after does not hold is deleted. A record of the
+  version after that the version before does not hold is added.
+- Two records are one where their wire forms match, with the case of each name and the lifetime.
+  So a change of a lifetime, or of the case of a name, is a deletion and an addition. A transfer
+  keeps the case of a name (RFC 5936 section 3.4).
+- The SOA records are `from` and `to`, and in no list.
+- What `Zone::transferable` leaves out is in no difference: a record turned off with `;off`, an
+  ANAME, and the time of aging.
+- The walk stops as soon as the difference passes `limit`, the octets that the list can still take.
+  So a large edit costs the walk up to the bound, and no more.
+
+`Owners::Of` is the cheap path of a journal command. It is exact, for one reason. Every record of
+`Zone::holds` is a record that a writer put in a set: the records of a name, the NS and DS sets of a
+cut, and the glue. The compile of a zone refuses a record below a cut that no NS set names
+(`ZoneError::BelowCut`), and drops none. A cut that an update adds or removes moves records between
+the names, the cuts and the glue, and keeps the transferable set. So a change of records moves the
+transferable set only at the owners of the records of the change. A property test holds
+`Owners::Of` equal to `Owners::All`, with cases that make and remove a cut.
+
+The difference reads the two versions, not the flags of a journal frame. A frame can add a record
+that changes nothing a transfer sends: a record held off, or a record that the zone serves as
+written, whose time of aging the frame sets (`zone::replay`). The flags alone cannot tell those from
+a new record. The two versions can.
+
+### The strict apply of a test (`zone::testing::apply_strict`)
+
+Every test of a difference applies it with one helper, behind the feature `test-support`:
+
+- It refuses a deletion of a record that the set does not hold, and an addition of a record that the
+  set already holds.
+- It checks that the deleted records lie in the set before and not in the set after, and that the
+  added ones lie in the set after and not in the set before.
+
+The property tests of `Zone::difference`, the fuzz target `zone_differences` and the tests of the
+pipeline all use it. A set apply that takes a deletion of a missing record lets a wrong difference
+pass, so no test uses a set apply.
+
+### One atomic publish (`Zones::with_published`)
+
+The list of a zone changes only together with the zone, in one call:
+
+```rust
+pub struct Published<'a> {
+    pub zone: Zone,
+    pub digest: ContentDigest,
+    pub how: Publish<'a>,
+}
+
+pub enum Publish<'a> {
+    /// The publish of a journal command onto a zone that serves: an update, a change of records,
+    /// an ACME record, the aging sweep.
+    Journal { owners: &'a [Name<'static>] },
+    /// A generation that changes the zone: a hand edit, a `PATCH`, an import, a thaw, a rollback.
+    Generation,
+    /// A publish that starts the list empty, whatever the zone before.
+    Fresh(Fresh),
+}
+
+pub enum Fresh { Start, ServedNothing, Move, WholeZoneTime }
+
+impl Zones {
+    pub fn with_published(&self, published: Published<'_>) -> Result<Self, ZoneError>;
+}
+```
+
+`with_published` decides the list from the zone that the set holds at the id, the zone before.
+The zone before served where it is turned on, not stopped, and at the same apex. A frozen zone
+serves. The rules, in this order of precedence:
+
+1. `Fresh(_)`: an empty list at the new SOA.
+2. No zone before, or one that did not serve, or one at another apex: an empty list.
+3. The same SOA record and the same digest as the list: the list as it is.
+4. The same serial with another SOA record or another digest: an empty list, and a warning line. The
+   witness never lets one through (`01-serial-witness.md`).
+5. `Journal`: the list before, with `before.difference(after, Owners::Of(owners), limit)`.
+6. `Generation`: the list before, with `before.difference(after, Owners::All, limit)`.
+7. A `DifferenceError` of either: an empty list.
+8. Then the bounds of the zone, and then the total budget ("The bounds").
+
+Every other setter of `Zones` that replaces or stops a zone drops its list: `with_zone`,
+`with_zones`, `with_zones_from` and `with_stopped`. `with_frozen` keeps it, because a freeze changes
+no record. A zone that leaves the set takes its list with it. So no path keeps a stale list.
+
+The decision in the pipeline checks the list again: its SOA must equal the SOA of the zone in full,
+and its digest the digest beside the zone ("The decision in the pipeline").
+
+### Each publish, and its `Publish`
+
+`config` names the `Publish` at each publish. `Owners::Of` comes from one path alone: the publish of
+the command applier after the append of a journal command onto a zone that serves. Every caller of
+`ConfigManager::serve_gate` has its own row (`01-serial-witness.md`):
+
+| Path                                                                  | `Publish`                 |
+| --------------------------------------------------------------------- | ------------------------- |
+| The command applier, after the append of a journal command onto a zone that serves | `Journal`, with the owners of the records of its frames |
+| A change of times alone, at an equal serial                           | `Journal`. Rule 3 keeps the list |
+| The serve gate at the start, for each zone                            | `Fresh(Start)`            |
+| The serve gate of a generation, for a zone whose content changed      | `Generation`. Rule 2 empties the list where the zone before did not serve |
+| The serve gate of a generation, for a zone turned on                  | `Fresh(ServedNothing)`    |
+| The serve gate of a thaw                                              | `Generation`              |
+| The serve gate of the settle of an owed result of a change of records (ADR-095, ADR-170) | `Fresh(ServedNothing)`. The zone before was stopped |
+| The serve gate of each stop of ADR-170 and ADR-172 that lifts in the process | `Fresh(ServedNothing)` |
+| The serve gate of a `SerialMove` that lands                           | `Fresh(Move)`, always     |
+| A generation that leaves the records of the zone as they were, a checkpoint included | `Generation`. Rule 3 keeps the list |
+| A freeze                                                              | `Zones::with_frozen`, which keeps the list |
+| Any publish of an apex inside its whole-zone time                     | `Fresh(WholeZoneTime)`, before every row above but `Move` |
+| A stop, a zone deleted, a zone turned off                             | `with_stopped`, or the zone leaves: no list |
+
+A `SerialMove` is `Fresh(Move)` whatever the zone before. Its middle serials never served, and
+one case lets a middle serial land on a serial that the apex served with other content: W at F plus
+2^31 - 2, and N at W plus 1 (`01-serial-witness.md`). No difference starts at, ends at or crosses a
+middle serial, because the list starts empty at N. A client at the serial of a middle step holds no
+`from` of the list, and gets the whole zone.
+
+The digest is the one that `01-serial-witness.md` computes for each publish, so rule 3 costs
+nothing more. A generation walks every owner up to the bound. A benchmark measures that walk, and
+how long it holds the lock of the publish ("Tasks").
+
+### The witness rules
+
+`01-serial-witness.md` holds two rules for each apex: its serial never goes behind one that it
+served, and one serial never names two contents. Both hold inside half the serial space from its
+first serial. The differences rest on those rules, and add their own:
+
+1. **Each difference goes from a served serial to the next served serial.** `with_published` adds a
+   difference only where the zone before served and the zone after serves. Both are versions that
+   the query path held. The witness took the serial and the digest of each one before its publish
+   (step 3 of a writer). So no difference starts or ends at a serial that the witness does not
+   cover.
+2. **Nothing crosses a serial that did not serve.** Each publish of a zone that served nothing, and
+   each `SerialMove`, empties the list. A difference never chains across such a gap.
+3. **One serial names one content.** Inside one process, each served serial is one `Arc<Zone>`.
+   Across the processes of one node, the witness holds the rule. So a client at serial C holds the
+   content that this node served at C, and the difference from C applies to it.
+4. **The arc.** Each difference moves ahead, and every serial of the list lies between the first
+   serial of the apex and the serial of the zone. That arc is shorter than 2^31, so the order of
+   `since` is total, and a client at a distance of 2^31 never matches.
+5. **A new history waits for the expire time** ("The whole-zone time").
+
+A client can hold a serial that this node never served: from another primary, from another node,
+or from an older history of the apex. Rule 5 covers the older history. A serial of another primary
+or node is no `from` of the list where its number differs. Where its number is equal, the
+difference applies to another content. `manual/zones.md` says so: one zone has one primary, and a
+cluster sends whole zones ("One node").
+
+### The whole-zone time
+
+Four commands start a new history of an apex: `tadoru zone witness reset`, `accept` and `raise`, and
+the recovery from a lost witness, which needs `accept` or `raise`. After one of them, a serial of
+the new history can reuse the number of a serial of the old one. A secondary that was cut off still
+holds the old content under that number. A difference from that serial then applies to the wrong
+content.
+
+So after such a command, the apex sends the whole zone for every IXFR until a deadline. The deadline
+is the time of the command plus the largest SOA EXPIRE that the apex ever served. By then, every
+secondary that held an old copy dropped it (RFC 1034 section 4.3.5). Then the apex starts a fresh
+list.
+
+**The largest EXPIRE served.** The table `witness` of `serials.sqlite` gains a column `max_expire`.
+Each `serve` write raises it to the EXPIRE of the SOA that it serves, where that is larger, and never
+lowers it. The merge of a restore keeps the larger of the two. A secondary holds its copy for the
+EXPIRE of the SOA that it took. So the largest value that the apex served bounds every copy that
+this node gave out.
+
+**The quarantine table.** The deadline lives in a table of its own, beside `witness`:
+
+```sql
+CREATE TABLE quarantine (
+    apex       BLOB PRIMARY KEY,  -- the apex in lowercased wire form
+    name       TEXT NOT NULL,     -- the apex as text, for a person
+    until      INTEGER NOT NULL,  -- seconds since 1970: no difference before this time
+    max_expire INTEGER,           -- the largest EXPIRE served, in seconds, or NULL where none is known
+    command    BLOB NOT NULL      -- the id of the audited command that wrote it
+);
+```
+
+It is a table of its own because `reset` of an apex with no zone deletes its witness row
+(`01-serial-witness.md`). A zone made again at that apex later starts a new row. The quarantine row
+stays, so the new zone still waits for the deadline. The rules:
+
+- **Who writes it.** `reset`, `accept` and `raise`, one row for each apex that they change, in the
+  same transaction of `serials.sqlite` as the witness rows. The fingerprint of the audit covers it,
+  so the settle of a command knows whether it landed. A crash leaves both or neither.
+- **The value.** `until` is the time of the command plus the `max_expire` of the quarantine row. That
+  is the larger of two values: the `max_expire` of the witness row, and the value that the operator
+  states. A later command never moves `until` back, and never lowers `max_expire`.
+- **The statement of the operator, after a lost witness** (decided on 2026-10-28). A lost history
+  leaves no row, so this node does not know what EXPIRE it gave out. The operator knows the
+  secondaries, so the operator states the largest EXPIRE that a secondary can hold:
+
+  ```text
+  tadoru zone witness accept [--max-expire <seconds>]
+  tadoru zone witness raise <apex> <serial> [--max-expire <seconds>]
+  ```
+
+  - `accept` takes the flag wherever it lifts a lost history or a fence. `raise` takes it where the
+    apex has no row in a store with a lost history.
+  - The default is the EXPIRE of the SOA of the zone at the apex in the running revision. A `raise`
+    of an apex that no zone holds needs the flag, and is refused without it.
+  - The value goes into the `max_expire` of the quarantine row, into the audit row of the command
+    and into its fingerprint. The audit row also names the actor, so the ledger records who stated
+    it, as for `settle-freeze`.
+  - The server cannot check the statement. The manual says so, and says to give the largest EXPIRE
+    that the zone ever had where the operator is not sure.
+- **No value at all.** The fail-closed value stays for one case: a deadline that no witness row and
+  no statement sets. That is an older row with no `max_expire`, met by a `reset` or a merge. Such a
+  deadline uses 2^32 - 1 seconds, the largest EXPIRE of the field, because RFC 1035 section 3.3.13
+  sets no smaller limit. AXFR still serves such an apex whole.
+- **A restore.** `tadoru backup` copies the table with the file, as it copies `witness`. The merge
+  of a restore takes the union by apex. For an apex in both, the later `until` and the larger
+  `max_expire` stay.
+- **The prune.** A row whose `until` passed is deleted by the start and by the hourly tick, as the
+  prune of `applied` runs.
+- **The limit.** The limit of 100,000 rows of `01-serial-witness.md` counts apexes across both
+  tables: an apex with a witness row, a quarantine row or both counts once. So a `reset` with no zone
+  moves an apex from one table to the other, and never grows the count. A quarantine row never makes
+  a command refuse that the witness rows alone let through.
+- **Who reads it.** `config` reads the table at the start, keeps it in memory with the witness rows,
+  and reads it again after each command. A publish of an apex before `until` is
+  `Fresh(WholeZoneTime)`. The first publish after it adds a difference again, from a zone that
+  served in the whole-zone time.
+- **What a client sees.** The whole zone, with the reason `whole-zone-time`.
+- **The clock.** `until` is a time of the wall clock, because it must outlive a restart. A clock
+  that jumps ahead ends the time early. The commands print `until`, so an operator can check it.
+
+`01-serial-witness.md` holds the rules of the store for the column and the table: the audit, the
+merge, the backup, the prune and the limit. Its tasks 5a, 6a, 13 and 17 build them, and
+`docs/00-project/05-storage-layout.md` names them in the row of `serials.sqlite`.
+
+### A journal that a cut, a remake, a prune or a freeze broke
+
+The list lives in memory and follows the publishes. It reads no frame from the disk. So each event
+of the journal of phase 09 meets it this way:
+
+- **A cut and a remake** (`tadoru zone journal cut`, `remake`) run with the server stopped. The next
+  start begins with an empty list. A client behind the serial of the zone gets the whole zone once,
+  and the next change gives it a difference again.
+- **A prune** (ADR-151) drops frames at or below the base of the kept revisions. The list keeps what
+  it holds, because it holds no frame. No prune rule changes.
+- **A freeze** adds no difference while it stands. A frozen zone answers an IXFR from its list, as it
+  answers any query. The thaw adds `before.difference(after, Owners::All, limit)`.
+- **A lost journal, a damaged frame, and `freeze-uncertain`** stop the zone. A stopped zone answers
+  SERVFAIL to a transfer (`02-axfr.md`), and its list goes. The lift of the stop empties the list.
+- **A restore** runs with the server stopped, so the next start begins empty.
+
+The journal stays the durable store of the changes of a zone (ADR-070). This feature writes no file
+of its own. The witness store gains one column.
+
+### The bounds
+
+The list of each zone keeps the newest differences that fit two bounds:
+
+- **Octets.** Twice the octets of the SOA, plus the octets of every difference, stay at or under
+  `whole_octets`. That is the rule of RFC 1995 section 5, by the count of uncompressed octets. An
+  incremental answer from any `from` is the SOA twice and a part of the list, so it is never longer
+  than the whole answer. `with_difference` moves `whole_octets` by the deleted and the added records,
+  and by the change of the SOA record, which it counts twice. A new MNAME or RNAME changes it.
+- **Count.** At most `MAX_DIFFERENCES`, 1,000, the count of transactions of a checkpoint (ADR-070).
+  A secondary that missed more changes takes the whole zone.
+
+The lists of all zones share one total budget, `DIFFERENCES_BUDGET`, a fixed 64 MiB by `heap_size`.
+That is the memory that the lists hold, which wire octets do not show: each record holds its name
+and its data apart. After each publish, while the sum of the live lists passes the budget, the
+oldest difference of the largest list goes first. A list that loses every difference this way is
+empty at its SOA. The gauge `dns_zone_differences_bytes` shows the sum.
+
+**How the largest list is found.** `Zones` keeps an ordered set beside the lists, a
+`BTreeSet<(usize, ZoneId)>`. Each pair holds the `heap` of a list and its `ZoneId`. Each change of a list in
+`with_published` takes its old pair out and puts its new pair in, in O(log z) for z lists. The
+eviction reads the last pair, the largest list, in O(log z). It drops the oldest differences of that
+list until the budget holds or the list is no longer the largest. It then rebuilds that list once,
+and puts its new pair back. So one publish costs:
+
+- O(log z) to keep the set in step
+- for each list that the eviction touches, O(log z) and one rebuild of at most 1,000 pointers
+- O(e) for the e differences that it drops
+
+e is at most the count of differences of all lists, and in the common case it is 0 or 1. The set
+is part of the `Zones` value, so each publish copies it, as it copies the map of lists today. The
+benchmark of task 19 measures the worst case: many zones full of small differences, and one
+publish of one large difference that empties many of them.
+
+The budget counts the live lists. A transfer that holds differences that the live lists dropped
+counts them against `RETAINED_BUDGET` of `02-axfr.md`.
+
+### The decision in the pipeline
+
+The order of the checks of `02-axfr.md` stays: the transport, the shape, the zone and the client,
+the state of the zone, the children at its cuts, and the limits. The answer to an IXFR that passes
+them changes, where `Settings::ixfr` is `Incremental`. The serial of the client is C, and the serial
+of the zone is Z.
+
+| Case                                                                        | Kind              | Over TCP                     | Over UDP          |
+| --------------------------------------------------------------------------- | ----------------- | ---------------------------- | ----------------- |
+| C equals Z, or C is ahead of Z                                              | `IxfrCurrent`     | One message with the SOA     | The same          |
+| C and Z exactly 2^31 apart                                                  | `IxfrWhole`       | The whole zone, reason `undefined` | The SOA alone |
+| The list fits the zone, `since(C)` finds a difference, and the children allow it | `IxfrIncremental` | The differences from C | The SOA alone     |
+| Any other case                                                              | `IxfrWhole`       | The whole zone, with its reason | The SOA alone  |
+
+- **The list fits the zone.** The decision takes the `Arc<Zone>`, its digest and its list from the
+  same `Zones` value. The SOA of the list must equal the SOA record of the zone in full, and its
+  digest the digest of the zone. Else the list reads as empty, with the reason `stale`.
+  `with_published` never publishes such a pair, so the check fails safe.
+- **The children of the differences.** `02-axfr.md` checks the children at the cuts of Z. A cut
+  that a difference adds or removes can sit between C and Z alone. So the decision also checks each
+  owner below the apex of an NS or a DS record in the differences from C. A hosted child zone can
+  answer at that owner, with a `query_from` that refuses the client. The answer is then the whole
+  zone, with the reason `child`. Each `Difference` keeps the list of those owners as it is built, so the check
+  reads no record.
+- **The retained budget.** Where the footprint of the differences from C passes the room left in
+  `RETAINED_BUDGET`, the answer is the whole zone, with the reason `budget`. The whole zone of the
+  live version costs that budget nothing (`02-axfr.md`).
+- **The reasons** of a whole answer: `undefined`, `empty` (the list holds no difference),
+  `not-held` (it holds some, and none starts at C), `whole-zone-time`, `stale`, `child` and
+  `budget`.
+- An `IxfrIncremental` transfer is a `Transfer` of `02-axfr.md`. It takes a place, counts against the
+  starts and the octets of its client, and has the deadline of 10 minutes.
+
+`IxfrIncremental` holds the SOA of Z and a `Vec<Arc<Difference>>` of the differences that it sends,
+and no `Arc<Zone>`. So it keeps no version of the zone alive, and it does not count against
+`RETAINED_VERSIONS`. The footprint of its differences counts against `RETAINED_BUDGET`, all of it,
+even where the live list shares them. That over-counts, and so fails safe.
+
+Where `Settings::ixfr` is `Whole`, the pipeline answers as `02-axfr.md` does: the whole zone or one
+SOA over TCP, and REFUSED over UDP. It reads no list.
+
+### The messages of an incremental answer
+
+`Transfer::messages` gives the records of the answer to `Pack` (`02-axfr.md`), in this order:
+
+1. The SOA of Z.
+2. For each difference from C: its `records()`.
+3. The SOA of Z again.
+
+The first SOA and the `to` of the last difference are the same record, because the list ends at the
+SOA of the zone. `Pack` writes the messages as for AXFR: the question and the OPT record in the first
+message alone, an aim of 16,000 octets, and `Oversized` for a record that fits no message. No message
+holds a difference in a fixed place, and a difference can go across two messages, as RFC 1995 allows.
+
+### IXFR over UDP
+
+`02-axfr.md` refuses an IXFR over UDP, and its deviation 3 waits for this feature. Where
+`Settings::ixfr` is `Incremental`:
+
+- The check of the transport lets an IXFR over UDP through. An AXFR over UDP stays REFUSED, because
+  RFC 5936 defines no AXFR over UDP. DNS over TLS, HTTPS and QUIC stay REFUSED with code 18, until
+  `06-xfr-over-tls-quic.md`.
+- The checks of the shape, the zone, the client, the state and the children run as over TCP, with
+  the same codes. The Extended DNS Error goes out where the query carries an OPT record.
+- Where the answer over TCP is one SOA, the answer over UDP is the same. Where it is a transfer, the
+  answer over UDP is the SOA of Z alone, which tells the client to ask over TCP.
+- The answer is a `Response`, never a `Transfer`. It stays outside the admission of a transfer: it
+  takes no place, counts against no start and no octet budget, and reads no retained budget.
+- The path does no work that depends on the differences. It calls nothing of `Differences`, reads
+  no list, and takes no `Arc` of a difference. Its answer is the SOA record and the question, about
+  the size of an SOA answer. Its own allocations are those of an SOA answer.
+
+The trade: a stranger can send IXFR over UDP without spending the starts that TCP counts. Each such
+query gets the one refusal of `02-axfr.md`: REFUSED for every name. So the probe learns nothing that
+an SOA query does not tell. A forged address that a rule allows sends one SOA to the real holder of
+that address, and spends no budget of the real secondary.
+
+### Limits, timeouts and memory
+
+Every limit of `02-axfr.md` holds for an incremental transfer: the places, the starts, the octets,
+the retained budget, the deadline and the write timeout. This feature adds these values:
+
+| Constant              | Value                       | Crate    | Why                                                       |
+| --------------------- | --------------------------- | -------- | --------------------------------------------------------- |
+| `MAX_DIFFERENCES`     | 1,000 differences a zone    | `zone`   | The count of a checkpoint                                 |
+| The octet bound       | The octets of a whole answer | `zone`  | RFC 1995 section 5                                        |
+| `DIFFERENCES_BUDGET`  | 64 MiB, by `heap_size`      | `zone`   | The memory of every list of the server. Decided on 2026-10-28 |
+| The whole-zone time   | The larger of the largest EXPIRE that the apex served and the one that the operator stated, or 2^32 - 1 seconds where neither exists | `state` | No secondary keeps an old copy past it |
+
+They are constants, and no key of a file sets them.
+
+### The reader (`dns_proto::transfer::Reader`)
+
+The reader of `02-axfr.md` learns the incremental form. A client cannot know the form of an answer
+before it reads it. So the mode of an IXFR names the serial of the client, and the reader finds the
+form in the answer (ADR-196). `02-axfr.md` holds these modes, and its reader task builds them:
+
+```rust
+pub enum Mode {
+    /// An AXFR: SOA, records, the same SOA.
+    Axfr,
+    /// An IXFR from `serial`. `datagram` is true where the answer came over UDP, in one message.
+    Ixfr { serial: u32, datagram: bool },
+}
+
+pub enum Transferred {
+    /// The whole zone: an AXFR, or an IXFR in the form of AXFR.
+    Whole { soa: Record<'static>, records: Vec<Record<'static>> },
+    /// The server holds the serial of the client, or an older one.
+    Current { soa: Record<'static> },
+    /// RFC 1995 section 2: an answer over UDP that did not fit. Ask again over TCP.
+    OverTcp { soa: Record<'static> },
+    /// The changes since the serial of the client, oldest first. Added by this file.
+    Incremental { soa: Record<'static>, differences: Vec<Difference> },
+}
+
+impl Reader {
+    /// The end of the stream, where the transport has no more messages. A reader that still waits
+    /// gives `Unfinished`.
+    pub fn finish(self) -> TransferError;
+}
+```
+
+`02-axfr.md` holds two rules for every mode (ADR-196). A message after the first must hold at
+least one record in its answer section, or the reader gives `Empty`. And `Limits` counts the
+messages and the octets of every whole message, beside the records. So a primary that sends empty
+messages without end reaches a limit.
+
+The form comes from the first records of the answer. Z is the serial of its first SOA, and C the
+serial of the mode:
+
+| The answer, after its first SOA                                        | Form                                    |
+| ---------------------------------------------------------------------- | --------------------------------------- |
+| Nothing, and Z equals C or C is ahead of Z                             | `Current`                               |
+| Nothing, Z is ahead of C or 2^31 away, over UDP                        | `OverTcp`                               |
+| Nothing in the first message, Z is ahead of C or 2^31 away, over TCP   | The answer goes on, in the next message |
+| An SOA of the apex with the serial C, and Z is ahead of C              | Incremental                             |
+| An SOA of the apex with the serial C, and Z is not ahead of C          | `SerialOrder`                           |
+| The same SOA as the first record                                       | Whole: a zone of one SOA                |
+| Another SOA of the apex                                                | `Sequence`                              |
+| A record that is not an SOA of the apex                                | Whole, with the checks of `02-axfr.md`  |
+
+In the incremental form, every SOA of the apex ends a part. The other checks, each a variant of
+`TransferError`, beside those of `02-axfr.md`:
+
+| Check                                                                       | Error         |
+| --------------------------------------------------------------------------- | ------------- |
+| The first difference starts at serial C                                     | `Sequence`    |
+| Each next difference starts with an SOA equal in full to the `to` of the one before: owner, class, lifetime and data | `Sequence` |
+| Each difference ends at a serial ahead of where it starts, on the arc from C to Z | `SerialOrder` |
+| The `to` of the last difference, at Z, equals the first record in full, and so does the closing SOA after it | `SoaMismatch` |
+| No record follows the closing SOA in its message                            | `AfterEnd`    |
+| Over UDP, the one message holds the whole answer                            | `Unfinished`  |
+| The records, the messages and the octets received stay inside the limits, the SOA records included | `TooLarge` |
+| Each owner is the apex or below it, and each class is IN                    | `OutOfZone`, `Class` |
+
+The rule of the arc keeps a primary from sending a chain of differences around the circle. Each
+difference moves ahead, and none passes Z, so the serials strictly climb on an arc shorter than
+2^31. The limit of records bounds the count of differences, because each one holds two SOA records.
+The equality of each boundary in full keeps one serial from naming two SOA records in one answer.
+
+What the reader leaves alone, beside the list of `02-axfr.md`:
+
+- A record twice in one list of one difference, which it drops by the canonical form.
+- A record in both lists of one difference. That is a change, such as a new lifetime.
+- Whether a deleted record exists in the copy of the client, and whether an added one does not. The
+  reader holds no copy. `09-secondary-zone-types.md` applies the differences strictly, and falls
+  back to AXFR where an apply fails.
+- Whether the serial of a whole answer is ahead of C. `09-secondary-zone-types.md` refuses to load a
+  copy behind the one it holds.
+
+### Failure and crash points
+
+The list is memory alone, so no crash corrupts it, and no crash leaves a wrong difference. The
+quarantine row of an apex is durable, and its deadline moves only ahead.
+
+| Point                                                   | What happens                                             |
+| ------------------------------------------------------- | -------------------------------------------------------- |
+| The write of the witness fails                          | The change is refused, nothing publishes, the list stays |
+| The append of the journal fails                         | The same                                                 |
+| A crash after the append, before the publish            | The next start serves the head, with an empty list       |
+| A crash at any other point                              | The next start begins with an empty list. A client behind Z gets the whole zone once |
+| A crash in `reset`, `accept` or `raise`                 | The quarantine row is in the transaction of the witness rows, so both land or neither, under the audit of `01-serial-witness.md` |
+| A `reset` of an apex with no zone, then a zone made there | The witness row is gone, the quarantine row stays, and the new zone sends whole zones until its deadline |
+| `Zone::difference` refuses, or a bound breaks           | The list starts empty at the new serial                  |
+| The total budget is full                                | The oldest differences of the largest list go            |
+| The zone changes during an incremental transfer         | The transfer sends the differences that it holds, to the old Z. The next poll of the client finds the new serial |
+| The client closes the connection, or a limit cuts the stream | As in `02-axfr.md`. A client never applies a part of an answer (RFC 1995 section 4) |
+
+The order of a publish meets the rule of stable storage of RFC 1995 section 2: the row of the
+witness, then the journal or the generation, both synced, then the publish. Only a published zone
+gives a difference.
+
+### What an operator sees
+
+**Settings.** None. IXFR answers wherever AXFR answers, under the same `[[transfer.allow]]` rules.
+
+**Refusals.** The table of `02-axfr.md`, now over UDP too for an IXFR. A secondary that asks over UDP
+gets the SOA, then asks over TCP.
+
+**Command line.** `tadoru zone witness reset`, `accept` and `raise` print the end of the whole-zone
+time of each apex that they change. `tadoru zone witness list` shows it. `accept` and `raise` take
+`--max-expire <seconds>`, the largest EXPIRE that a secondary can hold after a lost witness.
+
+**Log lines.** The kind of a transfer keeps the names of `02-axfr.md`: `axfr`, `ixfr-whole`,
+`ixfr-current`, and the new `ixfr-incremental`. The log lines and the metrics use them alike.
+
+| Level | Message                                         | Fields                                        |
+| ----- | ----------------------------------------------- | --------------------------------------------- |
+| info  | `sent a zone transfer` (from `02-axfr.md`)      | Its field `kind` takes `ixfr-incremental`. It gains `from`, the serial of the client, `differences`, and `reason` for `ixfr-whole` |
+| debug | `answered an IXFR with the SOA`                 | zone, client, serial of the client, serial of the zone, transport |
+| debug | `the differences of a zone start empty`         | zone, apex, serial, reason                    |
+| info  | `an apex sends whole zones until its expire time` | apex, until, command                        |
+| warn  | `a zone published another content at its serial` | zone, apex, serial                           |
+
+The reason of an empty list names its rule: `start`, `served-nothing`, `move`, `apex`,
+`whole-zone-time`, `bound`, `budget`, `refused` or `digest`. It is a debug line, because every
+start writes one per zone. The warning means a broken rule of the witness, which no path of this build reaches.
+
+**Metrics.** `manual/observability.md` lists them.
+
+| Metric                          | Type    | Labels                          | Counts                                          |
+| ------------------------------- | ------- | ------------------------------- | ----------------------------------------------- |
+| `dns_ixfr_answers_total`        | counter | `transport`, `kind`, `reason`   | Each IXFR answered. The transport is `tcp` or `udp`. The kind is `ixfr-incremental`, `ixfr-whole`, `ixfr-current` or `ixfr-over-tcp`. The reason is that of `ixfr-whole`, or `none` |
+| `dns_zone_differences`          | gauge   | none                            | The differences that the live lists hold now   |
+| `dns_zone_differences_bytes`    | gauge   | none                            | Their memory, by `heap_size`, against `DIFFERENCES_BUDGET` |
+| `dns_zone_differences_emptied_total` | counter | `reason`                   | Each time a list started empty, by the reasons of the log line |
+
+`dns_transfers_total` of `02-axfr.md` counts the IXFR answers that stream, with its kind `ixfr`.
+`dns_ixfr_answers_total` counts every IXFR answer, the SOA answers included.
+
+**Query log.** One row per IXFR query, as in `02-axfr.md`: `qtype` 251 and the code of the first
+message. An IXFR over UDP is a row too. The row does not say whether an answer was incremental. The
+log line and the metrics say it. `manual/query-log.md` says so.
+
+**API.** No route and no field changes.
+
+**Manual pages.**
+
+| Page                        | Gains                                                                       |
+| --------------------------- | --------------------------------------------------------------------------- |
+| `manual/zones.md`           | In "Zone transfers", a part "Incremental transfers". It says what goes, and the cases where the whole zone goes. It says that a restart starts with no differences, and what the answer over UDP is. It says that one zone has one primary, and that a cluster sends whole zones |
+| `manual/troubleshooting.md` | "A secondary gets the whole zone at each change", with each reason of the metric and what to check, the whole-zone time included |
+| `manual/observability.md`   | The four metrics                                                            |
+| `manual/query-log.md`       | The row of an IXFR over UDP                                                 |
+| `manual/cli.md`             | None from this file. `01-serial-witness.md` task 13 adds the whole-zone time that the commands print and the flag `--max-expire` |
+| `manual/backup.md`          | None from this file. `01-serial-witness.md` task 17 adds the quarantine rows of a backup and a restore |
+| `manual/rfcs.md`            | RFC 1995: the serving side done, the secondary side with the secondary zones |
+
+### Security
+
+- **No new listener, port or setting.** An incremental answer goes to the clients that
+  `[[transfer.allow]]` allows, inside `query_from` and that of each child, exactly as AXFR. A child
+  at a cut that only a difference holds counts too.
+- **Deny first.** The tests of the decision start with a client that no rule allows, over TCP and
+  over UDP. Each gets its refusal and no record, beside its control that gets the differences.
+- **UDP and a forged address.** See "IXFR over UDP": one SOA to the real holder, no budget spent.
+- **Bounded cost.** A list holds at most the octets of a whole answer and 1,000 differences. All
+  lists together hold at most 64 MiB. A transfer holds its differences, and their footprint counts
+  against the retained budget of `02-axfr.md`.
+- **A hostile primary, for the reader.** Serials that loop, a chain without end, a boundary SOA that
+  differs, empty messages, a stream that ends early, and a stream past the limits each fail the
+  reader. The fuzz target checks each rule on its own.
+- **Two primaries, or a cluster.** A secondary that takes one zone from two primaries can hold a
+  serial of the other one, with the same number as a `from` of this one. No server can detect that.
+  The manual says to give one zone one primary. A cluster sends whole zones ("One node").
+
+### What later features add
+
+- **NOTIFY (`04-notify.md`).** A secondary asks at each change, so it is rarely more than one
+  difference behind.
+- **TSIG (`05-tsig.md`).** A signature on each message of an incremental answer, as on AXFR, and on
+  the SOA answer over UDP.
+- **XoT (`06-xfr-over-tls-quic.md`).** IXFR over DNS over TLS and DNS over QUIC.
+- **Secondary zone kinds (`09-secondary-zone-types.md`).** The client exchange, and the strict apply
+  of `Transferred::Incremental` to the copy of a secondary. The fall back to AXFR where an apply
+  fails. Whether a secondary keeps a list to serve IXFR of its own.
+- **DNSSEC signing (phase 13).** The records that signing makes are part of `Zone::transferable`,
+  so `Zone::difference` holds them. Phase 13 checks that the owners of a journal command still cover
+  every record that a signature changes, or uses `Owners::All`.
+- **Clustering (phase 14).** It sets `Settings::ixfr` to `Incremental` for a cluster only once each
+  replicated change carries its apex, serial and digest. The whole-zone time travels with the
+  witness then.
+
+## RFC conformance and deviations
+
+RFC 1995 stays `partial` in `docs/00-project/03-rfc-index.md`, with this file as its owner: the
+serving side is whole, and the client applies differences in `09-secondary-zone-types.md`. RFC 1982
+keeps its status.
+
+1. **A choice: the differences live in memory.** RFC 1995 section 2 asks a server to keep several
+   older versions. Section 5 lets it drop them at any time. This server keeps the changes that it
+   published since its start, and a start begins with none. A secondary behind the serial at a start
+   takes the whole zone once.
+2. **Not a deviation: stable storage.** Each change is synced in the journal or in a generation, and
+   in the witness, before any answer sends it (section 2).
+3. **Not a deviation: IXFR over UDP.** An answer over UDP is the SOA alone, which section 2 allows
+   for an answer that does not fit. This server sends no difference over UDP, even where one fits.
+4. **Not a deviation: no condensation.** Section 6 makes condensation optional. Each difference is
+   one change that the zone served, so each serial between C and Z was served.
+5. **Not a deviation: purging.** The list keeps the newest differences inside the size of a whole
+   answer, which section 5 recommends, inside 1,000 differences, and inside the total budget.
+6. **Not a deviation: an unknown serial.** It gets the whole zone, never an error (section 6).
+7. **A choice where no RFC speaks: the whole-zone time.** After a new history of an apex, each IXFR
+   gets the whole zone for one expire time.
+8. **A choice for the reader, where the RFC says nothing.** A difference must move ahead and stay on
+   the arc from C to Z, each boundary SOA must be one record, and an empty message fails the stream.
+9. **Closes deviations 3 and 4 of `02-axfr.md`,** once the gate opens. An IXFR over UDP is answered,
+   and an IXFR over TCP gets the changes where they are held.
+
+## Decisions
+
+The maintainer decided the design questions on 2026-10-28. Each decision is the design above:
+
+- **The differences across a restart.** Memory alone: a start begins with an empty list. Not a
+  rebuild from the frames since the base, which needs a rule for each serial of the journal that
+  never served. Not a durable file of differences, which is a second record of each change.
+- **A generation that changes the records.** A difference over every owner, so a hand edit is
+  incremental too. The list is not emptied after each generation.
+- **Condensation.** None: one difference per change that served.
+- **IXFR over UDP.** The SOA alone, unless the client is current. No difference goes over UDP, and
+  the query is not refused.
+- **The bounds.** The octets of a whole answer and 1,000 differences for each zone, and a total
+  budget of 64 MiB for all lists, by `heap_size` as the cache measures memory. When the budget is
+  full, the oldest differences of the largest list go first. A gauge shows the size.
+- **A setting to turn IXFR off.** None.
+- **A new history of an apex** (findings IX-002, IXC-001, IXC-002). After `reset`, `accept`, `raise`
+  or a lost witness, the apex sends the whole zone until the time of the command plus the largest
+  EXPIRE that the apex served. Then it starts a fresh list. The deadline is a row of the table
+  `quarantine`, which a delete of the witness row does not touch.
+- **The EXPIRE after a lost witness** (finding IXC-002). The operator states it with
+  `--max-expire` of `accept` and `raise`. The default is the EXPIRE of the current SOA of the zone.
+  The value is recorded in the quarantine row and in the audit. The value of 2^32 - 1 seconds stays
+  only where no command ever stated one and no row holds one.
+- **The total budget** (finding IXC-003). `DIFFERENCES_BUDGET` is a fixed 64 MiB, by `heap_size`.
+  An ordered set of list sizes finds the largest list (finding IXC-004).
+- **A cluster** (finding IX-001). This feature is for one node. A cluster sends whole zones until
+  phase 14 replicates the chosen serial and digest of each change.
+- **A `SerialMove`.** An IXFR never starts from a middle serial of a `SerialMove`. It never crosses
+  a middle serial either, because such a serial did not serve. The `Fresh(Move)` rule holds it, and
+  a test holds the case of W at F plus 2^31 - 2.
+
+## Tasks
+
+Each task is one commit of about 400 changed lines, tests included, in this order. Task 0a lands
+before the reader task of `02-axfr.md`. The other tasks need `01-serial-witness.md` and `02-axfr.md`
+done. `Settings::ixfr` stays `Whole` until task 15, so no answer changes for an operator before it.
+A task that needs an ADR says so.
+
+- [x] 0a. Documents (ADR-196), before the reader task of `02-axfr.md`. ADR-196 in the log.
+      `02-axfr.md` takes these:
+      - the modes `Axfr` and `Ixfr`, and the enum `Transferred` with `Whole`, `Current` and `OverTcp`
+      - the rule of an empty message, and the limit of messages and of whole-message octets
+      - `Reader::finish`, and the rules of `Current` and `OverTcp` at 2^31
+      - the move of `is_ahead` to `dns-proto` in its reader task
+- [x] 0b. Documents (ADR-195). ADR-195 in the log. The changes of this design in `00-phase.md`,
+      `01-serial-witness.md` with its tasks 5a, 6a, 13 and 17, `14-clustering/00-phase.md`,
+      `09-authoritative-zones/06-freeze-thaw.md` and `docs/00-project/05-storage-layout.md`.
+      `docs/99-reference/glossary.md` gains "Difference sequence", "Difference list" and "Whole-zone
+      time".
+- [ ] 1. `dns-proto`: `transfer::Difference` with `new`, `records`, `octets`, `heap_size` and the
+      owners of its NS and DS records.
+      - Tests on hand-written octets: the order of `records`. A difference whose `to` is not ahead,
+        whose two SOA records sit at two owners, or whose list holds an SOA, is refused, each with
+        its control. `heap_size` grows with a longer name and with longer data.
+- [ ] 2. `dns-proto`: the forms of an IXFR answer in `Reader` (ADR-196).
+      - The table of forms, with `Incremental`, and the rules at 2^31.
+      - Tests: the three answers of the example of RFC 1995 section 7, written by hand. A lone SOA at
+        C, behind C and 2^31 from C, over TCP and over UDP. A zone of one SOA. Each with its control.
+- [ ] 3. `dns-proto`: the checks of the incremental form (ADR-196).
+      - `Sequence` with the equality of each boundary SOA in full, `SerialOrder`, `SoaMismatch`, and
+        `Unfinished` over UDP.
+      - Tests: a boundary SOA with the right serial and another lifetime fails, and so does one with
+        another MNAME. A chain past Z and a chain that loops fail. A difference across two messages
+        is read whole. Each error has its control.
+- [ ] 4. `dns-proto`: the fuzz target `transfer_read` gains the mode `Ixfr`, and a property test.
+      - The target checks each rule of the incremental table on its own in a `Done`: the start at
+        C, each boundary in full, the arc, the closing SOA, nothing after the end, and the limits. It
+        feeds empty messages, and ends streams early through `finish`. `cargo test -p dns-proto
+        seeds` writes its seeds in each form.
+      - A property test with a seeded generator: random lists of differences go through `Pack` and
+        back through `Reader`. Its control is a broken writer that drops one deleted record, and the
+        property must catch it. Hand-written broken streams stand beside it.
+      - A 60-second smoke run.
+- [ ] 5. `zone`: `Zone::difference`, `Owners`, `DifferenceError`, the limit of the walk, and
+      `testing::apply_strict` (ADR-195).
+      - Tests: a deleted record, an added one, a new lifetime, a new case of an owner, a record turned
+        on and off, a time of aging changed alone, a cut made, a cut removed, and glue. Each has its
+        control. A walk past the limit stops with `TooLarge`.
+      - A property test over random changes from `Zone::update`, through `apply_strict`:
+        `Owners::Of` the owners of the change equals `Owners::All`. Applied to the set before, the
+        difference gives the set after. Its control counts a time of aging as an add, and
+        `apply_strict` must refuse it.
+- [ ] 6. `zone`: `Differences`, its bounds, `since` and `heap_size` (ADR-195).
+      - Tests: the oldest difference drops past the octets of a whole answer and past 1,000. A
+        difference larger than the room leaves the list empty. A change of MNAME moves
+        `whole_octets` by twice its change. `since` finds each start and no other serial, across the
+        wrap of 2^32.
+- [ ] 7a. `zone`: `Zones::with_published`, `Publish`, `Fresh` and the rules of precedence
+      (ADR-195).
+      - Each rule in order. The other setters drop the list, and `with_frozen` keeps it. A zone that
+        leaves the set takes its list.
+      - Tests: each rule with its control, through `apply_strict`. A `Fresh(Move)` onto a zone that
+        served still empties the list.
+- [ ] 7b. `zone`: the total budget and its ordered set of list sizes (ADR-195).
+      - The set kept in step at each change of a list, and the eviction of the oldest differences of
+        the largest list, with one rebuild per list that it touches.
+      - Tests: two zones over the budget lose from the larger one first. After every publish of a
+        seeded run, the set equals the sizes of the lists, and the sum stays under the budget.
+- [ ] 8. `zone`: the fuzz target `zone_differences`.
+      - Its input is a zone and a run of changes. It applies each change with `Zone::update` and
+        publishes it with `with_published`, and holds the transferable set of each version. For each
+        start of the list, `apply_strict` of the differences from it gives the set of the zone.
+      - Seeds from `cargo test -p zone seeds`. A 60-second smoke run.
+        `01-wire-format-and-transports/08-fuzzing.md` lists the target, and Zeus adds it to
+        `AGENTS.md` outside the commit.
+- [ ] 9. `config`: the `Publish` of the journal path and of the start (ADR-195).
+      - The publish of the command applier after the append of a journal command, with the owners
+        of its frames. The serve gate at the start, `Fresh(Start)`.
+      - Tests: an update, a change of records, an ACME record and an aging sweep each add one
+        difference. A change of times alone adds none. A start publishes an empty list.
+- [ ] 10. `config`: the `Publish` of each other caller of the serve gate (ADR-195).
+      - Each row of the table of "Each publish, and its `Publish`". The read of the quarantine rows.
+      - Tests: a hand edit of a static zone, a thaw and a rollback each add one difference over every
+        owner. A checkpoint and a freeze keep the list. The settle of an owed result, the lift of a
+        stop, and a zone at a new apex each empty it. A `SerialMove` empties it.
+      - Test: a `SerialMove` with W at F plus 2^31 - 2 and N at W plus 1, whose middle serial lands
+        on a served serial. The list holds no difference that starts or ends at a middle serial, and
+        an IXFR from that serial gets the whole zone.
+- [ ] 11. `config`: the whole-zone time at run time (ADR-195). It needs tasks 5a, 6a, 13 and 17 of
+      `01-serial-witness.md`, which build `max_expire`, the table `quarantine`, its merge, its
+      backup and the flag `--max-expire`.
+      - `config` reads the quarantine rows at the start and after each command, and a publish before
+        `until` is `Fresh(WholeZoneTime)`.
+      - Tests: after `reset`, an IXFR from an old serial gets the whole zone with the reason
+        `whole-zone-time`. Under a clock moved past `until`, the first change after it adds a
+        difference again.
+      - Test of a reset with no zone: an apex served with EXPIRE 1,209,600 is deleted, `reset` drops
+        its witness row, and a zone is made there again. Every IXFR gets the whole zone until the
+        deadline of the reset plus 1,209,600 seconds, and a difference after it. Its control, the
+        same run without the quarantine row, sends a difference at once.
+      - Test of the statement: after a lost witness and `accept --max-expire 3628800`, every IXFR
+        gets the whole zone until the command time plus 3,628,800 seconds, and a difference after
+        it.
+- [ ] 12. `pipeline`: the kind `IxfrIncremental` and the gate `Settings::ixfr` (ADR-195).
+      - The rows of the table of the decision, the check of the full SOA and of the digest, and the
+        messages.
+      - Tests, the denial first: a client that no rule allows gets its refusal and no record.
+      - Tests: a client at a start of the list gets the differences, read back through `Reader` and
+        applied through `apply_strict`. One before the list, one at a serial never served, and one
+        after an empty list each get the whole zone with its reason. A zone that changes after the
+        decision still sends the old differences whole. With the gate at `Whole`, every answer is
+        the answer of `02-axfr.md`.
+- [ ] 13. `pipeline`: the children of the differences, the retained budget and the metrics
+      (ADR-195).
+      - The check of the children at the NS and DS owners of the differences, the fall back to the
+        whole zone past `RETAINED_BUDGET`, the reasons, `dns_ixfr_answers_total` and the fields of
+        the log line.
+      - Tests: a cut of a hosted child that a difference adds and a later one removes, to a client
+        that the child refuses, gives the whole zone with the reason `child`. Its control, a client
+        that the child allows, gets the differences. Differences larger than the room left in the
+        budget give the reason `budget`.
+- [ ] 14. `pipeline`: IXFR over UDP (ADR-195).
+      - The check of the transport behind the gate, the SOA alone in place of a transfer, outside the
+        admission of a transfer, and the row of the query log.
+      - Tests: over UDP, a client that no rule allows gets REFUSED. An allowed client at the serial
+        gets the SOA, and one behind gets the SOA alone. Seven queries a minute over UDP do not stop
+        a transfer of the same address over TCP. An AXFR over UDP stays REFUSED.
+      - Test of zero work that depends on the differences, over a run of IXFR over UDP. A
+        `cfg(test)` count of the reads of `Differences` stays at zero. The `Arc::strong_count` of
+        each difference of the list is the same before and after the run. Its control, the same run
+        over TCP, moves both.
+- [ ] 15. `tadoru`: incremental answers open for one node.
+      - `tadoru` sets `Settings::ixfr` to `Incremental` for a server of one node. The
+        two gauges and the counter of empty lists.
+      - Tests: a built server takes an update, and `dig ixfr=<serial>` over TCP gets one difference.
+        After a restart, the same query gets the whole zone.
+- [ ] 16. The manual and the RFC index.
+      - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
+        `manual/query-log.md` and `manual/rfcs.md`. The row of RFC 1995 names this file.
+        Deviations 3 and 4 of `02-axfr.md` close in its text.
+      - Tests: the manual tests pass.
+- [ ] 17. The differential test over IXFR, `differential/run.sh --secondary`.
+      - After the first transfer, the run sends updates to a dynamic zone of the fixture and edits a
+        static zone by hand. It calls `rndc refresh` for each.
+      - BIND logs each transfer as incremental, at the debug level of the category `xfer-in`. Then
+        both servers answer every question of `questions.txt` alike.
+      - A difference that holds only its two SOA records, from a change of a record held off. BIND
+        takes it.
+      - A restart of this server, then one more update, gives BIND one whole zone and then
+        differences again.
+- [ ] 18. `pipeline`: the fuzz target `pipeline` gains IXFR from each serial of the lists of its
+      fixture, over TCP and UDP. Each answer reads back through `Reader`. A 60-second smoke run.
+- [ ] 19. Benchmarks of the cost.
+      - `Zone::difference` with `Owners::Of` for one update, and with `Owners::All` for one
+        generation, on zones of 1,000, 10,000 and 100,000 records. How long a generation holds the
+        lock of the publish with it.
+      - `heap_size` of a full list against the count of the allocator, for each zone.
+      - The worst case of the eviction: 10,000 zones whose lists hold small differences up to the
+        budget, then one publish of one difference of 16 MiB. The time of that publish and of the
+        lock that it holds, against a publish that evicts nothing.
+      - `docs/99-reference/benchmarks.md` records them with the commit hash.
+
+## Testing
+
+- **A stranger gets nothing.** With no rule, `dig @127.0.0.1 -p 5300 example.com ixfr=1 +tcp` gets
+  REFUSED with code 18 and no record, and so does the same query with `+notcp`.
+- **One change, one difference.** A dynamic zone at serial 41 takes one update to 42.
+  `dig @127.0.0.1 -p 5300 example.com ixfr=41 +tcp` gets the SOA of 42, the SOA of 41, the deleted
+  records, the SOA of 42, the added records, and the SOA of 42.
+- **Unknown serials go whole.** `ixfr=40`, older than the list, gets the whole zone with the question
+  type IXFR, and so does a serial that this server never served.
+- **Current is one SOA.** `ixfr=42` gets one message with the SOA of 42.
+- **UDP asks for TCP.** `dig ... ixfr=41 +notcp` gets one message with the SOA of 42.
+- **A start begins empty.** After a restart, `ixfr=41` gets the whole zone. After one more update,
+  `ixfr=42` gets one difference.
+- **A move is never a difference.** A zone behind its witness row starts, moves its serial by a
+  `SerialMove`, and serves. An IXFR from the serial before the move, or from a middle serial, gets
+  the whole zone.
+- **A new history waits.** After `tadoru zone witness reset`, every IXFR gets the whole zone for one
+  expire time.
+- **A hand edit is a difference.** A static zone edited by hand gives `ixfr=<old serial>` one
+  difference with exactly the changed records.
+- **The differences match the zones.** The property tests of tasks 5 and 7 and the fuzz target
+  `zone_differences` apply each answer through `apply_strict` to the set at its start, and compare
+  the result with the set of the zone.
+- **BIND follows.** `differential/run.sh --secondary` keeps BIND in sync over IXFR, and its answers
+  match this server's.
+- **Fuzz.** `transfer_read` in `crates/dns-proto/`, `zone_differences` in `crates/zone/`, and
+  `pipeline` in `crates/pipeline/`, each for 60 seconds with no failure:
+
+  ```bash
+  cargo +nightly fuzz run zone_differences fuzz/corpus/zone_differences \
+    fuzz/seeds/zone_differences fuzz/regressions/zone_differences -- -max_total_time=60
+  ```
+
+## References
+
+- [RFC 1995](https://datatracker.ietf.org/doc/html/rfc1995) - Incremental Zone Transfer in DNS.
+  Sections 2 to 7.
+- [RFC 1982](https://datatracker.ietf.org/doc/html/rfc1982) - Serial Number Arithmetic.
+- [RFC 1034](https://datatracker.ietf.org/doc/html/rfc1034) section 4.3.5 and
+  [RFC 1035](https://datatracker.ietf.org/doc/html/rfc1035) section 3.3.13 - the expire time of a
+  zone.
+- [RFC 1912](https://datatracker.ietf.org/doc/html/rfc1912) section 2.2 - the usual range of the
+  SOA timers.
+- [RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936) - DNS Zone Transfer Protocol (AXFR),
+  sections 2.2 and 3.4.
+- [RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996) - DNS NOTIFY, `04-notify.md`.
+- [RFC 8914](https://datatracker.ietf.org/doc/html/rfc8914) - Extended DNS Errors.
+- `01-serial-witness.md` - the witness, the serve gate, the audit of a command and the `SerialMove`.
+- `02-axfr.md` - the decision, the stream, `Pack`, the reader and the limits.
+- `09-authoritative-zones/05-dynamic-updates.md` - the journal, its writers, the cut and the remake.
+- `09-authoritative-zones/06-freeze-thaw.md` - the freeze, the thaw and the change of an apex.
+- `09-authoritative-zones/07-zone-types.md` - records turned off.
+- `06-advanced-cache/` - how the cache counts memory with `heap_size`.
+- ADR-007, ADR-068, ADR-069, ADR-070, ADR-079, ADR-095, ADR-151, ADR-156, ADR-170, ADR-172,
+  ADR-190, ADR-192, ADR-193, ADR-194, ADR-195 and ADR-196.

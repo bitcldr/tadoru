@@ -6758,3 +6758,224 @@ of Athena (SWA-01 to SWA-15) are folded in.
     `manual/cli.md` and the generated `manual/api.md` change. They gain the rule, the bound, the
     stops, the merge, the fence and the metrics. They also gain the four commands of `tadoru zone
     witness`, and `tadoru zone journal settle-freeze`.
+
+## ADR-195: An IXFR answer sends the differences that this node published, kept in memory beside each zone, and the whole zone where they do not reach the serial of the client (amends ADR-190 points 5, 6 and 8, and adds to ADR-194)
+
+Decided 2026-10-28 by the maintainer, with the design of `12-zone-replication/03-ixfr.md`. The
+maintainer decided the restart, the generation, condensation, UDP, the bounds, the setting, the
+cluster and the new history of an apex. Findings IX-001 to IX-009, IXA-001 to IXA-015 and IXC-001 to
+IXC-005.
+
+- **Context:**
+  - `02-axfr.md` answers an IXFR behind the serial of the zone with the whole zone, and refuses an
+    IXFR over UDP (ADR-190 point 5). A zone that DHCP updates then costs each secondary the whole
+    zone at each change.
+  - The journal of a zone (ADR-070) holds the frames of its journal writers. A generation, such as a
+    hand edit or a thaw, changes the records with no frame. A thaw and a base hold no record.
+  - A frame can add a record that changes nothing that a transfer sends: a record held off, or a
+    record whose time of aging it sets (ADR-156). The flags of a frame cannot tell those from a new
+    record.
+  - A start replays only the frames after the base of the running revision, so it cannot tell the
+    exact difference of an older frame.
+  - A `SerialMove` writes up to three frames, and only its last serial serves. In one case a middle
+    serial lands on a serial that the apex served with other content: W at F plus 2^31 - 2, N at W
+    plus 1 (`01-serial-witness.md`).
+  - The witness covers each serial that a node published, with its digest, before the publish
+    (ADR-194). It belongs to one node. Two nodes can name two contents with one serial (IX-001).
+  - `reset`, `accept`, `raise` and a lost witness start a new history of an apex. A serial of the new
+    history can reuse the number of an old one that a cut-off secondary still holds (IX-002).
+  - A wire count of octets does not bound memory: each record holds its name and its data apart
+    (IX-005).
+  - Many paths publish a zone: the journal path and each caller of the serve gate. A list set apart
+    from its zone can go stale on any of them (IX-004, IXA-002).
+  - `pipeline` reads no file. It reads the zones that `config` publishes.
+- **Decision:**
+  1. A difference is `Zone::difference(before, after, owners, limit)`: the records of
+     `Zone::transferable` that one version holds and the other does not, compared by their wire
+     forms with the case and the lifetime. The walk stops past `limit`.
+  2. `zone::Zones::with_published` is the one call that changes the list of a zone, together with
+     the zone and its digest. It takes a `Publish`. `Journal` carries the owners of the frames, and
+     only the publish of the command applier after the append of a journal command uses it.
+     `Generation` walks every owner. `Fresh` empties the list. Every other setter that replaces or
+     stops a zone drops its list. A freeze keeps it.
+  3. A difference is added only where the zone before served and the zone after serves, at the same
+     apex. The same SOA and digest keep the list. Every `SerialMove` empties it, whatever the zone
+     before, so no difference starts at, ends at or crosses a middle serial.
+  4. The list lives in memory. A start begins with an empty list. The journal stays the durable store
+     of the changes.
+  5. Each list keeps the newest differences inside the octets of a whole answer, counted with the SOA
+     twice and its changes, and inside 1,000 differences. All lists together stay inside a fixed
+     64 MiB by `heap_size`, as the cache counts memory. Past that budget, the oldest difference of
+     the largest list goes first. `Zones` keeps an ordered set of list sizes in step with each
+     publish. It finds the largest list in O(log z) for z lists (IXC-004). A gauge shows the sum.
+  6. After `reset`, `accept`, `raise` or the recovery from a lost witness, the apex sends the whole
+     zone for every IXFR until a deadline: the time of the command plus the largest SOA EXPIRE that
+     the apex ever served. Then it starts a fresh list.
+     - The table `witness` of `serials.sqlite` gains `max_expire`, which each `serve` write raises
+       and never lowers. A restore keeps the larger value.
+     - The deadline is a row of a new table `quarantine` of `serials.sqlite`, by apex. A `reset` of an
+       apex with no zone deletes the witness row and keeps the quarantine row, so a zone made there
+       again still waits (IXC-001).
+     - The commands write the quarantine row in the transaction of the witness rows, and the
+       fingerprint of the audit covers it. A backup copies it. A restore takes the union by apex,
+       with the later deadline and the larger EXPIRE. The start and the hourly tick prune a row whose
+       deadline passed. The limit of 100,000 rows counts apexes across both tables.
+     - After a lost witness, the operator states the largest EXPIRE that a secondary can hold, with
+       `--max-expire <seconds>` of `accept`, and of `raise` where it lifts a lost history (IXC-002,
+       decided on 2026-10-28). The default is the EXPIRE of the current SOA of the zone. A `raise` of
+       an apex that no zone holds needs the flag. The value goes into the `max_expire` of the
+       quarantine row and into the audit row and its fingerprint, with the actor. The deadline is the
+       command time plus the larger of that value and the `max_expire` of the witness row.
+     - A deadline that no row and no statement sets uses 2^32 - 1 seconds, the largest value of the
+       field. Only an older row with no `max_expire` meets it.
+     - This adds to the schema, the transitions, the audit, the merge, the limit and the commands of
+       ADR-194.
+  7. Incremental answers are for one node. `pipeline::Settings::ixfr` is `Whole` by default, and the
+     server of one node sets `Incremental`. A cluster keeps `Whole` until phase 14 carries the chosen
+     apex, serial and digest of each change in the replicated command. The whole-zone time then
+     travels with the witness.
+  8. An IXFR over TCP from a client at a `from` of the list gets the differences from it, one
+     difference sequence per publish, with no condensation. The list must match the zone: its SOA in
+     full, and its digest. Any other client behind the serial gets the whole zone, with a reason.
+  9. The decision also checks the children at each NS and DS owner of the differences that it sends.
+     A hosted child that refuses the client gives the whole zone. A difference footprint past the
+     room of `RETAINED_BUDGET` gives the whole zone too. An incremental transfer holds its
+     differences and no `Arc<Zone>`.
+  10. An IXFR over UDP takes the checks of the shape, the zone, the client, the state and the
+      children of TCP, with the same codes. Where TCP answers with a transfer, UDP answers with the
+      SOA alone. The answer stays outside the admission of a transfer: no place, no start and no
+      octet budget. It does no work that depends on the differences: no read of a list, and no `Arc`
+      of a difference (IXC-005). This amends ADR-190 point 5 for IXFR, point 6 for its codes over
+      UDP, and point 8 for its limits. AXFR over UDP stays REFUSED.
+  11. No setting turns IXFR off.
+- **Rejected:**
+  - The differences from the flags of the frames. A time of aging and an add of a record held off
+    then read as new records, and a secondary gets an add of a record that it holds.
+  - A rebuild of the list at a start from the frames since the base. Each recovery path then needs a
+    rule for the serials that never served: a `SerialMove` from outside the arc of the witness, a
+    torn `SerialMove`, a cut, a remake and a restore.
+  - A durable file of differences per zone. It is a second durable record of each change.
+  - An empty list after each generation. Most homelab zones are static and edited by hand.
+  - Condensation from the serial of the client to the serial of the zone. It costs a set of records
+    per answer, and the answer then skips served serials.
+  - The differences over UDP where they fit. A forged address then gets zone data sent to its real
+    holder, for the saving of one TCP connection.
+  - A bound of wire octets alone. It does not bound the memory of many small records (IX-005).
+  - A list set apart from its zone, checked by the serial alone. A stop, a lift or a new apex can
+    keep a stale list at the same serial (IX-003, IX-004).
+  - Incremental answers in a cluster now. A secondary that moves between two nodes can apply the
+    difference of one node to the content of the other (IX-001).
+  - A new history that sends differences at once. A cut-off secondary can hold an old content under
+    a reused number (IX-002).
+  - The deadline as a column of the witness row. A `reset` with no zone deletes that row (IXC-001).
+  - Four weeks where no EXPIRE is known. It is the top of a recommended range, and no limit
+    (IXC-002).
+  - 2^32 - 1 seconds after every lost witness. It ends IXFR for those apexes for good, where the
+    operator knows the EXPIRE that the secondaries hold.
+  - The list as a field of `Zone`. `Zone` compares equal by its records and states, and a transfer
+    of differences then keeps the whole version alive.
+- **Consequences:**
+  - `dns-proto` gains `transfer::Difference`.
+  - `zone` gains `Zone::difference`, `Owners`, `DifferenceError`, `Differences`, `Published`,
+    `Publish`, `Fresh`, `Zones::with_published` and `testing::apply_strict`.
+  - `state` gains the column `max_expire` and the table `quarantine`. `tadoru zone witness reset`,
+    `accept`, `raise` and `list` print the deadline. `accept` and `raise` gain `--max-expire`, which
+    `manual/cli.md` names. `docs/00-project/05-storage-layout.md` names the
+    table in the row of `serials.sqlite`.
+  - `pipeline` gains the kind `IxfrIncremental`, the answer over UDP and `Settings::ixfr`. `server`
+    does not change.
+  - A secondary that is behind the serial at a start of this server takes the whole zone once.
+  - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
+    `manual/query-log.md`, `manual/cli.md`, `manual/backup.md` and `manual/rfcs.md` change. RFC 1995
+    stays `partial` until `09-secondary-zone-types.md` applies differences.
+  - Deviations 3 and 4 of `02-axfr.md` close in the task that opens the gate.
+  - `01-serial-witness.md` holds the column `max_expire`, the table `quarantine` and the flag
+    `--max-expire`, in its tasks 5a, 6a, 13 and 17. `14-clustering/00-phase.md` holds the duty of a
+    cluster.
+
+## ADR-196: The reader of an IXFR answer finds the form in the answer, with one mode for IXFR, and every reader fails on empty messages and on an early end (amends ADR-192 points 2 and 3)
+
+Decided 2026-10-28 by the maintainer, with the design of `12-zone-replication/03-ixfr.md`. Findings
+IXA-003, IXA-004, IX-006 and IX-007. It lands before the reader task of `02-axfr.md`, which builds
+it.
+
+- **Context:**
+  - ADR-192 gives `Reader::new` three modes: `Axfr`, `IxfrFull` and `IxfrCurrent`. The caller then
+    names the form of an IXFR answer before it reads it. A client cannot know the form.
+  - RFC 1995 section 4 tells the forms apart by the second record of the answer: an SOA for the
+    incremental form, any other record for the whole zone, and nothing for one SOA alone. Over UDP,
+    one SOA alone ahead of the client means "ask over TCP" (section 2). Over TCP, the next message
+    can go on.
+  - At a distance of exactly 2^31, neither serial is ahead (RFC 1982).
+  - The limits of ADR-192 count records. A message with no record spends none, and a stream can then
+    go on without end. A stream that stops early has no call that ends the reader (IX-006).
+  - A boundary of two differences that matches by serial alone lets one serial name two SOA records
+    in one answer (IX-007).
+  - `is_ahead` lives in `zone`, and the reader needs it.
+- **Decision:**
+  1. `Mode` has two values: `Axfr`, and `Ixfr { serial, datagram }`.
+  2. `Transferred` is an enum: `Whole`, `Current`, `OverTcp` and `Incremental`. `02-axfr.md` builds
+     the first three, and `03-ixfr.md` adds `Incremental` with `transfer::Difference`.
+  3. `Current` needs the serial of the server equal to that of the client, or behind it. Where the
+     two lie 2^31 apart, a lone SOA is `OverTcp` over UDP and goes on over TCP. The incremental form
+     needs the serial of the server ahead of that of the client.
+  4. In the incremental form, each boundary SOA equals the one before it in full, every difference
+     moves ahead on the arc from the client to the server, and the closing SOA equals the first one.
+  5. In every mode, a message after the first with no record in its answer section fails the
+     stream. The limits count the messages and the octets of each whole message, beside the
+     records. `Reader::finish` ends a reader at the end of the stream, with `Unfinished`.
+  6. `is_ahead` moves to `dns-proto` in the reader task of `02-axfr.md`, and `zone` re-exports it.
+- **Rejected:**
+  - Three modes, as ADR-192 has them. A secondary then guesses the form, or reads the answer twice.
+  - The form chosen by the caller after the first message. The caller then holds a rule of RFC 1995
+    that belongs to the reader, and the fuzz target does not reach it.
+  - Boundaries compared by serial alone (IX-007).
+  - A limit of records alone (IX-006).
+- **Consequences:**
+  - The reader task of `02-axfr.md` builds `Mode::Ixfr`, the forms `Whole`, `Current` and
+    `OverTcp`, the rule of an empty message, the limits of messages and octets, and `finish`. Its
+    fuzz target `transfer_read` takes the new mode, empty messages and early ends.
+  - `03-ixfr.md` adds the incremental form, its checks and its fuzz rules.
+
+## ADR-197: A restore carries the lost-history mark of an archive, and a lost store fences only the rows a restore adds or changes (amends ADR-194 Decision 13)
+
+Decided 2026-10-28 by the maintainer, with task 6 of `12-zone-replication/01-serial-witness.md`.
+Findings RSA-005, RG-001 and RGA-001 of the review of that task.
+
+- **Context:**
+  - ADR-194 Decision 13 says in short that a lost history gives `fenced`, whatever the digests. The
+    table of transitions of `01-serial-witness.md` says more: in a store with `history_lost`, a row
+    that an import adds or changes comes in `fenced`. A local row that an audited command lifted
+    after the loss is left as it was. The two readings differ for such a row (RSA-005).
+  - An archive can come from a node whose witness was lost. Its copy of `serials.sqlite` then holds
+    `history_lost`. The merge took the rows of that copy into a local store with no such mark. The
+    apexes with no row then started a new history at their file serial, and nothing showed the loss
+    (RG-001, RGA-001).
+  - An archive can come from another node, with a witness of another lineage. Its rows say what
+    that node served, not what this node served (SWC-002).
+  - The restore command decides how to treat a node with no witness of its own. It needs the mark
+    and the lineage of the copy for that.
+- **Decision:**
+  1. In a store with `history_lost`, a row that the merge of a restore adds or changes comes in
+     `fenced`. A row that the merge leaves as it was keeps its state. This replaces the words "a
+     lost history gives `fenced`, whatever the digests" of Decision 13. A fence on either side still
+     gives `fenced` (SWF-002).
+  2. Where the copy of the archive holds `history_lost` and the local store does not, the merge sets
+     `history_lost` in the local store, in the same transaction and before the rows. Every apex with
+     no row then stops with `witness-history-lost` until `accept` or `raise` names it.
+  3. Rows from a copy of another lineage, a foreign archive, come in `fenced` (SWC-002).
+  4. The merge returns the mark of a lost history and the lineage of the copy. Task 17 of
+     `01-serial-witness.md`, the restore command, reads them to tell a node with no witness of its
+     own.
+- **Rejected:**
+  - Every row `fenced` in a store with `history_lost`. A row that an operator lifted with an audited
+    command after the loss stops again at each restore.
+  - A restore that refuses an archive whose copy holds `history_lost`. It locks an operator out of a
+    backup, which is the way back after a loss.
+  - A merge that ignores the mark of the copy. The apexes that the lost history covered then start
+    over at their file serials, and a secondary can hold a serial ahead of them.
+- **Consequences:**
+  - The merge of task 6 of `01-serial-witness.md` follows points 1 to 3, and task 17 reads point 4.
+  - The design text of the restore in `01-serial-witness.md` points at this decision.
+  - `manual/backup.md` says that an archive of a node with a lost witness stops the zones that it
+    restores until `accept` or `raise`.

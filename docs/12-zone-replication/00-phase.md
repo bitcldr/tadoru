@@ -39,8 +39,9 @@ external servers (ADR-007).
    follows a serial of this server.
 2. `02-axfr.md` - RFC 5936 full transfer, serve and consume; `[[transfer.allow]]` rules, global and
    per zone.
-3. `03-ixfr.md` - RFC 1995 incremental transfer, serial arithmetic (RFC 1982),
-   journal storage.
+3. `03-ixfr.md` - RFC 1995 incremental transfer, serial arithmetic (RFC 1982). Each zone keeps in
+   memory the differences of what it published, under a total budget, for one node. After a new
+   history of its apex, it sends the whole zone until a deadline (ADR-195, ADR-196).
 4. `04-notify.md` - RFC 1996, notify lists, allowed-notify networks.
 5. `05-tsig.md` - RFC 8945, HMAC algorithms (RFC 4635), key management API. A key is a
    name, an algorithm and a shared secret, and the key set belongs to the server rather
@@ -99,9 +100,12 @@ one (ADR-191).
 - A zone that holds an ANAME is not transferred (ADR-068). A transfer gives a secondary the ANAME,
   which it cannot read, or a flattened set that changes without a new serial. This phase can lift
   the refusal with a design of its own.
-- The journal of phase 09 is the source of an incremental transfer. Its transactions carry the
-  serial before and after each change (ADR-070). A thaw records no records, so a secondary whose
-  serial is older than a thaw gets a full transfer (`09-authoritative-zones/06-freeze-thaw.md`).
+- An incremental transfer sends the differences of what a zone published while the server runs:
+  each journal command and each generation that changes records, a thaw included (ADR-195). A thaw
+  records no records in the journal, so the difference comes from the two versions of the zone. A
+  start begins with no differences, and every `SerialMove` empties them.
+- Incremental transfers are for one node. A cluster sends the whole zone for every IXFR until phase
+  14 replicates the serial and the digest of each change (`14-clustering/00-phase.md`).
 - A hand edit that changes records and keeps the serial is one serial with two contents. Phase 09
   only warns, because nothing reads the serial of its zones
   (`09-authoritative-zones/06-freeze-thaw.md`). The rollback of a static zone keeps the serial of

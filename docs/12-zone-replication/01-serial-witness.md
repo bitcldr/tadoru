@@ -517,6 +517,57 @@ Task 4 built the store, and settled these points, as its review left them:
   `crates/config/tests/witness_rules.rs`, holds the two to one answer at the edges of the circle
   (RS-005).
 
+**The largest EXPIRE and the whole-zone time (ADR-195).** `03-ixfr.md` sends the differences of a
+zone in place of the whole zone. After a new history of an apex, a serial of the new history can
+reuse the number of an old one. A secondary that was cut off can still hold the old one. So after `reset`,
+`accept` or `raise`, the apex sends the whole zone for every IXFR until a deadline. Migration 3 of
+the store adds what that needs, after the table `applied` of migration 2. Its table is `STRICT`, as
+the others are. Task 5a builds it:
+
+```sql
+ALTER TABLE witness ADD COLUMN max_expire INTEGER;  -- the largest SOA EXPIRE served, or NULL
+CREATE TABLE quarantine (
+    apex       BLOB PRIMARY KEY,  -- the apex in lowercased wire form
+    name       TEXT NOT NULL,     -- the apex as text, for a person
+    until      INTEGER NOT NULL,  -- seconds since 1970: no difference before this time
+    max_expire INTEGER,           -- the EXPIRE that the deadline counts, in seconds
+    command    BLOB NOT NULL      -- the id of the audited command that wrote it
+);
+```
+
+- **`max_expire` of a row.** Each `serve` write raises it to the EXPIRE of the SOA that it serves,
+  where that is larger, and never lowers it. A secondary holds its copy for the EXPIRE of the SOA
+  that it took. So the largest value bounds every copy that this node gave out. `accept`, `raise`
+  and `reset` keep it. An `import` keeps the larger of the two.
+- **A quarantine row.** `reset`, `accept` and `raise` write one for each apex that they change, in
+  the transaction of the witness rows. `until` is the time of the command plus the larger of the
+  `max_expire` of the witness row and the value that the operator states. A later command never
+  moves `until` back, and never lowers `max_expire`.
+- **The statement of the operator** (decided on 2026-10-28). After a lost witness, no row says what
+  EXPIRE this node gave out. So `accept` and `raise` take `--max-expire <seconds>`: the largest
+  EXPIRE that a secondary can hold. `accept` takes it wherever it lifts a lost history or a fence.
+  `raise` takes it where the apex has no row in a store with a lost history. The default is the
+  EXPIRE of the SOA of the zone at the apex in the running revision. A `raise` of an apex that no
+  zone holds needs the flag, and is refused without it. The server cannot check the value.
+- **No value at all.** A deadline that no row and no statement sets uses 2^32 - 1 seconds, the
+  largest EXPIRE of the field. Only an older row with no `max_expire`, met by a `reset`, meets it.
+- **A `reset` with no zone** deletes the witness row, as the table of transitions says, and keeps
+  the quarantine row. So a zone made again at the apex still waits for the deadline.
+- **The audit.** The intent of the audit row of each command also holds the quarantine row that it
+  writes and the stated `--max-expire`, beside the actor. The fingerprint covers both. A crash leaves
+  the witness rows and the quarantine rows together, or neither. Task 5 built the intent with
+  `intent_version` 1 in `witness_command_rows`. A migration of `control.sqlite` adds the columns of
+  the quarantine row and the stated value, as `intent_version` 2. A row of version 1 keeps its
+  fingerprint, so its settle reads it as before.
+- **The merge of a restore** takes the union of the quarantine rows by apex. For an apex in both,
+  the later `until` and the larger `max_expire` stay.
+- **The prune.** The start and the hourly tick delete a quarantine row whose `until` passed, beside
+  the prune of `applied`.
+- **The limit** of 100,000 rows counts apexes across the two tables: an apex with a witness row, a
+  quarantine row or both counts once. So a `reset` with no zone never grows the count.
+- `config` reads the quarantine rows with the witness rows, at the start and after each command.
+  `pipeline` never reads them.
+
 The content belongs to this node: it says what this node served. It is not replicated. That
 holds for one node, and it does not hold for a cluster as it stands. A move depends on inputs that
 belong to one node: the extra serial after a crash, a merge of a restore, `raise` and `accept`, and
@@ -529,7 +580,7 @@ they are. The other way is a shared witness (`14-clustering/00-phase.md`).
 
 | Path              | Holds                                 | Same on every node | If it goes                                    | Secret |
 | ----------------- | ------------------------------------- | ------------------ | --------------------------------------------- | ------ |
-| `serials.sqlite`  | The serial witness: per apex, the first and the last serial served and the digest of its records. The mark of a lost history | No | The history is lost. Every zone of the operator stops until `tadoru zone witness accept` or `raise` names it, with the server stopped. A restore merges the copy of its archive, and leaves this file otherwise as it is. The witness holds for the commands of the server alone: a copy, an edit or a rollback of this file by hand is outside it | No |
+| `serials.sqlite`  | The serial witness: per apex, the first and the last serial served, the digest of its records and the largest SOA EXPIRE served. The mark of a lost history. The quarantine row of each apex after a new history, with the deadline before IXFR sends differences (ADR-195) | No | The history is lost. Every zone of the operator stops until `tadoru zone witness accept` or `raise` names it, with the server stopped. A restore merges the copy of its archive, and leaves this file otherwise as it is. The witness holds for the commands of the server alone: a copy, an edit or a rollback of this file by hand is outside it | No |
 
 ### What the guarantee covers (SWG-001)
 
@@ -1015,6 +1066,13 @@ copy, because a restore onto a new machine has no other source.
     or `reset` lifts it. The maintainer chose this on 2026-10-28 (RSA-006).
   - A state of `Fenced` on either side gives `Fenced` (SWR-002). A merge never turns `Fenced` into
     `Served`. Only an audited `accept`, `raise` or `reset` does.
+  - `max_expire` takes the larger of the two rows. The quarantine rows come in by the union of
+    their apexes, with the later `until` and the larger `max_expire` (ADR-195).
+  - ADR-197 decides the lost history of a restore. In a store with `history_lost`, a row that the
+    merge adds or changes comes in `Fenced`, and a row that it leaves as it was keeps its state.
+    The copy of the archive can hold `history_lost` where the local store does not. The merge then
+    sets it in the local store first, in the same transaction. Rows of a copy of another lineage come in
+    `Fenced`. The merge returns the mark and the lineage of the copy to the restore.
 - A restore onto a node with no witness of its own takes each row of the archive with the state
   `Fenced`, and sets `history_lost`. Each restored zone then stops until `accept` or `raise` names
   it (SWC-002). The archive is behind what the old node served after the backup, and only the
@@ -1084,7 +1142,8 @@ and the state `stopped` with its reason. `manual/api.md` is generated again. No 
 of the state root:
 
 - `tadoru zone witness list` prints each row: the apex, the first and the last serial, whether it
-  has a digest, its state, the id and the time.
+  has a digest, its state, the id and the time. It also prints `max_expire`, and the end of the
+  whole-zone time of each apex that has a quarantine row (ADR-195).
 - `tadoru zone witness accept` writes a row for each zone of the running revision from its serial
   and its digest now. It lifts the stops `witness-fenced` and `witness-history-lost` of those zones.
   It keeps the first serial of a row that exists. It refuses a zone whose serial is behind its row
@@ -1103,6 +1162,10 @@ of the state root:
   prints what a secondary of the apex then needs: a fresh transfer, or a wait past its expire time.
 - Each of `accept`, `raise` and `reset` writes its audit row first and settles it last, with a
   random id, the lineage and the fingerprint, as "The audit of a command" says.
+- Each of `accept`, `raise` and `reset` writes the quarantine row of each apex that it changes, and
+  prints the end of its whole-zone time (ADR-195). `accept` and `raise` take
+  `--max-expire <seconds>` after a lost witness, as "The largest EXPIRE and the whole-zone time"
+  says.
 - `tadoru zone journal settle-freeze <zone-id>` states the freeze state of a zone that the start
   stops with `freeze-uncertain`, as "The statement of a freeze state" says.
 
@@ -1115,9 +1178,9 @@ of the state root:
 | ---------------------------- | ------------------------------------------------------------------------------ |
 | `manual/zones.md`            | A section "The serial": the two rules and the bound. What moves a serial, and what a hand edit gets back. A hand edit that waits for the quiet checkpoint after a crash. In the section on the freeze: a freeze that a lost journal can drop, and the statement that restores it |
 | `manual/troubleshooting.md`  | Each stop of the witness, a lost witness, and each way out. For `freeze-uncertain`: how to tell whether the zone was frozen, the two statements, and that the server cannot check them |
-| `manual/backup.md`           | The copy in the archive, the merge, the fence on a new machine, and the two losses that the witness cannot see |
+| `manual/backup.md`           | The copy in the archive, the merge, the fence on a new machine, and the two losses that the witness cannot see. A restore keeps the later whole-zone time of each apex |
 | `manual/observability.md`    | The five metrics                                                               |
-| `manual/cli.md`              | The four commands of `tadoru zone witness`, and `tadoru zone journal settle-freeze` with its two flags and its refusals |
+| `manual/cli.md`              | The four commands of `tadoru zone witness`, and `tadoru zone journal settle-freeze` with its two flags and its refusals. The flag `--max-expire` of `accept` and `raise`: its default, the refusal of a `raise` of an apex that no zone holds, and that the server cannot check it. The end of the whole-zone time that the commands print |
 | `manual/api.md`              | Generated again                                                                |
 
 ### What later features rely on
@@ -1129,9 +1192,10 @@ of the state root:
   an incremental answer never names two contents with one serial. A `SerialMove` writes change
   transactions, and only its last step serves. Its middle steps lie off the arc from F to W, so
   none of them names a serial that the apex served, save in the one case with no room ("How a
-  serial moves"). There a middle step can equal a served serial. `03-ixfr.md` decides how an
-  incremental answer crosses the middle steps: it never starts from one, and never crosses one as if
-  it served.
+  serial moves"). There a middle step can equal a served serial. `03-ixfr.md` decided on 2026-10-28
+  that every `SerialMove` empties the list of differences of its zone (ADR-195). So no incremental
+  answer starts from a middle step or crosses one. After a new history, IXFR waits for the
+  deadline of the quarantine row.
 - **Secondary zone kinds (`09-secondary-zone-types.md`).** That file decides the witness of a zone
   whose serial comes from a primary.
 - **DNSSEC signing (phase 13).** It extends the digest to the records that it generates, and moves
@@ -1250,6 +1314,17 @@ sees. Its line says so with "(ADR-194)".
       - Tests: the prune keeps an open entry and one settled 29 days ago, and deletes one settled 31
         days ago. A full table still takes an `accept`, by the delete of the oldest settled entry.
         Two commands never share an id. An `accept` and a `raise` past H are refused.
+- [ ] 5a. `state`: migration 3, the column `max_expire` and the table `quarantine` (ADR-195).
+      - A `serve` carries the EXPIRE of the SOA that it serves, and raises `max_expire`. `accept`,
+        `raise` and `reset` write the quarantine row of each apex in the transaction of their
+        witness rows. A `reset` with no zone keeps it. The limit counts apexes across both tables.
+        The prune of passed rows runs beside the prune of `applied`.
+      - Tests: a `serve` never lowers `max_expire`. A row's `until` never moves back. A `reset` of
+        an apex with no zone deletes the witness row, keeps the quarantine row, and leaves the count
+        as it was. A row past its `until` is pruned, and one before it stays. A deadline with no
+        `max_expire` and no stated value uses 2^32 - 1 seconds. Each has its control.
+      - The row of `serials.sqlite` in `docs/00-project/05-storage-layout.md` names the column and
+        the table.
 - [ ] 6. `state`: the merge of a copy (ADR-194).
       - The rules of the rows: a new apex, one F, an equal W with another digest, two F, a fence
         first, and a store with `history_lost`. The reading of the table of transitions wins for a
@@ -1275,6 +1350,12 @@ sees. Its line says so with "(ADR-194)".
         row in a store with `history_lost` comes in `Fenced`, from a `Served` row. An id with two
         fingerprints fails the merge before any change. A local entry with no audit row settles
         `unknown`. A union past 99,000 fails before the transaction commits.
+- [ ] 6a. `state`: the merge of the quarantine rows and of `max_expire` (ADR-195). It follows task
+      6, and changes no rule of task 6 for the witness rows.
+      - The union of the quarantine rows by apex, the later `until` and the larger `max_expire`, in
+        the transaction of the merge. A witness row keeps the larger `max_expire` of the two.
+      - Tests: each with its control, and an apex with a quarantine row and no witness row on one
+        side.
 - [ ] 7. `config` and `tadoru`: the first start, a reconcile, a lost witness, and the settle at a
       start (ADR-194).
       - The durable order of the first start, with a new lineage, and the reconcile of a file with
@@ -1354,6 +1435,18 @@ sees. Its line says so with "(ADR-194)".
         2^31 and to H plus 2^31 plus 1 are refused and name the thaw, and a `raise` to H plus 2^31 -
         2 is taken. An `accept` there writes H, and one over a W 2^31 - 1 or more past H is refused.
         No refusal of the bound from H names `reset`.
+      - The whole-zone time (ADR-195): each command writes the quarantine rows and prints `until`,
+        and `list` shows `max_expire` and `until`. `accept` and `raise` take
+        `--max-expire <seconds>` after a lost witness, with its default and its refusal. The intent
+        of the audit row holds the quarantine row and the stated value, as `intent_version` 2. A
+        migration of `control.sqlite` adds them, and the fingerprint covers both. `manual/cli.md` gains
+        the flag.
+      - Test: an audit row of `intent_version` 1 left at `received` still settles by its own
+        fingerprint.
+      - Tests: after a lost witness, `accept` with no flag counts the EXPIRE of the current SOA, and
+        `accept --max-expire 3628800` counts 3,628,800, with the value and the actor in the audit
+        row. A `raise` of an apex that no zone holds is refused without the flag. A crash of each
+        command leaves its witness rows and its quarantine rows together, or neither.
 - [ ] 14. `tadoru`: the crashes of an audited command (ADR-194).
       - Tests: for each of `accept`, `raise` and `reset`, a crash through a seam at each row of the
         table of the audit. The next start settles the audit row by the id, the lineage and the
@@ -1399,6 +1492,12 @@ sees. Its line says so with "(ADR-194)".
         one with the local digest serves at W. A local row with no digest makes the restored zone
         move past W. A local store of 60,000 apexes and an archive of 60,000 others fail the restore
         before any change.
+      - Test (ADR-195): an archive with a quarantine row restores it, and a local row with a later
+        `until` stays. `manual/backup.md` says so.
+      - The restore reads the mark and the lineage that the merge returns, to tell a node with no
+        witness of its own (ADR-197). Test: an archive whose copy holds `history_lost` is restored
+        onto a node with no such mark. Each apex with no row stops until `accept` or `raise`.
+        `manual/backup.md` says so.
 - [ ] 18. The preflight of a restore for frozen journals (ADR-194).
       - The zone id of the header, H from the freeze frame, the apex from the staged `zone.toml` of
         that id, the merged W from the staged merge, and the run again under the lock with `--yes`.

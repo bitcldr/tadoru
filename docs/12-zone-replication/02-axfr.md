@@ -131,7 +131,8 @@ again over TCP (section 2).
 
 A serial is a 32-bit number in a circle. Serial S2 is ahead of S1 where the difference S2 minus S1,
 modulo 2^32, is between 1 and 2^31 - 1. A difference of exactly 2^31 is undefined.
-`zone::is_ahead` holds this rule already (`09-authoritative-zones/08-zone-defaults.md`).
+`zone::is_ahead` holds this rule already (`09-authoritative-zones/08-zone-defaults.md`). The reader
+task moves it to `dns-proto`, and `zone` re-exports it (ADR-196).
 
 A secondary polls the SOA of the zone at the refresh time, and transfers where the serial moved
 ahead (RFC 1034 section 4.3.5). It never transfers a serial that is equal or behind.
@@ -578,35 +579,64 @@ counts against the connection cap of its client. So it needs no new descriptor.
 
 The reader takes the messages of one answer in order, and gives the records once the answer is
 whole. It is a value that the caller moves through its states, so a reader that finished or failed
-cannot read again:
+cannot read again. A client cannot know the form of an IXFR answer before it reads it. So the mode
+of an IXFR names the serial of the client, and the reader finds the form in the answer (ADR-196):
 
 ```rust
 pub enum Mode {
     /// An AXFR: SOA, records, the same SOA.
     Axfr,
-    /// An IXFR answered with the whole zone: the form of AXFR, with the question type IXFR.
-    IxfrFull,
-    /// An IXFR answered with one SOA: the client holds the serial of the server, or a newer one.
-    IxfrCurrent,
+    /// An IXFR from `serial`. `datagram` is true where the answer came over UDP, in one message.
+    Ixfr { serial: u32, datagram: bool },
 }
 
 pub enum Step {
     /// The answer goes on. Read the next message with this reader.
     More(Reader),
-    /// The answer is whole. Here is every record, each once.
+    /// The answer is whole.
     Done(Transferred),
+}
+
+pub enum Transferred {
+    /// The whole zone: an AXFR, or an IXFR in the form of AXFR.
+    Whole { soa: Record<'static>, records: Vec<Record<'static>> },
+    /// The server holds the serial of the client, or an older one.
+    Current { soa: Record<'static> },
+    /// RFC 1995 section 2: an answer over UDP that did not fit. Ask again over TCP.
+    OverTcp { soa: Record<'static> },
 }
 
 impl Reader {
     pub fn new(id: u16, apex: Name<'static>, mode: Mode, limits: Limits) -> Self;
     pub fn read(self, message: &[u8]) -> Result<Step, TransferError>;
+    /// The end of the stream, where the transport has no more messages. A reader that still waits
+    /// gives `Unfinished`.
+    pub fn finish(self) -> TransferError;
 }
 ```
 
-`Transferred` holds the SOA record and every other record, with no duplicate and without the closing
-SOA. In the mode `IxfrCurrent` it holds the SOA alone. `Limits` holds the most records and the most
-octets that the caller takes. `09-secondary-zone-types.md` passes `zone::MAX_RECORDS` and a bound
-of octets that it decides.
+`Transferred::Whole` holds the SOA record and every other record, with no duplicate and without the
+closing SOA. `Current` and `OverTcp` hold the SOA alone. `03-ixfr.md` adds the form `Incremental`.
+
+`Limits` holds the most records, the most messages and the most octets that the caller takes. The
+octets count each whole message as it arrives, not only its records. `09-secondary-zone-types.md`
+passes `zone::MAX_RECORDS` and the bounds of messages and octets that it decides.
+
+In the mode `Ixfr`, the form comes from the first records of the answer. Z is the serial of its
+first SOA, and C the serial of the mode:
+
+| The answer, after its first SOA                                      | Form                                    |
+| -------------------------------------------------------------------- | --------------------------------------- |
+| Nothing, and Z equals C or C is ahead of Z                           | `Current`                               |
+| Nothing, Z is ahead of C or 2^31 away, over UDP                      | `OverTcp`                               |
+| Nothing in the first message, Z is ahead of C or 2^31 away, over TCP | The answer goes on, in the next message |
+| The same SOA as the first record                                     | `Whole`: a zone of one SOA              |
+| A record that is not an SOA of the apex                              | `Whole`, with the checks below          |
+| An SOA of the apex with the serial C                                 | The incremental form of `03-ixfr.md`    |
+| Another SOA of the apex                                              | `Sequence`                              |
+
+`is_ahead` moves from `zone` to `dns-proto` in the task of the reader, because the reader compares
+serials. `zone::is_ahead` stays as a re-export, so one rule of RFC 1982 exists.
 
 The checks, each a variant of `TransferError`:
 
@@ -622,12 +652,16 @@ The checks, each a variant of `TransferError`:
 | The class of each record is IN                                           | `Class`         |
 | Each owner is the apex or a name below it                                | `OutOfZone`     |
 | The SOA of the apex that comes next ends the answer, and equals the first | `SoaMismatch` |
-| In the mode `IxfrCurrent`, the first message holds the SOA and nothing more | `NotCurrent` |
+| In the mode `Ixfr`, the answer takes one form of the table above        | `Sequence`      |
+| A message after the first holds at least one record in its answer section | `Empty`        |
 | No record follows the end in its message                                 | `AfterEnd`      |
-| The records and the octets received stay inside the limits               | `TooLarge`      |
+| Over UDP, the one message holds the whole answer                         | `Unfinished`    |
+| The stream does not end before the answer is whole: `finish`             | `Unfinished`    |
+| The records, the messages and the octets received stay inside the limits | `TooLarge`      |
 
 The limits count what arrives, duplicates included. A primary that sends one record without end
-reaches the limit of records, and the reader stops.
+reaches the limit of records, and the reader stops. A primary that sends empty messages without end
+gets `Empty` at the first one, and the limits of messages and octets bound the rest.
 
 What the reader leaves alone:
 
@@ -827,8 +861,9 @@ On 2026-10-28 the maintainer decided the other questions. Each decision is the d
 describes:
 
 - **What of the consuming side lands here.** The reader lands here, in `dns-proto`, with its fuzz
-  targets and its three modes. The client exchange, the secondary kind, its file and its timers wait
-  for `09-secondary-zone-types.md` (ADR-192).
+  targets and its modes. ADR-196 gave it two modes on 2026-10-28, `Axfr` and `Ixfr`, in place of
+  the three of ADR-192. The client exchange, the secondary kind, its file and its timers wait for
+  `09-secondary-zone-types.md` (ADR-192).
 - **A rule open to a whole family of addresses.** The check accepts it, with a warning that names the
   zone. It does not refuse it.
 - **A rule that reaches past `query_from`.** A client needs both at run time, and the check warns.
@@ -857,11 +892,16 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - Tests: the case kept by compression, with `Www` and `www` in one message. No pointer inside
         the data of an unknown type.
       - Tests: a record that fits no message, and a record alone in a large message.
-- [ ] `dns-proto`: `transfer::Reader`, `Mode`, `Step`, `Transferred`, `Limits` and `TransferError`.
-      - Each check of the table, in the three modes, and the duplicates dropped by canonical form.
-      - The limits count what arrives, duplicates included.
+- [ ] `dns-proto`: `transfer::Reader`, `Mode`, `Step`, `Transferred`, `Limits` and `TransferError`
+      (ADR-196).
+      - Each check of the table, in the modes `Axfr` and `Ixfr`, the table of forms with the rules at
+        2^31, and the duplicates dropped by canonical form. `is_ahead` moves to `dns-proto`, and
+        `zone` re-exports it.
+      - The limits count what arrives, duplicates included: records, messages and the octets of
+        each whole message. `Empty`, and `finish` with `Unfinished`.
       - Tests: each error with its control. A stream of three messages with a record set split
-        across two. A stream of one record repeated, stopped by the limit.
+        across two. A stream of one record repeated, stopped by the limit. An empty second message.
+        A stream that ends early. A lone SOA at C, behind C and 2^31 from C, over TCP and over UDP.
 - [ ] `dns-proto`: the fuzz targets and the property test.
       - `transfer_pack`: each message reads as a message, holds the records in their order, and
         stays inside 65,535 octets. Its seeds are record sets that `cargo test -p dns-proto seeds`
@@ -869,8 +909,9 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - `transfer_read`: its input is a stream of framed messages and a mode. In a `Done`, the
         target checks each rule of the table on its own. It checks the ID, the type of the question,
         and the first and the closing SOA. It checks an empty authority section, nothing after the
-        end, no record twice, and the limits. `cargo test -p dns-proto seeds` writes its seeds, in
-        each mode.
+        end, no record twice, the form of an IXFR answer, and the limits. It feeds empty messages,
+        and ends streams early through `finish`. `cargo test -p dns-proto seeds` writes its seeds,
+        in each mode and form.
       - A property test with a seeded generator: random zones go through `Pack` and back through
         `Reader`. Its control is a broken writer that drops the last record, and that run must fail.
       - A 60-second smoke run of each target. `01-wire-format-and-transports/08-fuzzing.md` lists
@@ -1040,5 +1081,5 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
 - `01-wire-format-and-transports/06-tcp-transport.md` - the TCP loop, its timeouts and its channel.
 - `08-encrypted-transports/07-proxy-protocol.md` - the gate of a connection and the bound of a
   drain.
-- ADR-007, ADR-035, ADR-068, ADR-070, ADR-071, ADR-092, ADR-095 Decision 12, and ADR-190 to
-  ADR-194.
+- ADR-007, ADR-035, ADR-068, ADR-070, ADR-071, ADR-092, ADR-095 Decision 12, ADR-190 to ADR-194,
+  and ADR-196.

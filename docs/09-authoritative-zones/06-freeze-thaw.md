@@ -105,8 +105,9 @@ The thaw transaction is a base, like the base transaction of a rollback (`05-dyn
 the edited file holds the zone at that mark, and replay starts after it. So the freeze mark keeps the
 records before the edit, and the thaw mark the records after it. No mark stands for two states.
 
-The thaw transaction holds no records, so the journal cannot tell what the hand edit changed. Phase
-11 sends a full transfer, not an incremental one, to a secondary whose serial is older than a thaw.
+The thaw transaction holds no records, so the journal cannot tell what the hand edit changed. The
+incremental transfer of phase 12 takes the difference from the two versions of the zone instead,
+while the server runs (`12-zone-replication/03-ixfr.md`, ADR-195).
 
 A crash can fall between the two steps. A start reads the journal of each zone and the manifest of
 the current generation:
