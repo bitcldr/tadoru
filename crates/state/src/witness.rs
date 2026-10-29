@@ -26,8 +26,10 @@ use crate::open::{Durability, Migration, open_versioned};
 mod applied;
 mod audit;
 mod intent;
+mod merge;
 
 pub use intent::{IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, new_command_id};
+pub use merge::{MergeKind, MergedRow, WitnessMerge};
 
 pub use applied::{
     APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, MAX_APPLIED,
@@ -184,9 +186,9 @@ pub enum WitnessWrite {
     /// A writer, or a start, serves the row: a new row with F and W at its serial, or W ahead of
     /// the old W inside the bound, or W equal with an equal digest of the same version.
     Serve(WitnessRow),
-    /// A restore merges the row (task 6 computes it). F never changes, W never goes back, a
-    /// `Fenced` row stays `Fenced`, and at an equal W the digest and its version stay. In a store
-    /// with a lost history, each row that the import adds or changes is `Fenced`.
+    /// A restore merges the row ([`SerialWitness::merge`] computes it). F never changes, W never
+    /// goes back, a `Fenced` row stays `Fenced`, and at an equal W the digest and its version
+    /// stay. In a store with a lost history, each row that the import adds or changes is `Fenced`.
     Import(WitnessRow),
     /// `accept` writes the row of a zone that serves now, from its serial and its digest: a new
     /// row with F and W at the serial, or W ahead of the old W inside the bound, or W equal with an
