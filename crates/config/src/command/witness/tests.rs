@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use state::{ControlStore, SerialWitness, WitnessRow, WitnessState};
+use state::{
+    AuditState, ControlStore, IntendedRow, SerialWitness, WitnessCommandKind, WitnessContent,
+    WitnessIntent, WitnessRow, WitnessState,
+};
 
 use super::*;
 use crate::command::tests::{ZONE_RECORDS, roots_of};
@@ -258,4 +261,425 @@ fn a_frozen_zone_gets_its_row_at_the_serial_that_it_serves() {
         (seeded.first, seeded.serial, seeded.digest),
         (serial, serial, Some(digest))
     );
+}
+
+/// Where a first start stops, in the order of its steps. The seam of a failed write is not in a
+/// build without debug assertions, so neither is this test.
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    /// After the open of the witness, before the replay.
+    AfterTheOpen,
+    /// The write of the seed fails.
+    SeedFails,
+    /// After the seed, before the mark.
+    BeforeTheMark,
+    /// After the mark, before the publish.
+    BeforeThePublish,
+}
+
+/// A fault at each step of the first start. The next start reconciles the store: it keeps each
+/// row that the faulted start wrote, though a hand edit now serves the zone at a serial behind it
+/// with other records, so no row goes back. It seeds the row of a zone that has none, and writes
+/// the mark. A fault before the mark leaves no mark, and the replay publishes nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_reconciles() {
+    for fault in [
+        Fault::AfterTheOpen,
+        Fault::SeedFails,
+        Fault::BeforeTheMark,
+        Fault::BeforeThePublish,
+    ] {
+        let (dir, manager, _live) = serving();
+        add_zone(&manager, "lab", 1, 110);
+        drop(manager);
+        let live = Arc::new(Live::starting());
+        let manager = ConfigManager::open(&roots_of(&dir))
+            .unwrap()
+            .with_live(Arc::clone(&live));
+        manager.open_witness(NOW).unwrap();
+        manager.recover(NOW).unwrap();
+        match fault {
+            Fault::AfterTheOpen => {}
+            Fault::SeedFails => {
+                manager
+                    .witness_lock()
+                    .as_ref()
+                    .unwrap()
+                    .store
+                    .fail_next_write();
+                assert!(replay(&manager, &live, true).is_err(), "{fault:?}");
+            }
+            Fault::BeforeTheMark => {
+                manager.witness_lock().as_mut().unwrap().crash_before_mark = true;
+                assert!(replay(&manager, &live, true).is_err(), "{fault:?}");
+            }
+            Fault::BeforeThePublish => {
+                assert!(replay(&manager, &live, false).is_err(), "{fault:?}");
+            }
+        }
+        assert_eq!(live.revision(), Live::NOTHING_PUBLISHED, "{fault:?}");
+        drop(manager);
+        let before = rows_of(&dir);
+        let wrote = row(&before, "lab.test").cloned();
+        let (rows, mark) = match fault {
+            Fault::AfterTheOpen | Fault::SeedFails => (false, None),
+            Fault::BeforeTheMark => (true, None),
+            Fault::BeforeThePublish => (true, Some(NOW)),
+        };
+        assert_eq!(wrote.is_some(), rows, "{fault:?}");
+        assert_eq!(mark_of(&dir), mark, "{fault:?}");
+
+        // A hand edit serves the zone at serial 0, behind its row, with another record. A second
+        // zone has no row.
+        let (manager, live, witness, replayed) = started(&dir, NOW + 100, |manager| {
+            let edited = "$TTL 300\n@ IN SOA ns.lab.test. admin.lab.test. (0 3600 600 604800 300)\n\
+                          @ IN NS ns.lab.test.\nns IN A 192.0.2.7\nwww IN A 192.0.2.80\n";
+            generation(
+                manager,
+                "edit",
+                Payload::ReplaceFile {
+                    path: std::path::PathBuf::from("zones/lab-test/records.zone"),
+                    content: edited.to_string(),
+                },
+                NOW + 100,
+            );
+            add_zone(manager, "other", 9, NOW + 100);
+        });
+        replayed.unwrap();
+        let expected = match fault {
+            Fault::BeforeThePublish => WitnessFound::Marked,
+            _ => WitnessFound::Unmarked,
+        };
+        assert_eq!(witness.found, expected, "{fault:?}");
+        assert_eq!(stop_in(&live, "other-test"), Some(None), "{fault:?}");
+        let (serial, digest) = served(&live, "lab-test");
+        assert_eq!(serial, 0, "{fault:?}");
+        drop(manager);
+        let after = rows_of(&dir);
+        let now = row(&after, "lab.test").unwrap();
+        match &wrote {
+            Some(wrote) => {
+                assert_eq!(
+                    now, wrote,
+                    "{fault:?}: the row stays as the first start wrote it"
+                );
+                assert_eq!((now.first, now.serial), (1, 1), "{fault:?}");
+                assert_ne!(now.digest, Some(digest), "{fault:?}");
+            }
+            None => assert_eq!(
+                (now.first, now.serial, now.digest),
+                (0, 0, Some(digest)),
+                "{fault:?}"
+            ),
+        }
+        // A marked store takes no seed: the serve gate writes that row.
+        let seeded = match fault {
+            Fault::BeforeThePublish => None,
+            _ => Some(9),
+        };
+        assert_eq!(
+            row(&after, "other.test").map(|row| row.serial),
+            seeded,
+            "{fault:?}"
+        );
+        let mark = match fault {
+            Fault::BeforeThePublish => NOW,
+            _ => NOW + 100,
+        };
+        assert_eq!(mark_of(&dir), Some(mark), "{fault:?}");
+    }
+}
+
+/// A crash after step 1 of an `accept` leaves its audit row at `received`. Where the witness is
+/// then lost, the start settles the row `unknown`, with its log line that names the command. Its
+/// control, with the same file, settles `failed`.
+#[test]
+fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
+    for lose in [true, false] {
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        drop(manager);
+        let command = [0x42; 16];
+        {
+            let control = ControlStore::open(&state_root(&dir)).unwrap();
+            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let read = store.read_all().unwrap();
+            let old = row(&read, "example.test").unwrap();
+            let content = WitnessContent {
+                first: old.first,
+                serial: old.serial,
+                digest: old.digest,
+                digest_version: old.digest_version,
+                state: WitnessState::Served,
+            };
+            let intent = WitnessIntent {
+                kind: WitnessCommandKind::Accept,
+                rows: vec![IntendedRow {
+                    apex: wire("example.test"),
+                    old: Some(content),
+                    new: Some(content),
+                }],
+            };
+            control
+                .record_witness_command(command, &intent, "uid:0", &store.file().unwrap(), NOW + 1)
+                .unwrap();
+        }
+        if lose {
+            std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
+        }
+        let mut outcome = None;
+        let logged = crate::zones::tests::logged(|| {
+            outcome = Some(started(&dir, NOW + 100, |_| {}));
+        });
+        let (manager, _live, witness, replayed) = outcome.unwrap();
+        replayed.unwrap();
+        let state = match lose {
+            true => AuditState::Unknown,
+            false => AuditState::Failed,
+        };
+        assert_eq!(
+            witness
+                .settled
+                .iter()
+                .map(|settled| (settled.command, settled.state))
+                .collect::<Vec<_>>(),
+            [(command, state)],
+            "lose {lose}"
+        );
+        let line = match lose {
+            true => "the start settled a command of the serial witness as unknown",
+            false => "it did not land, so run it again",
+        };
+        let id = "42".repeat(16);
+        assert!(
+            logged
+                .lines()
+                .any(|logged| logged.contains(line) && logged.contains(&id)),
+            "lose {lose}: {logged}"
+        );
+        drop(manager);
+        let control = ControlStore::open(&state_root(&dir)).unwrap();
+        assert_eq!(
+            control
+                .witness_command(command)
+                .unwrap()
+                .map(|audit| audit.state),
+            Some(state)
+        );
+    }
+}
+
+/// Write the rows of the audited `raise` of `example.test` to W `serial`, with the id `command`,
+/// at `at`: step 1 into `control`, and step 2 into the witness of `dir`. It settles both where
+/// `settle`, as step 3 does.
+fn raised(
+    dir: &tempfile::TempDir,
+    control: &ControlStore,
+    command: [u8; 16],
+    serial: u32,
+    at: i64,
+    settle: bool,
+) {
+    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let old = row(&store.read_all().unwrap(), "example.test")
+        .unwrap()
+        .clone();
+    let writes = [state::WitnessWrite::Raise {
+        row: WitnessRow {
+            serial,
+            digest: None,
+            ..old
+        },
+        head: state::FreezeHead::NotFrozen,
+    }];
+    let intent = store.intent_of(WitnessCommandKind::Raise, &writes).unwrap();
+    let audit = control
+        .record_witness_command(command, &intent, "uid:0", &store.file().unwrap(), at)
+        .unwrap();
+    store
+        .record_command(&audit.applied_command(), &writes, at)
+        .unwrap();
+    if settle {
+        control
+            .settle_witness_command(command, AuditState::Applied, at)
+            .unwrap();
+        store
+            .settle_applied(command, state::AppliedState::Applied, at)
+            .unwrap();
+    }
+}
+
+/// The start prunes each entry of `applied` that settled 30 days ago or more, and keeps a younger
+/// one.
+#[test]
+fn the_start_prunes_the_entries_that_settled_long_ago() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let day = 86_400;
+    {
+        let control = ControlStore::open(&state_root(&dir)).unwrap();
+        raised(&dir, &control, [0x31; 16], 5, NOW - 31 * day, true);
+        raised(&dir, &control, [0x29; 16], 6, NOW - 29 * day, true);
+    }
+    let (manager, _live, witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    assert_eq!(witness.pruned, 1);
+    assert!(witness.settled.is_empty());
+    drop(manager);
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    assert!(store.applied([0x31; 16]).unwrap().is_none());
+    assert!(store.applied([0x29; 16]).unwrap().is_some());
+}
+
+/// An entry of `applied` left open, whose audit row is gone with its `control.sqlite`, settles
+/// `unknown` at the start with a line of its own: nothing says which rows its command intended.
+/// Its control is an entry whose audit row stands, which settles `applied` with the line that
+/// names its rows.
+#[test]
+fn an_open_entry_with_no_audit_row_settles_unknown_with_its_own_line() {
+    for kept in [false, true] {
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        drop(manager);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let control = match kept {
+            true => ControlStore::open(&state_root(&dir)).unwrap(),
+            false => ControlStore::open(elsewhere.path()).unwrap(),
+        };
+        raised(&dir, &control, [0x55; 16], 5, NOW + 1, false);
+        drop(control);
+        let mut outcome = None;
+        let logged = crate::zones::tests::logged(|| {
+            outcome = Some(started(&dir, NOW + 100, |_| {}));
+        });
+        let (manager, _live, witness, replayed) = outcome.unwrap();
+        replayed.unwrap();
+        let state = match kept {
+            true => AuditState::Applied,
+            false => AuditState::Unknown,
+        };
+        assert_eq!(
+            witness
+                .settled
+                .iter()
+                .map(|settled| (settled.command, settled.state, settled.summary.is_some()))
+                .collect::<Vec<_>>(),
+            [([0x55; 16], state, kept)],
+            "kept {kept}"
+        );
+        assert_eq!(
+            logged.contains("its audit row is gone, so nothing says which rows"),
+            !kept,
+            "kept {kept}: {logged}"
+        );
+        drop(manager);
+    }
+}
+
+/// A settle at a start that fails after another settle stood says so: the error names each
+/// settle written before the failure, and the log line of each stands. The next start settles the
+/// rest. The seam of a failed settle is not in a build without debug assertions.
+#[cfg(debug_assertions)]
+#[test]
+fn a_settle_that_fails_halfway_names_the_settles_that_stand() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    {
+        let control = ControlStore::open(&state_root(&dir)).unwrap();
+        // A crash after step 2: the audit row at received, and its entry open.
+        raised(&dir, &control, [0x66; 16], 5, NOW + 1, false);
+    }
+    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+    // The audit row settles, and the settle of its entry fails.
+    state::witness::fail_next_settle_for_tests();
+    let error = manager.open_witness(NOW + 100).unwrap_err();
+    let WitnessStartError::Settle { settled, .. } = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(
+        settled
+            .iter()
+            .map(|settled| (settled.command, settled.state))
+            .collect::<Vec<_>>(),
+        [([0x66; 16], AuditState::Applied)]
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("It settled 1 before the failure"),
+        "{error}"
+    );
+    drop(manager);
+    let control = ControlStore::open(&state_root(&dir)).unwrap();
+    assert_eq!(
+        control
+            .witness_command([0x66; 16])
+            .unwrap()
+            .map(|audit| audit.state),
+        Some(AuditState::Applied)
+    );
+    drop(control);
+    let (manager, _live, witness, replayed) = started(&dir, NOW + 200, |_| {});
+    replayed.unwrap();
+    assert_eq!(
+        witness
+            .settled
+            .iter()
+            .map(|settled| (settled.command, settled.state))
+            .collect::<Vec<_>>(),
+        [([0x66; 16], AuditState::Applied)]
+    );
+    drop(manager);
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    assert_eq!(
+        store
+            .applied([0x66; 16])
+            .unwrap()
+            .map(|entry| entry.settled),
+        Some(state::AppliedState::Applied)
+    );
+}
+
+/// A remake that fails after it moved the damaged file aside names each file moved, and is no
+/// error of an open that moved nothing. A directory in the place of the new store makes it fail.
+/// The next start, with the place free, ends it and reports the same file.
+#[test]
+fn a_remake_that_fails_names_what_it_moved() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    std::fs::write(state_root(&dir).join("serials.sqlite"), vec![0x5a; 8192]).unwrap();
+    let blocker = state_root(&dir).join(state::witness::NEW_FILE);
+    std::fs::create_dir(&blocker).unwrap();
+    let aside = state_root(&dir).join(state::witness::DAMAGED_FILE);
+    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+    let error = manager.open_witness(NOW + 100).unwrap_err();
+    drop(manager);
+    assert!(
+        matches!(&error, WitnessStartError::Remake(state::StoreError::WitnessRemake { moved, .. })
+            if moved == std::slice::from_ref(&aside)),
+        "{error:?}"
+    );
+    let text = error.to_string();
+    assert!(text.contains(&aside.display().to_string()), "{text}");
+    assert!(!text.contains("nothing was moved"), "{text}");
+    std::fs::remove_dir(&blocker).unwrap();
+    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+    let ended = manager.open_witness(NOW + 200).unwrap();
+    assert_eq!(ended.found, WitnessFound::Lost { moved: vec![aside] });
+    assert!(ended.history_lost);
 }
