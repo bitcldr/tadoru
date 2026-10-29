@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use crate::allowance::Ceiling;
 use crate::upstream::UpstreamProtocol;
 
 /// One attempt against one address failed.
@@ -78,6 +79,18 @@ pub enum UpstreamError {
     /// (`07-dnssec-validation/01-chain-of-trust.md`).
     #[error("{address} refused EDNS, which a validating server needs")]
     EdnsRefused { address: SocketAddr },
+
+    /// A bound withheld the next query to the address. `ceiling` says which: the three queries of
+    /// one question to one address over one transport (RFC 9520 section 3.1), or the queries of
+    /// the whole resolution. `replied` says a reply came before the bound stopped the exchange,
+    /// such as a truncated datagram whose stream was withheld. A truncated reply is an instruction
+    /// to ask again, so it is never returned as data.
+    #[error("a bound on queries withheld the next one to {address}")]
+    Bounded {
+        address: SocketAddr,
+        replied: bool,
+        ceiling: Ceiling,
+    },
 
     /// The TLS handshake with an encrypted upstream failed for a reason other than its
     /// certificate, such as a version or a cipher that the two sides do not share.
@@ -158,6 +171,7 @@ impl UpstreamError {
             Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::DeadlineSpent { .. } => "deadline_spent",
             Self::EdnsRefused { .. } => "edns_refused",
+            Self::Bounded { .. } => "bounded",
             Self::Handshake { .. } => "handshake",
             Self::Certificate { .. } => "certificate",
             Self::ConnectionLost { .. } => "connection_lost",
@@ -200,6 +214,15 @@ impl UpstreamError {
             Self::NoAddresses => Self::NoAddresses,
             Self::NoSocketsLeft { limit } => Self::NoSocketsLeft { limit: *limit },
             Self::EdnsRefused { address } => Self::EdnsRefused { address: *address },
+            Self::Bounded {
+                address,
+                replied,
+                ceiling,
+            } => Self::Bounded {
+                address: *address,
+                replied: *replied,
+                ceiling: *ceiling,
+            },
             Self::Handshake { address, source } => Self::Handshake {
                 address: *address,
                 source: io(source),

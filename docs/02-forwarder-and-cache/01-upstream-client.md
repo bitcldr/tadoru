@@ -110,6 +110,13 @@ bounds retries per server address and transport.
   a resolver attacks its own upstreams.
 - A retry uses a **new identifier and a new source port**. Reusing either gives
   an attacker a second guess at the same target.
+- **Three queries of one question to one server address over one transport**, and
+  no more (RFC 9520 section 3.1). The question is the name, the type and the class.
+  UDP, TCP, DNS over TLS, DNS over HTTPS and DNS over QUIC are five transports
+  (RFC 9520 section 1), so each has its own three. The stream after a truncated
+  datagram is a query over another transport, which section 3.1 allows. An address
+  can so receive three datagrams and three streams for one question. A fourth on
+  either is past the bound.
 
 ### EDNS toward the upstream
 
@@ -335,6 +342,49 @@ message and each borrowed piece becomes owned. `Name::into_owned` already exists
 from phase 01; `Record`, `RData` and `Message` need the same, and writing them
 is a task below rather than an assumption.
 
+### What one address may still receive
+
+Every query leaves through one exchange with one address. The exchange spends from
+an `Allowance` before each query leaves: the first datagram, the stream after a
+truncated one, the question without an OPT record, each step of the case sequence,
+and the resend of an encrypted query after a lost connection. A step with nothing
+left over its transport sends nothing. The resolution keeps what each address has
+left, and hands the rest to the next attempt. An attempt to an address with nothing
+left over its first transport does not start. Only what left is charged: an
+over-charge for a refusal of the OPT record once spent a datagram nobody sent, and
+the attempt that would have answered was not made. Found by review.
+
+A step the allowance stops ends the exchange with what the last reply means. A
+truncated datagram whose stream is withheld is `UpstreamError::Bounded`, because a
+truncated reply is an instruction to ask again and not an answer. The error says a
+reply came, so the walk does not count the server as silent. A withheld query
+without an OPT record leaves the refusal of the record as the reply. A withheld case
+step leaves the reply in another case as the failure. A resend that the allowance of
+the address withholds leaves the lost connection. One that a bound of the caller
+withholds ends with that bound, as `Bounded`, so a walk ends at its bound rather than
+moving on as from a lost connection, which review found. Each refusal of the address
+bound counts once in `dns_address_bound_total`, by its step.
+
+The first version tested a count before an attempt and charged it after, so one
+attempt could spend past it. The worst server truncates every datagram, refuses the
+OPT record over the stream, and rewrites the case of the stream without it. Then one
+address received three datagrams and four streams for one question.
+
+### A query counts once its bytes leave
+
+A query takes a permit before anything is set up for it, an encrypted connection
+included, and keeps it only where its bytes begin to leave: after the socket is bound,
+after the connection is up, when the writer of a DNS over TLS connection takes its
+frame, when a DNS over QUIC stream is open, and when a DNS over HTTPS request goes to
+its connection. Where the attempt ends before that, the permit gives back the
+allowance of the address and stays counted, because a walk charges an attempt that
+failed before its bytes left as work. A resend after a lost connection is held the
+same way. A cancelled attempt gives back both. A close of a DNS over TLS connection
+keeps the entry of each query that still waits until that query leaves, so a frame
+that never left its queue is not counted as sent, and it drops at once the entries
+that their callers abandoned. Review found a bind failure, a queued frame, a frame
+queued behind a close and a resend whose new connection failed counted wrongly.
+
 ## Tasks
 
 - [x] `resolver` crate, depending on `dns-proto` and `core` only.
@@ -522,6 +572,12 @@ is a task below rather than an assumption.
   answers whatever the test tells it to. It is faster than a real resolver, it
   does not depend on the network, and it can send the malformed and mismatched
   replies a real one never will.
+- **One address in the worst case.** A scripted server on one port for UDP and
+  TCP counts what each transport received. It truncates every datagram, refuses
+  the OPT record over the stream, and rewrites the case of the stream without it.
+  One forwarded question gives it three datagrams and three streams, written by
+  hand, where it received three and four before. Each step the allowance can stop
+  has its own test, with its count in `dns_address_bound_total`.
 - **Every mismatch is its own test**: wrong identifier, wrong port, wrong source
   address, wrong question, a query instead of a response, and the right answer
   arriving after a wrong one. Each must be discarded, and the last must still

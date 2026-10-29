@@ -25,8 +25,9 @@ use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use crate::UpstreamError;
+use crate::allowance::BoundStep;
 use crate::budget::SocketBudget;
-use crate::client::Sends;
+use crate::client::{SendPermit, Sends};
 use crate::client::{connect, socket_error};
 use crate::connections::{
     Budgeted, CONNECT_LIMIT, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
@@ -133,6 +134,21 @@ impl Dot {
             return Err(UpstreamError::no_transport(UpstreamProtocol::Tls));
         };
         let key = Key::of(UpstreamProtocol::Tls, address);
+        // Taken before anything is set up, so a connection that fails holds the query until the
+        // attempt ends, and an exchange dropped while it waits, such as the loser of a hedge, gives
+        // it back. The allowance of the address can have none left, and then nothing is asked
+        // (RFC 9520 section 3.1).
+        let mut first = sends
+            .take(UpstreamProtocol::Tls, BoundStep::Initial)
+            .map_err(|ceiling| UpstreamError::Bounded {
+                address: target,
+                replied: false,
+                ceiling,
+            })?;
+        // The resend, where there is one, outlives the wait like the first, so a resend that a
+        // new connection or the deadline stopped before it left still counts as work, and a
+        // cancel alone gives it back. Found by review.
+        let mut again: Option<SendPermit<'_>> = None;
         let asking = async {
             let mut resent = false;
             let mut moved = false;
@@ -152,17 +168,21 @@ impl Dot {
                     })
                     .await
                     .map_err(|error| error.upstream(target))?;
-                // Counted before the query leaves, so an exchange dropped while it waits, such as the
-                // loser of a hedge, still counts it. A connection that sends nothing takes it back.
-                sends.add(1);
-                match pooled.connection.ask(query, length, write_limit).await {
+                // The connection keeps the permit only where the bytes begin to leave.
+                let permit = match again.as_mut() {
+                    Some(permit) => permit,
+                    None => &mut first,
+                };
+                match pooled
+                    .connection
+                    .ask(query, length, write_limit, permit)
+                    .await
+                {
                     Ok(answer) => return Ok(answer),
                     Err(Refusal::Busy) => {
-                        sends.take_back();
                         return Err(UpstreamError::Busy { address: target });
                     }
                     Err(Refusal::Closed) => {
-                        sends.take_back();
                         self.pool.lost(&key, pooled.generation);
                         if !moved {
                             moved = true;
@@ -173,9 +193,13 @@ impl Dot {
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
                         // Once, where the connection answered before and the address has a send
-                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`).
+                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`). A frame that never left
+                        // goes again on its own permit, and one that left takes a second.
                         if served && resend && !resent {
                             resent = true;
+                            if first.sent() {
+                                again = Some(sends.take_resend(UpstreamProtocol::Tls, target)?);
+                            }
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost { address: target });
@@ -183,9 +207,14 @@ impl Dot {
                 }
             }
         };
-        tokio::time::timeout_at(deadline, asking)
+        let asked = tokio::time::timeout_at(deadline, asking)
             .await
-            .unwrap_or(Err(UpstreamError::TimedOut { address: target }))
+            .unwrap_or(Err(UpstreamError::TimedOut { address: target }));
+        first.done();
+        if let Some(again) = again {
+            again.done();
+        }
+        asked
     }
 }
 
@@ -301,10 +330,21 @@ impl Shared {
     }
 
     /// Fail every waiting query, let no new one in, and tell the writer to close the stream. A
-    /// dropped sender ends the wait of its query.
+    /// dropped sender ends the wait of its query. The entries stay, so a query that leaves still
+    /// reads whether its frame went out. A close once cleared them, and a frame that never left
+    /// its queue was then counted as sent. Found by review.
+    ///
+    /// An abandoned entry has no query to read it, so it goes now. Each other entry goes when its
+    /// query leaves. Review found abandoned entries kept until the connection dropped. The reader
+    /// and the writer both close, so a second close finds every entry without its sender, and
+    /// leaves them to their queries.
     fn close(&self, waiting: &mut Waiting) {
-        waiting.closed = true;
-        waiting.entries.clear();
+        if !waiting.closed {
+            waiting.closed = true;
+            waiting
+                .entries
+                .retain(|_, entry| entry.answer.take().is_some());
+        }
         self.stop.notify_one();
     }
 }
@@ -354,6 +394,7 @@ impl DotConnection {
         query: &[u8],
         length: u16,
         write_limit: Duration,
+        permit: &mut SendPermit<'_>,
     ) -> Result<Answer, Refusal> {
         let (answer, waiting) = oneshot::channel();
         let (id, number, served) = {
@@ -387,6 +428,7 @@ impl DotConnection {
             shared: &self.inner.shared,
             id,
             number,
+            permit,
         };
 
         // The length prefix and the message in one buffer, so they leave in one write. The
@@ -420,22 +462,37 @@ impl DotConnection {
 ///
 /// The entry that makes [`DRAIN_AT`] abandoned starts the drain, and the last query to leave a
 /// draining connection closes it.
-struct Leaving<'a> {
+///
+/// It holds the permit of the query too. The query stays counted where the writer took its frame,
+/// or where the reader took the entry with an answer. A frame that never left its queue, a close
+/// before the writer took it included, leaves the permit to its attempt, which gives back the
+/// allowance. Found by review.
+struct Leaving<'a, 'p, 's> {
     shared: &'a Shared,
     id: u16,
     number: u64,
+    permit: &'p mut SendPermit<'s>,
 }
 
-impl Drop for Leaving<'_> {
+impl Drop for Leaving<'_, '_, '_> {
     fn drop(&mut self) {
         let mut waiting = self.shared.lock();
-        let Some(entry) = waiting.entries.get_mut(&self.id) else {
+        let closed = waiting.closed;
+        let Some(entry) = waiting
+            .entries
+            .get_mut(&self.id)
+            .filter(|entry| entry.number == self.number)
+        else {
+            // The reader took the entry with its answer, which only a frame that left gets. A
+            // close leaves the entry, so it never ends up here.
+            self.permit.mark_sent();
             return;
         };
-        if entry.number != self.number {
-            return;
-        }
         if entry.written {
+            self.permit.mark_sent();
+        }
+        // A closed connection reads no answer, so the entry of a query that leaves it goes.
+        if entry.written && !closed {
             entry.answer = None;
             let abandoned = waiting
                 .entries
@@ -479,12 +536,17 @@ async fn write_frames<S: AsyncWrite>(
         };
         // The check and the mark under one lock, so a query that stops waiting sees either a
         // frame it can still take back or one that goes out.
-        let wanted = match shared.lock().entries.get_mut(&frame.id) {
-            Some(entry) if entry.number == frame.entry => {
-                entry.written = true;
-                true
+        // A closed connection keeps its entries, and sends none of their frames.
+        let wanted = {
+            let mut waiting = shared.lock();
+            let closed = waiting.closed;
+            match waiting.entries.get_mut(&frame.id) {
+                Some(entry) if !closed && entry.number == frame.entry => {
+                    entry.written = true;
+                    true
+                }
+                _ => false,
             }
-            _ => false,
         };
         if !wanted {
             continue;
@@ -555,6 +617,12 @@ pub(crate) mod tests {
     use tokio_rustls::server::TlsStream as ServerStream;
 
     use super::*;
+
+    /// A count of its own for each query of a test, so no test spends from another's allowance.
+    /// Leaked, because a query can outlive the statement that asked it, and a test is short.
+    fn sent() -> &'static crate::client::Sends {
+        Box::leak(Box::new(crate::client::Sends::default()))
+    }
     use crate::TlsClients;
     use crate::upstream::Upstream;
 
@@ -571,6 +639,8 @@ pub(crate) mod tests {
         pub(crate) streams: mpsc::UnboundedReceiver<ServerStream<TcpStream>>,
         /// Every TCP connection it accepted, with a handshake or without one.
         pub(crate) accepted: Arc<std::sync::atomic::AtomicUsize>,
+        /// The task that accepts. Abort it, and await it, and the next connect is refused.
+        pub(crate) accepting: tokio::task::JoinHandle<()>,
     }
 
     /// A server whose certificate holds `holds`. The client asks for [`NAME`] and trusts that
@@ -603,7 +673,7 @@ pub(crate) mod tests {
         let (sender, streams) = mpsc::unbounded_channel();
         let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counting = Arc::clone(&accepted);
-        tokio::spawn(async move {
+        let accepting = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // A refused handshake ends here, and the next connection is served.
@@ -619,6 +689,7 @@ pub(crate) mod tests {
             roots,
             streams,
             accepted,
+            accepting,
         }
     }
 
@@ -767,10 +838,6 @@ pub(crate) mod tests {
             .expect("the test waited past its limit")
     }
 
-    /// A count of sends that no test here reads, shared by the tests of the module.
-    static SENT: std::sync::LazyLock<crate::client::Sends> =
-        std::sync::LazyLock::new(crate::client::Sends::default);
-
     /// A budget that no test here fills, shared by the tests of the module.
     static PLENTY: std::sync::LazyLock<crate::SocketBudget> =
         std::sync::LazyLock::new(crate::SocketBudget::default);
@@ -799,7 +866,7 @@ pub(crate) mod tests {
             asking.spawn(async move {
                 let query = query(n);
                 (
-                    dot.ask(&address, &query, soon(), LIMIT, &PLENTY, &SENT, true)
+                    dot.ask(&address, &query, soon(), LIMIT, &PLENTY, sent(), true)
                         .await,
                     query,
                 )
@@ -843,7 +910,7 @@ pub(crate) mod tests {
         let client = Arc::clone(TlsClients::new(peer.roots.clone()).unwrap().dot());
         for dot in [Dot::new(Arc::clone(&client)), Dot::new(client)] {
             let query = query(1);
-            let asking = dot.ask(&peer.address, &query, soon(), LIMIT, &PLENTY, &SENT, true);
+            let asking = dot.ask(&peer.address, &query, soon(), LIMIT, &PLENTY, sent(), true);
             let serving = async {
                 let mut stream = peer.streams.recv().await.unwrap();
                 let frame = read_frame(&mut stream).await.unwrap();
@@ -882,7 +949,7 @@ pub(crate) mod tests {
                 soon(),
                 LIMIT,
                 &PLENTY,
-                &SENT,
+                sent(),
                 true,
             )
             .await
@@ -895,7 +962,7 @@ pub(crate) mod tests {
                 soon(),
                 LIMIT,
                 &PLENTY,
-                &SENT,
+                sent(),
                 true,
             )
             .await
@@ -922,7 +989,7 @@ pub(crate) mod tests {
         let first = query(1);
         let (answer, mut stream) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, &SENT, true),
+                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent(), true),
                 serving
             )
         })
@@ -957,7 +1024,7 @@ pub(crate) mod tests {
         };
         let (answer, _stream) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, &SENT, true),
+                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, sent(), true),
                 serving
             )
         })
@@ -979,7 +1046,7 @@ pub(crate) mod tests {
         let first = query(1);
         let (answer, ()) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, &SENT, true),
+                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent(), true),
                 serving
             )
         })
@@ -1003,7 +1070,7 @@ pub(crate) mod tests {
         let shortly = Instant::now() + Duration::from_millis(500);
         let (answer, (mut stream, frame)) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, shortly, LIMIT, &PLENTY, &SENT, true),
+                dot.ask(&peer.address, &first, shortly, LIMIT, &PLENTY, sent(), true),
                 serving
             )
         })
@@ -1047,7 +1114,7 @@ pub(crate) mod tests {
         };
         let (answer, ()) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, &SENT, true),
+                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, sent(), true),
                 serving
             )
         })
@@ -1065,7 +1132,7 @@ pub(crate) mod tests {
             let dot = dot.clone();
             let address = peer.address.clone();
             asking.spawn(async move {
-                dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, &SENT, true)
+                dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent(), true)
                     .await
             });
         }
@@ -1080,7 +1147,7 @@ pub(crate) mod tests {
                 soon(),
                 LIMIT,
                 &PLENTY,
-                &SENT,
+                sent(),
                 true,
             )
             .await
@@ -1121,8 +1188,17 @@ pub(crate) mod tests {
         let connection = connection.clone();
         tokio::spawn(async move {
             let length = u16::try_from(query.len()).unwrap();
-            connection.ask(&query, length, limit).await
+            let sends = Sends::default();
+            let mut permit = permit(&sends);
+            connection.ask(&query, length, limit, &mut permit).await
         })
+    }
+
+    /// A permit of one query over TLS from `sends`.
+    fn permit(sends: &Sends) -> SendPermit<'_> {
+        sends
+            .take(UpstreamProtocol::Tls, BoundStep::Initial)
+            .unwrap()
     }
 
     /// The same, where the query stops waiting after `after`.
@@ -1134,9 +1210,32 @@ pub(crate) mod tests {
         let connection = connection.clone();
         tokio::spawn(async move {
             let length = u16::try_from(query.len()).unwrap();
-            tokio::time::timeout(after, connection.ask(&query, length, SLOW))
+            let sends = Sends::default();
+            let mut permit = permit(&sends);
+            tokio::time::timeout(after, connection.ask(&query, length, SLOW, &mut permit))
                 .await
                 .ok()
+        })
+    }
+
+    /// The same, answering with what the query left of the allowance over TLS once its attempt
+    /// ended, as `Dot::ask` ends it.
+    fn send_for_counted(
+        connection: &DotConnection,
+        query: Vec<u8>,
+        after: Duration,
+    ) -> tokio::task::JoinHandle<(Option<Result<Answer, Refusal>>, u8)> {
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            let length = u16::try_from(query.len()).unwrap();
+            let sends = Sends::default();
+            let mut permit = permit(&sends);
+            let heard =
+                tokio::time::timeout(after, connection.ask(&query, length, SLOW, &mut permit))
+                    .await
+                    .ok();
+            permit.done();
+            (heard, sends.used().on(UpstreamProtocol::Tls))
         })
     }
 
@@ -1167,11 +1266,12 @@ pub(crate) mod tests {
             waiting.entries.values().any(|entry| entry.written)
         })
         .await;
-        let queued = send_for(&connection, query(2), Duration::from_secs(1));
-        assert!(
-            queued.await.unwrap().is_none(),
-            "the queued query got an answer"
-        );
+        let queued = send_for_counted(&connection, query(2), Duration::from_secs(1));
+        let (heard, used) = queued.await.unwrap();
+        assert!(heard.is_none(), "the queued query got an answer");
+        // Its frame never left the queue, so it spent nothing of the allowance of the address.
+        // Found by review.
+        assert_eq!(used, 0, "a query that never left kept its permit");
         assert_eq!(
             connection.inner.shared.lock().entries.len(),
             1,
@@ -1185,6 +1285,118 @@ pub(crate) mod tests {
         assert_eq!(
             body(&within(read_frame(&mut peer)).await.unwrap()),
             &third[2..]
+        );
+    }
+
+    /// A close takes out the entry of a query that a caller abandoned, which no query reads, and
+    /// the entry of each query that waited goes when that query leaves. So a closed connection
+    /// keeps no entry. Abandoned entries once stayed until the connection dropped. Found by review.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_leaves_no_entry_behind() {
+        let (connection, peer) = piped(64);
+        let abandoned = send_for(&connection, padded(1, 300), Duration::from_secs(1));
+        until(&connection, |waiting| {
+            waiting.entries.values().any(|entry| entry.written)
+        })
+        .await;
+        assert!(
+            abandoned.await.unwrap().is_none(),
+            "the blocked query got an answer"
+        );
+        assert!(
+            connection
+                .inner
+                .shared
+                .lock()
+                .entries
+                .values()
+                .all(|entry| entry.written && entry.answer.is_none()),
+            "the written query was not abandoned"
+        );
+        let waits = send_for_counted(&connection, query(2), Duration::from_secs(5));
+        until(&connection, |waiting| waiting.entries.len() == 2).await;
+        drop(peer);
+        let (heard, used) = waits.await.unwrap();
+        assert!(matches!(heard, Some(Err(Refusal::Lost { .. }))));
+        assert_eq!(used, 0);
+        let waiting = connection.inner.shared.lock();
+        assert!(waiting.closed);
+        assert_eq!(waiting.entries.len(), 0, "an entry stayed behind the close");
+    }
+
+    /// A resend that never left, because the new connection for it failed, stays counted as the
+    /// work of its attempt, as a first send does, and gives back its allowance. It was dropped with
+    /// the wait, which gave back its count as if the attempt had been cancelled. Found by review.
+    #[tokio::test]
+    async fn a_resend_that_never_left_stays_counted() {
+        let mut peer = peer(NAME).await;
+        let dot = dot(peer.roots.clone());
+        let first = query(1);
+        let serving = async {
+            let mut stream = peer.streams.recv().await.unwrap();
+            let frame = read_frame(&mut stream).await.unwrap();
+            write_frame(&mut stream, &frame).await;
+            stream
+        };
+        let (answer, mut stream) = within(async {
+            tokio::join!(
+                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent(), true),
+                serving
+            )
+        })
+        .await;
+        answer.unwrap();
+        // No new connection gets in, and the open one closes on the next query, which it read.
+        peer.accepting.abort();
+        let _ = (&mut peer.accepting).await;
+        let closing = async {
+            read_frame(&mut stream).await.unwrap();
+            drop(stream);
+        };
+        let sends = Sends::default();
+        let second = query(2);
+        let (lost, ()) = within(async {
+            tokio::join!(
+                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, &sends, true),
+                closing
+            )
+        })
+        .await;
+        assert!(lost.is_err());
+        let tls = UpstreamProtocol::Tls;
+        assert_eq!(
+            (sends.count(), sends.used().on(tls)),
+            (2, 1),
+            "the query that left, and the resend as work"
+        );
+    }
+
+    /// A peer that closes while a frame waits behind a blocked write fails both queries, and only
+    /// the frame the writer took stays counted. A close once cleared the entries, and the frame
+    /// that never left its queue was then counted as sent. Found by review.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_leaves_a_queued_frame_uncounted() {
+        let (connection, peer) = piped(64);
+        let blocked = send_for_counted(&connection, padded(1, 300), Duration::from_secs(5));
+        until(&connection, |waiting| {
+            waiting.entries.values().any(|entry| entry.written)
+        })
+        .await;
+        let queued = send_for_counted(&connection, query(2), Duration::from_secs(5));
+        until(&connection, |waiting| waiting.entries.len() == 2).await;
+        drop(peer);
+        let (heard, used) = queued.await.unwrap();
+        assert!(
+            matches!(heard, Some(Err(Refusal::Lost { .. }))),
+            "the queued query was not told of the close"
+        );
+        assert_eq!(used, 0, "a frame that never left its queue stayed counted");
+        let (heard, used) = blocked.await.unwrap();
+        assert!(matches!(heard, Some(Err(Refusal::Lost { .. }))));
+        assert_eq!(used, 1, "the frame the writer took");
+        assert!(
+            connection.inner.shared.lock().entries.is_empty(),
+            "an entry stayed behind its query"
         );
     }
 
@@ -1245,8 +1457,15 @@ pub(crate) mod tests {
             !connection.inner.shared.lock().closed,
             "closed while a query waited"
         );
+        let sends = Sends::default();
+        let mut permit = permit(&sends);
         let refused = connection
-            .ask(&query(50), u16::try_from(query(50).len()).unwrap(), SLOW)
+            .ask(
+                &query(50),
+                u16::try_from(query(50).len()).unwrap(),
+                SLOW,
+                &mut permit,
+            )
             .await;
         assert!(
             matches!(refused, Err(Refusal::Closed)),
@@ -1410,11 +1629,11 @@ pub(crate) mod tests {
         let (peer, upstream) = answering().await;
         let dot = dot(peer.roots.clone());
         let address = upstream.addresses()[0].clone();
-        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, &SENT, true))
+        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent(), true))
             .await
             .unwrap();
         let old = without_port_of(&dot, &address);
-        within(dot.ask(&address, &query(2), soon(), LIMIT, &PLENTY, &SENT, true))
+        within(dot.ask(&address, &query(2), soon(), LIMIT, &PLENTY, sent(), true))
             .await
             .unwrap();
         assert_eq!(peer.accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1438,7 +1657,7 @@ pub(crate) mod tests {
             let (dot, address, budget, first) =
                 (dot.clone(), address.clone(), budget.clone(), first.clone());
             async move {
-                dot.ask(&address, &first, soon(), LIMIT, &budget, &SENT, true)
+                dot.ask(&address, &first, soon(), LIMIT, &budget, sent(), true)
                     .await
             }
         });
@@ -1447,7 +1666,7 @@ pub(crate) mod tests {
         without_port_of(&dot, &address);
 
         let refused = dot
-            .ask(&address, &query(2), soon(), LIMIT, &budget, &SENT, true)
+            .ask(&address, &query(2), soon(), LIMIT, &budget, sent(), true)
             .await
             .unwrap_err();
         assert_eq!(refused.label(), "no_sockets_left", "{refused}");
@@ -1469,7 +1688,7 @@ pub(crate) mod tests {
         };
         let (answer, _stream) = within(async {
             tokio::join!(
-                dot.ask(&address, &third, soon(), LIMIT, &budget, &SENT, true),
+                dot.ask(&address, &third, soon(), LIMIT, &budget, sent(), true),
                 serving
             )
         })
@@ -1499,7 +1718,7 @@ pub(crate) mod tests {
         let (peer, upstream) = answering().await;
         let dot = dot(peer.roots.clone());
         let address = upstream.addresses()[0].clone();
-        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, &SENT, true))
+        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent(), true))
             .await
             .unwrap();
         assert_eq!(open().as_deref(), Some("1"));

@@ -19,7 +19,8 @@ use dns_proto::{Message, Rcode};
 use metrics::counter;
 use tokio::time::Instant;
 
-use crate::client::UpstreamClient;
+use crate::allowance::{Allowance, BoundStep};
+use crate::client::{Sends, UpstreamClient};
 use crate::error::UpstreamError;
 use crate::health::UpstreamHealth;
 use crate::request::Request;
@@ -73,20 +74,14 @@ pub fn is_failure_code(rcode: Rcode) -> bool {
     )
 }
 
-/// The most queries one resolution sends to one address, RFC 9520 section 3.1.
-///
-/// Attempts alone do not bound this. An upstream that dislikes our OPT record
-/// costs two queries in one attempt, so three attempts against one address
-/// would be six queries without a count of its own.
-const MAX_TRANSMISSIONS: u32 = 3;
-
 /// The subset of those codes that an upstream sends when it dislikes our OPT
 /// record (RFC 6891 section 6.2.2).
 ///
 /// [`crate::UpstreamClient`] answers one of these with a second query that
 /// carries no OPT record. An address that has already spent that pair is asked
-/// plainly the next time, so one lookup sends it three queries at most, which
-/// is what RFC 9520 section 3.1 bounds.
+/// plainly the next time, so the fallback is not bought twice. The allowance of
+/// [`crate::allowance`] bounds what the address receives over each transport
+/// (RFC 9520 section 3.1).
 fn refuses_edns(rcode: Rcode) -> bool {
     matches!(rcode, Rcode::NOTIMP | Rcode::FORMERR)
 }
@@ -169,6 +164,15 @@ impl Resolution {
         upstreams: &[Upstream],
         health: &UpstreamHealth,
     ) -> Result<Message<'static>, UpstreamError> {
+        self.resolve_attempts(request, upstreams, health).await
+    }
+
+    async fn resolve_attempts(
+        &self,
+        request: &Request<'_>,
+        upstreams: &[Upstream],
+        health: &UpstreamHealth,
+    ) -> Result<Message<'static>, UpstreamError> {
         if upstreams.is_empty() {
             return Err(UpstreamError::NoAddresses);
         }
@@ -187,10 +191,10 @@ impl Resolution {
         // every upstream fails still answers with a real response code.
         let mut rejected: Option<Message<'static>> = None;
         // Addresses that answered FORMERR or NOTIMP in this resolution, and
-        // what each address has cost so far. At most one entry per attempt, so
+        // what each address has left. At most one entry per attempt, so
         // both are a handful of addresses and a scan beats a hash.
         let mut edns_blind: Vec<SocketAddr> = Vec::new();
-        let mut spent: Vec<(SocketAddr, u32)> = Vec::new();
+        let mut allowances: Vec<(SocketAddr, Allowance)> = Vec::new();
         // Doubling carried forward, so no shift can overflow however large the
         // retry count is set.
         let mut backoff = self.policy.backoff;
@@ -202,7 +206,7 @@ impl Resolution {
         // list of four upstreams and a count of two would otherwise leave the
         // fourth untried, and the caller would cache a failure that suppresses
         // the upstream that could have answered. The deadline still bounds the
-        // wall time, and the per-address transmission count still bounds what
+        // wall time, and the allowance of each address still bounds what
         // any one server receives.
         let attempts = self.attempts(upstreams.len());
 
@@ -248,13 +252,17 @@ impl Resolution {
                 counter!(UPSTREAM_RETRIES).increment(1);
             }
 
-            // An address with its budget spent is skipped rather than asked
-            // again. The rotation can come back to it, and RFC 9520 section 3.1
-            // counts transmissions to one server, not attempts by us.
+            // An address with nothing left over the transport of this upstream is skipped rather
+            // than asked again. The rotation can come back to it, and RFC 9520 section 3.1 counts
+            // queries to one server over one transport, not attempts by us.
             let target = rotated.addresses()[0].socket();
-            let already = spent.iter().find(|(address, _)| *address == target);
-            let sent = already.map_or(0, |(_, count)| *count);
-            if sent >= MAX_TRANSMISSIONS {
+            let protocol = rotated.protocol();
+            let allowance = allowances
+                .iter()
+                .find(|(address, _)| *address == target)
+                .map_or(Allowance::FULL, |(_, allowance)| *allowance);
+            if allowance.left(protocol) == 0 {
+                BoundStep::Initial.refused();
                 continue;
             }
 
@@ -263,49 +271,43 @@ impl Resolution {
             // again, which is a transmission that has already bought its answer.
             let blind = edns_blind.contains(&target);
             let attempt_started = std::time::Instant::now();
+            // The attempt sends no query past what the address has left, the stream after a
+            // truncated datagram, the retry without an OPT record and the resend after a lost
+            // connection included.
+            let sends = Sends::within(allowance);
             // The resend after a lost connection is a second send, so it needs two left.
             let client = self
                 .client
                 .clone()
-                .with_resend(MAX_TRANSMISSIONS - sent >= 2);
+                .with_resend(allowance.left(protocol) >= 2);
             let outcome = if blind {
                 client
                     .without_edns()
-                    .resolve_until(request, &rotated, deadline)
+                    .resolve_within(request, &rotated, deadline, &sends)
                     .await
             } else {
                 // Each attempt draws a new identifier and binds a new socket,
                 // so an attacker who guessed one does not get a second chance.
-                client.resolve_until(request, &rotated, deadline).await
+                client
+                    .resolve_within(request, &rotated, deadline, &sends)
+                    .await
             };
 
-            // What that attempt cost the address, which the exchange counted rather
-            // than this guessing from the reply. A stream after a truncated
-            // datagram and a retry without an OPT record are both queries this
-            // client sent, and reading the reply alone missed the first of them.
-            // Review found that under-count.
-            //
-            // A reply that refuses the OPT record costs two whatever it sent. The
-            // fallback usually ran and the count says two already. A DNSSEC query
-            // keeps its OPT record and sends one, and the next attempt to this
-            // address spends a query learning what this one learned, so it is
-            // charged here. Over-counting keeps us inside the bound and
-            // under-counting does not.
-            //
-            // An encrypted exchange never falls back, so it sent one query and is charged the count
-            // it sent.
+            // What that attempt left the address, from what the exchange sent over each transport
+            // rather than this guessing from the reply. A stream after a truncated datagram and a
+            // retry without an OPT record are both queries this client sent, and reading the reply
+            // alone missed the first of them. Review found that under-count. Nothing is charged
+            // that did not leave. An over-charge for a refusal of the OPT record spent a datagram
+            // that no attempt sent, and a third attempt that would have answered was not made.
+            // Found by review.
+            let after = allowance.after(outcome.used);
             let encrypted = rotated.protocol().is_encrypted();
-            let refused_edns = matches!(
-                &outcome.reply,
-                Ok(reply) if !blind && !encrypted && refuses_edns(reply.rcode())
-            );
-            let cost = match refused_edns {
-                true => outcome.queries.max(2),
-                false => outcome.queries,
-            };
-            match spent.iter_mut().find(|(address, _)| *address == target) {
-                Some((_, count)) => *count += cost,
-                None => spent.push((target, cost)),
+            match allowances
+                .iter_mut()
+                .find(|(address, _)| *address == target)
+            {
+                Some((_, allowance)) => *allowance = after,
+                None => allowances.push((target, after)),
             }
 
             // What that attempt cost, measured around the whole of it: the
@@ -1153,13 +1155,14 @@ mod tests {
         );
     }
 
-    /// A truncated datagram and the stream that follows it cost the address two.
+    /// A truncated datagram and the stream that follows it cost the address one of each.
     ///
-    /// The exchange counts both, so the third attempt against this address is refused. The cost
-    /// used to be read off the final reply, which saw one query where two went out, and the bound
-    /// of RFC 9520 section 3.1 then allowed three attempts and six queries. Found by review.
+    /// The exchange counts both, each against its own transport, so the fourth attempt against
+    /// this address is refused: three datagrams and three streams is the bound of RFC 9520 section
+    /// 3.1. The cost used to be read off the final reply, which saw one query where two went out.
+    /// Found by review.
     #[tokio::test]
-    async fn a_stream_after_a_truncated_datagram_costs_the_address_two() {
+    async fn a_stream_after_a_truncated_datagram_costs_one_query_of_each_transport() {
         // One port for both, because UDP and TCP port numbers are separate namespaces. That is
         // what a real server looks like.
         let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -1182,6 +1185,8 @@ mod tests {
         // The stream side refuses, so the resolution keeps retrying rather than stopping at an
         // answer. SERVFAIL is a reply, so it is what the caller gets in the end.
         let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
+        let streams = Arc::new(AtomicUsize::new(0));
+        let streamed = Arc::clone(&streams);
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut prefix = [0u8; 2];
@@ -1192,6 +1197,7 @@ mod tests {
                 if stream.read_exact(&mut body).await.is_err() {
                     return;
                 }
+                streamed.fetch_add(1, Ordering::Relaxed);
                 let query = Message::parse(&body).unwrap();
                 let mut reply = Message::response_to(&query, 1232).into_owned();
                 reply.set_rcode(Rcode::SERVFAIL);
@@ -1222,9 +1228,12 @@ mod tests {
 
         assert_eq!(answer.rcode(), Rcode::SERVFAIL);
         assert_eq!(
-            asked.load(Ordering::Relaxed),
-            2,
-            "each attempt costs two, so the third one is refused"
+            (
+                asked.load(Ordering::Relaxed),
+                streams.load(Ordering::Relaxed)
+            ),
+            (3, 3),
+            "each attempt costs one of each, so the fourth one is refused"
         );
     }
 
@@ -1682,6 +1691,45 @@ mod tests {
                 .is_err()
         );
         read.load(Ordering::SeqCst) - 1
+    }
+
+    /// A resend that a bound of the caller refuses ends with that bound, and not with the lost
+    /// connection. A walk ends at its bound, and a lost connection only moves it on to the next
+    /// forwarder, or ends it unresolvable where there is none. The first send is charged, and the
+    /// resend never leaves. Found by review.
+    #[tokio::test]
+    async fn a_resend_past_the_bound_of_the_caller_ends_bounded() {
+        let (peer, upstream, read) = scripted(vec![Act::Answer, Act::Close]).await;
+        let client = UpstreamClient::new()
+            .with_timeout(Duration::from_millis(300))
+            .with_encrypted(crate::Encrypted::new(
+                &crate::TlsClients::new(peer.roots.clone()).unwrap(),
+            ));
+        let request = Request::new(question());
+        client.resolve(&request, &upstream).await.unwrap();
+        let sends = Sends::within(Allowance::FULL.at_most(1));
+        let outcome = client
+            .resolve_within(
+                &request,
+                &upstream,
+                Instant::now() + Duration::from_secs(5),
+                &sends,
+            )
+            .await;
+        assert!(
+            matches!(
+                outcome.reply,
+                Err(UpstreamError::Bounded {
+                    ceiling: crate::allowance::Ceiling::Resolution,
+                    ..
+                })
+            ),
+            "{:?}",
+            outcome.reply
+        );
+        let tls = crate::UpstreamProtocol::Tls;
+        assert_eq!((outcome.queries, outcome.used.on(tls)), (1, 1));
+        assert_eq!(read.load(Ordering::SeqCst), 2, "the resend left");
     }
 
     /// The resend after a lost connection is a second send to the address. A timeout, then a

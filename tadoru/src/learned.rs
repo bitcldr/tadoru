@@ -120,6 +120,7 @@ async fn ask(
                     attempt,
                     resolver::Recursion::Clear,
                     resolver::client::OnMismatch::Escalate,
+                    resolver::Allowance::FULL,
                 )
                 .await;
             reply = exchange.reply.map_err(|error| error.to_string());

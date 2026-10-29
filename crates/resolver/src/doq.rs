@@ -29,8 +29,9 @@ use rustls::pki_types::ServerName;
 use tokio::time::Instant;
 
 use crate::UpstreamError;
+use crate::allowance::BoundStep;
 use crate::budget::{Permit, SocketBudget};
-use crate::client::Sends;
+use crate::client::{SendPermit, Sends};
 use crate::client::{bind_ephemeral, socket_error};
 use crate::connections::{IDLE_LIMIT, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY};
 use crate::telemetry::UPSTREAM_HANDSHAKES;
@@ -256,6 +257,21 @@ impl Doq {
         frame.extend_from_slice(&length.to_be_bytes());
         frame.extend_from_slice(query);
         let key = Key::of(UpstreamProtocol::Quic, address);
+        // Taken before anything is set up, so a connection that fails holds the query until the
+        // attempt ends, and an exchange dropped while it waits, such as the loser of a hedge, gives
+        // it back. The allowance of the address can have none left, and then nothing is asked
+        // (RFC 9520 section 3.1).
+        let mut first = sends
+            .take(UpstreamProtocol::Quic, BoundStep::Initial)
+            .map_err(|ceiling| UpstreamError::Bounded {
+                address: target,
+                replied: false,
+                ceiling,
+            })?;
+        // The resend, where there is one, outlives the wait like the first, so a resend that a
+        // new connection or the deadline stopped before it left still counts as work, and a
+        // cancel alone gives it back. Found by review.
+        let mut again: Option<SendPermit<'_>> = None;
         let asking = async {
             let mut resent = false;
             let mut moved = false;
@@ -269,10 +285,12 @@ impl Doq {
                     })
                     .await
                     .map_err(|error| error.upstream(target))?;
-                // Counted before the query leaves, so an exchange dropped while it waits, such as the
-                // loser of a hedge, still counts it. A connection that sends nothing takes it back.
-                sends.add(1);
-                match pooled.connection.ask(&frame).await {
+                // The connection keeps the permit only where the bytes begin to leave.
+                let permit = match again.as_mut() {
+                    Some(permit) => permit,
+                    None => &mut first,
+                };
+                match pooled.connection.ask(&frame, permit).await {
                     Ok(answer) => return Ok(answer),
                     Err(Refusal::Broken(reason)) => {
                         self.pool.lost(&key, pooled.generation);
@@ -282,7 +300,6 @@ impl Doq {
                         });
                     }
                     Err(Refusal::Closed) => {
-                        sends.take_back();
                         self.pool.lost(&key, pooled.generation);
                         if !moved {
                             moved = true;
@@ -293,9 +310,13 @@ impl Doq {
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
                         // Once, where the connection answered before and the address has a send
-                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`).
+                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`). A query that never left
+                        // goes again on its own permit, and one that left takes a second.
                         if served && resend && !resent {
                             resent = true;
+                            if first.sent() {
+                                again = Some(sends.take_resend(UpstreamProtocol::Quic, target)?);
+                            }
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost { address: target });
@@ -303,9 +324,14 @@ impl Doq {
                 }
             }
         };
-        tokio::time::timeout_at(deadline, asking)
+        let asked = tokio::time::timeout_at(deadline, asking)
             .await
-            .unwrap_or(Err(UpstreamError::TimedOut { address: target }))
+            .unwrap_or(Err(UpstreamError::TimedOut { address: target }));
+        first.done();
+        if let Some(again) = again {
+            again.done();
+        }
+        asked
     }
 
     /// Connect to `target` for `name` from the endpoint of its family, which the first connection
@@ -463,7 +489,7 @@ pub(crate) struct DoqConnection {
 impl DoqConnection {
     /// Send `frame` on a stream of its own and read its answer. A query past the stream limit of
     /// the server waits for a stream, under the deadline of the caller.
-    async fn ask(&self, frame: &[u8]) -> Result<Vec<u8>, Refusal> {
+    async fn ask(&self, frame: &[u8], permit: &mut SendPermit<'_>) -> Result<Vec<u8>, Refusal> {
         if self.connection.close_reason().is_some() {
             return Err(Refusal::Closed);
         }
@@ -478,6 +504,10 @@ impl DoqConnection {
             recv,
             done: false,
         };
+        // The stream is open and the bytes of the query leave next, so it stays counted. A wait
+        // for the stream that ended in a failure leaves the permit unsent, and a cancel gives it
+        // back. Found by review.
+        permit.mark_sent();
         let lost = Refusal::Lost { served };
         stream.send.write_all(frame).await.map_err(|_| lost)?;
         // The stream ends once the query is out, which is the FIN of RFC 9250 section 4.2.
@@ -556,6 +586,12 @@ pub(crate) mod tests {
     use tokio::sync::mpsc;
 
     use super::*;
+
+    /// A count of its own for each query of a test, so no test spends from another's allowance.
+    /// Leaked, because a query can outlive the statement that asked it, and a test is short.
+    fn sent() -> &'static crate::client::Sends {
+        Box::leak(Box::new(crate::client::Sends::default()))
+    }
     use crate::TlsClients;
     use crate::upstream::Upstream;
 
@@ -635,7 +671,7 @@ pub(crate) mod tests {
         query: Vec<u8>,
         deadline: Instant,
     ) -> Result<Vec<u8>, UpstreamError> {
-        doq.ask(&address, &query, deadline, &PLENTY, &SENT, true)
+        doq.ask(&address, &query, deadline, &PLENTY, sent(), true)
             .await
     }
 
@@ -646,10 +682,6 @@ pub(crate) mod tests {
             .await
             .expect("the test waited past its limit")
     }
-
-    /// A count of sends that no test here reads, shared by the tests of the module.
-    static SENT: std::sync::LazyLock<crate::client::Sends> =
-        std::sync::LazyLock::new(crate::client::Sends::default);
 
     /// A budget that no test here fills, shared by the tests of the module.
     static PLENTY: std::sync::LazyLock<crate::SocketBudget> =
@@ -880,7 +912,7 @@ pub(crate) mod tests {
         };
         let (answer, connection) = within(async {
             tokio::join!(
-                doq.ask(&address, &first, soon(), &budget, &SENT, true),
+                doq.ask(&address, &first, soon(), &budget, sent(), true),
                 serving
             )
         })
@@ -893,7 +925,7 @@ pub(crate) mod tests {
             let (doq, address, budget) = (doq.clone(), address.clone(), budget.clone());
             let shortly = Instant::now() + Duration::from_secs(1);
             async move {
-                doq.ask(&address, &query(0), shortly, &budget, &SENT, true)
+                doq.ask(&address, &query(0), shortly, &budget, sent(), true)
                     .await
             }
         });
@@ -924,7 +956,7 @@ pub(crate) mod tests {
         };
         let (answer, _connection) = within(async {
             tokio::join!(
-                doq.ask(&address, &first, soon(), &budget, &SENT, true),
+                doq.ask(&address, &first, soon(), &budget, sent(), true),
                 serving
             )
         })
