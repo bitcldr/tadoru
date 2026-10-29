@@ -322,6 +322,12 @@ answers with thirteen names and no addresses is not worth twenty-six queries out
 client's budget of sixty-four. Priming succeeds with at least one usable address, and the
 next refresh fills in more.
 
+The bound counts what went out, and each exchange of the chase gets what is left of it as its
+allowance, so the last one stops inside eight, a truncated datagram at seven included. A test
+that reserved the most one exchange can send, five, stopped the chase after four ordinary
+questions, short of three servers. Review found it when that most went from four to five. Every
+query of priming spends from the budget of the walk of the caller as it goes out.
+
 ### Failure, and not hammering
 
 A priming query with no response goes to another address from the hints, which section 3.1

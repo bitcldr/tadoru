@@ -20,7 +20,7 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
 use crate::alias_chain::ChainEnd;
-use crate::allowance::{Allowance, BoundStep, Ceiling, Used};
+use crate::allowance::{Allowance, BoundStep, Budget, Ceiling, Used};
 pub use crate::budget::DEFAULT_MAX_SOCKETS;
 use crate::budget::SocketBudget;
 use crate::case::{CaseMarks, Read, randomise_case, read_reply};
@@ -67,9 +67,13 @@ pub struct Exchange {
 }
 
 impl Exchange {
-    /// The most one exchange charges: a datagram and the stream after it, twice over where the
-    /// server refused the OPT record. A walk reserves this much before it asks.
-    pub const MOST_QUERIES: u32 = 4;
+    /// The most one exchange charges. A datagram and the stream after it, then the two again
+    /// without the OPT record where the server refused it, and one more stream in the caller's
+    /// case where the stream without the record came back in another case. Two datagrams and three
+    /// streams, inside the allowance of three per transport. The walk once reserved this much
+    /// before each exchange, and its budget now holds at each query instead. The first version
+    /// said four, and missed the last stream. Found while planning the allowance.
+    pub const MOST_QUERIES: u32 = 5;
 
     /// `queries` and `reply`, with what left to be filled in by the exchange that owns them.
     fn new(queries: u32, reply: Result<Message<'static>, UpstreamError>) -> Self {
@@ -100,9 +104,10 @@ impl Exchange {
         Self::new(0, Err(error))
     }
 
-    /// `self`, the step before one the bound withheld, unless a bound of the caller withheld it. The
-    /// caller has to see its own bound rather than the reply before it. A server that replied gets
-    /// `replied` set.
+    /// `self`, the step before one the bound withheld, unless a bound of the caller withheld it:
+    /// the budget of the whole resolution, or a bound of its own on the exchange. That bound ends
+    /// the resolution, so the caller has to see it rather than the reply before it. A server that
+    /// replied gets `replied` set.
     fn or_spent_bound(self, withheld: Self) -> Self {
         match withheld.reply {
             Err(UpstreamError::Bounded {
@@ -136,10 +141,13 @@ impl Exchange {
 /// IPv6 answers nothing, each unmeasured server then cost five queries rather than two, and a
 /// cold `www.msn.com` reached the bound of 64.
 ///
-/// Each query takes a [`SendPermit`] from the [`Allowance`] before anything is set up for it. A
-/// query that never left gives the allowance back: a socket that could not be bound, a connection
-/// that turned out closed, a frame that never left its queue. So no step of the exchange can pass
-/// the bound of RFC 9520 section 3.1, and a query that never went out spends nothing of it.
+/// Each query takes a [`SendPermit`] from the [`Allowance`] and from the [`Budget`] of the
+/// resolution, where there is one, before anything is set up for it. A query that never left gives
+/// the allowance back: a socket that could not be bound, a connection that turned out closed, a
+/// frame that never left its queue. It keeps its place in the budget, as the work of its attempt,
+/// unless the attempt was cancelled. So no step of the exchange can pass the bound of RFC 9520
+/// section 3.1, a query that never went out spends nothing of it, and no exchange passes the
+/// budget.
 ///
 /// Atomic, because the future that holds it must be `Send`. Nothing reads it while it is written.
 #[derive(Debug)]
@@ -149,6 +157,7 @@ pub struct Sends {
     /// The queries taken, by transport. A query whose permit is still out counts here.
     used: [AtomicU8; 5],
     allowance: Allowance,
+    budget: Option<Budget>,
     /// The step the first query of the exchange is counted under where the bound withholds it.
     opening: BoundStep,
 }
@@ -166,8 +175,16 @@ impl Sends {
             charged: AtomicU32::new(0),
             used: Default::default(),
             allowance,
+            budget: None,
             opening: BoundStep::Initial,
         }
+    }
+
+    /// The same, spending from `budget` as well, the count of the whole resolution.
+    #[must_use]
+    pub fn spending(mut self, budget: &Budget) -> Self {
+        self.budget = Some(budget.clone());
+        self
     }
 
     /// The same, counting a refusal of the first query under `step`. The question again without
@@ -178,10 +195,10 @@ impl Sends {
         self
     }
 
-    /// Take one query over `protocol` from the allowance, before anything is set up for it. Where
-    /// the allowance has none left over `protocol`, the refusal is counted under `step`. A total
-    /// the caller set is its own bound and not the address bound, so a refusal of it is not
-    /// counted there.
+    /// Take one query over `protocol` from the allowance and the budget, before anything is set up
+    /// for it. Where the allowance has none left over `protocol`, the refusal is counted under
+    /// `step`. A total the caller set and the budget of the resolution are bounds of their own and
+    /// not the address bound, so a refusal of either is not counted there.
     pub(crate) fn take(
         &self,
         protocol: UpstreamProtocol,
@@ -200,6 +217,14 @@ impl Sends {
         {
             step.refused();
             return Err(Ceiling::Address);
+        }
+        if let Some(budget) = &self.budget
+            && !budget.take()
+        {
+            let _ = slot.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_sub(1)
+            });
+            return Err(Ceiling::Resolution);
         }
         self.charged.fetch_add(1, Ordering::Relaxed);
         Ok(SendPermit {
@@ -231,9 +256,12 @@ impl Sends {
     }
 
     /// Give back one query taken over `protocol` that never left, for an exchange that was
-    /// cancelled: the allowance and the count together.
+    /// cancelled: the allowance, the budget and the count together.
     fn give_back(&self, protocol: UpstreamProtocol) {
         self.give_back_allowance(protocol);
+        if let Some(budget) = &self.budget {
+            budget.give_back();
+        }
         let _ = self
             .charged
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |charged| {
@@ -242,7 +270,9 @@ impl Sends {
     }
 
     /// Give back the allowance of one query taken over `protocol` that never left, for an attempt
-    /// that ended. The count keeps it, because a walk counts the attempt as work.
+    /// that ended. The count and the budget keep it, because a walk counts the attempt as work. A
+    /// give back and a charge after it once left a moment where another exchange of the walk could
+    /// take the place, and the charge then passed the bound. Found by review.
     fn give_back_allowance(&self, protocol: UpstreamProtocol) {
         let _ = self.used[crate::allowance::slot_of(protocol)].fetch_update(
             Ordering::Relaxed,
@@ -800,7 +830,7 @@ impl UpstreamClient {
                 return spent;
             }
             // The case sequence spent up to three, and the retry without an OPT record below would
-            // pass the four one exchange may charge.
+            // pass the five one exchange may charge.
             let rest = self
                 .settle(request, address, deadline, sending, marks, stream, sends)
                 .await;
@@ -856,7 +886,7 @@ impl UpstreamClient {
                 return spent.or_spent_bound(retry);
             }
             // A server that refuses the OPT record and rewrites the case. Its sequence runs without
-            // the OPT record, which is two queries more, so the exchange still charges four at
+            // the OPT record, which is up to three queries more, so the exchange charges five at
             // most. Without it such a server never reached TCP, so it was never marked, and it
             // failed every time. Found by review.
             if let (Err(UpstreamError::CaseMismatch { stream, .. }), Some(marks)) =

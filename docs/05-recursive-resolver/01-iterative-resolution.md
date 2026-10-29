@@ -572,6 +572,9 @@ pub struct Walk {
     resolving: Vec<Name<'static>>,
     /// What each address was sent, for the per-address bound.
     sent: Vec<(SocketAddr, u32)>,
+    /// The queries of the resolution, counted before each one leaves by every
+    /// exchange of it, and given back where one never left.
+    budget: Budget,
 }
 
 /// The records collected across alias restarts, for one question.
@@ -583,8 +586,9 @@ struct Collected(Vec<Record<'static>>);
 ```
 
 `Walk` holds its own copy of the limits, because `02-root-priming.md` and `05-ns-selection.md`
-borrow it and ask it for a permit. A permit is taken before each exchange, and the charge comes
-after it. `Walk` is public for those two files, and `Collected` stays inside the crate.
+borrow it and ask it for a permit. A permit is taken before each exchange, and each query of the
+exchange spends from the budget of the walk as it leaves. `Walk` is public for those two files,
+and `Collected` stays inside the crate.
 
 `iterate.rs` holds the driver. `Iteration` owns the limits, the transport and a handle to
 the store. All of it is immutable, so one `Iteration` serves every query at once:
@@ -710,10 +714,11 @@ A referral is exactly that reply, so the walk needs the message rather than a ve
 
 So this file extracts an `Exchange`: one question to one address, with the flags the caller
 chose. It answers with the message that arrived and with the number of queries it charges.
-That count matters, because one exchange can send four. An attempt is a datagram, and then a
+That count matters, because one exchange can send five. An attempt is a datagram, and then a
 stream where the reply was truncated. A server that refuses the OPT record earns a second
-attempt with no OPT record in it. A walk that charged itself one for each exchange sends four
-times the queries its own bound allows.
+attempt with no OPT record in it, and a stream in another case earns one more stream in the
+caller's case (`04-case-randomization.md`). A walk that charged itself one for each exchange
+sends five times the queries its own bound allows.
 
 The count charges an attempt rather than a packet. An attempt that failed before its bytes
 left the machine still charges one. A socket budget refusal and a bind failure are work as
@@ -781,27 +786,53 @@ The alias bound is not the zone reader's `zone::MAX_CHAIN`, which is 8. That num
 checked while one operator's own file compiles, and this one crosses zones nobody here
 controls. Two numbers, because they answer two questions.
 
-The walk reserves what an exchange can spend before it asks. One exchange charges up to four,
-so a walk that tested the bound after the fact finishes three past it. The test is
-therefore `spent + 4 <= 64`, and the walk stops with a query or two of its budget unspent.
-Review found the overshoot. `Exchange::MOST_QUERIES` holds the four, beside the code that
-spends them.
+The bound on queries holds at each query. `Walk` keeps a `Budget`, a count that every exchange of
+the resolution spends from before each query leaves, its nested lookups, its priming and the
+forwarders of a stub included. A query that never leaves keeps its count where its attempt
+failed, because the walk counts the attempt as work, and gives it back where the attempt was
+cancelled. The count is never given back and then taken again, so no other exchange of the walk,
+such as the other half of a hedge, can take it in between: review found a failed attempt charged
+after the fact, past the bound. A resend after a lost connection that never left, because its new
+connection failed, keeps its count the same way: review found it given back as if cancelled. An
+exchange that reaches the bound stops there, and the walk ends with the bound spent. So does a
+resend after a lost connection that the bound has no room for. So the walk never passes 64, and a
+server that answers with one query is asked with one query left. A permit before an exchange asks
+for one query left, and two for a hedge.
+
+Two versions came before it, and review found each wanting. The first tested the bound after each
+exchange, and one exchange can send five, so a walk finished four past it. The second reserved
+five before each exchange, which held the bound and refused a server that would have answered
+with one query at 60 of 64. `Exchange::MOST_QUERIES` still says five, the most one exchange
+sends: it said four until the plan of the allowance below found the fifth, the stream in the
+caller's case after a stream without the OPT record came back in another case.
 
 A reply the rules refuse counts once, whatever the reason. The reply that reaches sixteen ends the
 resolution. A server that sends one is not asked again at its other addresses, because it holds
 the same zone at each of them.
 
-The per-address transmission count in `resolution.rs` bounds what one server receives from the
-forwarding path. It reads the exchange's own count
-now, rather than reading the final reply and missing the stream that followed a truncated
-datagram. Review found that under-count.
+The allowance of each address in `resolution.rs` bounds what one server receives from the
+forwarding path: three queries of the question over each transport (RFC 9520 section 3.1),
+spent before each query leaves (`02-forwarder-and-cache/01-upstream-client.md`). It reads what
+the exchange sent, rather than the final reply that missed the stream after a truncated datagram.
+Review found that under-count.
 
 The walk has a rule of its own: one exchange per address and question, which is what RFC 9520
-section 3.1 bounds. The exchange sends four at most, and each is another form of the question.
-Those are a stream after a truncated datagram, and the question without an OPT record after a
-server refused it. A count of queries tested before each exchange let a second exchange take an
-address from two to six. Keyed by the address alone, it made three unrelated questions to one
-root address refuse a fourth. Review found both.
+section 3.1 bounds. The exchange sends five at most, and each is another form of the question.
+Those are a stream after a truncated datagram, the question without an OPT record after a
+server refused it, and the steps of the case sequence. A count of queries tested before each
+exchange let a second exchange take an address from two to six. Keyed by the address alone, it
+made three unrelated questions to one root address refuse a fourth. Review found both.
+
+The probe of a zone under a negative trust anchor (`07-dnssec-validation/04-trust-anchors.md`)
+spends from the budget of its walk as its exchange goes out, before it validates the reply, so
+the chase spends from what is left. Review found the probe never charging its exchange.
+
+A stub's forwarders (`09-authoritative-zones/07-zone-types.md`) are asked through
+`Resolution::resolve_spending` with the budget of the walk, so they spend it query by query and
+stop at the bound between two forwarders. A lookup the deadline cuts short leaves counted what it
+sent. Reserving the most every attempt could cost left the walk nothing for the server after the
+forwarders, and charging what they cost after the fact charged nothing for a lookup cut short.
+Review found both.
 
 The store carries bounds of its own, because a hostile namespace writes into it. A byte
 budget for the whole store, a count of name servers per delegation, and a count of address

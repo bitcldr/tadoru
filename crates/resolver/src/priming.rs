@@ -19,7 +19,7 @@ use tokio::time::Instant as Deadline;
 use crate::allowance::Allowance;
 use crate::chain::Chain;
 use crate::chase::{Chase, Chased, Speaker, Trust, Validator, Verdict};
-use crate::client::{Exchange, OnMismatch};
+use crate::client::{OnMismatch, Sends};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
@@ -520,7 +520,7 @@ impl Iteration {
             }
             let exchange = self
                 .client
-                .exchange(
+                .exchange_counted(
                     &request,
                     UpstreamProtocol::Udp,
                     &UpstreamAddress::plain(socket),
@@ -528,10 +528,10 @@ impl Iteration {
                     Recursion::Clear,
                     // Another hint answers as well as this one.
                     OnMismatch::MoveOn,
-                    Allowance::FULL,
+                    // One question to each hint, once.
+                    &Sends::within(Allowance::FULL).spending(walk.budget()),
                 )
                 .await;
-            walk.spend(exchange.queries);
             tried.push(hint);
             let reply = match exchange.reply {
                 Ok(reply) => reply,
@@ -729,17 +729,17 @@ impl Iteration {
             };
             let exchange = self
                 .client
-                .exchange(
+                .exchange_counted(
                     &request,
                     UpstreamProtocol::Udp,
                     &UpstreamAddress::plain(socket),
                     deadline.min(now + self.client.timeout()),
                     Recursion::Clear,
                     OnMismatch::Escalate,
-                    Allowance::FULL,
+                    // Each question of the chase once, to the server that primed.
+                    &Sends::within(Allowance::FULL).spending(walk.budget()),
                 )
                 .await;
-            walk.spend(exchange.queries);
             match exchange.reply {
                 Ok(keys) => chase.hear(&asked, Some(&keys)),
                 Err(UpstreamError::NoSocketsLeft { limit }) => {
@@ -778,12 +778,15 @@ impl Iteration {
             for rtype in [RecordType::A, RecordType::AAAA] {
                 // Tested before every query rather than between names, so an answer that makes
                 // three stops the chase at once. And the bound counts what went out, because one
-                // exchange can send four. Found by review.
+                // exchange can send five. Found by review. The exchange gets what is left of the
+                // bound as its allowance, so it stops inside it. A reserve of the most one
+                // exchange sends stopped the chase after four ordinary queries, short of three
+                // servers. Found by review.
                 let known = delegation
                     .server_names()
                     .filter(|name| reachable(delegation, name))
                     .count();
-                if known >= ENOUGH_SERVERS || sent + Exchange::MOST_QUERIES > MOST_CHASED {
+                if known >= ENOUGH_SERVERS || sent >= MOST_CHASED {
                     return Ok(());
                 }
                 let request = Request::new(Question {
@@ -798,7 +801,7 @@ impl Iteration {
                 }
                 let exchange = self
                     .client
-                    .exchange(
+                    .exchange_counted(
                         &request,
                         UpstreamProtocol::Udp,
                         &UpstreamAddress::plain(socket),
@@ -806,10 +809,10 @@ impl Iteration {
                         Recursion::Clear,
                         // The server that answered the priming is the only one asked here.
                         OnMismatch::Escalate,
-                        Allowance::FULL,
+                        &Sends::within(Allowance::FULL.at_most(MOST_CHASED - sent))
+                            .spending(walk.budget()),
                     )
                     .await;
-                walk.spend(exchange.queries);
                 sent += exchange.queries;
                 let reply = match exchange.reply {
                     Ok(reply) => reply,

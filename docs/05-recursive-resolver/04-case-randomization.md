@@ -146,8 +146,12 @@ and the retry without an OPT record live there too. All three are ways one excha
 address. The caller says what a mismatch costs with `OnMismatch`. `MoveOn` gives the server up
 for the question, and the walk then asks the next server of the zone. `Escalate` runs the three
 steps: randomised over UDP, randomised over TCP, and then in the caller's case. The sequence
-spends three queries at most. An exchange that ran it skips the retry without an OPT record, so
-one exchange still charges four at most.
+spends three queries at most. An exchange that ran it skips the retry without an OPT record. The
+retry without the record can run the sequence's last step, so one exchange charges five at most:
+two datagrams and three streams. Every step takes its query from the allowance of the address
+(`02-forwarder-and-cache/01-upstream-client.md`), and a step with no stream left ends the
+exchange with the reply in another case. The text here said four until the allowance was
+planned.
 
 The walk moves on from every server of a zone that has more than one. Where no server answered
 and one of them replied in another case, the first such server gets the rest of the sequence.

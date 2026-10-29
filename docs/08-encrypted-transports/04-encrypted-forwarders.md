@@ -445,10 +445,11 @@ send is taken from the allowance of the address over its transport, as the first
 (`02-forwarder-and-cache/01-upstream-client.md`). `Resolution::resolve` gives the attempt what the
 address has left. If a send is left after the first one, the client sends again. If none is left,
 the lost connection is the answer. If a bound of the caller has none left, the attempt ends with
-that bound. A query that never left, on a connection that turned out closed, keeps its one send
-for the move to a new connection. `Exchange::queries` counts both sends. A server that closes an idle
-connection then costs no failed query. A query on a new connection that loses it fails, and the
-retry moves on.
+that bound. The walk that asks the forwarders of a stub ends there with its bound spent, where the
+lost connection once moved it on, or left it with no address. A query that never left, on a
+connection that turned out closed, keeps its one send for the move to a new connection.
+`Exchange::queries` counts both sends. A server that closes an idle connection then costs no failed
+query. A query on a new connection that loses it fails, and the retry moves on.
 
 ### A DoT query that stops waiting
 
