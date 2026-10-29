@@ -22,7 +22,7 @@ use crate::delegation::{Delegation, Known, Signer, Source};
 /// The walk's own bound on alias restarts is 12, CNAME and DNAME together, and a chain inside one
 /// reply spends from the same count. So one reply that holds more than that is a chain the walk
 /// refuses anyway. The walk counts the aliases this reader collects against its own bound.
-const MAX_ALIASES: usize = 12;
+pub(crate) const MAX_ALIASES: usize = 12;
 
 /// Which of the two kinds of query went out.
 ///

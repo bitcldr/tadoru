@@ -20,7 +20,7 @@
 
 use dns_proto::{Class, Name, Question, RData, Record, RecordType, Rewrite};
 
-use crate::step::dname_target;
+use crate::step::{Asked, Query, dname_target};
 
 /// The most aliases a chain follows inside one reply. A chain that needs more ends as
 /// [`ChainEnd::TooLong`]. A DNAME can lead a chain on without a repeated name, so a loop check
@@ -72,7 +72,7 @@ impl ChainEnd {
         }
         let mut seen: Vec<Name<'static>> = vec![at.clone()];
         loop {
-            let target = match link_at(answers, &at, question.qclass) {
+            let target = match link_at(answers, &at, question.qclass, None) {
                 Link::None | Link::Overflow => return Self::Terminal(at),
                 Link::Broken => return Self::Ambiguous { at },
                 Link::Ordinary(_) if question.qtype == RecordType::ANY => {
@@ -172,35 +172,76 @@ impl AliasWalk {
     /// the chain it starts is not followed (RFC 1034 section 4.3.2). Every other question follows
     /// every link, a question for every type included.
     pub fn of(answers: &[Record<'_>], question: &Question<'_>) -> Self {
+        Self::walk(answers, question, None)
+    }
+
+    /// Walk the aliases of a reply from a server of `asked.zone` as `Step::read` reads them, in
+    /// class IN. That is the reply the walk of the resolver refuses where it cannot be walked.
+    ///
+    /// Three rules more than [`Self::of`], each one the reader's. A DNAME owned outside the zone is
+    /// no link, because the server does not speak for it. A target outside the zone is the last
+    /// name read, because the walk asks for it again from the closest delegation it knows, and what
+    /// the reply says about it is not read. And a shortened query reads its first name, as a
+    /// question for every type reads the name of an ordinary CNAME, because the reader stops there.
+    /// The first version read the names after them as well, so a reply the reader would have read
+    /// cleanly was refused for records it never read. Found by review.
+    pub fn in_zone(answers: &[Record<'_>], asked: Asked<'_>) -> Self {
+        let question = Question {
+            name: asked.name.clone(),
+            qtype: asked.qtype,
+            qclass: Class::IN,
+        };
+        Self::walk(answers, &question, Some(asked))
+    }
+
+    /// The walk of [`Self::of`], and of [`Self::in_zone`] where `scope` is the query that went out.
+    fn walk(answers: &[Record<'_>], question: &Question<'_>, scope: Option<Asked<'_>>) -> Self {
+        let zone = scope.map(|asked| asked.zone);
         let mut at: Name<'static> = question.name.clone().into_owned();
         let mut targets: Vec<Name<'static>> = Vec::new();
         let end = loop {
-            let target = match link_at(answers, &at, question.qclass) {
+            let (target, ordinary) = match link_at(answers, &at, question.qclass, zone) {
                 Link::None => break WalkEnd::Ended,
                 Link::Broken => break WalkEnd::Ambiguous,
                 // The chain ends here, and the name is still below a DNAME, so it owns nothing. The
                 // first version read it as a name with no alias, and an address beside the DNAME
                 // went to the cache as the direct answer. Found by review.
-                Link::Overflow => match crowded_at(answers, &at, question.qclass) {
+                Link::Overflow => match crowded_at(answers, &at, question.qclass, zone) {
                     true => break WalkEnd::Crowded,
                     false => break WalkEnd::Ended,
                 },
-                Link::Ordinary(target) | Link::Implied(target) => target,
+                Link::Ordinary(target) => (target, true),
+                Link::Implied(target) => (target, false),
             };
-            if crowded_at(answers, &at, question.qclass) {
+            if crowded_at(answers, &at, question.qclass, zone) {
                 break WalkEnd::Crowded;
             }
             if question.qtype == RecordType::CNAME {
                 break WalkEnd::Ended;
             }
+            if let Some(asked) = scope
+                && (asked.query == Query::Shortened || (ordinary && asked.qtype == RecordType::ANY))
+            {
+                break WalkEnd::Ended;
+            }
             if target == question.name || targets.contains(&target) {
                 break WalkEnd::Ended;
             }
-            if targets.len() == MOST_ALIASES {
+            // The reader's own bound in a zone, which follows twelve aliases in one reply and refuses
+            // the next. Sixteen read names past it that the reader never reads. Found by review.
+            let bound = match scope {
+                Some(_) => crate::step::MAX_ALIASES,
+                None => MOST_ALIASES,
+            };
+            if targets.len() == bound {
                 break WalkEnd::TooLong;
             }
+            let outside = zone.is_some_and(|zone| !target.is_subdomain_of(zone));
             at = target;
             targets.push(at.clone());
+            if outside {
+                break WalkEnd::Ended;
+            }
         };
         Self { targets, end }
     }
@@ -237,7 +278,15 @@ impl AliasWalk {
 /// its signature where a server signs what it makes. The first version allowed the NSEC below a
 /// DNAME as well, so a signed DNAME and a signed NSEC at the name below it passed, and were served
 /// with AD or stored as the answer to a question for the NSEC. Found by review.
-fn crowded_at(answers: &[Record<'_>], name: &Name<'_>, qclass: Class) -> bool {
+///
+/// Where `zone` is the zone of the server that sent the answer, a DNAME owned outside it makes no
+/// alias, as it makes no link.
+fn crowded_at(
+    answers: &[Record<'_>],
+    name: &Name<'_>,
+    qclass: Class,
+    zone: Option<&Name<'_>>,
+) -> bool {
     let mut aliased = Classes::new(qclass);
     let mut below = Classes::new(qclass);
     for record in answers {
@@ -246,9 +295,7 @@ fn crowded_at(answers: &[Record<'_>], name: &Name<'_>, qclass: Class) -> bool {
         }
         match record.record_type() {
             RecordType::CNAME if record.name == *name => aliased.insert(record.class),
-            RecordType::DNAME if record.name != *name && name.is_subdomain_of(&record.name) => {
-                below.insert(record.class);
-            }
+            RecordType::DNAME if dname_above(record, name, zone) => below.insert(record.class),
             _ => {}
         }
     }
@@ -361,14 +408,14 @@ fn implied_beside(record: &Record<'_>) -> bool {
 
 /// Whether a DNAME above `name` makes it an alias, which is the CNAME the DNAME implies.
 pub(crate) fn implies_alias(answers: &[Record<'_>], name: &Name<'_>, qclass: Class) -> bool {
-    matches!(link_at(answers, name, qclass), Link::Implied(_))
+    matches!(link_at(answers, name, qclass, None), Link::Implied(_))
 }
 
 /// Whether a DNAME above `name` rewrites it, into a name or past 255 octets. Either way the name is
 /// not where its data is, so a reply says nothing about it that a denial could keep.
 pub(crate) fn below_dname(answers: &[Record<'_>], name: &Name<'_>, qclass: Class) -> bool {
     matches!(
-        link_at(answers, name, qclass),
+        link_at(answers, name, qclass, None),
         Link::Implied(_) | Link::Overflow
     )
 }
@@ -395,9 +442,24 @@ enum Link {
     Broken,
 }
 
+/// Whether `record` is a DNAME strictly above `name`, and owned at or below `zone` where there is
+/// one. `Step::read` reads no DNAME owned above the zone asked: that is another zone's data.
+fn dname_above(record: &Record<'_>, name: &Name<'_>, zone: Option<&Name<'_>>) -> bool {
+    record.record_type() == RecordType::DNAME
+        && record.name != *name
+        && name.is_subdomain_of(&record.name)
+        && zone.is_none_or(|zone| record.name.is_subdomain_of(zone))
+}
+
 /// The link at `name`, by the rules of `Step::read`: a DNAME above the name first, then a CNAME
-/// at it. The answer section is read once.
-fn link_at(answers: &[Record<'_>], name: &Name<'_>, qclass: Class) -> Link {
+/// at it. The answer section is read once. `zone` is the zone of the server that sent the answer,
+/// where the walk reads it as `Step::read` does.
+fn link_at(
+    answers: &[Record<'_>],
+    name: &Name<'_>,
+    qclass: Class,
+    zone: Option<&Name<'_>>,
+) -> Link {
     let mut alias: Option<&Name<'_>> = None;
     let mut dname: Option<(&Name<'_>, &RData<'_>)> = None;
     for record in answers {
@@ -413,10 +475,7 @@ fn link_at(answers: &[Record<'_>], name: &Name<'_>, qclass: Class) -> Link {
                 Some(first) if first == target => {}
                 Some(_) => return Link::Broken,
             },
-            data if record.record_type() == RecordType::DNAME
-                && record.name != *name
-                && name.is_subdomain_of(&record.name) =>
-            {
+            data if dname_above(record, name, zone) => {
                 match dname {
                     None => dname = Some((&record.name, data)),
                     // The same DNAME twice is one DNAME. Two of them above one name say two
@@ -1237,6 +1296,139 @@ mod tests {
             end(&answers, "q.example", RecordType::ANY),
             terminal("q.example")
         );
+    }
+
+    /// The walk of a reply from a server of a zone reads what `Step::read` reads, and each case
+    /// against [`AliasWalk::of`], which reads on. A target outside the zone is the last name read,
+    /// so a crowded name there is not read. A DNAME owned above the zone is no link, so it makes no
+    /// alias of the name. A question for every type reads the name of an ordinary CNAME and stops,
+    /// and goes on through the alias a DNAME implies. A shortened query reads its first name. The
+    /// first version read every name for the walk as well. Found by review.
+    #[test]
+    fn a_walk_in_a_zone_reads_what_the_reader_reads() {
+        let zone = name("example.com");
+        let walk_in = |answers: &[Record<'static>], qname: &str, qtype, query| {
+            let asked = name(qname);
+            AliasWalk::in_zone(
+                answers,
+                Asked {
+                    name: &asked,
+                    qtype,
+                    zone: &zone,
+                    query,
+                },
+            )
+        };
+        let outside = [
+            cname("www.example.com", "www.other.test"),
+            cname("www.other.test", "x.test"),
+            a("www.other.test"),
+        ];
+        let walk = walk_in(&outside, "www.example.com", RecordType::A, Query::Whole);
+        assert_eq!(
+            (walk.end, walk.targets),
+            (WalkEnd::Ended, targets(&["www.other.test"]))
+        );
+        assert_eq!(
+            walked(&outside, "www.example.com", RecordType::A).end,
+            WalkEnd::Crowded
+        );
+
+        let above = [dname("com", "net"), a("www.example.com")];
+        let walk = walk_in(&above, "www.example.com", RecordType::A, Query::Whole);
+        assert_eq!((walk.end, walk.targets), (WalkEnd::Ended, Vec::new()));
+        assert_eq!(
+            walked(&above, "www.example.com", RecordType::A).end,
+            WalkEnd::Crowded
+        );
+
+        let behind = [
+            cname("www.example.com", "t.example.com"),
+            cname("t.example.com", "u.example.com"),
+            a("t.example.com"),
+        ];
+        let walk = walk_in(&behind, "www.example.com", RecordType::ANY, Query::Whole);
+        assert_eq!((walk.end, walk.targets), (WalkEnd::Ended, Vec::new()));
+        assert_eq!(
+            walked(&behind, "www.example.com", RecordType::ANY).end,
+            WalkEnd::Crowded
+        );
+        let at_name = [
+            cname("www.example.com", "t.example.com"),
+            a("www.example.com"),
+        ];
+        assert_eq!(
+            walk_in(&at_name, "www.example.com", RecordType::ANY, Query::Whole).end,
+            WalkEnd::Crowded
+        );
+        let implied = [
+            dname("old.example.com", "new.example.com"),
+            cname("www.new.example.com", "x.example.com"),
+            a("www.new.example.com"),
+        ];
+        assert_eq!(
+            walk_in(
+                &implied,
+                "www.old.example.com",
+                RecordType::ANY,
+                Query::Whole
+            )
+            .end,
+            WalkEnd::Crowded
+        );
+
+        let shortened = [
+            cname("sub.example.com", "t.example.com"),
+            cname("t.example.com", "u.example.com"),
+            mx("t.example.com"),
+        ];
+        let walk = walk_in(
+            &shortened,
+            "sub.example.com",
+            RecordType::A,
+            Query::Shortened,
+        );
+        assert_eq!((walk.end, walk.targets), (WalkEnd::Ended, Vec::new()));
+        assert_eq!(
+            walk_in(&shortened, "sub.example.com", RecordType::A, Query::Whole).end,
+            WalkEnd::Crowded
+        );
+    }
+
+    /// In a zone the walk holds the reader's bound of twelve aliases in one reply. A crowded name
+    /// past it is not read, and the walk is too long, where [`AliasWalk::of`] reads on to sixteen
+    /// and finds it crowded. A crowded name inside the bound is read. The first version walked
+    /// sixteen in a zone as well. Found by review.
+    #[test]
+    fn a_walk_in_a_zone_holds_the_bound_of_the_reader() {
+        let zone = name("example.com");
+        let hop = |n: usize| format!("h{n}.example.com");
+        let crowded_at = |at: usize| -> Vec<Record<'static>> {
+            let mut records: Vec<Record<'static>> =
+                (0..14).map(|n| cname(&hop(n), &hop(n + 1))).collect();
+            records.push(mx(&hop(at)));
+            records
+        };
+        let asked = name(&hop(0));
+        let in_zone = |records: &[Record<'static>]| {
+            AliasWalk::in_zone(
+                records,
+                Asked {
+                    name: &asked,
+                    qtype: RecordType::A,
+                    zone: &zone,
+                    query: Query::Whole,
+                },
+            )
+        };
+        let past = crowded_at(13);
+        let walk = in_zone(&past);
+        assert_eq!(
+            (walk.end, walk.targets.len()),
+            (WalkEnd::TooLong, crate::step::MAX_ALIASES)
+        );
+        assert_eq!(walked(&past, &hop(0), RecordType::A).end, WalkEnd::Crowded);
+        assert_eq!(in_zone(&crowded_at(11)).end, WalkEnd::Crowded);
     }
 
     /// Every answer over three names, each record a CNAME to one of them or an address, up to four
