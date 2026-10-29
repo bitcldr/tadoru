@@ -455,10 +455,11 @@ stays, so the new zone still waits for the deadline. The rules:
   `max_expire` stay.
 - **The prune.** A row whose `until` passed is deleted by the start and by the hourly tick, as the
   prune of `applied` runs.
-- **The limit.** The limit of 100,000 rows of `01-serial-witness.md` counts apexes across both
-  tables: an apex with a witness row, a quarantine row or both counts once. So a `reset` with no zone
-  moves an apex from one table to the other, and never grows the count. A quarantine row never makes
-  a command refuse that the witness rows alone let through.
+- **The limit** (ADR-177, which amends ADR-195 point 6). The witness rows and the quarantine rows
+  each have a limit of 100,000 apexes of their own. A `reset` with no zone deletes the witness row,
+  which frees its place at once, and keeps the quarantine row. A command that needs a new quarantine
+  row while the quarantine is full is refused with a message that names the limit. A row whose
+  deadline passed counts against no limit: each command prunes such rows first.
 - **Who reads it.** `config` reads the table at the start, keeps it in memory with the witness rows,
   and reads it again after each command. A publish of an apex before `until` is
   `Fresh(WholeZoneTime)`. The first publish after it adds a difference again, from a zone that

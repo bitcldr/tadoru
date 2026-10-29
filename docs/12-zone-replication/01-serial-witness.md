@@ -539,20 +539,28 @@ CREATE TABLE quarantine (
   where that is larger, and never lowers it. A secondary holds its copy for the EXPIRE of the SOA
   that it took. So the largest value bounds every copy that this node gave out. `accept`, `raise`
   and `reset` keep it. An `import` keeps the larger of the two.
-- **A quarantine row.** `reset`, `accept` and `raise` write one for each apex that they change, in
-  the transaction of the witness rows. `until` is the time of the command plus the larger of the
-  `max_expire` of the witness row and the value that the operator states. A later command never
-  moves `until` back, and never lowers `max_expire`.
+- **A quarantine row.** `reset`, `accept` and `raise` write one for each apex whose witness row they
+  add, change or delete, in the transaction of the witness rows. A command that changes nothing
+  writes none. `until` is the time of the command plus the largest of the `max_expire` of the
+  witness row, the value that the operator states, and the `max_expire` of a quarantine row that
+  stands, so a later `reset` counts an earlier statement before the fallback (R5AA-002). A later
+  command never moves `until` back, and never lowers `max_expire`.
+- **`accept` and `raise` keep `max_expire`** (R5A-001). The row of the write carries no EXPIRE,
+  which keeps the stored one, or the stored one itself. Any other value is refused, so a statement
+  never raises the witness row: it lives in the quarantine row. A row that holds no EXPIRE, a new
+  row or an older one, needs a stated value, and is refused without one (R5A-002).
 - **The statement of the operator** (decided on 2026-10-28). After a lost witness, no row says what
   EXPIRE this node gave out. So `accept` and `raise` take `--max-expire <seconds>`: the largest
   EXPIRE that a secondary can hold. `accept` takes it wherever it lifts a lost history or a fence.
   `raise` takes it where the apex has no row in a store with a lost history. The default is the
   EXPIRE of the SOA of the zone at the apex in the running revision. A `raise` of an apex that no
   zone holds needs the flag, and is refused without it. The server cannot check the value.
-- **No value at all.** A deadline that no row and no statement sets uses 2^32 - 1 seconds, the
-  largest EXPIRE of the field. Only an older row with no `max_expire`, met by a `reset`, meets it.
+- **No value at all.** A deadline that no row, no statement and no quarantine row sets uses
+  2^32 - 1 seconds, the largest EXPIRE of the field. Only an older row with no `max_expire`, met by
+  a `reset`, meets it.
 - **A `reset` with no zone** deletes the witness row, as the table of transitions says, and keeps
-  the quarantine row. So a zone made again at the apex still waits for the deadline.
+  the quarantine row. So a zone made again at the apex still waits for the deadline. The place of
+  the witness row frees at once (ADR-177).
 - **The audit.** The intent of the audit row of each command also holds the quarantine row that it
   writes and the stated `--max-expire`, beside the actor. The fingerprint covers both. A crash leaves
   the witness rows and the quarantine rows together, or neither. Task 5 built the intent with
@@ -561,10 +569,13 @@ CREATE TABLE quarantine (
   fingerprint, so its settle reads it as before.
 - **The merge of a restore** takes the union of the quarantine rows by apex. For an apex in both,
   the later `until` and the larger `max_expire` stay.
-- **The prune.** The start and the hourly tick delete a quarantine row whose `until` passed, beside
-  the prune of `applied`.
-- **The limit** of 100,000 rows counts apexes across the two tables: an apex with a witness row, a
-  quarantine row or both counts once. So a `reset` with no zone never grows the count.
+- **The prune.** The start and the hourly tick delete a quarantine row whose `until` is at or
+  before the time, beside the prune of `applied`. Each audited command, and the read of its
+  intent, prunes first, so a passed row counts against no limit (R5AA-001).
+- **The limits** (ADR-177, which amends ADR-195 point 6). The witness holds at most 100,000 rows,
+  and the quarantine holds at most 100,000 rows of its own. A `reset` with no zone frees a place of
+  the witness at once. A command that needs a new quarantine row while the quarantine is full is
+  refused, before any change, with `StoreError::QuarantineFull`, whose message names the limit.
 - `config` reads the quarantine rows with the witness rows, at the start and after each command.
   `pipeline` never reads them.
 
@@ -1038,8 +1049,9 @@ of Codex and Athena (RW7-001 to RW7-010, RW7A-001 to RW7A-008) shaped it:
   version that is no number, is damage (RW7-006). The integrity check, and not the quick one,
   holds each index to its table, so a damaged index of the apexes cannot hide a row (RW7-003). It
   runs at each start, and reads the whole file. Before it, a file that holds more octets with its
-  `-wal` than `MAX_FILE_BYTES` is damage, so the check has a bound: room for 100,000 rows of 2 KiB
-  with their index and 100,000 entries of 512 octets (RW7C-001). The open then brings the schema to this build,
+  `-wal` than `MAX_FILE_BYTES` is damage, so the check has a bound: room for 100,000 witness rows
+  and 100,000 quarantine rows of 2 KiB with their index, and 100,000 entries of 512 octets
+  (RW7C-001). The open then brings the schema to this build,
   and a table or a column of this build that is missing after the migrations is damage (P7-08,
   RW7A-002). So is `StoreError::Unreadable` from the open or the read of the rows. The read of the
   rows stops one row past the limit of 100,000, and such a file is damaged too, so a file that a
@@ -1443,15 +1455,19 @@ sees. Its line says so with "(ADR-194)".
       - Tests: the prune keeps an open entry and one settled 29 days ago, and deletes one settled 31
         days ago. A full table still takes an `accept`, by the delete of the oldest settled entry.
         Two commands never share an id. An `accept` and a `raise` past H are refused.
-- [ ] 5a. `state`: migration 3, the column `max_expire` and the table `quarantine` (ADR-195).
+- [ ] 5a. `state`: migration 3, the column `max_expire` and the table `quarantine` (ADR-195,
+      ADR-177).
       - A `serve` carries the EXPIRE of the SOA that it serves, and raises `max_expire`. `accept`,
         `raise` and `reset` write the quarantine row of each apex in the transaction of their
-        witness rows. A `reset` with no zone keeps it. The limit counts apexes across both tables.
-        The prune of passed rows runs beside the prune of `applied`.
+        witness rows. A `reset` with no zone keeps it. Each table has its own limit of 100,000
+        (ADR-177). The prune of passed rows runs beside the prune of `applied`, at the start in
+        `config` too.
       - Tests: a `serve` never lowers `max_expire`. A row's `until` never moves back. A `reset` of
-        an apex with no zone deletes the witness row, keeps the quarantine row, and leaves the count
-        as it was. A row past its `until` is pruned, and one before it stays. A deadline with no
-        `max_expire` and no stated value uses 2^32 - 1 seconds. Each has its control.
+        an apex with no zone deletes the witness row, keeps the quarantine row, and frees its place
+        of the witness. A full quarantine refuses a new quarantine row. A row past its `until` is
+        pruned, and one before it stays. A deadline with no `max_expire` and no stated value uses
+        2^32 - 1 seconds. `accept` and `raise` keep `max_expire`, and a row with none needs a
+        stated value. Each has its control.
       - The row of `serials.sqlite` in `docs/00-project/05-storage-layout.md` names the column and
         the table.
 - [x] 6. `state`: the merge of a copy (ADR-194).
@@ -1481,6 +1497,11 @@ sees. Its line says so with "(ADR-194)".
         `unknown`. A union past 99,000 fails before the transaction commits.
 - [ ] 6a. `state`: the merge of the quarantine rows and of `max_expire` (ADR-195). It follows task
       6, and changes no rule of task 6 for the witness rows.
+      - Where the merge keeps the local row, because its W is ahead or equal, the larger
+        `max_expire` of the archive still comes in (R5AA-007). Task 5a left the merge keeping the
+        local row whole, so a larger EXPIRE of the archive is lost there. The union holds the
+        quarantine to its own limit (ADR-177), and a row whose deadline passed counts against it
+        nowhere.
       - The union of the quarantine rows by apex, the later `until` and the larger `max_expire`, in
         the transaction of the merge. A witness row keeps the larger `max_expire` of the two.
       - Tests: each with its control, and an apex with a quarantine row and no witness row on one
@@ -1579,7 +1600,7 @@ sees. Its line says so with "(ADR-194)".
         `--max-expire <seconds>` after a lost witness, with its default and its refusal. The intent
         of the audit row holds the quarantine row and the stated value, as `intent_version` 2. A
         migration of `control.sqlite` adds them, and the fingerprint covers both. `manual/cli.md` gains
-        the flag.
+        the flag. `manual/troubleshooting.md` names the refusal of a full quarantine (ADR-177).
       - Test: an audit row of `intent_version` 1 left at `received` still settles by its own
         fingerprint.
       - Tests: after a lost witness, `accept` with no flag counts the EXPIRE of the current SOA, and

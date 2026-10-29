@@ -7070,3 +7070,46 @@ RTA-001 to RTA-008).
     must copy the line of `01-dot.md` there. The line stays in `01-dot.md` until it does.
   - A restart and a new certificate start an empty store, so every client makes one full
     handshake, as before.
+
+## ADR-177: The witness rows and the quarantine rows each have a limit of 100,000 apexes, and a reset of an apex with no zone frees a witness place at once (amends ADR-195 point 6)
+
+Decided 2026-10-29 by the maintainer, with task 5a of `12-zone-replication/01-serial-witness.md`.
+Findings R5A-004 and R5AA-003 of the review of that task.
+
+- **Context:**
+  - ADR-195 point 6 says that the limit of 100,000 rows counts apexes across the witness rows and
+    the quarantine rows, so a `reset` of an apex with no zone moves the apex from one table to the
+    other and never grows the count.
+  - ADR-194 Decision 2 names `tadoru zone witness reset` as the way to drop the row of an apex that
+    no secondary follows any more, and so to make room for a new apex.
+  - With one count, that reset frees nothing until the deadline of the quarantine row passes. A row
+    from before migration 3 holds no `max_expire`, so its deadline counts 2^32 - 1 seconds: the
+    place stays taken for about 136 years. A full witness then refuses every new apex for that
+    long.
+- **Decision:**
+  1. The table `witness` holds at most 100,000 rows, and the table `quarantine` holds at most
+     100,000 rows. Each limit counts its own table.
+  2. A `reset` of an apex with no zone deletes the witness row, and its place in the witness goes
+     with it at once. The quarantine row stays until its deadline passes, as ADR-195 says.
+  3. A command that needs a new quarantine row while the quarantine holds 100,000 rows is refused,
+     before any change, with a message that names the limit: `StoreError::QuarantineFull`. A
+     command that updates the quarantine row of an apex that has one needs no new place.
+  4. A quarantine row whose deadline passed counts against no limit. Each audited command, and the
+     read of its intent, prunes such rows first, and so does the start.
+  5. This replaces the words "The limit of 100,000 rows counts apexes across both tables" of
+     ADR-195 point 6.
+- **Rejected:**
+  - One count across both tables, as ADR-195 had it. A reset frees no place, for up to 136 years.
+  - An audited command that releases an apex: it states that no secondary holds the zone, and
+    deletes the witness row and the quarantine row together. It is one more command for an
+    operator to learn, and the server cannot check the statement.
+  - A `reset` that takes `--max-expire`, so a reset of an older row sets a shorter deadline. The
+    place still stays taken until that deadline, and the operator must know the EXPIRE.
+- **Consequences:**
+  - `state` holds `MAX_QUARANTINE_ROWS` beside `MAX_WITNESS_ROWS`. The read of each table at a
+    start is bounded on its own, and the limit of the size of the file has room for both.
+  - The merge of a restore counts the witness rows alone. Task 6a adds the union of the quarantine
+    rows and holds it to its own limit.
+  - `01-serial-witness.md`, `03-ixfr.md` and the row of `serials.sqlite` in
+    `docs/00-project/05-storage-layout.md` state the two limits. `manual/troubleshooting.md` names
+    the refusal of a full quarantine with the commands of task 13.
