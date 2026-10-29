@@ -1779,6 +1779,7 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `prune.lock: is a link, and the lock of the prune follows none` | Remove the link with the server stopped, and start the server, which makes the file                                 |
 | `prune.lock: is not a regular file`                             | Remove what is there with the server stopped, and start the server                                                  |
 | `prune.lock: Permission denied`                                 | Stop the server and every backup, and remove the empty file. Start the server as its own user, which makes it again |
+| `prune.lock: is made by a hard link, and the file system of the state root refuses one` | Put the state root on a file system that allows hard links, such as ext4, XFS or Btrfs. The same refusal names `auth.gate` or `auth.lock` for an `accounts` command or a restore |
 | `is in the state root`                                          | Write the archive of a backup somewhere outside the state root                                                      |
 | `is a lock of the node that the archive came from`              | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
 
