@@ -92,9 +92,10 @@ impl Default for Limits {
 }
 
 /// The address of the TCP peer of a request: the client, or a proxy in front of it. The accept
-/// loop inserts it into every request of the connection.
+/// loop inserts it into every request of the connection. It is never in the IPv4-mapped form,
+/// because the accept loop closes such a peer first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TcpPeer(pub SocketAddr);
+pub struct TcpPeer(pub tadoru_core::PeerAddress);
 
 /// A door that is bound and not yet serving, so a change binds before it publishes anything.
 #[derive(Debug)]
@@ -180,7 +181,7 @@ pub async fn serve_with(
             () = &mut stop => break,
             Some(ended) = connections.join_next(), if !connections.is_empty() => reaped(ended),
             accepted = listener.accept() => {
-                let (stream, peer) = match accepted {
+                let (stream, reported) = match accepted {
                     Ok(accepted) => accepted,
                     Err(error) => {
                         failures.absorb(&error).await;
@@ -188,15 +189,22 @@ pub async fn serve_with(
                     }
                 };
                 failures.cleared();
+                // A peer in the mapped form is a forged IPv6 source, which this IPv6 only socket
+                // cannot have from a real IPv4 client. It is closed before the places, the cap of
+                // a peer and `api_trust` read it, so `::ffff:<a proxy>` is no proxy
+                // (`04-blocking-and-first-deploy/05-client-identity.md`).
+                let Some(peer) = tadoru_core::PeerAddress::new(reported) else {
+                    crate::telemetry::forged(door);
+                    tracing::debug!(peer = %reported, "a door closed a peer in the IPv4-mapped form");
+                    continue;
+                };
                 // A place of the door and a place of the peer, before the handshake, so a refused
                 // connection costs nothing but its accept.
                 let Ok(place) = Arc::clone(&places).try_acquire_owned() else {
                     tracing::debug!(%peer, "a door is full, so it closed a connection");
                     continue;
                 };
-                // An IPv4 peer of a door on `[::]` arrives as `::ffff:a.b.c.d`, and counts as its
-                // IPv4 address.
-                let ip = peer.ip().to_canonical();
+                let ip = peer.ip();
                 let trusted = exempt(ip);
                 let Some(seat) = peers.take(ip, trusted) else {
                     tracing::debug!(%peer, "a peer of a door is at its cap, so it closed a connection");
@@ -206,7 +214,7 @@ pub async fn serve_with(
                     stream,
                     Peer {
                         // The peer as the door counts it, so `TcpPeer` and `exempt` agree on it.
-                        address: SocketAddr::new(ip, peer.port()),
+                        address: peer,
                         exempt: trusted.then(|| Arc::clone(&exempt)),
                     },
                     app.clone(),
@@ -259,7 +267,7 @@ type Exempt = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
 /// The peer of one connection.
 struct Peer {
-    address: SocketAddr,
+    address: tadoru_core::PeerAddress,
     /// The test of trust, where the peer was exempt when the connection opened.
     exempt: Option<Exempt>,
 }
@@ -376,7 +384,7 @@ async fn connection(
 /// (`crates/server/src/https.rs`, `answer`).
 fn handler(
     app: axum::Router,
-    peer: SocketAddr,
+    peer: tadoru_core::PeerAddress,
     exempt: Option<Exempt>,
     activity: Arc<Activity>,
 ) -> impl hyper::service::Service<
@@ -949,6 +957,60 @@ mod tests {
         );
     }
 
+    /// A peer in the mapped form is closed at the accept and counted, before the places of the
+    /// door, its cap and `api_trust`: on a door that trusts every peer and holds its one place
+    /// already, a connection from it is closed at once, and no request of it reaches HTTP. The
+    /// door runs on a test socket of both families, which the server never opens, so 127.0.0.1
+    /// reaches it as `::ffff:127.0.0.1`. A connection from `::1` is the control, and takes the
+    /// one place.
+    #[tokio::test]
+    async fn a_peer_in_the_mapped_form_never_reaches_http() {
+        if !ipv6_loopback() {
+            return;
+        }
+        let (_dir, state, _manager, token) = crate::testing::served();
+        let (tls, root) = certificate();
+        let socket =
+            socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::STREAM, None).unwrap();
+        socket.set_only_v6(false).unwrap();
+        socket
+            .bind(&"[::]:0".parse::<SocketAddr>().unwrap().into())
+            .unwrap();
+        socket.listen(8).unwrap();
+        let listener = std::net::TcpListener::from(socket);
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let metrics = recorder.handle();
+        let _recorder = metrics::set_default_local_recorder(&recorder);
+        let one = Limits {
+            connections: 1,
+            idle: Duration::from_secs(30),
+            ..SMALL
+        };
+        tokio::spawn(serve_with(
+            Bound { listener },
+            Door::Api,
+            state,
+            tls,
+            |_| true,
+            std::future::pending::<()>(),
+            one,
+        ));
+        let native = SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port));
+        let _held = reading(native, &root, &token).await;
+        let mut mapped = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        assert!(closed_at_once(&mut mapped).await, "the mapped peer stayed");
+        let counted = r#"dns_api_forged_peers_total{door="api"} 1"#;
+        let start = Instant::now();
+        while !metrics.render().contains(counted) {
+            assert!(start.elapsed() < AT_MOST, "{}", metrics.render());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// The seat of a peer counts an IPv6 `/64` as one peer, and a mapped IPv4 address as its
     /// IPv4 address.
     #[test]
@@ -1053,7 +1115,8 @@ mod tests {
         };
         let activity = Arc::new(Activity::new(SMALL.idle));
         activity.close();
-        let service = handler(app, "127.0.0.1:1".parse().unwrap(), None, activity);
+        let peer = tadoru_core::PeerAddress::new("127.0.0.1:1".parse().unwrap()).unwrap();
+        let service = handler(app, peer, None, activity);
         let (near, far) = tokio::io::duplex(1 << 16);
         tokio::spawn(
             hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(far), service),

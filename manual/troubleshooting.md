@@ -2313,10 +2313,12 @@ client, such as the health check of a load balancer.
 ## A source in IPv6 form that gets no answer
 
 A packet whose source is an IPv4 address written as an IPv6 address, such as `::ffff:192.0.2.1`,
-gets no answer from a DNS listener. The datagram is dropped, the connection is closed, and a
-QUIC connection that moves to such an address is closed. The server opens every IPv6 listener as
-IPv6 only, so no real client reaches it in that form, and such a source was written by somebody
-who wants the rules of the IPv4 address. `dns_forged_peers_total` counts each, by `transport`. A count
+gets no answer on any listener. The datagram is dropped, the connection is closed, and a QUIC
+connection that moves to such an address is closed. The server opens every IPv6 listener as IPv6
+only, so no real client reaches it in that form, and such a source was written by somebody who
+wants the rules of the IPv4 address. `dns_forged_peers_total` counts each on a DNS listener, by
+`transport`, and `dns_api_forged_peers_total` on a door of the API or the console, by `door`. The
+http-01 responder of ACME closes one without a count. A count
 that rises means such packets reach the server. Find where they come from in the firewall log. A
 NAT64 address such as `64:ff9b::c000:201` is an IPv6 address, and it is answered as one.
 

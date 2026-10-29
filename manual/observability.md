@@ -561,6 +561,7 @@ The socket `api.sock` counts in none of them.
 | `dns_api_tls_handshake_failures_total` | counter | `door`, `reason` | TLS handshakes that did not finish: `timeout`, `protocol`, `eof`, `no_certificate`, or `challenge` for a client that asked for an ACME check, which a door does not answer |
 | `dns_api_attempts_refused_total`       | counter | `door`, `class`  | Answers of 429 after too many failed attempts: `login` for passwords and setup tokens, `credential` for API tokens and session cookies |
 | `dns_api_bodies_waiting_total`         | counter | `door`           | Answers of 503 `busy`, because the request bodies in flight filled their budget |
+| `dns_api_forged_peers_total`           | counter | `door`           | Connections closed at once because their source was an IPv4 address in IPv6 form, which no real client has here |
 
 A failed login writes an `INFO` line with the door, the client address and the name, cut to 64
 characters. The first refusal of a name or an address in its minute writes a `WARN` line. No line
