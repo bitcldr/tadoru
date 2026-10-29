@@ -172,6 +172,8 @@ async fn probe_one(client: &UpstreamClient, address: SocketAddr, expect: &Expect
             deadline,
             Recursion::Clear,
             OnMismatch::Escalate,
+            // One question to the server, once.
+            resolver::Allowance::FULL,
         )
         .await;
     match exchange.reply {

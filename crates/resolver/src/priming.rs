@@ -16,6 +16,7 @@ use rand::seq::SliceRandom;
 use tadoru_core::{RecordSet, Validation};
 use tokio::time::Instant as Deadline;
 
+use crate::allowance::Allowance;
 use crate::chain::Chain;
 use crate::chase::{Chase, Chased, Speaker, Trust, Validator, Verdict};
 use crate::client::{Exchange, OnMismatch};
@@ -527,6 +528,7 @@ impl Iteration {
                     Recursion::Clear,
                     // Another hint answers as well as this one.
                     OnMismatch::MoveOn,
+                    Allowance::FULL,
                 )
                 .await;
             walk.spend(exchange.queries);
@@ -734,6 +736,7 @@ impl Iteration {
                     deadline.min(now + self.client.timeout()),
                     Recursion::Clear,
                     OnMismatch::Escalate,
+                    Allowance::FULL,
                 )
                 .await;
             walk.spend(exchange.queries);
@@ -803,6 +806,7 @@ impl Iteration {
                         Recursion::Clear,
                         // The server that answered the priming is the only one asked here.
                         OnMismatch::Escalate,
+                        Allowance::FULL,
                     )
                     .await;
                 walk.spend(exchange.queries);

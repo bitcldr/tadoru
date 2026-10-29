@@ -8,7 +8,7 @@
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::time::Duration;
 
 use dns_proto::{
@@ -20,6 +20,7 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio::time::Instant;
 
 use crate::alias_chain::ChainEnd;
+use crate::allowance::{Allowance, BoundStep, Ceiling, Used};
 pub use crate::budget::DEFAULT_MAX_SOCKETS;
 use crate::budget::SocketBudget;
 use crate::case::{CaseMarks, Read, randomise_case, read_reply};
@@ -59,6 +60,9 @@ pub struct Exchange {
     /// rather than by the packets that reached the network. A protocol this build cannot speak
     /// charges nothing, because nothing was attempted.
     pub queries: u32,
+    /// The queries that left, by transport, which the caller takes from the allowance of the
+    /// address and question (RFC 9520 section 3.1). An attempt that sent nothing is not here.
+    pub used: Used,
     pub reply: Result<Message<'static>, UpstreamError>,
 }
 
@@ -67,36 +71,64 @@ impl Exchange {
     /// server refused the OPT record. A walk reserves this much before it asks.
     pub const MOST_QUERIES: u32 = 4;
 
-    /// One query, with whatever it came back with.
-    fn of(reply: Result<Message<'static>, UpstreamError>) -> Self {
-        Self { queries: 1, reply }
-    }
-
-    /// What an encrypted exchange came back with, charged the queries that left since `before`.
-    /// A connection can send a query twice, once more after a lost connection. An attempt that
-    /// failed before its query left still charges one, as every attempt does, and `sends` counts
-    /// it, so the two counts stay equal.
-    fn sent(reply: Result<Message<'static>, UpstreamError>, sends: &Sends, before: u32) -> Self {
-        let sent = sends.count().saturating_sub(before);
-        if sent == 0 {
-            sends.add(1);
-        }
+    /// `queries` and `reply`, with what left to be filled in by the exchange that owns them.
+    fn new(queries: u32, reply: Result<Message<'static>, UpstreamError>) -> Self {
         Self {
-            queries: sent.max(1),
+            queries,
+            used: Used::default(),
             reply,
         }
     }
 
+    /// One query, with whatever it came back with.
+    fn of(reply: Result<Message<'static>, UpstreamError>) -> Self {
+        Self::new(1, reply)
+    }
+
+    /// What an encrypted exchange came back with, charged what `sends` counted since `before`.
+    /// A connection can send a query twice, once more after a lost connection. An attempt that
+    /// failed before its query left still charges one, as every attempt does: its permit stays
+    /// counted, and gives back only the allowance. A first send the bound refused counted nothing,
+    /// so it charges nothing. The count tells the two apart, and the error does not have to. Found
+    /// by review.
+    fn sent(reply: Result<Message<'static>, UpstreamError>, sends: &Sends, before: u32) -> Self {
+        Self::new(sends.count().saturating_sub(before), reply)
+    }
+
     /// A failure that cost nothing, because nothing was asked.
     fn refused(error: UpstreamError) -> Self {
-        Self {
-            queries: 0,
-            reply: Err(error),
+        Self::new(0, Err(error))
+    }
+
+    /// `self`, the step before one the bound withheld, unless a bound of the caller withheld it. The
+    /// caller has to see its own bound rather than the reply before it. A server that replied gets
+    /// `replied` set.
+    fn or_spent_bound(self, withheld: Self) -> Self {
+        match withheld.reply {
+            Err(UpstreamError::Bounded {
+                address,
+                ceiling: Ceiling::Resolution,
+                ..
+            }) => Self::new(
+                self.queries,
+                Err(UpstreamError::Bounded {
+                    address,
+                    replied: true,
+                    ceiling: Ceiling::Resolution,
+                }),
+            ),
+            _ => self,
         }
+    }
+
+    /// The same, with what `sends` counted as left.
+    fn counted(mut self, sends: &Sends) -> Self {
+        self.used = sends.used();
+        self
     }
 }
 
-/// The queries an exchange sent so far, counted before each one leaves.
+/// The queries an exchange sent so far, counted before each one leaves, and what it may still send.
 ///
 /// A hedge drops the exchange that lost while it still waits, and a dropped exchange returns no
 /// [`Exchange`] to read its cost from. The count here is what it sent up to the drop. The first
@@ -104,24 +136,185 @@ impl Exchange {
 /// IPv6 answers nothing, each unmeasured server then cost five queries rather than two, and a
 /// cold `www.msn.com` reached the bound of 64.
 ///
+/// Each query takes a [`SendPermit`] from the [`Allowance`] before anything is set up for it. A
+/// query that never left gives the allowance back: a socket that could not be bound, a connection
+/// that turned out closed, a frame that never left its queue. So no step of the exchange can pass
+/// the bound of RFC 9520 section 3.1, and a query that never went out spends nothing of it.
+///
 /// Atomic, because the future that holds it must be `Send`. Nothing reads it while it is written.
-#[derive(Debug, Default)]
-pub struct Sends(AtomicU32);
+#[derive(Debug)]
+pub struct Sends {
+    /// Every query charged, an attempt that failed before its bytes left included.
+    charged: AtomicU32,
+    /// The queries taken, by transport. A query whose permit is still out counts here.
+    used: [AtomicU8; 5],
+    allowance: Allowance,
+    /// The step the first query of the exchange is counted under where the bound withholds it.
+    opening: BoundStep,
+}
+
+impl Default for Sends {
+    fn default() -> Self {
+        Self::within(Allowance::FULL)
+    }
+}
 
 impl Sends {
-    pub(crate) fn add(&self, queries: u32) {
-        self.0.fetch_add(queries, Ordering::Relaxed);
+    /// A count for an exchange that may send `allowance`.
+    pub fn within(allowance: Allowance) -> Self {
+        Self {
+            charged: AtomicU32::new(0),
+            used: Default::default(),
+            allowance,
+            opening: BoundStep::Initial,
+        }
     }
 
-    /// Take back one query counted before it left, where the connection turned out closed or
-    /// busy and sent nothing.
-    pub(crate) fn take_back(&self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+    /// The same, counting a refusal of the first query under `step`. The question again without
+    /// the client subnet option is such an exchange.
+    #[must_use]
+    pub fn opening(mut self, step: BoundStep) -> Self {
+        self.opening = step;
+        self
+    }
+
+    /// Take one query over `protocol` from the allowance, before anything is set up for it. Where
+    /// the allowance has none left over `protocol`, the refusal is counted under `step`. A total
+    /// the caller set is its own bound and not the address bound, so a refusal of it is not
+    /// counted there.
+    pub(crate) fn take(
+        &self,
+        protocol: UpstreamProtocol,
+        step: BoundStep,
+    ) -> Result<SendPermit<'_>, Ceiling> {
+        if self.charged.load(Ordering::Relaxed) >= self.allowance.total() {
+            return Err(Ceiling::Resolution);
+        }
+        let room = self.allowance.left(protocol);
+        let slot = &self.used[crate::allowance::slot_of(protocol)];
+        if slot
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                (used < room).then_some(used + 1)
+            })
+            .is_err()
+        {
+            step.refused();
+            return Err(Ceiling::Address);
+        }
+        self.charged.fetch_add(1, Ordering::Relaxed);
+        Ok(SendPermit {
+            sends: self,
+            protocol,
+            sent: false,
+        })
+    }
+
+    /// Take the second send of an encrypted query over `protocol`, after a lost connection to
+    /// `target` that answered before. Where the allowance of the address has none left, the lost
+    /// connection is the answer. Where the bound of the caller has none left, the caller has to
+    /// see its bound, which ends a walk, rather than the lost connection, which only moves it on.
+    /// Found by review.
+    pub(crate) fn take_resend(
+        &self,
+        protocol: UpstreamProtocol,
+        target: SocketAddr,
+    ) -> Result<SendPermit<'_>, UpstreamError> {
+        self.take(protocol, BoundStep::Resend)
+            .map_err(|ceiling| match ceiling {
+                Ceiling::Address => UpstreamError::ConnectionLost { address: target },
+                Ceiling::Resolution => UpstreamError::Bounded {
+                    address: target,
+                    replied: false,
+                    ceiling,
+                },
+            })
+    }
+
+    /// Give back one query taken over `protocol` that never left, for an exchange that was
+    /// cancelled: the allowance and the count together.
+    fn give_back(&self, protocol: UpstreamProtocol) {
+        self.give_back_allowance(protocol);
+        let _ = self
+            .charged
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |charged| {
+                charged.checked_sub(1)
+            });
+    }
+
+    /// Give back the allowance of one query taken over `protocol` that never left, for an attempt
+    /// that ended. The count keeps it, because a walk counts the attempt as work.
+    fn give_back_allowance(&self, protocol: UpstreamProtocol) {
+        let _ = self.used[crate::allowance::slot_of(protocol)].fetch_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |used| used.checked_sub(1),
+        );
     }
 
     /// The queries counted so far. Where the exchange finished, this is its [`Exchange::queries`].
     pub fn count(&self) -> u32 {
-        self.0.load(Ordering::Relaxed)
+        self.charged.load(Ordering::Relaxed)
+    }
+
+    /// The queries taken so far, by transport.
+    pub fn used(&self) -> Used {
+        Used::from_counts(
+            self.used
+                .each_ref()
+                .map(|used| used.load(Ordering::Relaxed)),
+        )
+    }
+
+    /// The step a refusal of the first query is counted under.
+    fn opening_step(&self) -> BoundStep {
+        self.opening
+    }
+}
+
+/// One query taken from a [`Sends`], before anything is set up for it.
+///
+/// [`SendPermit::mark_sent`] keeps it where the bytes begin to leave. [`SendPermit::done`] ends the
+/// attempt that holds it: a query that never left gives back its allowance, and stays counted as
+/// the work of the attempt, which a walk counts. A drop before either is a cancellation, and gives
+/// back both. A query that is cancelled, or that fails before it is written, so spends nothing of
+/// the bound of the address. The count of a failed attempt is never given back and taken again,
+/// so no other exchange can take it in between. Found by review.
+#[must_use]
+pub(crate) struct SendPermit<'a> {
+    sends: &'a Sends,
+    protocol: UpstreamProtocol,
+    /// The bytes of the query began to leave.
+    sent: bool,
+}
+
+impl SendPermit<'_> {
+    /// The bytes of the query begin to leave, so it stays counted.
+    pub(crate) fn mark_sent(&mut self) {
+        self.sent = true;
+    }
+
+    /// Whether the bytes of the query began to leave.
+    #[must_use]
+    pub(crate) fn sent(&self) -> bool {
+        self.sent
+    }
+
+    /// The attempt that holds the permit ended. A query that never left gives back its
+    /// allowance, and stays counted as work.
+    pub(crate) fn done(mut self) {
+        if !self.sent {
+            self.sends.give_back_allowance(self.protocol);
+            // Settled, so the drop gives nothing back.
+            self.sent = true;
+        }
+    }
+}
+
+impl Drop for SendPermit<'_> {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.sends.give_back(self.protocol);
+        }
     }
 }
 
@@ -446,19 +639,34 @@ impl UpstreamClient {
         upstream: &Upstream,
         deadline: Instant,
     ) -> Exchange {
+        self.resolve_within(request, upstream, deadline, &Sends::default())
+            .await
+    }
+
+    /// The same, sending no more than the allowance `sends` holds to the first address of
+    /// `upstream`, and spending from its budget where it has one. A resolution keeps what each
+    /// address has left, and hands it to the next attempt (RFC 9520 section 3.1).
+    pub async fn resolve_within(
+        &self,
+        request: &Request<'_>,
+        upstream: &Upstream,
+        deadline: Instant,
+        sends: &Sends,
+    ) -> Exchange {
         let Some(address) = upstream.addresses().first() else {
             return Exchange::refused(UpstreamError::NoAddresses);
         };
 
         let protocol = upstream.protocol().label();
         let mut outcome = self
-            .exchange(
+            .exchange_counted(
                 request,
                 upstream.protocol(),
                 address,
                 deadline,
                 Recursion::Desired,
                 OnMismatch::Escalate,
+                sends,
             )
             .await;
 
@@ -499,7 +707,10 @@ impl UpstreamClient {
     /// attempt over a stream after a truncated reply, and the retry for a server that refused an OPT
     /// record.
     ///
+    /// No query leaves past `allowance`, which the caller keeps for the address and question.
+    ///
     /// [`resolve_until`]: Self::resolve_until
+    #[allow(clippy::too_many_arguments)]
     pub async fn exchange(
         &self,
         request: &Request<'_>,
@@ -508,8 +719,9 @@ impl UpstreamClient {
         deadline: Instant,
         recursion: Recursion,
         on_mismatch: OnMismatch,
+        allowance: Allowance,
     ) -> Exchange {
-        let sends = Sends::default();
+        let sends = Sends::within(allowance);
         self.exchange_counted(
             request,
             protocol,
@@ -522,10 +734,35 @@ impl UpstreamClient {
         .await
     }
 
-    /// The same, counting each query into `sends` before it leaves. For a caller that can drop the
-    /// exchange before it finishes, which is the loser of a hedge.
+    /// The same, counting each query into `sends` before it leaves, and sending none past the
+    /// allowance `sends` holds. For a caller that can drop the exchange before it finishes, which is
+    /// the loser of a hedge.
     #[allow(clippy::too_many_arguments)]
     pub async fn exchange_counted(
+        &self,
+        request: &Request<'_>,
+        protocol: UpstreamProtocol,
+        address: &UpstreamAddress,
+        deadline: Instant,
+        recursion: Recursion,
+        on_mismatch: OnMismatch,
+        sends: &Sends,
+    ) -> Exchange {
+        self.exchange_steps(
+            request,
+            protocol,
+            address,
+            deadline,
+            recursion,
+            on_mismatch,
+            sends,
+        )
+        .await
+        .counted(sends)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange_steps(
         &self,
         request: &Request<'_>,
         protocol: UpstreamProtocol,
@@ -551,7 +788,14 @@ impl UpstreamClient {
                 .is_some_and(|marks| marks.randomises(target, std::time::Instant::now()));
         let spent = self
             .attempt(
-                request, protocol, address, deadline, sending, randomise, sends,
+                request,
+                protocol,
+                address,
+                deadline,
+                sending,
+                randomise,
+                sends,
+                sends.opening_step(),
             )
             .await;
 
@@ -573,10 +817,10 @@ impl UpstreamClient {
             let rest = self
                 .settle(request, address, deadline, sending, marks, stream, sends)
                 .await;
-            return Exchange {
-                queries: spent.queries + rest.queries,
-                reply: refused_by(rest.reply, sending, target),
-            };
+            return Exchange::new(
+                spent.queries + rest.queries,
+                refused_by(rest.reply, sending, target),
+            );
         }
 
         // An upstream that does not understand EDNS answers FORMERR or NOTIMP
@@ -599,10 +843,7 @@ impl UpstreamClient {
         // (`08-encrypted-transports/04-encrypted-forwarders.md`).
         if sending.edns && (sending.dnssec || protocol.is_encrypted()) && refuses_edns(&spent.reply)
         {
-            return Exchange {
-                queries: spent.queries,
-                reply: refused_by(spent.reply, sending, target),
-            };
+            return Exchange::new(spent.queries, refused_by(spent.reply, sending, target));
         }
         if sending.edns && !request.dnssec_ok && refuses_edns(&spent.reply) {
             counter!(EDNS_FALLBACKS, "protocol" => protocol.label()).increment(1);
@@ -612,9 +853,21 @@ impl UpstreamClient {
             };
             let mut retry = self
                 .attempt(
-                    request, protocol, address, deadline, plain, randomise, sends,
+                    request,
+                    protocol,
+                    address,
+                    deadline,
+                    plain,
+                    randomise,
+                    sends,
+                    BoundStep::Plain,
                 )
                 .await;
+            // The bound withheld the retry. The refusal is what the server said, and every caller
+            // reads it as the upstream failing.
+            if retry.queries == 0 {
+                return spent.or_spent_bound(retry);
+            }
             // A server that refuses the OPT record and rewrites the case. Its sequence runs without
             // the OPT record, which is two queries more, so the exchange still charges four at
             // most. Without it such a server never reached TCP, so it was never marked, and it
@@ -628,16 +881,10 @@ impl UpstreamClient {
                     let rest = self
                         .settle(request, address, deadline, plain, marks, stream, sends)
                         .await;
-                    retry = Exchange {
-                        queries: retry.queries + rest.queries,
-                        reply: rest.reply,
-                    };
+                    retry = Exchange::new(retry.queries + rest.queries, rest.reply);
                 }
             }
-            return Exchange {
-                queries: spent.queries + retry.queries,
-                reply: retry.reply,
-            };
+            return Exchange::new(spent.queries + retry.queries, retry.reply);
         }
         spent
     }
@@ -648,13 +895,16 @@ impl UpstreamClient {
     /// The walk moves on from a server of a zone with several, and comes back here where no other
     /// server answered. The datagram that mismatched is already spent, so this starts at TCP, and
     /// the address costs three queries in all. Found by review: the first version escalated on
-    /// the last server listed, so a silent last server left the zone unresolvable.
+    /// the last server listed, so a silent last server left the zone unresolvable. No query leaves
+    /// past the allowance `sends` holds, which is what the first exchange left of the address and
+    /// question.
     pub async fn exchange_after_mismatch(
         &self,
         request: &Request<'_>,
         address: &UpstreamAddress,
         deadline: Instant,
         recursion: Recursion,
+        sends: &Sends,
     ) -> Exchange {
         let sending = Sending {
             payload_size: self.payload_size,
@@ -662,10 +912,9 @@ impl UpstreamClient {
             dnssec: self.dnssec,
             recursion,
         };
-        let sends = Sends::default();
-        match &self.case {
+        let exchange = match &self.case {
             Some(marks) => {
-                self.settle(request, address, deadline, sending, marks, false, &sends)
+                self.settle(request, address, deadline, sending, marks, false, sends)
                     .await
             }
             // Nothing is randomised, so nothing mismatched. One plain query is what is left.
@@ -677,11 +926,13 @@ impl UpstreamClient {
                     deadline,
                     sending,
                     false,
-                    &sends,
+                    sends,
+                    BoundStep::Case,
                 )
                 .await
             }
-        }
+        };
+        exchange.counted(sends)
     }
 
     /// Count a reply in another case, and mark its server where the reply came over a stream.
@@ -720,13 +971,13 @@ impl UpstreamClient {
         let target = address.socket();
         // A server marked already is asked in the caller's case at once.
         let mut proven = proven || !marks.randomises(target, std::time::Instant::now());
-        let mut spent = Exchange {
-            queries: 0,
-            reply: Err(UpstreamError::CaseMismatch {
+        let mut spent = Exchange::new(
+            0,
+            Err(UpstreamError::CaseMismatch {
                 address: target,
                 stream: proven,
             }),
-        };
+        );
         if !proven {
             let stream_try = self
                 .attempt(
@@ -737,8 +988,14 @@ impl UpstreamClient {
                     sending,
                     true,
                     sends,
+                    BoundStep::Case,
                 )
                 .await;
+            // The bound withheld it. The reply in another case is what this server sent, and
+            // nothing more is learned, so the server earns no strike.
+            if stream_try.queries == 0 {
+                return spent.or_spent_bound(stream_try);
+            }
             spent.queries += stream_try.queries;
             match &stream_try.reply {
                 Err(UpstreamError::CaseMismatch { .. }) => {
@@ -751,7 +1008,6 @@ impl UpstreamClient {
             spent.reply = stream_try.reply;
         }
         if proven {
-            counter!(UNRANDOMISED_RETRIES).increment(1);
             let plain = self
                 .attempt(
                     request,
@@ -761,16 +1017,24 @@ impl UpstreamClient {
                     sending,
                     false,
                     sends,
+                    BoundStep::Case,
                 )
                 .await;
+            // Withheld by the bound, the reply in another case stands.
+            if plain.queries == 0 {
+                return spent.or_spent_bound(plain);
+            }
+            counter!(UNRANDOMISED_RETRIES).increment(1);
             spent.queries += plain.queries;
             spent.reply = plain.reply;
         }
         spent
     }
 
-    /// One query, and the stream after it where the datagram came back truncated. Each counts into
-    /// `sends` before it leaves, so the count matches [`Exchange::queries`] of what this returns.
+    /// One query, and the stream after it where the datagram came back truncated. Each is taken
+    /// from `sends` before it leaves, so the count matches [`Exchange::queries`] of what this
+    /// returns, and none leaves past the allowance. `step` names the first query, for the count of
+    /// a refusal. A first query the allowance refuses sends nothing and charges nothing.
     #[allow(clippy::too_many_arguments)]
     async fn attempt(
         &self,
@@ -781,14 +1045,24 @@ impl UpstreamClient {
         sending: Sending,
         randomise: bool,
         sends: &Sends,
+        step: BoundStep,
     ) -> Exchange {
+        let bounded = |replied, ceiling| UpstreamError::Bounded {
+            address: address.socket(),
+            replied,
+            ceiling,
+        };
         match protocol {
             UpstreamProtocol::Udp => {
-                sends.add(1);
-                match self
-                    .query_udp(request, address, deadline, sending, randomise)
-                    .await
-                {
+                let mut permit = match sends.take(protocol, step) {
+                    Ok(permit) => permit,
+                    Err(ceiling) => return Exchange::refused(bounded(false, ceiling)),
+                };
+                let reply = self
+                    .query_udp(request, address, deadline, sending, randomise, &mut permit)
+                    .await;
+                permit.done();
+                match reply {
                     Err(error) => Exchange::of(Err(error)),
                     Ok(answer) if !answer.flags.truncated() => Exchange::of(Ok(answer)),
                     // The answer did not fit a datagram (RFC 1035 section 4.2.1).
@@ -797,23 +1071,33 @@ impl UpstreamClient {
                     // rule. The truncated reply is discarded rather than returned:
                     // it is an instruction to ask again, not a partial answer.
                     Ok(_truncated) => {
+                        // The stream is a query of its own over another transport, and the
+                        // allowance can have none left for it. The truncated reply is not an
+                        // answer, so the attempt fails, as a reply this server cannot read.
+                        let mut permit = match sends.take(UpstreamProtocol::Tcp, BoundStep::Stream)
+                        {
+                            Ok(permit) => permit,
+                            Err(ceiling) => return Exchange::of(Err(bounded(true, ceiling))),
+                        };
                         counter!(TCP_FALLBACKS).increment(1);
-                        sends.add(1);
-                        Exchange {
-                            queries: 2,
-                            reply: self
-                                .query_tcp(request, address, deadline, sending, randomise)
-                                .await,
-                        }
+                        let reply = self
+                            .query_tcp(request, address, deadline, sending, randomise, &mut permit)
+                            .await;
+                        permit.done();
+                        Exchange::new(2, reply)
                     }
                 }
             }
             UpstreamProtocol::Tcp => {
-                sends.add(1);
-                Exchange::of(
-                    self.query_tcp(request, address, deadline, sending, randomise)
-                        .await,
-                )
+                let mut permit = match sends.take(protocol, step) {
+                    Ok(permit) => permit,
+                    Err(ceiling) => return Exchange::refused(bounded(false, ceiling)),
+                };
+                let reply = self
+                    .query_tcp(request, address, deadline, sending, randomise, &mut permit)
+                    .await;
+                permit.done();
+                Exchange::of(reply)
             }
             UpstreamProtocol::Tls => match &self.encrypted {
                 Some(encrypted) => {
@@ -879,9 +1163,10 @@ impl UpstreamClient {
         deadline: Instant,
         sending: Sending,
         randomise: bool,
+        permit: &mut SendPermit<'_>,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
-        let _permit = self.sockets.acquire()?;
+        let _place = self.sockets.acquire()?;
         let socket = bind_ephemeral(target, self.local()).await?;
 
         // Connecting a datagram socket makes the kernel drop anything that did
@@ -903,6 +1188,8 @@ impl UpstreamClient {
                 address: target,
                 source,
             })?;
+        // The bytes leave here, so the query stays counted from now on, whatever the send does.
+        permit.mark_sent();
         socket
             .send(&wire)
             .await
@@ -954,9 +1241,10 @@ impl UpstreamClient {
         deadline: Instant,
         sending: Sending,
         randomise: bool,
+        permit: &mut SendPermit<'_>,
     ) -> Result<Message<'static>, UpstreamError> {
         let target = address.socket();
-        let _permit = self.sockets.acquire()?;
+        let _place = self.sockets.acquire()?;
         let id = transaction_id();
         let outbound = outbound_name(request, randomise);
         let query = with_name(request, &outbound).to_query(id, sending);
@@ -983,6 +1271,8 @@ impl UpstreamClient {
             let mut framed = Vec::with_capacity(body.len() + 2);
             framed.extend_from_slice(&length.to_be_bytes());
             framed.extend_from_slice(&body);
+            // The connection is up and the bytes leave here, so the query stays counted.
+            permit.mark_sent();
             stream.write_all(&framed).await?;
 
             let mut prefix = [0u8; 2];
@@ -2600,6 +2890,7 @@ mod tests {
                     Instant::now() + Duration::from_secs(2),
                     Recursion::Clear,
                     OnMismatch::Escalate,
+                    Allowance::FULL,
                 )
                 .await
         }
