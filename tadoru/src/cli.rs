@@ -2585,7 +2585,8 @@ fn restore_reporting(
     // one beside whatever of the other one this does not carry, and would clear the
     // mark that said so. Checked before the listing, so a dry run says it too. Found
     // by review.
-    state::backup::mark_allows(&pinned, &staged.manifest).map_err(|error| error.to_string())?;
+    state::backup::mark_allows(&pinned, &staged.manifest, &staged.sealed)
+        .map_err(|error| error.to_string())?;
 
     // Intact is not the same as usable. The checksums say the archive is what it was
     // written as; these say the server can run on it. A configuration file that will
@@ -2718,7 +2719,7 @@ fn restore_reporting(
     // archive beside credentials from the installation that was here. That mixture
     // starts and looks like a working server. The mark is what stops it, and it goes
     // when the revision is recorded. Found by review.
-    state::backup::mark_unfinished(&pinned, archive, &staged.manifest)
+    state::backup::mark_unfinished(&pinned, archive, &staged.manifest, &staged.sealed)
         .map_err(|error| error.to_string())?;
 
     let written =
@@ -8348,6 +8349,8 @@ mod tests {
     mod change_run;
     /// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml` (10.05).
     mod config_files;
+    /// A restore against the commands that can run beside it (ADR-176).
+    mod restore_accounts;
     /// The era of record changes that a restore moves (ADR-095 Decision 10).
     mod restore_era;
     mod restore_ledger;
@@ -11126,7 +11129,8 @@ mod tests {
         // ledger gives next, and its mark.
         let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
         let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
-        state::backup::mark_unfinished(&pinned, &archive, &staged.manifest).unwrap();
+        state::backup::mark_unfinished(&pinned, &archive, &staged.manifest, &staged.sealed)
+            .unwrap();
         let empty = roots.state.path.join(format!("generations/{next}/zones"));
         std::fs::create_dir_all(&empty).unwrap();
 
@@ -11666,7 +11670,7 @@ mod tests {
         // As though a restore of the first archive stopped halfway.
         let staged = state::backup::stage(&first, "0.1.0", None).unwrap();
         let pinned = state::backup::PinnedRoot::open(&roots.state.path).unwrap();
-        state::backup::mark_unfinished(&pinned, &first, &staged.manifest).unwrap();
+        state::backup::mark_unfinished(&pinned, &first, &staged.manifest, &staged.sealed).unwrap();
         drop(staged);
 
         let problem = backup(

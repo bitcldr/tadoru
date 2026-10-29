@@ -177,6 +177,11 @@ behind it goes. It flushes each directory that stays once its entries are settle
 A removal that a run made before a crash is then made durable by the next run, which no longer
 finds it, before the mark goes.
 
+The mark names the files that the run leaves sealed, because no passphrase opened them. A run
+finishes the restore only where it leaves no file sealed that the run before it restored. So a run
+without the passphrase does not clear the mark of a run with it over the files that the first run
+had not reached.
+
 The restore runs as the user of the server, with the server stopped, as `tadoru zone export` does.
 Run as root, it refuses a state root that another user owns, before it makes a root or takes the
 lock, because the files it writes would be root's. It writes its mark, the restored files, and

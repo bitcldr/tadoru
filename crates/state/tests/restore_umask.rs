@@ -46,9 +46,14 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_of_the_layout() {
         // The mark, the files, and then a stop: a retry of the same archive reads the mark that
         // the run before left (RWC2-002).
         let before = rustix::process::umask(rustix::fs::Mode::from_raw_mode(narrow));
-        let marked = mark_unfinished(&pinned, Path::new("backup.tar.gz"), &staged.manifest);
+        let marked = mark_unfinished(
+            &pinned,
+            Path::new("backup.tar.gz"),
+            &staged.manifest,
+            &staged.sealed,
+        );
         let placed = marked.and_then(|()| put_in_place(&staged, &pinned));
-        let retried = mark_allows(&pinned, &staged.manifest);
+        let retried = mark_allows(&pinned, &staged.manifest, &staged.sealed);
         rustix::process::umask(before);
 
         placed.unwrap_or_else(|error| panic!("umask {narrow:o}: {error}"));

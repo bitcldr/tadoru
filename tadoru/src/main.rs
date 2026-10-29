@@ -313,6 +313,63 @@ impl Args {
     }
 }
 
+/// Take the state root for a start, where no restore left it half-way.
+///
+/// A restore that started and did not finish leaves a mixture: configuration from the archive
+/// beside credentials from the installation that was here, or the other way round. That mixture
+/// starts and looks like a working server, which is worse than not starting. Running the same
+/// archive again finishes the job (`14-backup-restore.md`). Found by review.
+///
+/// One process owns the state root. Two would each allocate revisions and stage generations
+/// without seeing the other, and the command line finds out this way whether it can apply a change
+/// directly (`06-config-cli.md`). Held until the process ends, by the operating system rather than
+/// by anything this code remembers to do.
+///
+/// The mark is read before the claim, for a clear refusal, and again after it. A restore can claim
+/// the state root between the first read and the claim, replace files and stop, and then the claim
+/// succeeds over the mixture. Under the claim no restore runs, so the second read holds until this
+/// process ends (ADR-176, found by its plan pass, AL-001).
+fn owned_and_whole(roots: &config::Roots) -> Result<config::Owner, String> {
+    let half_way = || {
+        format!(
+            "a restore of this state root started and did not finish, so what is here is part \
+             one installation and part another. Run the same archive again to finish it. The \
+             mark is {}",
+            state::backup::unfinished_path(&roots.state.path).display()
+        )
+    };
+    if state::backup::unfinished(&roots.state.path) {
+        return Err(half_way());
+    }
+    #[cfg(test)]
+    BEFORE_THE_CLAIM.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook();
+        }
+    });
+    let owner = config::Owner::take(&roots.state.path).map_err(|error| error.to_string())?;
+    #[cfg(test)]
+    UNDER_THE_CLAIM.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook();
+        }
+    });
+    if state::backup::unfinished(&roots.state.path) {
+        return Err(half_way());
+    }
+    Ok(owner)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test runs in a start between the first read of the mark of a restore and the claim.
+    static BEFORE_THE_CLAIM: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// What a test runs in a start between its claim and the second read of the mark.
+    static UNDER_THE_CLAIM: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Seconds since the Unix epoch, for the rows the command log stamps.
 ///
 /// Before 1970 is not a time this server runs at, so a clock that says so gets
@@ -620,27 +677,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // than being written back before anything sees it.
     config::make_roots(&roots)?;
 
-    // A restore that started and did not finish leaves a mixture: configuration
-    // from the archive beside credentials from the installation that was here, or
-    // the other way round. That mixture starts and looks like a working server,
-    // which is worse than not starting. Running the same archive again finishes the
-    // job (`14-backup-restore.md`). Found by review.
-    if state::backup::unfinished(&roots.state.path) {
-        return Err(format!(
-            "a restore of this state root started and did not finish, so what is here \
-             is part one installation and part another. Run the same archive again to \
-             finish it. The mark is {}",
-            state::backup::unfinished_path(&roots.state.path).display()
-        )
-        .into());
-    }
-
-    // One process owns the state root. Two would each allocate revisions and
-    // stage generations without seeing the other, and the command line finds out
-    // this way whether it can apply a change directly (`06-config-cli.md`).
-    // Held until the process ends, by the operating system rather than by
-    // anything this code remembers to do.
-    let _owner = config::Owner::take(&roots.state.path)?;
+    let _owner = owned_and_whole(&roots)?;
     // The lock of the prune of a journal, made by the server alone, as its own user, so a backup
     // and a restore find it with its mode whatever their umask (ADR-151).
     state::prune_lock::PruneLock::make(&roots.state.path)?;

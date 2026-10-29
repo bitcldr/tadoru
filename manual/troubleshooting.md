@@ -1887,7 +1887,22 @@ one installation and part another. A server that runs on that mixture is worse t
 that does not start. The message names the mark it found.
 
 Run the same archive again to finish the job. A backup is refused for the same reason until
-it is finished.
+it is finished. A start reads the mark again after it takes the lock of the state root, so a
+restore that began a moment before the start is caught too.
+
+A run that finishes another run must open at least what that run opened. A first run with a
+passphrase file, and a second one without it, gives:
+
+```
+tadoru: checking the mark a restore left: a restore of this archive started here and can have restored files that this run cannot open, such as auth.sqlite (1 in all), so this run would leave them as they were and clear the mark over part of one installation and part of another. Run it again with the passphrase file of the first run. The mark is ./data/state/restore-unfinished
+```
+
+Run it again with the same passphrase file.
+
+A mark that an older build left does not say which files its run opened. Then the message says
+`The mark comes from an older build, which did not note which files its run restored, so only a
+run that opens them all finishes it`, and only a run with the passphrase file of the archive
+finishes it.
 
 A restore refuses before it writes its mark, and before it removes anything, where a directory
 that it would remove holds an entry that is neither a file nor a directory, such as a link:
