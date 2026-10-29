@@ -102,7 +102,6 @@ impl Doh {
         deadline: Instant,
         budget: &SocketBudget,
         sends: &Sends,
-        resend: bool,
     ) -> Result<Answer, UpstreamError> {
         let target = address.socket();
         let (Some(name), Some(path)) = (address.server_name(), address.path()) else {
@@ -174,10 +173,10 @@ impl Doh {
                     }
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
-                        // Once, where the connection answered before and the address has a send
-                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`). A query that never left
-                        // goes again on its own permit, and one that left takes a second.
-                        if served && resend && !resent {
+                        // Once, where the connection answered before. The allowance of the
+                        // address holds the resend. A query that never left goes again on its own
+                        // permit, and one that left takes a second.
+                        if served && !resent {
                             resent = true;
                             if first.sent() {
                                 again = Some(sends.take_resend(UpstreamProtocol::Https, target)?);
@@ -616,7 +615,7 @@ pub(crate) mod tests {
     async fn a_query_goes_as_a_post_and_its_answer_comes_back() {
         let mut server = server(&[b"h2"], echo(), Close::Never).await;
         let answer = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent())
             .await
             .unwrap();
         assert_eq!(answer.bytes, query());
@@ -646,7 +645,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], failing, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent())
             .await
             .unwrap_err();
         assert!(
@@ -666,7 +665,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], html, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent())
             .await
             .unwrap_err();
         assert!(
@@ -688,7 +687,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], aged, Close::Never).await;
         let answer = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent())
             .await
             .unwrap();
         assert_eq!(answer.age, 100);
@@ -705,7 +704,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], long, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent())
             .await
             .unwrap_err();
         assert_eq!(error.label(), "unparsable", "{error}");
@@ -727,7 +726,7 @@ pub(crate) mod tests {
             let mut client = (**TlsClients::new(server.roots.clone()).unwrap().doh()).clone();
             client.alpn_protocols = offered;
             let error = Doh::new(Arc::new(client))
-                .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
+                .ask(&server.address, &query(), soon(), &PLENTY, sent())
                 .await
                 .unwrap_err();
             assert_eq!(error.label(), "handshake", "{alpn:?}: {error}");
@@ -743,7 +742,7 @@ pub(crate) mod tests {
         let doh = doh(server.roots.clone());
         for _ in 0..2 {
             let answer = doh
-                .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
+                .ask(&server.address, &query(), soon(), &PLENTY, sent())
                 .await
                 .unwrap();
             assert_eq!(answer.bytes, query());
@@ -759,7 +758,7 @@ pub(crate) mod tests {
         let doh = doh(server.roots.clone());
         for _ in 0..2 {
             let answer = doh
-                .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
+                .ask(&server.address, &query(), soon(), &PLENTY, sent())
                 .await
                 .unwrap();
             assert_eq!(answer.bytes, query());

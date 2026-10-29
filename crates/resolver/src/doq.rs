@@ -240,7 +240,6 @@ impl Doq {
         deadline: Instant,
         budget: &SocketBudget,
         sends: &Sends,
-        resend: bool,
     ) -> Result<Vec<u8>, UpstreamError> {
         let target = address.socket();
         let Some(name) = address.server_name() else {
@@ -309,10 +308,10 @@ impl Doq {
                     }
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
-                        // Once, where the connection answered before and the address has a send
-                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`). A query that never left
-                        // goes again on its own permit, and one that left takes a second.
-                        if served && resend && !resent {
+                        // Once, where the connection answered before. The allowance of the
+                        // address holds the resend. A query that never left goes again on its own
+                        // permit, and one that left takes a second.
+                        if served && !resent {
                             resent = true;
                             if first.sent() {
                                 again = Some(sends.take_resend(UpstreamProtocol::Quic, target)?);
@@ -671,8 +670,7 @@ pub(crate) mod tests {
         query: Vec<u8>,
         deadline: Instant,
     ) -> Result<Vec<u8>, UpstreamError> {
-        doq.ask(&address, &query, deadline, &PLENTY, sent(), true)
-            .await
+        doq.ask(&address, &query, deadline, &PLENTY, sent()).await
     }
 
     /// `running`, under a limit, so a test whose server waits on a client that never comes fails
@@ -911,10 +909,7 @@ pub(crate) mod tests {
             connection
         };
         let (answer, connection) = within(async {
-            tokio::join!(
-                doq.ask(&address, &first, soon(), &budget, sent(), true),
-                serving
-            )
+            tokio::join!(doq.ask(&address, &first, soon(), &budget, sent()), serving)
         })
         .await;
         assert_eq!(answer.unwrap(), query(0));
@@ -924,10 +919,7 @@ pub(crate) mod tests {
         let waiting = tokio::spawn({
             let (doq, address, budget) = (doq.clone(), address.clone(), budget.clone());
             let shortly = Instant::now() + Duration::from_secs(1);
-            async move {
-                doq.ask(&address, &query(0), shortly, &budget, sent(), true)
-                    .await
-            }
+            async move { doq.ask(&address, &query(0), shortly, &budget, sent()).await }
         });
         let _stream = within(connection.accept_bi()).await.unwrap();
 
@@ -955,10 +947,7 @@ pub(crate) mod tests {
             connection
         };
         let (answer, _connection) = within(async {
-            tokio::join!(
-                doq.ask(&address, &first, soon(), &budget, sent(), true),
-                serving
-            )
+            tokio::join!(doq.ask(&address, &first, soon(), &budget, sent()), serving)
         })
         .await;
         assert_eq!(answer.unwrap(), query(0));

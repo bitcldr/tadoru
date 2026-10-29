@@ -441,10 +441,14 @@ close-notify, DoH sends GOAWAY, and DoQ closes with `DOQ_NO_ERROR` (RFC 9250 sec
 The server end can close a connection at any time. A query in flight at the close fails with
 `ConnectionLost`. Assume that the connection served an answer before, and this query got no reply
 bytes. Then the query goes again once, on a new connection, inside the same attempt. That second
-send counts against `MAX_TRANSMISSIONS` of the address. `Resolution::resolve` gives the attempt the
-number of sends that the address has left. If a send is left after the first one, the client
-sends again. `Exchange::queries` counts both sends. A server that closes an idle connection then
-costs no failed query. A query on a new connection that loses it fails, and the retry moves on.
+send is taken from the allowance of the address over its transport, as the first one is
+(`02-forwarder-and-cache/01-upstream-client.md`). `Resolution::resolve` gives the attempt what the
+address has left. If a send is left after the first one, the client sends again. If none is left,
+the lost connection is the answer. If a bound of the caller has none left, the attempt ends with
+that bound. A query that never left, on a connection that turned out closed, keeps its one send
+for the move to a new connection. `Exchange::queries` counts both sends. A server that closes an idle
+connection then costs no failed query. A query on a new connection that loses it fails, and the
+retry moves on.
 
 ### A DoT query that stops waiting
 
@@ -829,7 +833,9 @@ The `protocol` label of the existing upstream metrics now also reads `tls`, `htt
       connections again and again, and the fourth send to one address never leaves.
       Each transport counts a query in `Sends` when it leaves, so `Exchange::queries` counts the
       resend, and an attempt that sent nothing still charges one. `Resolution` allows the resend
-      only where the address has two sends left. Two scripted tests hold the two rules.
+      only where the address has two sends left. Two scripted tests hold the two rules. Later the
+      allowance of `02-forwarder-and-cache/01-upstream-client.md` took the place of
+      `MAX_TRANSMISSIONS` and of `with_resend`, and the two tests stand.
 - [x] The end of `UnsupportedProtocol`, the warning rule, and `dns_upstream_connections_open`.
       The other errors and `dns_upstream_handshakes_total` came with `dot.rs`, `Http` with
       `doh.rs`, and `Protocol` with `doq.rs`.
