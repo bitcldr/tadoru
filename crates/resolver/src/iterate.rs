@@ -21,7 +21,7 @@ use metrics::counter;
 use tadoru_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value};
 use tokio::time::Instant;
 
-use crate::allowance::{Allowance, Ceiling};
+use crate::allowance::{Allowance, BoundStep, Ceiling};
 use crate::chase::{Chase, Chased, Judged, Speaker, Trust, Validator, Verdict};
 use crate::client::{Exchange, OnMismatch, Sends, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
@@ -859,7 +859,7 @@ impl Iteration {
         // The budget of the walk counted the exchange as it went out, before the reply is read or
         // validated, so the chase that validates it spends from what is left. The first version
         // never charged it, and the chase could take a walk past its bound. Found by review.
-        walk.charge(socket, &request.question);
+        walk.charge(socket, &request.question, exchange.used);
         let reply = exchange.reply.ok()?;
         let asked = Asked {
             name: &request.question.name,
@@ -1678,6 +1678,13 @@ impl Iteration {
                 if query == Query::Whole && walk.asked(socket, &asking.question) {
                     continue;
                 }
+                // A shortened query with the same name, type and class spent from the same
+                // allowance, and the address may have no datagram left for the question.
+                let allowance = walk.allowance(socket, &asking.question);
+                if allowance.left(UpstreamProtocol::Udp) == 0 {
+                    BoundStep::Initial.refused();
+                    continue;
+                }
                 walk.permit().map_err(IterationError::Spent)?;
                 let now = Instant::now();
                 if now >= deadline {
@@ -1724,7 +1731,7 @@ impl Iteration {
                                 until,
                                 Recursion::Clear,
                                 on_mismatch,
-                                &Sends::default().spending(walk.budget()),
+                                &Sends::within(allowance).spending(walk.budget()),
                             )
                             .await;
                         let exchange = match carries {
@@ -1737,6 +1744,7 @@ impl Iteration {
                                     exchange,
                                     until,
                                     on_mismatch,
+                                    allowance,
                                 )
                                 .await?
                             }
@@ -1745,8 +1753,9 @@ impl Iteration {
                         (address, socket, exchange, now.elapsed())
                     }
                 };
-                if query == Query::Whole {
-                    walk.charge(socket, &asking.question);
+                match query {
+                    Query::Whole => walk.charge(socket, &asking.question, exchange.used),
+                    Query::Shortened => walk.spend_on(socket, &asking.question, exchange.used),
                 }
                 // The bound of the walk stopped the exchange. No other server can relieve it.
                 if spent_bound(&exchange) {
@@ -1852,7 +1861,18 @@ impl Iteration {
         // of the sequence now: over TCP with a fresh case, and then in the caller's case. Silent
         // servers after it can spend the deadline first, and then the zone fails as a silent zone
         // does.
-        if let Some((address, socket)) = escalate {
+        let escalating = escalate.and_then(|(address, socket)| {
+            let allowance = walk.allowance(socket, &asking.question);
+            match allowance.left(UpstreamProtocol::Tcp) {
+                // The rest of the case sequence goes over TCP, and the address has none left.
+                0 => {
+                    BoundStep::Case.refused();
+                    None
+                }
+                _ => Some((address, socket, allowance)),
+            }
+        });
+        if let Some((address, socket, allowance)) = escalating {
             walk.permit().map_err(IterationError::Spent)?;
             let now = Instant::now();
             if now < deadline {
@@ -1875,7 +1895,7 @@ impl Iteration {
                         &UpstreamAddress::plain(socket),
                         until,
                         Recursion::Clear,
-                        &Sends::default().spending(walk.budget()),
+                        &Sends::within(allowance).spending(walk.budget()),
                     )
                     .await;
                 let exchange = match carries {
@@ -1888,11 +1908,13 @@ impl Iteration {
                             exchange,
                             until,
                             OnMismatch::Escalate,
+                            allowance,
                         )
                         .await?
                     }
                     false => exchange,
                 };
+                walk.spend_on(socket, &asking.question, exchange.used);
                 if spent_bound(&exchange) {
                     return Err(IterationError::Spent(Bound::Queries));
                 }
@@ -1972,6 +1994,7 @@ impl Iteration {
         exchange: Exchange,
         until: Instant,
         on_mismatch: OnMismatch,
+        allowance: Allowance,
     ) -> Result<Exchange, IterationError> {
         counter!(ECS_SENT).increment(1);
         let Some(option) = sent.client_subnet else {
@@ -1989,11 +2012,18 @@ impl Iteration {
         };
         if reply.rcode() == Rcode::REFUSED {
             unsupported(walk);
+            // The same question again, so it spends from what the first exchange left. Without
+            // that, the retry took a full allowance of its own, and one address could receive ten
+            // queries for one question. Found while planning the allowance.
+            let left = allowance.after(exchange.used);
+            if left.left(UpstreamProtocol::Udp) == 0 {
+                BoundStep::Subnet.refused();
+                return Ok(exchange);
+            }
             walk.permit().map_err(IterationError::Spent)?;
-            // The retry spends from the budget of the walk as each query leaves. It was reserved
-            // before the first exchange was charged, and the walk finished past its bound. Found
-            // by review.
-            let sends = Sends::default().spending(walk.budget());
+            let sends = Sends::within(left)
+                .spending(walk.budget())
+                .opening(BoundStep::Subnet);
             let retry = self
                 .client
                 .exchange_counted(
@@ -2069,6 +2099,7 @@ impl Iteration {
                     && self.health.latency(*address).is_none()
                     && (query == Query::Shortened
                         || !walk.asked(self.socket(*address), &asking.question))
+                    && has_datagram(walk, self.socket(*address), &asking.question)
             })
         {
             return Some(Hedge {
@@ -2088,6 +2119,7 @@ impl Iteration {
             *address != lead
                 && (query == Query::Shortened
                     || !walk.asked(self.socket(*address), &asking.question))
+                && has_datagram(walk, self.socket(*address), &asking.question)
         })?;
         Some(Hedge {
             lead,
@@ -2115,7 +2147,8 @@ impl Iteration {
     ) -> Result<Raced, IterationError> {
         let started = Instant::now();
         let lead_address = UpstreamAddress::plain(lead_socket);
-        let lead_sends = Sends::default().spending(walk.budget());
+        let lead_sends = Sends::within(walk.allowance(lead_socket, &sent.asking.question))
+            .spending(walk.budget());
         let first = self.client.exchange_counted(
             sent.asking,
             UpstreamProtocol::Udp,
@@ -2152,7 +2185,8 @@ impl Iteration {
         let second_started = Instant::now();
         let second_until = sent.deadline.min(second_started + self.client.timeout());
         let second_address = UpstreamAddress::plain(second_socket);
-        let second_sends = Sends::default().spending(walk.budget());
+        let second_sends = Sends::within(walk.allowance(second_socket, &sent.asking.question))
+            .spending(walk.budget());
         let second = self.client.exchange_counted(
             sent.asking,
             UpstreamProtocol::Udp,
@@ -2198,6 +2232,7 @@ impl Iteration {
                 let loser = Loser {
                     address: plan.second,
                     socket: second_socket,
+                    sends: &second_sends,
                 };
                 let lost = self.lose(walk, sent, loser, second_done, waited);
                 // A loser that could not get a socket is this server's own limit, and the lead
@@ -2219,6 +2254,7 @@ impl Iteration {
                 let loser = Loser {
                     address: lead,
                     socket: lead_socket,
+                    sends: &lead_sends,
                 };
                 let lost = self.lose(walk, sent, loser, lead_done, Some(waited));
                 return Ok(Raced {
@@ -2237,20 +2273,28 @@ impl Iteration {
     /// waited, where it earns one. A loser that finished is measured as it is outside a hedge. It
     /// is never read for its data.
     ///
-    /// A loser dropped while it waited spent from the budget of the walk what it sent before it was
-    /// dropped, a datagram and then a stream included. A charge of one let later permits pass the
+    /// A loser dropped while it waited is charged what its [`Sends`] counted. It can have sent a
+    /// datagram and then a stream before it was dropped. A charge of one let later permits pass the
     /// bound, which review found. A charge of [`Exchange::MOST_QUERIES`] made each silent address
     /// cost four where it sent one, which a live run on a network without IPv6 found.
     fn lose(
         &self,
         walk: &mut Walk,
         sent: &Outgoing<'_, '_>,
-        Loser { address, socket }: Loser,
+        Loser {
+            address,
+            socket,
+            sends,
+        }: Loser<'_>,
         done: Option<(Exchange, Duration)>,
         waited: Option<Duration>,
     ) -> Lost {
-        if sent.query == Query::Whole {
-            walk.charge(socket, &sent.asking.question);
+        let used = done
+            .as_ref()
+            .map_or_else(|| sends.used(), |(exchange, _)| exchange.used);
+        match sent.query {
+            Query::Whole => walk.charge(socket, &sent.asking.question, used),
+            Query::Shortened => walk.spend_on(socket, &sent.asking.question, used),
         }
         let mut lost = Lost {
             address,
@@ -2979,11 +3023,12 @@ struct Lost {
     no_sockets: Option<usize>,
 }
 
-/// The half of a hedge that lost, as [`Iteration::lose`] charges it: where it went. What it sent
-/// before the walk stopped waiting for it, the budget of the walk counted as it left.
-struct Loser {
+/// The half of a hedge that lost, as [`Iteration::lose`] charges it: where it went, and what it
+/// sent before the walk stopped waiting for it.
+struct Loser<'s> {
     address: IpAddr,
     socket: SocketAddr,
+    sends: &'s Sends,
 }
 
 /// What one exchange of `ask` sends, which both halves of a hedge share.
@@ -3008,6 +3053,13 @@ fn useful(reply: &Result<Message<'static>, UpstreamError>, sent: &Outgoing<'_, '
         Step::StopShortening(_) => sent.query == Query::Shortened,
         _ => true,
     }
+}
+
+/// Whether `socket` may still receive a datagram of `question` in `walk`. A hedge to an address with
+/// none is a send the bound refuses at once, so the second address of a hedge needs one. Found by
+/// review.
+fn has_datagram(walk: &Walk, socket: SocketAddr, question: &Question<'_>) -> bool {
+    walk.allowance(socket, question).left(UpstreamProtocol::Udp) > 0
 }
 
 /// Whether the bound of the resolution stopped `exchange`, so the walk ends with its bound spent.
@@ -7284,6 +7336,20 @@ mod tests {
             let plan = iteration
                 .hedge_for(&servers, &walk, &asking, Query::Whole)
                 .expect("a measured lead is hedged");
+            // A second address with no datagram left of the question is not the hedge. Here it is
+            // the only other address, so nothing hedges.
+            let mut spent = Walk::new(Limits::default());
+            spent.spend_on(
+                iteration.socket(plan.second),
+                &asking.question,
+                crate::allowance::Used::from_counts([3, 0, 0, 0, 0]),
+            );
+            assert!(
+                iteration
+                    .hedge_for(&servers, &spent, &asking, Query::Whole)
+                    .is_none(),
+                "a hedge to an address with no datagram left"
+            );
             assert!(plan.after > Duration::ZERO, "{plan:?} is still a race");
         }
 
@@ -7813,6 +7879,57 @@ mod tests {
             let sent = at_zone.lock().unwrap().clone();
             assert_eq!(sent.len(), 2);
             assert!(sent[0].is_some() && sent[1].is_none());
+        }
+
+        /// The question again without the option spends from what the first exchange left of the
+        /// address. Here the server truncates every datagram, refuses the OPT record over the
+        /// stream, rewrites the case of the stream without it, and refuses the option in the
+        /// caller's case. The first exchange spends two datagrams and three streams and ends
+        /// REFUSED. The retry has one datagram left, which comes back truncated, and no stream. So
+        /// the address receives three of each, the bound of RFC 9520 section 3.1. With an
+        /// allowance of its own the retry sent a fourth stream and more.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_retry_without_the_option_spends_what_the_first_exchange_left() {
+            use crate::scripted::{Act, Over, Scripted};
+            let (root, _) =
+                recording(|query| Some(referral(query, "co.uk", &[("ns.co.uk", Some(ip(2)))])))
+                    .await;
+            let (suffix, _) = recording(|query| {
+                Some(referral(
+                    query,
+                    "example.co.uk",
+                    &[("ns1.example.co.uk", Some(ip(3)))],
+                ))
+            })
+            .await;
+            // In the order the queries arrive: U1 with the option, truncated. T1, FORMERR. U2
+            // without the OPT record, truncated. T2, in another case. T3 in the caller's case,
+            // REFUSED. Then the retry: U3, truncated, and the stream after it is withheld.
+            let zone = Scripted::serve(Box::new(|over, at, _| match (over, at) {
+                (Over::Udp, _) => Act::Truncate,
+                (Over::Tcp, 1) => Act::Code(Rcode::FORMERR),
+                (Over::Tcp, 2) => Act::Flipped([203, 0, 113, 1]),
+                (Over::Tcp, 3) => Act::Code(Rcode::REFUSED),
+                (Over::Tcp, _) => Act::Answer([203, 0, 113, 1]),
+            }))
+            .await;
+            let mut namespace =
+                Namespace::new(&[(ip(1), &root), (ip(2), &suffix)], Limits::default());
+            namespace.iteration.client = UpstreamClient::new()
+                .with_timeout(Duration::from_millis(300))
+                .with_case_randomisation(true);
+            namespace
+                .iteration
+                .routes
+                .push((IpAddr::V4(ip(3)), zone.address));
+
+            let failed = walked(&namespace).await;
+
+            assert!(
+                matches!(failed, Err(IterationError::Unresolvable { .. })),
+                "{failed:?}"
+            );
+            assert_eq!(zone.counts(), (3, 3), "datagrams and streams");
         }
 
         /// Both exchanges of a question with the option spend from the bound of the walk. Here the
