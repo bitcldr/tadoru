@@ -387,7 +387,12 @@ impl Bound {
 /// address serves both, so no operator reaches this path with one. Review asked
 /// for the guard here as well; this is why it is not.
 pub fn bind(address: SocketAddr) -> io::Result<Bound> {
-    let listener = std::net::TcpListener::bind(address)?;
+    // What `std::net::TcpListener::bind` does on Unix, with the IPv6 only option before the bind.
+    let socket = crate::listening_socket(address, socket2::Type::STREAM, socket2::Protocol::TCP)?;
+    socket.set_reuse_address(true)?;
+    socket.bind(&address.into())?;
+    socket.listen(128)?;
+    let listener = std::net::TcpListener::from(socket);
     // Tokio requires this of a listener it adopts, and a blocking accept inside
     // the runtime would stop the worker thread it ran on.
     listener.set_nonblocking(true)?;

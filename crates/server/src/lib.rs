@@ -30,6 +30,22 @@ mod testing;
 pub mod tls;
 pub mod udp;
 
+/// A socket of the family of `address`, not bound yet. An IPv6 socket is IPv6 only
+/// (`IPV6_V6ONLY`), so the kernel never hands it an IPv4 client in the mapped form
+/// `::ffff:192.0.2.1`, and it refuses a bind to a mapped address. Every listener of DNS opens
+/// its socket here (`04-blocking-and-first-deploy/05-client-identity.md`).
+pub(crate) fn listening_socket(
+    address: std::net::SocketAddr,
+    kind: socket2::Type,
+    protocol: socket2::Protocol,
+) -> io::Result<socket2::Socket> {
+    let socket = socket2::Socket::new(socket2::Domain::for_address(address), kind, Some(protocol))?;
+    if address.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    Ok(socket)
+}
+
 /// How long a listener that is making no progress waits before it tries again.
 ///
 /// Short, and review is the reason. A failed accept can take a connection out of
@@ -139,6 +155,7 @@ impl Failures {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -208,5 +225,31 @@ mod tests {
     #[test]
     fn a_full_descriptor_table_is_not_a_peer_error() {
         assert!(!is_peer_error(&busy()));
+    }
+
+    /// Every listener of DNS opens its IPv6 socket as IPv6 only, so each refuses a bind to an IPv4
+    /// address in the mapped form, and binds `::1`. The control is a plain IPv6 socket without the
+    /// option, which binds the mapped address on the same machine.
+    #[test]
+    fn every_ipv6_listener_is_ipv6_only() {
+        if !crate::testing::ipv6_loopback() {
+            return;
+        }
+        let mapped: std::net::SocketAddr = "[::ffff:127.0.0.1]:0".parse().unwrap();
+        let plain =
+            socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, None).unwrap();
+        plain.set_only_v6(false).unwrap();
+        assert!(
+            plain.bind(&mapped.into()).is_ok(),
+            "the control did not bind"
+        );
+
+        let loopback: std::net::SocketAddr = "[::1]:0".parse().unwrap();
+        for address in [mapped, loopback] {
+            let refused = address == mapped;
+            assert_eq!(udp::bind_all(address, 1).is_err(), refused, "udp {address}");
+            assert_eq!(tcp::bind(address).is_err(), refused, "tcp {address}");
+            assert_eq!(quic::bind(address).is_err(), refused, "quic {address}");
+        }
     }
 }

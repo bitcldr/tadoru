@@ -56,12 +56,16 @@ standard library answers "not unspecified" to it, so the rule asks the mapped fo
 Review found that spelling walking through.
 
 Every other IPv4 address written as an IPv6 address is refused as well, and that rule is the
-second review's. A socket bound to `::ffff:192.168.1.5` serves IPv4 traffic and reports each
+second review's. A socket bound to `::ffff:192.168.1.5` served IPv4 traffic and reported each
 client in the same mapped form. No IPv4 range holds a client of the other family. So an
-`allow_recursion` of IPv4 ranges holds none of those clients, and the listener refuses the whole
-network it serves. The alternative was to unmap each client address before the list reads it. That
+`allow_recursion` of IPv4 ranges held none of those clients, and the listener refused the whole
+network it served. The alternative was to unmap each client address before the list reads it. That
 was rejected, because the bypass list and the client table read the address too. One address then
 gets two answers, and one spelling per listener keeps a client in one family instead.
+
+Since then every IPv6 listener is IPv6 only (`IPV6_V6ONLY`), and such a socket cannot bind a mapped
+address at all. The refusal stays, because it names the IPv4 form while the file is read, rather
+than at the bind. A peer in the mapped form is dropped at the read (`05-client-identity.md`).
 
 Two reasons, and the second is the one people forget. A wildcard binds to an address the machine
 gains later, so a laptop that joins a public network starts answering on it. And a wildcard
@@ -640,8 +644,9 @@ it.
       whose target this server does not chase. A client outside the list reaches the zone lookup
       alone, with no blocking test and no built-in table between.
 - [x] An IPv4 address written as an IPv6 address refused as a `listen` entry, with its rows in
-      `manual/configuration.md` and `manual/troubleshooting.md`. A socket bound to one reports
-      every client in the mapped form, which no IPv4 range in the list holds.
+      `manual/configuration.md` and `manual/troubleshooting.md`. A socket bound to one reported
+      every client in the mapped form, which no IPv4 range in the list holds. Every IPv6 listener
+      is IPv6 only now, so such a bind fails as well (`05-client-identity.md`).
 - [x] `rebind_protection` and `rebind_allow` in `server.toml`, with the range table above and both
       IPv4-in-IPv6 forms.
 - [x] The rebinding check running before the answer reaches the cache, over the records the question

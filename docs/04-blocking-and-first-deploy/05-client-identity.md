@@ -363,11 +363,24 @@ content is keyed by the source and its settings rather than by a revision number
       key table cannot. How the name is read back out of the query log. That an `arrived_on` value
       nothing listens on is accepted and matches nothing. That a listening address belongs to one
       node of a cluster, while the file is the same on all of them.
-- [ ] The observed peer is read canonical once, where a transport builds the context of a query,
-      so an IPv4 peer that a dual-stack socket gives as `::ffff:192.0.2.1` is `192.0.2.1` for the
-      connection cap, the client table, recursion, the rate limits, ECS and the query log, as it
-      already is for `query_from` and a claimed address. This build refuses a wildcard or mapped
-      listener, so no transport gives such a peer yet (review of the `query_from` fix, QFC1-001).
+- [x] Every IPv6 listener is IPv6 only (`IPV6_V6ONLY`): UDP, TCP, DNS over TLS, DNS over HTTPS
+      and QUIC open their socket in `server::listening_socket`, and the doors of the API and the
+      console (`api::tcp::bind`) and the http-01 responder (`acme::responder::bind`) set the same
+      option before their bind. Such a socket takes no IPv4 traffic and refuses a bind to a
+      mapped address, so the kernel never gives it a real IPv4 client as `::ffff:192.0.2.1`.
+      Split from the line of review QFC1-001, after the plan pass found that unmapping a peer
+      gives a forged source the rules of an IPv4 address (MP-001).
+- [ ] The observed peer is read once, into `PeerAddress`, which cannot hold an address in
+      `::ffff:0:0/96`. On an IPv6 only socket such a peer is forged, so UDP and the TCP accept
+      drop it at the read, a DoQ stream and an HTTP/3 request close their connection, and
+      `dns_forged_peers_total` counts each by transport. `Observed.client` and
+      `QueryContext.client` take the type, so the connection cap, the client table, recursion,
+      the rate limits, ECS and the query log never read the mapped form.
+- [ ] The QUIC accept drops a mapped peer before the connection cap, with `Incoming::ignore`, and
+      a test moves a DoQ connection to a mapped path and sees it closed.
+- [ ] A claim in the mapped form, from a PROXY header or an HTTP header, meets ECS as the IPv4
+      address it holds: the outbound option is of family 1 at the IPv4 width, and an IPv4 trust
+      range honours its inbound option. NAT64 and the translated form are IPv6 (MP-002).
 
 ## Testing
 
