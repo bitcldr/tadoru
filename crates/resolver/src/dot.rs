@@ -106,7 +106,6 @@ impl Dot {
         write_limit: Duration,
         budget: &SocketBudget,
         sends: &Sends,
-        resend: bool,
     ) -> Result<Answer, UpstreamError> {
         let target = address.socket();
         // A message is at least a header, and the length prefix holds 65535 bytes at most.
@@ -192,10 +191,10 @@ impl Dot {
                     }
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
-                        // Once, where the connection answered before and the address has a send
-                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`). A frame that never left
-                        // goes again on its own permit, and one that left takes a second.
-                        if served && resend && !resent {
+                        // Once, where the connection answered before. The allowance of the
+                        // address holds the resend. A frame that never left goes again on its own
+                        // permit, and one that left takes a second.
+                        if served && !resent {
                             resent = true;
                             if first.sent() {
                                 again = Some(sends.take_resend(UpstreamProtocol::Tls, target)?);
@@ -866,7 +865,7 @@ pub(crate) mod tests {
             asking.spawn(async move {
                 let query = query(n);
                 (
-                    dot.ask(&address, &query, soon(), LIMIT, &PLENTY, sent(), true)
+                    dot.ask(&address, &query, soon(), LIMIT, &PLENTY, sent())
                         .await,
                     query,
                 )
@@ -910,7 +909,7 @@ pub(crate) mod tests {
         let client = Arc::clone(TlsClients::new(peer.roots.clone()).unwrap().dot());
         for dot in [Dot::new(Arc::clone(&client)), Dot::new(client)] {
             let query = query(1);
-            let asking = dot.ask(&peer.address, &query, soon(), LIMIT, &PLENTY, sent(), true);
+            let asking = dot.ask(&peer.address, &query, soon(), LIMIT, &PLENTY, sent());
             let serving = async {
                 let mut stream = peer.streams.recv().await.unwrap();
                 let frame = read_frame(&mut stream).await.unwrap();
@@ -943,28 +942,12 @@ pub(crate) mod tests {
         let mut peer = peer("other.example.test").await;
         let dot = dot(peer.roots.clone());
         let error = dot
-            .ask(
-                &peer.address,
-                &query(1),
-                soon(),
-                LIMIT,
-                &PLENTY,
-                sent(),
-                true,
-            )
+            .ask(&peer.address, &query(1), soon(), LIMIT, &PLENTY, sent())
             .await
             .unwrap_err();
         assert_eq!(error.label(), "certificate", "{error}");
         let error = dot
-            .ask(
-                &peer.address,
-                &query(2),
-                soon(),
-                LIMIT,
-                &PLENTY,
-                sent(),
-                true,
-            )
+            .ask(&peer.address, &query(2), soon(), LIMIT, &PLENTY, sent())
             .await
             .unwrap_err();
         assert_eq!(error.label(), "down", "{error}");
@@ -989,7 +972,7 @@ pub(crate) mod tests {
         let first = query(1);
         let (answer, mut stream) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent(), true),
+                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent()),
                 serving
             )
         })
@@ -1024,7 +1007,7 @@ pub(crate) mod tests {
         };
         let (answer, _stream) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, sent(), true),
+                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, sent()),
                 serving
             )
         })
@@ -1046,7 +1029,7 @@ pub(crate) mod tests {
         let first = query(1);
         let (answer, ()) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent(), true),
+                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent()),
                 serving
             )
         })
@@ -1070,7 +1053,7 @@ pub(crate) mod tests {
         let shortly = Instant::now() + Duration::from_millis(500);
         let (answer, (mut stream, frame)) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, shortly, LIMIT, &PLENTY, sent(), true),
+                dot.ask(&peer.address, &first, shortly, LIMIT, &PLENTY, sent()),
                 serving
             )
         })
@@ -1114,7 +1097,7 @@ pub(crate) mod tests {
         };
         let (answer, ()) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, sent(), true),
+                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, sent()),
                 serving
             )
         })
@@ -1132,7 +1115,7 @@ pub(crate) mod tests {
             let dot = dot.clone();
             let address = peer.address.clone();
             asking.spawn(async move {
-                dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent(), true)
+                dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent())
                     .await
             });
         }
@@ -1141,15 +1124,7 @@ pub(crate) mod tests {
             read_frame(&mut stream).await.unwrap();
         }
         let error = dot
-            .ask(
-                &peer.address,
-                &query(2),
-                soon(),
-                LIMIT,
-                &PLENTY,
-                sent(),
-                true,
-            )
+            .ask(&peer.address, &query(2), soon(), LIMIT, &PLENTY, sent())
             .await
             .unwrap_err();
         assert_eq!(error.label(), "busy", "{error}");
@@ -1340,7 +1315,7 @@ pub(crate) mod tests {
         };
         let (answer, mut stream) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent(), true),
+                dot.ask(&peer.address, &first, soon(), LIMIT, &PLENTY, sent()),
                 serving
             )
         })
@@ -1357,7 +1332,7 @@ pub(crate) mod tests {
         let second = query(2);
         let (lost, ()) = within(async {
             tokio::join!(
-                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, &sends, true),
+                dot.ask(&peer.address, &second, soon(), LIMIT, &PLENTY, &sends),
                 closing
             )
         })
@@ -1629,11 +1604,11 @@ pub(crate) mod tests {
         let (peer, upstream) = answering().await;
         let dot = dot(peer.roots.clone());
         let address = upstream.addresses()[0].clone();
-        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent(), true))
+        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent()))
             .await
             .unwrap();
         let old = without_port_of(&dot, &address);
-        within(dot.ask(&address, &query(2), soon(), LIMIT, &PLENTY, sent(), true))
+        within(dot.ask(&address, &query(2), soon(), LIMIT, &PLENTY, sent()))
             .await
             .unwrap();
         assert_eq!(peer.accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1657,7 +1632,7 @@ pub(crate) mod tests {
             let (dot, address, budget, first) =
                 (dot.clone(), address.clone(), budget.clone(), first.clone());
             async move {
-                dot.ask(&address, &first, soon(), LIMIT, &budget, sent(), true)
+                dot.ask(&address, &first, soon(), LIMIT, &budget, sent())
                     .await
             }
         });
@@ -1666,7 +1641,7 @@ pub(crate) mod tests {
         without_port_of(&dot, &address);
 
         let refused = dot
-            .ask(&address, &query(2), soon(), LIMIT, &budget, sent(), true)
+            .ask(&address, &query(2), soon(), LIMIT, &budget, sent())
             .await
             .unwrap_err();
         assert_eq!(refused.label(), "no_sockets_left", "{refused}");
@@ -1688,7 +1663,7 @@ pub(crate) mod tests {
         };
         let (answer, _stream) = within(async {
             tokio::join!(
-                dot.ask(&address, &third, soon(), LIMIT, &budget, sent(), true),
+                dot.ask(&address, &third, soon(), LIMIT, &budget, sent()),
                 serving
             )
         })
@@ -1718,7 +1693,7 @@ pub(crate) mod tests {
         let (peer, upstream) = answering().await;
         let dot = dot(peer.roots.clone());
         let address = upstream.addresses()[0].clone();
-        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent(), true))
+        within(dot.ask(&address, &query(1), soon(), LIMIT, &PLENTY, sent()))
             .await
             .unwrap();
         assert_eq!(open().as_deref(), Some("1"));
