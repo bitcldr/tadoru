@@ -6771,6 +6771,7 @@ mod put_clients_tests;
 #[path = "routes/check_clients_tests.rs"]
 mod check_clients_tests;
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -8787,6 +8788,7 @@ mod tests {
 
     /// Each row names what it changed, a refused one too, by file and setting. A row whose ledger
     /// holds nothing for it, as a row from before migration 16, has no `changed` key, not `null`.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn each_row_names_what_it_changed() {
         let (dir, router, _) = served();
@@ -8814,6 +8816,7 @@ mod tests {
     /// The state and the record of a row decide too: a kept row that says `failed` reads false,
     /// and the same row at `received`, with its record, reads true. A row with a directory and no
     /// record reads false, and so does a refused change, which made no generation.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn restorable_needs_a_record_and_a_row_that_did_not_fail() {
         let (dir, router, _) = served();

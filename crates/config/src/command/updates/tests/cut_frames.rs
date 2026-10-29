@@ -1,6 +1,7 @@
 //! The cut of a journal whose kept frames the writer of today would not write: a point past the
 //! highest sequence that the ledger records (`10-dynamic-updates-later.md`, a cut that keeps a frame
 //! past `MAX_FRAME`).
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 
@@ -9,6 +10,7 @@ use super::*;
 /// marks the zone at the base and at the first frame, so the files, which hold no update, are the
 /// zone at the base, and the frames past it replay onto them. Gives the directory, the id of the
 /// journal, and the checksums of its frames as they were written.
+#[cfg(debug_assertions)]
 fn rebased(base: u64) -> (tempfile::TempDir, [u8; 16], Vec<[u8; 32]>) {
     let (dir, first) = three("whole");
     let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
@@ -35,6 +37,7 @@ fn rebased(base: u64) -> (tempfile::TempDir, [u8; 16], Vec<[u8; 32]>) {
 /// says or makes anything (plan pass CBP-002). The journal holds whole frames at `i64::MAX` and one
 /// past it, and its last good frame is the one past it. The refusal names `--at`. The control: a
 /// cut at `i64::MAX` is decided and made, keeps one frame, and starts.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_past_the_highest_sequence_of_the_ledger_is_refused() {
     let base = u64::try_from(i64::MAX).unwrap() - 1;
@@ -266,6 +269,7 @@ fn a_new_journal_that_no_row_names_goes_aside_unread() {
 /// the ledger names it, goes aside at the next run, which decides the cut again and makes it with
 /// one audit row. The torn copy is in `updates.jnl.replaced`, the old journal in
 /// `updates.jnl.replaced.2`, and a start serves the cut.
+#[cfg(debug_assertions)]
 #[test]
 fn a_copy_cut_short_by_a_crash_goes_aside_and_the_cut_is_made_again() {
     let (dir, first) = three("damaged");

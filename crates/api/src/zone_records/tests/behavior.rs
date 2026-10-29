@@ -1,6 +1,7 @@
 //! Tests of the handler of the record route: the bound of the readings, the lookups and the
 //! admission of writers, a row that does not read, `If-Match`, a pending row of another writer,
 //! and the deadline (task 10h).
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
@@ -55,6 +56,7 @@ async fn a_settled_repeat_takes_no_place_among_the_writers() {
 
 /// The command of the change of `key` in `zone`, kept apart from its zone in the ledger, so its
 /// row does not read: a second connection deletes its row of `command_zones`.
+#[cfg(debug_assertions)]
 pub(super) fn damage(dir: &tempfile::TempDir, manager: &config::ConfigManager) {
     let command = changes(manager).pop().unwrap();
     let store = state::ControlStore::open(&dir.path().join("state")).unwrap();
@@ -71,6 +73,7 @@ pub(super) fn damage(dir: &tempfile::TempDir, manager: &config::ConfigManager) {
 /// alone never answer it, and hold nothing, so a change of another zone lands after. With a place,
 /// the lookup under the lock answers `500` `row-unread` and holds every zone, so the change of
 /// another zone is refused (review of the plan of task 10, T10P-007).
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_row_that_does_not_read_is_answered_under_the_lock_alone() {
     let (dir, state, manager) = four_zones_state(Role::Operator);

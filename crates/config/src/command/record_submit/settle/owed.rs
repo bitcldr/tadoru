@@ -631,6 +631,7 @@ fn kept_problem(problem: &str) -> &str {
 #[cfg(test)]
 mod writers;
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -1160,6 +1161,7 @@ mod tests {
 
     /// A row that the ledger settled otherwise, and a place that another command holds, stop the
     /// zone at a try, with the reason word for word, and the entry goes.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_try_that_disagrees_stops_the_zone() {
         for case in ["otherwise", "held"] {
@@ -1206,6 +1208,7 @@ mod tests {
     /// failed with a problem that is only a start of the owed one, the zone stops. A problem
     /// longer than the ledger keeps ends as owed where the ledger holds it cut. A read of the
     /// places that fails once is read again, and one that fails twice leaves the result owed.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_try_after_the_audit_took_the_row() {
         let long = "€".repeat(1400);
@@ -1676,6 +1679,7 @@ mod tests {
 
     /// The body of the settlement is built from the row that the ledger passes to it: a row
     /// whose outcomes changed after the first read gives the body of the outcomes it holds then.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_body_of_a_change_with_no_version_known_comes_from_the_row_of_the_ledger() {
         let (row, _, _) = landing(|served| served);
@@ -1723,6 +1727,7 @@ mod tests {
     /// with another version or another body, a row settled another way, and a row gone while its
     /// command waits, stop the zone. The clock is read only where the ledger compares a
     /// settlement.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_row_of_a_change_with_no_version_known_binds_the_try() {
         for case in [

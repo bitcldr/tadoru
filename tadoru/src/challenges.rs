@@ -247,6 +247,7 @@ pub(crate) fn report(reconciled: &Reconciled, out: &mut dyn Write) -> std::io::R
     Ok(())
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -463,6 +464,7 @@ mod tests {
     /// that is received, or that failed and is still held, stays, and its record is listed,
     /// because the recovery of a start can settle such an add as failed and its removal then
     /// proves nothing. The line of an add that its removal let go goes, and its record is listed.
+    #[cfg(debug_assertions)]
     #[test]
     fn only_the_line_of_an_activated_add_hides_its_record() {
         let dir = tempfile::tempdir().unwrap();
@@ -532,6 +534,7 @@ mod tests {
 
     /// A held add that the ledger keeps without its record in words gets no line, the report names
     /// it by its id, and the reconcile goes on.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_held_add_without_words_is_named_and_gets_no_line() {
         let dir = tempfile::tempdir().unwrap();

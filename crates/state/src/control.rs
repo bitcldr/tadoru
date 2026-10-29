@@ -513,6 +513,7 @@ impl ControlStore {
     /// Recovery has to cope with rows an earlier version or an interrupted run
     /// left behind, and the only way to test that is to write one.
     #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn lock_for_tests(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.lock()
     }
@@ -520,12 +521,23 @@ impl ControlStore {
     /// Stage `id` with `generation` whatever its record holds, for a test that forges a record.
     /// [`ControlStore::stage`] writes a record once, and nothing else in the server writes one.
     #[doc(hidden)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn stage_again_for_tests(&self, id: &CommandId, generation: &[u8]) {
         let _ = self.lock().execute(
             "UPDATE commands SET state = ?2, generation = ?3 WHERE id = ?1",
             params![id.as_str(), CommandState::Staged.label(), generation],
         );
     }
+
+    /// A build without debug assertions holds neither hook above. Twins of their names make such a
+    /// build fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn lock_for_tests(&self) {}
+
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn stage_again_for_tests(&self) {}
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A poisoned lock means a thread panicked holding it. The database is

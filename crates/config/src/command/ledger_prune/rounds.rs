@@ -4,6 +4,7 @@
 //! and the cutoff are those of the server.
 
 #![allow(clippy::unwrap_used)]
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::time::Instant;
 
@@ -19,6 +20,7 @@ const NOW: i64 = 50 + 90 * 86_400 + 10;
 /// A manager that serves `example.test`, with `window` rows of `record_changes` past their window,
 /// `audit` old commands of the audit that no journal pins, and `ledger` updates that finished at
 /// 100, stamped at `stamp` or with no stamp.
+#[cfg(debug_assertions)]
 fn backlog(
     window: usize,
     audit: u8,
@@ -67,6 +69,7 @@ fn backlog(
     (dir, manager)
 }
 
+#[cfg(debug_assertions)]
 fn ledger_left(manager: &ConfigManager) -> i64 {
     manager
         .control
@@ -112,6 +115,7 @@ fn events(given: &[(PruneKind, usize)]) -> Vec<PruneEvent> {
 /// past the hold, a tick runs window, audit, ledger, then window and ledger in turn, for ten
 /// batches: the ledger takes four of 100 rows, the window five of 100, and the audit its one
 /// (ADR-163, ADR-166 point 3). Break: a delete of the ledger past 100 rows.
+#[cfg(debug_assertions)]
 #[test]
 fn the_ledger_takes_its_share_of_a_tick() {
     use PruneKind::{Audit, Ledger, Window};
@@ -141,6 +145,7 @@ fn the_ledger_takes_its_share_of_a_tick() {
 /// Once the window and the audit are out of the tick, the ledger takes the batches that are
 /// left, until a batch with no more to do puts it out too. Break: a ledger batch that never says
 /// more, which puts the ledger out after its first 100 deletes.
+#[cfg(debug_assertions)]
 #[test]
 fn the_ledger_takes_more_once_the_others_are_out() {
     use PruneKind::{Audit, Ledger, Window};
@@ -167,6 +172,7 @@ fn the_ledger_takes_more_once_the_others_are_out() {
 /// The start runs one batch of the ledger, the first of the process, which sets the frame: it
 /// stamps 1,000 rows of a backlog of 4,500 with no stamp, and deletes none, as the start hold says.
 /// Break: a start that deletes by the time of finish.
+#[cfg(debug_assertions)]
 #[test]
 fn the_start_stamps_one_batch_of_the_ledger_and_deletes_nothing() {
     use PruneKind::{Audit, Ledger, Window};
@@ -181,6 +187,7 @@ fn the_start_stamps_one_batch_of_the_ledger_and_deletes_nothing() {
 
 /// At a tick past the hold, a row stamped 1 s before the frame time less 7 days and 1 hour goes,
 /// and one stamped at it stays. Break: the cutoff taken as closed.
+#[cfg(debug_assertions)]
 #[test]
 fn a_tick_takes_the_rows_past_the_cutoff_alone() {
     let (_dir, manager) = backlog(0, 0, 0, None);
@@ -218,6 +225,7 @@ fn a_tick_takes_the_rows_past_the_cutoff_alone() {
 /// nothing: 2,500 rows with no stamp take three batches of stamps, and after a restart 2,500 stamps
 /// 100 days ahead take three batches of caps, each tick ending at the short batch (review L2S-001).
 /// Break: `more` read as the delete of 100 alone.
+#[cfg(debug_assertions)]
 #[test]
 fn the_ledger_stays_in_a_tick_while_it_stamps_or_caps() {
     use PruneKind::{Audit, Ledger, Window};

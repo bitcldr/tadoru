@@ -87,6 +87,7 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -105,6 +106,7 @@ mod tests {
     /// A command of a record change whose row left, kept as audit, of zone `example-test`, with
     /// its place at `sequence` of `journal`, as a start and a settlement leave it, at 50. The place
     /// replaces the place of another command there, such as the update of [`serving_a_journal`].
+    #[cfg(debug_assertions)]
     fn kept(manager: &ConfigManager, n: u8, (journal, sequence): ([u8; 16], u64)) -> CommandId {
         let command = state::RecordKey::new([0x40; 16]).command([n; 16]).unwrap();
         let connection = manager.control.lock_for_tests();
@@ -157,6 +159,7 @@ mod tests {
     /// The audit takes an old command whose place no journal of the running revision pins, and
     /// keeps an old command at the place of the update in the current journal, in one batch.
     /// Break: the audit with empty bases, which takes both.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_audit_takes_the_old_commands_that_no_journal_pins() {
         let (_dir, manager, journal) = serving_a_journal();
@@ -184,6 +187,7 @@ mod tests {
     /// delete and right after it, with no other thread and no sleep: the delete is the one call
     /// between the two, so the lock is held through its commit. Breaks: the clock read before the
     /// lock; the lock let go between the bases and the delete (T9P-003, T9P-007, review R9C-004).
+    #[cfg(debug_assertions)]
     #[test]
     fn the_audit_holds_the_lock_from_its_bases_to_its_commit() {
         let (_dir, manager, _journal) = serving_a_journal();
@@ -221,6 +225,7 @@ mod tests {
     /// One tick builds the bases once and runs one batch of the audit, whatever its backlog, while
     /// the window takes its batches. Breaks: the audit again in a round; the bases built for each
     /// batch (T9P-006).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_tick_builds_the_bases_once_and_takes_one_audit_batch() {
         let (_dir, manager, _journal) = serving_a_journal();
@@ -244,6 +249,7 @@ mod tests {
     /// A zone that a rollback lists with no anchor pins its journals from 0 (ADR-162): its old
     /// command at the first place of its journal stays, while an old command that no journal pins
     /// goes.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_listed_zone_keeps_its_old_commands_from_zero() {
         use crate::command::updates::tests::{generation, note};
@@ -270,6 +276,7 @@ mod tests {
     /// the configuration, which a restore submits, lists the zone with no anchor. The journal that
     /// the ledger still knows pins from 0, so its old command stays, as ADR-162 has it (review
     /// R9C-002). Break: the rule of ADR-095 that such a journal pins nothing.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_zone_listed_by_an_adoption_keeps_the_commands_of_its_lost_journal() {
         use crate::command::updates::tests::journal as journal_file;
@@ -301,6 +308,7 @@ mod tests {
     /// goes on: a journal whose header does not read, and no configuration published. The failure
     /// carries the detail of the bases, not the text of a Rust type (review R9N-007). Break: an
     /// audit with the bases it could read.
+    #[cfg(debug_assertions)]
     #[test]
     fn bases_that_do_not_read_keep_every_audit_command() {
         use crate::command::updates::tests::journal;
@@ -348,6 +356,7 @@ mod tests {
 
     /// A batch that panics with the lock held lets the lock go as it unwinds, the rounds give its
     /// event, and the next batch takes the lock and runs (plan 2 of task 9, section 3).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_batch_that_panics_lets_the_next_batch_run() {
         let (_dir, manager, _journal) = serving_a_journal();
@@ -380,6 +389,7 @@ mod tests {
     /// published, takes an old command that no journal pins and keeps one that the replayed chain
     /// pins. Before the replay, the audit has no revision to read and deletes nothing (task 9b).
     /// Break: the batch of the start before the replay.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_start_prunes_after_the_recovery_and_the_replay() {
         use crate::command::updates::tests::restarted_with;
@@ -443,6 +453,7 @@ mod tests {
     /// A real batch of the audit that panics after its commit, with the lock still held, as the
     /// drop that publishes the view can: the rounds keep the count of the commit, and end with the
     /// panic (review F9-002). Break: the batch built after the lock goes.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_panic_after_the_commit_of_the_audit_keeps_its_count() {
         let (_dir, manager, _journal) = serving_a_journal();
@@ -482,6 +493,7 @@ mod tests {
     /// A zone listed with no anchor pins its old commands from 0, and they count against the
     /// pinned bound of the whole server: a change of the journal of another zone meets
     /// `PinnedServer` (ADR-162, review F9-005).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_listed_zone_counts_against_the_pinned_bound_of_the_server() {
         use crate::command::updates::tests::{generation, note};

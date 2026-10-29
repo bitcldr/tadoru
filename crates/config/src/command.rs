@@ -6150,6 +6150,7 @@ fn crash_point(at: CrashBefore) {
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -6961,6 +6962,7 @@ mod tests {
     /// the same content make revision 1's record verify against revision 2's directory,
     /// so without the check a start would verify one generation and serve another.
     /// Found by review.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_record_about_another_revision_says_nothing_about_this_one() {
         let (_dir, manager) = manager();
@@ -7336,6 +7338,7 @@ mod tests {
     /// Both ways a record stops the walk, because the code paths differ: one record
     /// names a parent that is not a smaller number, and one says nothing about the
     /// revision it is filed under.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_broken_parent_chain_stops_pruning() {
         // A parent is allocated before its child, so only a record this server did not
@@ -7512,6 +7515,7 @@ mod tests {
 
     /// A record of the running revision that does not read is a failure of the store, not a stale
     /// tag: the tag cannot be checked (ET1-007).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_record_that_does_not_read_is_no_stale_tag() {
         let (_dir, manager) = manager();
@@ -7542,6 +7546,7 @@ mod tests {
     /// A running revision whose row is gone, whose row holds no generation, or whose record names
     /// another revision cannot check a tag: each is a failure of the store, and not a stale tag
     /// (ETC2-001).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_running_revision_with_no_record_is_no_stale_tag() {
         let cases = [
@@ -7746,6 +7751,7 @@ mod tests {
     /// included file that changed, an apex that changed (also where the config root already holds
     /// the new apex), files a restore puts back, and a zone made again over a kept journal. A
     /// rollback over a running record that cannot be read lists even an empty journal.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_generation_records_the_marks_of_each_journal() {
         // The marks of the journal across a hand edit of a dynamic zone.
@@ -8224,6 +8230,7 @@ mod tests {
 
     /// A crash between the flip and the record is finished at startup, and
     /// nothing is applied twice.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_command_left_staged_is_finished_at_startup() {
         let (_dir, manager) = manager();
@@ -8278,6 +8285,7 @@ mod tests {
     /// running. The recovery finishes it as activated, without the checks. A preflight that refuses
     /// now cannot write off a revision that the server serves. Review found the checks running
     /// there. The preflight stands for every check, because the generation holds no journal.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_command_staged_after_its_flip_skips_the_preflight() {
         let (dir, manager) = manager();
@@ -8423,6 +8431,7 @@ mod tests {
 
     /// A staged command whose record cannot be read is failed with the reason,
     /// and does not stop the commands after it or the server.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_staged_command_that_cannot_be_finished_is_failed_and_does_not_block() {
         let (_dir, manager) = manager();
@@ -8721,6 +8730,7 @@ mod tests {
     /// Command A flips and its step 5 fails, so its row stays `staged`.
     /// Command B then succeeds. Activating A at the next start would put A's
     /// configuration back over B's. Found by review.
+    #[cfg(debug_assertions)]
     #[test]
     fn recovery_does_not_put_an_overtaken_command_back() {
         let (_dir, manager) = manager();
@@ -11803,6 +11813,7 @@ mod tests {
     /// A generation the last run staged is not activated when this machine cannot
     /// serve it now. The pointer stays where it is, so the server starts on what it
     /// was running, and the row says why.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_staged_generation_this_machine_cannot_serve_is_written_off() {
         let (_dir, manager) = manager();

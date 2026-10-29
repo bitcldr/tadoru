@@ -298,6 +298,7 @@ fn plan(acme: &config::Acme) -> acme::order::Plan {
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -517,6 +518,7 @@ mod tests {
     /// A retry of an add whose outcome was lost gets the answer of its row, whatever its name
     /// places now: the add applied while the ledger took its place alone, the name left
     /// `acme_names`, and the retry with the same id is unsettled rather than refused.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_retry_of_an_add_answers_from_its_row() {
         let (dir, manager, live) = served();

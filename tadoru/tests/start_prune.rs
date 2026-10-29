@@ -4,6 +4,7 @@
 //! the prunes of the start and before the timer, and the finished row that waited has its stamp.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 mod common;
 
@@ -71,6 +72,7 @@ fn steps_until(steps: &Receiver<String>, last: &str) -> Vec<String> {
     seen
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn the_start_stamps_the_ledger_before_the_timer_of_the_ticks() {
     let dir = tempfile::tempdir().unwrap();

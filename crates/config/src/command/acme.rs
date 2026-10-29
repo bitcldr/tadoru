@@ -510,6 +510,7 @@ fn outcome_of(result: Result<UpdateDone, UpdateFailed>, removal: bool) -> AcmeOu
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -1070,6 +1071,7 @@ mod tests {
     /// An add whose outcome the ledger does not take is served, and the ledger takes its place
     /// alone. Its row waits for the recovery, so it is unsettled rather than applied, and a retry of
     /// its id is unsettled too.
+    #[cfg(debug_assertions)]
     #[test]
     fn an_add_that_the_ledger_did_not_finish_is_unsettled() {
         let (_dir, manager, live) = serving();
@@ -1099,6 +1101,7 @@ mod tests {
     /// `received`, so the removal is unsettled, writes no row, and the record and its hold stay.
     /// A repeat of the add answers from its row, whatever its name places now: unsettled while it
     /// waits, and refused for good for an id of another command.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_removal_waits_for_an_add_that_has_no_outcome_yet() {
         let (_dir, manager, live) = serving();
@@ -1168,6 +1171,7 @@ mod tests {
     /// A repeat of an add answers from its row only for the same record: an id of an applied add
     /// asked for another value is refused for good. A failed row whose reason is missing, or does
     /// not read, is unsettled.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_repeat_answers_for_its_own_record_alone() {
         let (_dir, manager, live) = serving();
@@ -1221,6 +1225,7 @@ mod tests {
 
     /// The recovery of a start finds a transaction by the id and the record together. A row whose
     /// entry names another record does not take the transaction of its id, and is discarded.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_recovery_finds_a_record_by_its_id_and_its_content() {
         for tampered in [false, true] {
@@ -1267,6 +1272,7 @@ mod tests {
 
     /// A transaction that the recovery finds at the place of another command is not finished, and
     /// the add stays held, because its record can stand in the journal.
+    #[cfg(debug_assertions)]
     #[test]
     fn an_add_whose_place_another_command_holds_stays_held() {
         let (dir, manager, live) = serving();
@@ -1296,6 +1302,7 @@ mod tests {
 
     /// A row of origin `acme` without its entry is a ledger that cannot be read: the start refuses
     /// rather than look for its transaction by its id alone.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_challenge_record_without_its_entry_refuses_the_start() {
         let (dir, manager, live) = serving();
@@ -1492,6 +1499,7 @@ mod tests {
 
     /// A zone that owes the result of a change of records takes no record of a challenge: the
     /// order is tried again, and nothing is written.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_zone_that_owes_a_result_takes_no_challenge() {
         let (_dir, manager, live) = serving();

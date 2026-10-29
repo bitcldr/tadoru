@@ -17,6 +17,7 @@
 //! batch of the process.
 
 #![allow(clippy::unwrap_used)]
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::time::{Duration, Instant};
 
@@ -135,6 +136,7 @@ impl Seen {
 }
 
 impl Run {
+    #[cfg(debug_assertions)]
     fn new(seed: u64) -> Self {
         let (dir, manager) = manager();
         drop(manager);
@@ -177,6 +179,7 @@ impl Run {
     }
 
     /// A new process, with a wall clock off by one of the errors that the reviews named.
+    #[cfg(debug_assertions)]
     fn start(&mut self) {
         let day = i64::try_from(DAY).unwrap();
         let error = match self.seeded.below(6) {
@@ -203,6 +206,7 @@ impl Run {
     }
 
     /// `count` terminal rows of random origins that commit now, through another connection.
+    #[cfg(debug_assertions)]
     fn write(&mut self, count: usize) {
         let connection = self.writer.lock_for_tests();
         connection.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -238,6 +242,7 @@ impl Run {
     }
 
     /// A standing row written again with a terminal state, or a held add let go.
+    #[cfg(debug_assertions)]
     fn touch(&mut self) {
         let standing: Vec<usize> = (0..self.rows.len())
             .filter(|at| self.rows[*at].stands)
@@ -277,6 +282,7 @@ impl Run {
 
     /// One batch of the process, at a wall time with its error and a step now and then, then the
     /// checks. Its marks and deletes, and whether it said more.
+    #[cfg(debug_assertions)]
     fn batch(&mut self) -> (Marked, usize, bool) {
         let step = match self.seeded.below(8) {
             0 => i64::try_from(self.seeded.below(20 * DAY)).unwrap() - 10 * 86_400,
@@ -309,6 +315,7 @@ impl Run {
     }
 
     /// The checks of a batch at the frame time `time`.
+    #[cfg(debug_assertions)]
     fn check(&mut self, time: i64, past_hold: bool, more: bool) {
         let connection = self.writer.lock_for_tests();
         let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
@@ -361,6 +368,7 @@ impl Run {
     }
 
     /// Batches until one says no more, at most `bound`.
+    #[cfg(debug_assertions)]
     fn drain(&mut self, bound: usize) {
         for _ in 0..bound {
             if !self.batch().2 {
@@ -373,6 +381,7 @@ impl Run {
 
 /// One random run of `steps` steps for `seed`, then a last process that runs past its hold and
 /// drains: every row that is not held goes.
+#[cfg(debug_assertions)]
 fn run(seed: u64, steps: usize) -> Seen {
     let mut run = Run::new(seed);
     run.start();
@@ -447,6 +456,7 @@ fn run(seed: u64, steps: usize) -> Seen {
 /// often enough to matter, before the last process (review L2T-003). Breaks: B6 and B9 of plan 3
 /// (the cap left out), which fail convergence after a frame ahead; B8 (the stamp left out), which
 /// fails progress; and the start hold left out, which fails safety after a restart.
+#[cfg(debug_assertions)]
 #[test]
 fn the_ledger_keeps_safety_progress_convergence_and_deletion() {
     let mut all = Seen::default();
@@ -477,6 +487,7 @@ fn the_ledger_keeps_safety_progress_convergence_and_deletion() {
 /// cutoff of 7 days and 1 hour of the monotonic clock passes about 3,300 s after 7 days, so the
 /// bound has room for the batches (review L2T-004). Break: the margin left out of the cutoff,
 /// which takes the rows about 5 minutes early.
+#[cfg(debug_assertions)]
 #[test]
 fn the_margin_covers_a_monotonic_clock_500_ppm_fast() {
     let mut run = Run::new(99);
@@ -510,6 +521,7 @@ fn the_margin_covers_a_monotonic_clock_500_ppm_fast() {
 /// one, 30 days ahead, at 1.0005, finds the stamps far below its cutoff, so only its hold keeps
 /// the rows: batches every 60 s from an hour before 7 days take none before 7 days of real time,
 /// and all before 7 days and 2 hours. Break: the hold of 7 days alone, with no margin.
+#[cfg(debug_assertions)]
 #[test]
 fn the_margin_of_the_hold_covers_a_monotonic_clock_500_ppm_fast() {
     let mut run = Run::new(98);

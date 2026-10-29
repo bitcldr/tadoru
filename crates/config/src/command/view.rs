@@ -629,6 +629,7 @@ impl<T> std::ops::DerefMut for CountedGuard<'_, T> {
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -724,6 +725,7 @@ mod tests {
     /// view gives the same version. A record of the same revision with another nonce, as after a
     /// restore that brings the revision number back, gives the same version where the files and
     /// the journal are the same. A zone that the view does not hold has none.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_version_names_the_inputs_of_the_zone() {
         let (_dir, manager) = serving();
@@ -1049,6 +1051,7 @@ mod tests {
     /// base of its header where the marks of the revision do not name the journal. The head is
     /// set alone, and the snapshot stays, so this holds the inputs of the hash and nothing that the
     /// zone serves.
+    #[cfg(debug_assertions)]
     #[test]
     fn each_part_of_a_head_moves_the_version() {
         let (_dir, manager) = serving();
@@ -1356,6 +1359,7 @@ mod tests {
     /// The identity of the record of the running revision comes from the view, and it is the one
     /// that the ledger gives. A record that changed under the view, which no code writes, is read
     /// again only by a view built again. A revision with no record has none (ADR-099).
+    #[cfg(debug_assertions)]
     #[test]
     fn the_identity_of_a_record_comes_from_the_view_or_the_ledger() {
         let (_dir, manager) = serving();
@@ -1392,6 +1396,7 @@ mod tests {
     }
 
     /// Point the generation of the record of `revision` at `generation`, or at nothing.
+    #[cfg(debug_assertions)]
     fn set_record(manager: &ConfigManager, revision: u64, generation: Option<Vec<u8>>) {
         manager
             .control
@@ -1405,6 +1410,7 @@ mod tests {
 
     /// A record of the live revision that is missing, or that names another revision, gives a
     /// view whose states do not read, rather than a zone that reads as healthy.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_record_that_is_missing_or_names_another_revision_gives_no_states() {
         for case in ["missing", "another revision"] {
@@ -1428,6 +1434,7 @@ mod tests {
     /// A read of the record that failed once is not kept: the next writer of the same revision
     /// reads it again, even one that changes nothing, and its view reads. Review found one failed
     /// read kept for every view of the revision.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_record_that_failed_to_read_once_reads_again_at_the_next_writer() {
         let (_dir, manager) = serving();

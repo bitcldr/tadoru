@@ -1,5 +1,6 @@
 //! Tests of the era of record changes that a restore moves up, so no stored answer of the archive
 //! answers again (ADR-095 Decision 10, task 2c4b of `07-zone-types.md`).
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::num::NonZeroU64;
 
@@ -82,6 +83,7 @@ fn start(
 /// Write the three rows that a restore has to close into the ledger of `root`: a settled row of
 /// key 1, a pending row of key 2, and an `applied` row of key 3 whose command waits for the repair
 /// at `received`, as a writer that broke the order would leave it.
+#[cfg(debug_assertions)]
 fn three_rows(root: &Path) {
     let control = state::ControlStore::open(root).unwrap();
     assert!(matches!(
@@ -176,6 +178,7 @@ fn era_of(root: &Path) -> u64 {
 /// backup and in the staged archive; after the restore the era is the archive's plus one, the
 /// settled key is new, and the pending key and the key that waits for the repair are owed to
 /// the recovery. The restore prints no line about the era.
+#[cfg(debug_assertions)]
 #[test]
 fn a_restore_closes_the_stored_answers_of_its_archive() {
     let (dir, roots) = adopted();
@@ -195,6 +198,7 @@ fn a_restore_closes_the_stored_answers_of_its_archive() {
 
 /// The live era does not decide the result, the archive's does: a live ledger whose era is at its
 /// maximum takes an archive at era 1, which comes back at 2.
+#[cfg(debug_assertions)]
 #[test]
 fn the_era_of_the_archive_decides_it_not_the_live_one() {
     let (dir, roots) = adopted();
@@ -212,6 +216,7 @@ fn the_era_of_the_archive_decides_it_not_the_live_one() {
 
 /// An archive whose era is at its maximum is refused before anything is replaced, on the preview
 /// and with `--yes`, with no mark left: the restore cannot close its stored answers.
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_at_the_maximum_era_is_refused_before_anything_is_replaced() {
     let (dir, roots) = adopted();
@@ -245,6 +250,7 @@ fn an_archive_at_the_maximum_era_is_refused_before_anything_is_replaced() {
 
 /// An archive that holds a row of an era past its own is refused before anything is replaced:
 /// a move would make that row current.
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_a_future_era_is_refused() {
     let (dir, roots) = adopted();
@@ -307,6 +313,7 @@ pub(super) fn archive_with_no_ledger(roots: &Roots, archive: &Path) {
 /// An archive with no `control.sqlite` replaces no ledger and deletes none, so the ledger here
 /// stays, and the restore closes its stored answers: rows of era 2 are closed at era 3, and the
 /// preview moves nothing. Review found them left open, because the test had no rows (E4-001).
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_no_ledger_closes_the_answers_of_the_ledger_here() {
     let (dir, roots) = adopted();
@@ -329,6 +336,7 @@ fn an_archive_with_no_ledger_closes_the_answers_of_the_ledger_here() {
 
 /// Where the ledger here cannot be closed and the archive carries none, the restore refuses
 /// before its mark, and replaces nothing.
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_no_ledger_over_a_ledger_at_its_maximum_is_refused() {
     let (dir, roots) = adopted();
@@ -353,6 +361,7 @@ fn an_archive_with_no_ledger_over_a_ledger_at_its_maximum_is_refused() {
 /// Where `control.sqlite` here is a link, to a ledger elsewhere or to nothing, an archive with no
 /// ledger is refused before the mark, and the restore opens, makes and moves nothing through the
 /// link. Review found the link followed (F4-003).
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_no_ledger_over_a_linked_ledger_is_refused() {
     for dangling in [false, true] {
@@ -438,6 +447,7 @@ fn an_archive_with_a_ledger_over_a_linked_ledger_is_refused() {
 /// An archive whose ledger has a trigger that aborts the move of the era, or ignores it, is
 /// refused before anything is replaced, on the preview and with `--yes`, with no mark left: the
 /// restore could not close its stored answers. Review found both passing the check (E4C-002).
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_whose_ledger_keeps_the_era_from_moving_is_refused() {
     for raise in ["RAISE(ABORT, 'no move')", "RAISE(IGNORE)"] {
@@ -471,6 +481,7 @@ fn an_archive_whose_ledger_keeps_the_era_from_moving_is_refused() {
 }
 
 /// The three rows of [`three_rows`], of the keys `base + 1` to `base + 3`.
+#[cfg(debug_assertions)]
 fn three_rows_from(root: &Path, base: u8) {
     let control = state::ControlStore::open(root).unwrap();
     let (settled, waiting, owed) = (base + 1, base + 2, base + 3);
@@ -512,6 +523,7 @@ fn three_rows_from(root: &Path, base: u8) {
 /// What a key of the ledger of `root` answers at `NOW`, with no write: `held` where its row
 /// answers, `owed` where a start of it would wait for the recovery, `new` where a start of it
 /// would go, and `none` where the ledger has no row of it.
+#[cfg(debug_assertions)]
 fn answer(root: &Path, octet: u8) -> &'static str {
     let control = state::ControlStore::open(root).unwrap();
     if control
@@ -551,6 +563,7 @@ fn answer(root: &Path, octet: u8) -> &'static str {
 }
 
 /// The answers of the keys `1..=count` of the ledger of `root`.
+#[cfg(debug_assertions)]
 fn answers(root: &Path, count: u8) -> Vec<&'static str> {
     (1..=count).map(|octet| answer(root, octet)).collect()
 }
@@ -558,6 +571,7 @@ fn answers(root: &Path, count: u8) -> Vec<&'static str> {
 /// Several restores, each key of each archive checked after each: archive A holds keys 1 to 3,
 /// and archive B, taken after a restore of A, holds those closed and keys 4 to 6 open. Each
 /// restore closes every key of its archive, and a key that its archive lacks is gone.
+#[cfg(debug_assertions)]
 #[test]
 fn several_restores_close_every_key_of_each_archive() {
     let (dir, roots) = adopted();
@@ -665,6 +679,7 @@ fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
 /// `auth.sqlite` end, after the manager opens, after the adoption, or after the reconcile, before
 /// its mark clears: the era is the archive's plus one, the mark refuses a backup, and a rerun of
 /// the same archive finishes with the same era, not one more.
+#[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
     for step in [
@@ -858,6 +873,7 @@ fn a_link_at_a_side_file_of_the_ledger_here_is_refused() {
 /// ledger and a frozen journal here, whose check opens it. The file under the other name stays as
 /// it was. A directory at the name gets its own message. Review found a hard link passing the
 /// check (RLC-002) and one message for every kind (RLC-004).
+#[cfg(debug_assertions)]
 #[test]
 fn a_ledger_here_with_a_second_name_or_of_another_kind_is_refused() {
     for carried in [false, true] {

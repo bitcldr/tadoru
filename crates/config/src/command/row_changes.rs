@@ -177,6 +177,7 @@ fn rewritten_paths(payload: &Payload) -> Option<BTreeSet<PathBuf>> {
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -480,6 +481,7 @@ mod tests {
 
     /// A write of what a change changes that fails does not fail the change: it applies, and its
     /// row says nothing.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_failed_write_does_not_fail_the_change() {
         let (_dir, manager) = two_revisions();

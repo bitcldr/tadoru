@@ -463,6 +463,7 @@ fn moved_text(
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -637,6 +638,7 @@ mod tests {
     /// A zone that the running revision lists as unmarked gives no serial of its journal, as a
     /// journal that it does not mark gives none. A journal of a zone whose `zone.toml` does not
     /// read is of no known zone, and gives none either. Review found the list untested.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_journal_of_an_unmarked_or_unknown_zone_holds_no_serial() {
         let (_dir, manager, made, at_files, head) = three_updates();
@@ -989,6 +991,7 @@ mod tests {
     /// such as the kept journal of a zone made again. The files alone count, and the files put
     /// back hold the same records at the same serial, so the serial stays. Review found any
     /// journal under the id counted.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_journal_that_the_running_revision_does_not_mark_holds_no_serial() {
         let (_dir, manager, made, at_files, head) = three_updates();

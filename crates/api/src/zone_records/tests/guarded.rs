@@ -1,6 +1,7 @@
 //! Tests of the record route through the guard of the real router (task 10i): every caller that
 //! the route refuses is refused before any byte of the body, with nothing written and the version
 //! of the records as it was (review of the plan of task 10, T10P-006), and the body is bounded.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::{Arc, Mutex};
 
@@ -189,6 +190,7 @@ async fn a_body_past_1_mib_is_too_large() {
 /// The text of the key is in no answer, no header and no line of the log of a request that lands,
 /// repeats, is refused by the zone, is `key-reused`, does not read, or meets a row of the ledger
 /// that does not read. The submission holds the key id alone, so config never has the text.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn the_text_of_the_key_is_in_no_answer_and_no_log() {
     #[derive(Clone, Default)]

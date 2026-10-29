@@ -1,5 +1,6 @@
 //! The decision of each pending change of records at a start (tasks 8a5a and 8a5b), on the disk
 //! of a crash of its landing, with what an operator did with the server stopped.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use tadoru_core::{CommandId, CommandState};
 
@@ -296,6 +297,7 @@ fn each_pending_row_is_decided_from_its_journal() {
 /// pending with its command at `received` (ADR-170 point 2, R8P-001, R8P-005). A cut whose file
 /// lost its point is lost, by the rule of the replay, so the row is not decided from it: the
 /// replay stops the zone (R8AA-001).
+#[cfg(debug_assertions)]
 #[test]
 fn a_pending_row_that_its_journal_contradicts_stops_its_zone() {
     for (case, step, part) in [
@@ -535,6 +537,7 @@ fn a_file_below_its_recorded_base_decides_no_pending_row() {
 /// Where the ledger cannot say which commands rows name, the start decides nothing of any row:
 /// a pending row with no frame at its place stays pending, its command waits, and nothing is
 /// settled or moved on (R8AA-009, R8AA-006 h).
+#[cfg(debug_assertions)]
 #[test]
 fn a_ledger_that_cannot_name_the_commands_of_rows_decides_nothing() {
     let (dir, manager, _live) = two_zones();
@@ -565,6 +568,7 @@ fn a_ledger_that_cannot_name_the_commands_of_rows_decides_nothing() {
 /// the next start takes by the rule of a command of a change of records with no row (R8Q-002,
 /// break B4). A settlement that the ledger does not take twice leaves the row pending, and the
 /// zone held.
+#[cfg(debug_assertions)]
 #[test]
 fn a_settlement_that_does_not_land_holds_or_stops_the_zone() {
     for case in ["gone", "fails twice"] {
@@ -620,6 +624,7 @@ fn a_settlement_that_does_not_land_holds_or_stops_the_zone() {
 /// answer: the generic recovery does not activate it, its zone stops, and it stays at `received`
 /// (R8P-003). The zone that holds the frame stops, where the ledger gives the command another
 /// zone too, and the other zone serves (R8A-005). With no frame, it is discarded, as before.
+#[cfg(debug_assertions)]
 #[test]
 fn a_change_of_records_with_no_row_and_a_frame_stops_its_zone() {
     for (case, step) in [

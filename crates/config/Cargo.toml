@@ -72,6 +72,8 @@ state = { workspace = true, features = ["test-support"] }
 # the length of a closure rather than write a frame of 512 MiB (review JFFP-008).
 zone = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+# The benchmark of a start with a full window of rows writes them through a connection of its own.
+rusqlite.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 # The test that holds a zone warning to the log captures the log.
 tracing-subscriber.workspace = true

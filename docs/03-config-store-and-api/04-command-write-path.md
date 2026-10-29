@@ -396,11 +396,20 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       (a step of `ci.yml`) fails. And `tadoru/tests/hook_gates.rs` reads every Rust file and
       refuses a `cfg` that names one of the three features without `debug_assertions`, so a new
       hook that has no twin fails `cargo test`. Found by the review of the task above.
-- [ ] Gate `ControlStore::lock_for_tests` and `stage_again_for_tests` (`state/src/control.rs`).
-      They are `#[doc(hidden)]` methods that no feature gates, so every build holds a way to
-      take the connection of the ledger and to stage a command twice. Their callers are tests
-      of `state` and of `config`; put them behind the same gate, with twins, and the callers
-      behind `#[cfg(debug_assertions)]`. Found by the review of the task above.
+- [x] Gate `ControlStore::lock_for_tests` and `stage_again_for_tests` (`state/src/control.rs`).
+      They were `#[doc(hidden)]` methods that no feature gated, so every build held a way to take
+      the connection of the ledger and to stage a command twice. They are behind the same gate as
+      the other hooks now, with twins. Each test that calls one in `config`, `api` and `tadoru`,
+      and each fixture that calls one and each test that uses such a fixture, is behind
+      `#[cfg(debug_assertions)]` one by one, and a test module with such items carries
+      `#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]`, because what only
+      the gated tests use is dead in a release test build. So `cargo test --release` of those
+      crates skips the tests that need the ledger and still runs the rest, and the four release
+      benchmarks stay (`cargo test --release -p config --lib -- --ignored --list`): the one that
+      called a hook, `the_start_checks_a_full_window`, writes through a connection of its own, as
+      the one test of `state` outside the crate that used them does. `tadoru/tests/hook_gates.rs`
+      reads the predicate of both hooks, and has a second rule for a `pub fn` named
+      `*_for_tests` that has no `cfg` at all. Found by the review of the task above.
 - [x] `Rollback`, as a new revision copying an old one's content, checked against
       the manifest that revision was recorded with. A generation that has grown or
       lost a file since is refused rather than restored. ADR-019 records why a

@@ -1464,6 +1464,7 @@ fn repeat_of(row: Option<&state::RecordChange>, caller: &str, fingerprint: [u8; 
     record_answer::repeat_of(row, caller, fingerprint)
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(super) mod tests {
@@ -1594,6 +1595,7 @@ pub(super) mod tests {
 
     /// A command of a record change whose row left, kept as audit, of zone `zone` with its place
     /// at `sequence` of `journal`, as a start and a settlement leave it.
+    #[cfg(debug_assertions)]
     pub(super) fn kept_command(
         manager: &ConfigManager,
         command: &CommandId,
@@ -1604,6 +1606,7 @@ pub(super) mod tests {
     }
 
     /// [`kept_command`] with its place at `sequence` of `journal`.
+    #[cfg(debug_assertions)]
     pub(super) fn kept_at(
         manager: &ConfigManager,
         command: &CommandId,
@@ -2064,6 +2067,7 @@ pub(super) mod tests {
     /// `audit-full`, and a journal start meets the pinned bound of the zone and of the server. A
     /// command whose journal no revision reads, as an archive leaves one, pins nothing, and a
     /// quiet start takes it to make room.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_bases_pin_a_place_that_a_reading_needs() {
         let (_dir, manager, _live) = serving();
@@ -2162,6 +2166,7 @@ pub(super) mod tests {
     }
 
     /// The kept command `n` of the key `kept`, with its place at `place`.
+    #[cfg(debug_assertions)]
     fn kept_n(manager: &ConfigManager, n: u8, place: ([u8; 16], u64)) -> CommandId {
         let command = submission("example-test", "kept", None, "op")
             .key()
@@ -2206,6 +2211,7 @@ pub(super) mod tests {
     /// its cut point, and a current journal that only the header of its file names. A command at a
     /// place of each is pinned: a quiet start at the bound of the audit takes none, and a journal
     /// start counts all four against the pinned bounds of the zone and of the server.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_bases_follow_two_cuts_and_a_journal_of_a_header() {
         let (dir, manager, _live) = serving();
@@ -2290,6 +2296,7 @@ pub(super) mod tests {
 
     /// A remake stops the chain: the journal that it replaced is read by nothing, so a command
     /// there pins nothing, and a quiet start at the bound of the audit takes it.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_remake_stops_the_bases() {
         let (_dir, manager, _live) = serving();
@@ -2369,6 +2376,7 @@ pub(super) mod tests {
     /// is no journal. A start is a `503` that stores nothing and names the zone, and the command at
     /// a place of the journal that only the header names stays, and still pins the audit once the
     /// file reads again.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_journal_that_cannot_be_looked_at_holds_the_change_back() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -2457,6 +2465,7 @@ pub(super) mod tests {
     /// A zone that a rollback lists with no anchor pins the journal that only the header of its
     /// file names, as well as those of the ledger: a quiet start at the bound of the audit keeps a
     /// command there, and a journal start counts it against the pinned bound of the zone.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_listed_zone_pins_the_journal_of_its_header() {
         let (dir, manager, _live) = serving();
@@ -2503,6 +2512,7 @@ pub(super) mod tests {
 
     /// A zone that a rollback lists with no anchor pins its journals from 0, so a command at the
     /// first place of its journal holds the audit.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_listed_zone_pins_its_journals_from_zero() {
         let (_dir, manager, _live) = serving();
@@ -2648,6 +2658,7 @@ pub(super) mod tests {
     /// Each failure of the ledger keeps its kind in the answer, so the route answers each by name.
     /// A pending row of an earlier era makes a start of its key `recovery-owed`, with the way out
     /// and no `Retry-After`, and nothing is written.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_ledger_answers_each_failure_by_its_kind() {
         let again = |answer: RecordChangeAnswer| match answer {
@@ -2813,6 +2824,7 @@ pub(super) mod tests {
     /// other lines under the key. No row, a pending row and a row that does not read go on to the
     /// lock and hold nothing, where the locked path holds every zone for the row that does not read
     /// (review of the plan of task 10, T10P-007).
+    #[cfg(debug_assertions)]
     #[test]
     fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
         let (_dir, manager, _live) = serving();
@@ -3097,6 +3109,7 @@ pub(super) mod tests {
     /// A change of records has no command row before its start, so a command that the ledger
     /// keeps under the id of the key with no random octets, as audit after its row left the
     /// window, does not stop the remake of a missing journal.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_kept_command_of_the_key_stops_no_remake() {
         let (dir, manager, _live) = serving();
@@ -3141,6 +3154,7 @@ pub(super) mod tests {
     /// ledger cannot give passes the gate of another zone. The bases of the journals then read
     /// every zone, so it holds back every change of records with a `503` that stores nothing and
     /// names it.
+    #[cfg(debug_assertions)]
     #[test]
     fn an_unreadable_zone_holds_back_every_record_change() {
         let (dir, manager, _live) = serving();
@@ -3859,6 +3873,7 @@ pub(super) mod tests {
     /// the rows: a pending row and a settled one whose command stayed at `received`. Each stays as
     /// it is, is listed, and its zone owes a result. A command of the prefix with no row is no
     /// change of records: the generic recovery discards it. The start starts in every case.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_start_passes_over_a_change_of_records_by_its_row() {
         let (dir, manager, _live) = serving();
@@ -3932,6 +3947,7 @@ pub(super) mod tests {
 
     /// Where the ledger cannot say which commands rows name, every command at `received` with no
     /// revision waits, a change of records with them, and the start starts.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_start_that_cannot_read_the_rows_decides_no_change() {
         use crate::command::updates::tests::{add, command as update};
@@ -4239,6 +4255,7 @@ pub(super) mod tests {
     /// A pending command whose zone the ledger does not give is a row that does not read: the
     /// start holds every zone and stops every zone (task 8a4f), so a client update of its zone is
     /// refused with no row.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_pending_command_with_no_zone_holds_every_zone() {
         use crate::command::updates::tests::{add, command as update};
@@ -4352,6 +4369,7 @@ pub(super) mod tests {
     /// does one whose command the ledger gives two zones, which `state` reads as a row that does
     /// not read, and which holds every zone as such (task 8a4d): an update of the zone of its
     /// journal is refused with no row, and so is a change of another zone.
+    #[cfg(debug_assertions)]
     #[test]
     fn an_owed_row_whose_zone_the_ledger_gives_wrong_holds_every_zone() {
         use crate::command::updates::tests::{add, command as update};
@@ -4487,6 +4505,7 @@ pub(super) mod tests {
     /// the audit, is refused before its journal is made: no journal, no row of the key and no new
     /// version. A pending row of the zone pins, and holds the audit; settled `failed`, it is a
     /// journal row of the caller.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_change_past_a_bound_makes_no_journal() {
         let (dir, manager, _live) = serving();
@@ -4684,6 +4703,7 @@ pub(super) mod tests {
     /// A request of a zone that owes nothing takes two samples of the clock: one for the lookup
     /// before the lock, and one right after the barrier for every step under the lock. Its row
     /// settles at the second. A try that settles at step 1 takes one more, before them.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_steps_under_the_lock_take_the_time_after_it() {
         let (_dir, manager, _live) = serving();
@@ -4739,6 +4759,7 @@ pub(super) mod tests {
     }
 
     /// A change in effect already takes the two samples too, and its row settles at the second.
+    #[cfg(debug_assertions)]
     #[test]
     fn an_unchanged_change_takes_the_time_after_the_lock() {
         let (_dir, manager, _live) = serving();
@@ -4766,6 +4787,7 @@ pub(super) mod tests {
     /// The lookup under the lock takes the time after the lock, even where the clock stepped back
     /// across the end of the window of a row: the row that the lookup before the lock passed
     /// over answers, and no other row is stored.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_clock_that_steps_back_finds_the_row_under_the_lock() {
         let (_dir, manager, _live) = serving();
@@ -4785,6 +4807,7 @@ pub(super) mod tests {
 
     /// The admission takes the time after the lock: a quota whose window ends while the request
     /// waits admits it, though the time before the lock was in the window.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_quota_whose_window_ends_during_the_wait_admits_the_change() {
         let (_dir, manager, _live) = serving();
@@ -4829,6 +4852,7 @@ pub(super) mod tests {
     /// lock and the admission is held: a pending row answers `unsettled` with its command, a
     /// settled one answers as it is kept, and one of another request is `key-reused`. No journal
     /// and no other row is made.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_row_started_before_the_admission_is_held() {
         let other_body = state::AnswerBody::new(b"{}".to_vec()).unwrap();
@@ -4947,6 +4971,7 @@ pub(super) mod tests {
     /// A zone at its pinned bound is noted due for a checkpoint at the place where its journal
     /// stands, and the change makes no row and leaves the journal as it was. Within its bounds, a
     /// change of a zone with a journal lands.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_zone_at_its_pinned_bound_is_noted_due_at_its_journal() {
         let (dir, manager, _live) = serving();
