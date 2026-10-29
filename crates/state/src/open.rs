@@ -369,10 +369,18 @@ fn apply_steps(
         let found = match applied {
             Ok(found) => found,
             Err(error) => {
+                let schema = match &error {
+                    rusqlite::Error::SqliteFailure(error, _)
+                    | rusqlite::Error::SqlInputError { error, .. } => {
+                        error.extended_code == rusqlite::ffi::SQLITE_ERROR
+                    }
+                    _ => false,
+                };
                 return Err(StoreError::MigrationFailed {
                     path: path.to_path_buf(),
                     version: migration.version,
                     problem: error.to_string(),
+                    schema,
                 });
             }
         };

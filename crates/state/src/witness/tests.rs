@@ -40,8 +40,12 @@ pub(super) fn row(
         state,
         zone_id: Some(String::from("home-arpa")),
         served_at: 1_791_374_400,
+        max_expire: Some(EXPIRE),
     }
 }
+
+/// The EXPIRE of the SOA that the rows of [`row`] serve: one week.
+pub(super) const EXPIRE: u32 = 604_800;
 
 pub(super) fn served(name: &str, first: u32, serial: u32) -> WitnessRow {
     row(name, first, serial, 1, WitnessState::Served)
@@ -56,7 +60,9 @@ pub(super) fn by_hand(dir: &tempfile::TempDir) -> Connection {
 fn put(dir: &tempfile::TempDir, row: &WitnessRow, name: &str) {
     by_hand(dir)
         .execute(
-            &format!("INSERT INTO witness ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"),
+            &format!(
+                "INSERT INTO witness ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+            ),
             params![
                 row.apex,
                 name,
@@ -70,6 +76,7 @@ fn put(dir: &tempfile::TempDir, row: &WitnessRow, name: &str) {
                 },
                 row.zone_id,
                 row.served_at,
+                row.max_expire,
             ],
         )
         .unwrap();

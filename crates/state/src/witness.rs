@@ -27,10 +27,12 @@ mod applied;
 mod audit;
 mod intent;
 mod merge;
+mod quarantine;
 mod start;
 
 pub use intent::{IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, new_command_id};
 pub use merge::{MergeKind, MergedRow, WitnessMerge};
+pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use start::{ASIDE_FILE, DAMAGED_FILE, MAX_FILE_BYTES, NEW_FILE, WitnessFound, WitnessStart};
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
@@ -97,6 +99,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         statements: applied::MIGRATION_2,
     },
+    // The largest EXPIRE served, and the deadline of an apex after a new history (ADR-195).
+    Migration {
+        version: 3,
+        statements: quarantine::MIGRATION_3,
+    },
 ];
 
 /// Whether a row says what this node served.
@@ -155,6 +162,11 @@ pub struct WitnessRow {
     pub zone_id: Option<String>,
     /// When W served, in seconds since 1970, for a person.
     pub served_at: i64,
+    /// The largest SOA EXPIRE that the apex served, in seconds, or `None` for a row from before
+    /// migration 3 that no serve raised since. No write lowers it: the store keeps the larger of
+    /// the stored value and the value of a write. A serve carries the EXPIRE of the SOA that it
+    /// serves (ADR-195).
+    pub max_expire: Option<u32>,
 }
 
 /// A stored row whose W lies at or past the bound from its F. No write makes one, so it is
@@ -167,11 +179,15 @@ pub struct PastBoundRow {
     pub serial: u32,
 }
 
-/// Every row of the witness, in the order of the apex: the good ones, and those past the bound.
+/// Every row of the witness, in the order of the apex: the good ones, those past the bound, and
+/// the quarantine rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WitnessRows {
     pub rows: Vec<WitnessRow>,
     pub past_bound: Vec<PastBoundRow>,
+    /// The deadline of each apex before IXFR sends differences again, with or without a row of
+    /// the witness (ADR-195).
+    pub quarantine: Vec<QuarantineRow>,
 }
 
 /// The store row of the file.
@@ -189,11 +205,14 @@ pub struct WitnessFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WitnessWrite {
     /// A writer, or a start, serves the row: a new row with F and W at its serial, or W ahead of
-    /// the old W inside the bound, or W equal with an equal digest of the same version.
+    /// the old W inside the bound, or W equal with an equal digest of the same version. Its
+    /// `max_expire` is the EXPIRE of the SOA that it serves, and the row keeps the larger of that
+    /// and the one stored (ADR-195).
     Serve(WitnessRow),
     /// A restore merges the row ([`SerialWitness::merge`] computes it). F never changes, W never
     /// goes back, a `Fenced` row stays `Fenced`, and at an equal W the digest and its version
     /// stay. In a store with a lost history, each row that the import adds or changes is `Fenced`.
+    /// The row keeps the larger `max_expire` of the two.
     Import(WitnessRow),
     /// `accept` writes the row of a zone that serves now, from its serial and its digest: a new
     /// row with F and W at the serial, or W ahead of the old W inside the bound, or W equal with an
@@ -321,20 +340,25 @@ impl SerialWitness {
         read_file(&connection)?.ok_or_else(|| StoreError::unreadable("store", "1", "no row"))
     }
 
-    /// Every row, in the order of the apex. A row past the bound goes in
-    /// [`WitnessRows::past_bound`], so the other rows still read and the zone of that apex alone
-    /// stops.
+    /// Every row, in the order of the apex, and every quarantine row, from one snapshot. A row
+    /// past the bound goes in [`WitnessRows::past_bound`], so the other rows still read and the
+    /// zone of that apex alone stops.
     ///
-    /// It reads [`MAX_WITNESS_ROWS`] rows at most, the limit of every write, and one more to find
-    /// a file past it. So a file that a hand edit filled costs no more memory than a full one.
+    /// It reads [`MAX_WITNESS_ROWS`] rows of each table at most, the limit of every write, and one
+    /// more to find a file past it. So a file that a hand edit filled costs no more memory than a
+    /// full one.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Unreadable`] for a row whose apex is no lowercased name in wire form, or
-    /// whose columns do not read. Such a row can stand for the row of a name, so the whole file
-    /// does not read. The same for a file of more rows than the limit, which no write makes.
+    /// [`StoreError::Unreadable`] for a row of either table whose apex is no lowercased name in
+    /// wire form, or whose columns do not read. Such a row can stand for the row of a name, so the
+    /// whole file does not read. The same for a table of more rows than the limit, which no write
+    /// makes.
     pub fn read_all(&self) -> Result<WitnessRows, StoreError> {
-        let connection = self.lock();
+        let mut connection = self.lock();
+        let connection = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
         let mut statement = connection
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM witness ORDER BY apex LIMIT {}",
@@ -364,6 +388,8 @@ impl SerialWitness {
                 });
             }
         }
+        drop(statement);
+        read.quarantine = quarantine::read(&connection)?;
         Ok(read)
     }
 
@@ -555,7 +581,7 @@ impl SerialWitness {
 }
 
 const COLUMNS: &str =
-    "apex, name, first, serial, digest, digest_version, state, zone_id, served_at";
+    "apex, name, first, serial, digest, digest_version, state, zone_id, served_at, max_expire";
 
 /// Whether `new` is ahead of `old` by RFC 1982 section 3.2, as `zone::is_ahead` reads it.
 fn is_ahead(new: u32, old: u32) -> bool {
@@ -597,6 +623,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<WitnessRow, Stor
     let digest: Option<Vec<u8>> = row.get(4)?;
     let state: String = row.get(6)?;
     let (first, serial, version): (i64, i64, i64) = (row.get(2)?, row.get(3)?, row.get(5)?);
+    let max_expire: Option<i64> = row.get(9)?;
     let Some(text) = apex_text(&apex) else {
         return Ok(Err(StoreError::unreadable(
             "witness",
@@ -619,6 +646,10 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<WitnessRow, Stor
                 .ok_or_else(|| unreadable("an unknown state"))?,
             zone_id: row.get(7).map_err(|error| unreadable(&error.to_string()))?,
             served_at: row.get(8).map_err(|error| unreadable(&error.to_string()))?,
+            max_expire: max_expire
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| unreadable("an EXPIRE out of range"))?,
             apex: apex.clone(),
         })
     })();
@@ -717,10 +748,33 @@ fn apply(
                 _ => import_allows(old.as_ref(), new, lost),
             };
             allowed.map_err(refused)?;
-            // A write that changes no serial, digest, version or state writes nothing, so the
-            // time and the zone of the row stay as they were (RSA-004).
-            if !old.as_ref().is_some_and(|old| content(old) == content(new)) {
-                upsert(transaction, new)?;
+            // No write lowers the largest EXPIRE served (ADR-195). `None` is below every value.
+            let max_expire = old
+                .as_ref()
+                .and_then(|old| old.max_expire)
+                .max(new.max_expire);
+            match &old {
+                // A write that changes no serial, digest, version or state writes nothing else,
+                // so the time and the zone of the row stay as they were (RSA-004).
+                Some(old) if content(old) == content(new) => {
+                    if max_expire != old.max_expire {
+                        transaction
+                            .execute(
+                                "UPDATE witness SET max_expire = ?1 WHERE apex = ?2",
+                                params![max_expire, new.apex],
+                            )
+                            .map_err(|error| {
+                                StoreError::failed("raising the EXPIRE of the witness", &error)
+                            })?;
+                    }
+                }
+                _ => upsert(
+                    transaction,
+                    &WitnessRow {
+                        max_expire,
+                        ..new.clone()
+                    },
+                )?,
             }
             Ok(old.is_none())
         }
@@ -759,6 +813,9 @@ fn serve_allows(
     }
     if new.digest.is_none() {
         return Err("a writer serves records, so its row holds their digest");
+    }
+    if new.max_expire.is_none() {
+        return Err("a writer serves an SOA, so its row holds the EXPIRE of it");
     }
     if !is_inside_bound(new.serial, new.first) {
         return Err("the serial lies at or past 2^31 from the first serial");
@@ -933,9 +990,11 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
     transaction
         .execute(
             &format!(
-                "INSERT INTO witness ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO witness ({COLUMNS})
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (apex) DO UPDATE SET name = ?2, first = ?3, serial = ?4, digest = ?5,
-                   digest_version = ?6, state = ?7, zone_id = ?8, served_at = ?9"
+                   digest_version = ?6, state = ?7, zone_id = ?8, served_at = ?9,
+                   max_expire = ?10"
             ),
             params![
                 row.apex,
@@ -947,6 +1006,7 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
                 row.state.label(),
                 row.zone_id,
                 row.served_at,
+                row.max_expire,
             ],
         )
         .map(|_| ())
