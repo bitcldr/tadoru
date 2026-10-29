@@ -470,7 +470,9 @@ pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
-pub use witness::{WitnessStartError, WitnessStarted};
+pub use witness::{
+    STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, WitnessStartError, WitnessStarted,
+};
 
 /// The one writer of every config file.
 pub struct ConfigManager {

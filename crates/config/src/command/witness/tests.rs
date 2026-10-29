@@ -392,6 +392,189 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
     }
 }
 
+/// A generation that the start publishes before its replay, as the reconcile of the start does,
+/// publishes each zone whose row the start has yet to seed stopped, as it waits. The replay seeds
+/// and publishes the zones serving. The wait does not outlive the start: the next generation
+/// serves them too. Its control is a start that finds the store marked, which holds no zone back.
+#[test]
+fn a_generation_before_the_seed_publishes_each_zone_waiting_for_its_row() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let mut waiting = None;
+    let (manager, live, _witness, replayed) = started(&dir, NOW, |manager| {
+        add_zone(manager, "other", 9, NOW);
+        let live = manager.live.as_ref().unwrap();
+        waiting = Some([stop_in(live, "example-test"), stop_in(live, "other-test")]);
+    });
+    replayed.unwrap();
+    for stop in waiting.unwrap() {
+        let reason = stop.flatten().expect("the zone waits for its row");
+        assert!(reason.starts_with("witness: "), "{reason}");
+    }
+    assert_eq!(stop_in(&live, "example-test"), Some(None));
+    assert_eq!(stop_in(&live, "other-test"), Some(None));
+    add_zone(&manager, "third", 3, NOW + 1);
+    assert_eq!(stop_in(&live, "other-test"), Some(None));
+    assert_eq!(stop_in(&live, "example-test"), Some(None));
+    drop(manager);
+    let rows = rows_of(&dir);
+    assert!(row(&rows, "example.test").is_some() && row(&rows, "other.test").is_some());
+
+    let mut held_back = None;
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 10, |manager| {
+        add_zone(manager, "fourth", 4, NOW + 10);
+        let live = manager.live.as_ref().unwrap();
+        held_back = Some([stop_in(live, "example-test"), stop_in(live, "fourth-test")]);
+    });
+    replayed.unwrap();
+    assert_eq!(held_back.unwrap(), [Some(None), Some(None)]);
+    drop(manager);
+}
+
+/// A witness that is deleted, or whose file does not read, stops every zone of the operator with
+/// `witness-history-lost`, a zone that a generation of the process makes too, and the start logs
+/// the loss. A damaged file moves aside. Its control is the same start with the file in place.
+#[test]
+fn a_lost_witness_stops_every_zone() {
+    for loss in ["deleted", "damaged", "none"] {
+        let (dir, manager, _live) = serving();
+        add_zone(&manager, "other", 7, 110);
+        drop(manager);
+        let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        drop(manager);
+        let path = state_root(&dir).join("serials.sqlite");
+        match loss {
+            "deleted" => std::fs::remove_file(&path).unwrap(),
+            "damaged" => std::fs::write(&path, vec![0x5a; 8192]).unwrap(),
+            _ => {}
+        }
+        let mut outcome = None;
+        let logged = crate::zones::tests::logged(|| {
+            outcome = Some(started(&dir, NOW + 100, |manager| {
+                add_zone(manager, "third", 3, NOW + 100);
+            }));
+        });
+        let (manager, live, witness, replayed) = outcome.unwrap();
+        let replayed = replayed.unwrap();
+        let lost = loss != "none";
+        assert_eq!(witness.history_lost, lost, "{loss}");
+        assert_eq!(
+            logged.contains("the serial witness is lost, and every zone with no row stops"),
+            lost,
+            "{loss}: {logged}"
+        );
+        for id in ["example-test", "other-test", "third-test"] {
+            let stop = stop_in(&live, id).unwrap();
+            match lost {
+                true => {
+                    let reason = stop.unwrap_or_else(|| panic!("{loss}: {id} serves"));
+                    assert!(reason.starts_with("witness-history-lost: "), "{reason}");
+                    assert!(reason.contains("tadoru zone witness raise"), "{reason}");
+                }
+                false => assert_eq!(stop, None, "{loss}: {id}"),
+            }
+        }
+        assert_eq!(replayed.stopped.len(), if lost { 3 } else { 0 }, "{loss}");
+        // A generation of this process keeps them stopped, and stops the zone that it makes.
+        add_zone(&manager, "fourth", 4, NOW + 101);
+        for id in ["example-test", "fourth-test"] {
+            assert_eq!(
+                stop_in(&live, id).unwrap().is_some(),
+                lost,
+                "{loss}: {id} after a generation"
+            );
+        }
+        drop(manager);
+        let aside = state_root(&dir).join(state::witness::DAMAGED_FILE);
+        assert_eq!(aside.exists(), loss == "damaged", "{loss}");
+        if loss == "damaged" {
+            assert_eq!(std::fs::read(&aside).unwrap(), vec![0x5a; 8192]);
+            assert!(matches!(witness.found, WitnessFound::Damaged { .. }));
+        }
+        // No start seeds a row in a store whose history is lost.
+        assert_eq!(rows_of(&dir).rows.is_empty(), lost, "{loss}");
+    }
+}
+
+/// A row past the bound stops the zone of its apex alone, with `witness-bound` and the way out.
+/// The other zone serves. The hook of a hand edit is not in a build without debug assertions.
+#[cfg(debug_assertions)]
+#[test]
+fn a_row_past_the_bound_stops_its_zone_alone() {
+    let (dir, manager, _live) = serving();
+    add_zone(&manager, "other", 7, 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let mut past = row(&store.read_all().unwrap(), "example.test")
+        .unwrap()
+        .clone();
+    past.serial = past.first.wrapping_add(1 << 31);
+    store.write_row_as_is(&past).unwrap();
+    drop(store);
+    let (manager, live, witness, replayed) = started(&dir, NOW + 100, |_| {});
+    let replayed = replayed.unwrap();
+    assert_eq!(witness.past_bound, 1);
+    let reason = stop_in(&live, "example-test")
+        .flatten()
+        .expect("the zone is stopped");
+    assert!(reason.starts_with("witness-bound: "), "{reason}");
+    assert!(
+        reason.contains(&format!("serial {}", past.serial)),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("tadoru zone witness reset example.test"),
+        "{reason}"
+    );
+    assert_eq!(stop_in(&live, "other-test"), Some(None));
+    assert_eq!(replayed.stopped.len(), 1);
+    drop(manager);
+}
+
+/// A fenced row stops the zone of its apex with `witness-fenced` and its way out, at the start and
+/// through a later generation. The zone of another apex serves. The hook of a hand edit is not in
+/// a build without debug assertions.
+#[cfg(debug_assertions)]
+#[test]
+fn a_fenced_row_stops_its_zone_through_each_generation() {
+    let (dir, manager, _live) = serving();
+    add_zone(&manager, "other", 7, 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let fenced = WitnessRow {
+        state: WitnessState::Fenced,
+        ..row(&store.read_all().unwrap(), "example.test")
+            .unwrap()
+            .clone()
+    };
+    store.write_row_as_is(&fenced).unwrap();
+    drop(store);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    assert_eq!(replayed.unwrap().stopped.len(), 1);
+    for when in ["the start", "a generation"] {
+        let reason = stop_in(&live, "example-test")
+            .flatten()
+            .unwrap_or_else(|| panic!("{when}: the zone serves"));
+        assert!(reason.starts_with("witness-fenced: "), "{when}: {reason}");
+        assert!(
+            reason.contains("tadoru zone witness accept"),
+            "{when}: {reason}"
+        );
+        assert_eq!(stop_in(&live, "other-test"), Some(None), "{when}");
+        if when == "the start" {
+            add_zone(&manager, "third", 3, NOW + 101);
+        }
+    }
+    drop(manager);
+}
+
 /// A crash after step 1 of an `accept` leaves its audit row at `received`. Where the witness is
 /// then lost, the start settles the row `unknown`, with its log line that names the command. Its
 /// control, with the same file, settles `failed`.
