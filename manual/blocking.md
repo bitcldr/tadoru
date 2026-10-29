@@ -265,8 +265,9 @@ rule was read against. A name that holds an alias and other data as well says tw
 DNS forbids. This server asks another upstream or name server for each of them, and answers
 SERVFAIL with Extended DNS Error 0 where none gives a clean answer
 ([Troubleshooting](troubleshooting.md#a-name-that-answers-servfail-because-of-its-aliases)). An
-answer rewritten by a DNAME record, with no alias beside it, leads a client to a name this server
-cannot read, and it is refused where a blocking rule could read the chain. A failed answer is not
+answer rewritten by a DNAME record is read the way a client follows it: the name the DNAME leads
+to is tested like any name of the chain, with an alias beside the DNAME or without one. A failed
+answer is not
 blocked either, because the names it carries resolved for nobody.
 
 The first blocked name in chain order is the one that matched. An allow entry exempts the name it
