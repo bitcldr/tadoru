@@ -152,7 +152,7 @@ fn run(step: &str, journal: &[u8]) {
             assert_eq!((outlined.frames.len(), outlined.sequence()), (1, 42));
         })),
         "two copies" => report(peak_of(|| {
-            let copies = [journal.to_vec(), journal.to_vec()];
+            let copies = std::hint::black_box([journal.to_vec(), journal.to_vec()]);
             assert!(copies.iter().all(|copy| copy.len() == journal.len()));
         })),
         _ => panic!("no step {step}"),
