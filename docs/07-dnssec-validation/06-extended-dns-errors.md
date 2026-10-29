@@ -638,9 +638,9 @@ query with no OPT record allocates nothing for it. A TXT report and its code sha
 which `report_record` builds once. A local alias to a blocked target keeps the code of the block,
 with the aliases of the zone in front of it. The code says whether the block made a record up, and
 the aliases are data of the zone. So an NXDOMAIN after an alias carries code 15. Review found this
-case. A NOERROR block on that path goes through the answer-side test again, which replaces it.
-`04-blocking-and-first-deploy/08-cname-cloaking.md` holds that task, because the second block
-predates the codes.
+case. A NOERROR block on that path once went through the answer-side test again, which replaced
+it. The chase now marks its block as the answer-side test's own, so it keeps its code and its
+alias under every mode (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
 
 ### Codes 18 and 20
 

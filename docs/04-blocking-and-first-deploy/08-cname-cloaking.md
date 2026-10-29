@@ -45,10 +45,12 @@ One case runs the test earlier, and it is the one where a query leaves this mach
 name a zone here holds. An alias in a local zone whose target no local zone holds is chased
 through the ordinary path (`10-local-zone-lite.md`). The target went to an upstream before
 anything read it against the lists. A blocked name never reaches an upstream, which is the
-privacy half of blocking, so the target goes through the test first. The client still reads what
-this test writes on the way out, because the chase's answer comes back through here. What the
-early test decides is whether a query leaves at all. It asks the same group the same question, so
-a group with `cname_blocking` off chases as it did. Found by review.
+privacy half of blocking, so the target goes through the test first. It asks the same group the
+same question, so a group with `cname_blocking` off chases as it did. Found by review. Where it
+blocks, the block is the answer: the alias of the zone in front of the blocked shape of the
+target, with the target and the chain in the row. It marks the answer `chain_judged`, and this
+test leaves such an answer alone. The first version let this test block the same target again on
+the way out, for a NOERROR mode, which counted it twice and lost the alias.
 
 The disable switch reaches this test through the value the first test returns, and one path
 returned the wrong one. A client outside the recursion access list is answered from a local zone
@@ -346,12 +348,12 @@ about. `resolver::cacheable` treats a loop the same way.
       leads to is tested like any target. It replaces the refusal of a DNAME with no CNAME beside
       it, which the line above "A CNAME query is answered" records. The maintainer chose it on
       2026-10-29.
-- [ ] A local alias to a blocked target is blocked once. The chase out of a local zone blocks the
-      target and keeps the aliases in front. For a NOERROR block, the answer-side test then walks
-      that answer, blocks the same target again and counts it a second time. Its answer replaces the
-      first, so the aliases of the zone are lost. The fix is one owner for the block: the test skips
-      an answer that is `Source::Blocked` already, or the chase leaves the block to the test. Found
-      by the review of `07-dnssec-validation/06-extended-dns-errors.md`.
+- [x] A local alias to a blocked target is blocked once. The chase out of a local zone owns the
+      block: it marks its answer `chain_judged`, fills the target and the chain of the row, and
+      `cloaked` leaves a marked answer alone. A mark rather than `Source::Blocked`, because a
+      source says where an answer came from and not which test read its chain. Each of `zero`,
+      an address, `nodata` and `nxdomain` keeps the alias and counts once. Found by the review
+      of `07-dnssec-validation/06-extended-dns-errors.md`.
 
 ## Testing
 
