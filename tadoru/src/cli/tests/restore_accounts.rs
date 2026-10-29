@@ -296,3 +296,26 @@ fn an_account_command_runs_beside_the_claim_of_the_state_root() {
     }
     assert_eq!(role_of_alice(&roots), tadoru_core::Role::Admin);
 }
+
+/// A command reads its password file before it asks for the lock, so a restore never waits for a
+/// read or a hash, and a file that does not read is the answer even beside a restore (RALA-005).
+#[test]
+fn an_account_command_reads_its_password_before_the_lock() {
+    let (dir, roots, _archive) = archived();
+    let restoring = state::auth_lock::AuthLock::take_waiting(&roots.state.path, || {}).unwrap();
+    let missing = dir.path().join("no-such-password");
+    let refused = with_store(
+        AccountCommand::Password {
+            name: "alice".to_string(),
+            password_file: missing.clone(),
+        },
+        &roots,
+        200,
+    )
+    .expect_err("no file");
+    assert!(
+        refused.contains(&missing.display().to_string()) && !refused.contains("a restore"),
+        "{refused}"
+    );
+    drop(restoring);
+}

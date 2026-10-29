@@ -75,6 +75,48 @@ pub fn run(command: AccountCommand, roots: &Roots, now: i64) -> std::process::Ex
 }
 
 pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Result<(), String> {
+    // What the command does with the store, made before the lock: a password is read and hashed
+    // here, so a restore never waits for a hash, and a file that does not read refuses before
+    // anything is opened. Found by review (RALA-005).
+    let job: Job<'_> = match command {
+        AccountCommand::List => Box::new(list),
+        AccountCommand::Add {
+            name,
+            role,
+            password_file,
+            display,
+        } => {
+            // Hashed before anything is written, so a password this build cannot hash does not
+            // leave an account behind.
+            let verifier = password_file.as_deref().map(hashed).transpose()?;
+            Box::new(move |store| {
+                settle(
+                    store,
+                    roots,
+                    add(
+                        store,
+                        &name,
+                        &role,
+                        verifier.as_deref(),
+                        display.as_deref(),
+                        now,
+                    ),
+                )
+            })
+        }
+        AccountCommand::Role { name, role } => {
+            Box::new(move |store| settle(store, roots, change_role(store, &name, &role, now)))
+        }
+        AccountCommand::Password {
+            name,
+            password_file,
+        } => {
+            let verifier = hashed(&password_file)?;
+            Box::new(move |store| settle(store, roots, set_password(store, &name, &verifier, now)))
+        }
+        AccountCommand::Remove { name } => Box::new(move |store| remove(store, &name, now)),
+    };
+
     config::make_roots(roots).map_err(|error| error.to_string())?;
 
     // The lock of the accounts, shared, before anything opens `auth.sqlite`, and held until the
@@ -114,38 +156,26 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     // broken, and it holds because the read and the write are one transaction. Found by
     // the maintainer.
     let store = AuthStore::open(&roots.state.path).map_err(|error| error.to_string())?;
-
-    // The token goes when somebody can administer, whichever command got them there.
-    let settle = |outcome: Result<(), String>| -> Result<(), String> {
-        outcome?;
-        settle_setup_token(&store, roots);
-        Ok(())
-    };
-
-    let outcome = match command {
-        AccountCommand::List => list(&store),
-        AccountCommand::Add {
-            name,
-            role,
-            password_file,
-            display,
-        } => settle(add(
-            &store,
-            &name,
-            &role,
-            password_file.as_deref(),
-            display.as_deref(),
-            now,
-        )),
-        AccountCommand::Role { name, role } => settle(change_role(&store, &name, &role, now)),
-        AccountCommand::Password {
-            name,
-            password_file,
-        } => settle(set_password(&store, &name, &password_file, now)),
-        AccountCommand::Remove { name } => remove(&store, &name, now),
-    };
+    let outcome = job(&store);
     held_for_tests();
     outcome
+}
+
+/// What an account command does with the store, once it holds the lock.
+type Job<'a> = Box<dyn FnOnce(&AuthStore) -> Result<(), String> + 'a>;
+
+/// The token goes when somebody can administer, whichever command got them there.
+fn settle(store: &AuthStore, roots: &Roots, outcome: Result<(), String>) -> Result<(), String> {
+    outcome?;
+    settle_setup_token(store, roots);
+    Ok(())
+}
+
+/// The verifier of the password in `file`.
+fn hashed(file: &Path) -> Result<String, String> {
+    let password = read_password(file)?;
+    tadoru_core::hash_password(&password)
+        .map_err(|error| format!("that password could not be hashed: {error}"))
 }
 
 /// The refusal while a restore holds the gate of the accounts, which it holds from before it waits
@@ -219,7 +249,7 @@ fn add(
     store: &AuthStore,
     name: &str,
     role: &str,
-    password_file: Option<&Path>,
+    verifier: Option<&str>,
     display: Option<&str>,
     now: i64,
 ) -> Result<(), String> {
@@ -228,29 +258,10 @@ fn add(
     if let Some(display) = display {
         tadoru_core::check_display(display).map_err(|error| error.to_string())?;
     }
-    // Hashed before anything is written, so a password this build cannot hash does not
-    // leave an account behind.
-    let verifier = match password_file {
-        Some(file) => {
-            let password = read_password(file)?;
-            Some(
-                tadoru_core::hash_password(&password)
-                    .map_err(|error| format!("that password could not be hashed: {error}"))?,
-            )
-        }
-        None => None,
-    };
 
     // One call: the account, its password and its history in one transaction.
     store
-        .create_account(
-            name,
-            role,
-            display,
-            verifier.as_deref(),
-            &by_the_command_line(),
-            now,
-        )
+        .create_account(name, role, display, verifier, &by_the_command_line(), now)
         .map_err(|error| format!("{name} could not be added: {error}"))?;
 
     match verifier {
@@ -332,11 +343,8 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
     Ok(())
 }
 
-fn set_password(store: &AuthStore, name: &str, file: &Path, now: i64) -> Result<(), String> {
+fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Result<(), String> {
     let account = found(store, name)?;
-    let password = read_password(file)?;
-    let verifier = tadoru_core::hash_password(&password)
-        .map_err(|error| format!("that password could not be hashed: {error}"))?;
 
     // The verifier this read, so a password the API replaced in between is not written
     // over. Passing nothing here was safe while this command held the state root to
@@ -350,7 +358,7 @@ fn set_password(store: &AuthStore, name: &str, file: &Path, now: i64) -> Result<
     match store
         .set_password(
             &account.id,
-            &verifier,
+            verifier,
             account.verifier.as_deref(),
             &by_the_command_line(),
             now,
