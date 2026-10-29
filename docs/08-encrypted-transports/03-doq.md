@@ -101,6 +101,12 @@ Section 4.3 defines the codes that close a stream or a connection.
 - Before a server proves the client's address, it must not send more than three times the bytes
   it received (RFC 9000 section 8.1). A Retry packet proves the address at the cost of one round
   trip (RFC 9000 section 8.1.2).
+- A server can refuse connection migration (RFC 9000 section 9). This server does:
+  `quic::server_config` sets `migration(false)`, so quinn drops a packet of a connection from
+  another address. With migration on, a stream that started on one path and ended on another,
+  such as a path in the IPv4-mapped form, was answered with the context of the first
+  (`04-blocking-and-first-deploy/05-client-identity.md`). A client that moves opens a new
+  connection.
 
 ### 0-RTT
 

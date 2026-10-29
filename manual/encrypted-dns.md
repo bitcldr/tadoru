@@ -571,8 +571,10 @@ each status means. The counter `dns_https_responses_total` counts the answers by
 ## DNS over QUIC and HTTP/3
 
 DoQ carries each query on its own QUIC stream, on UDP port 853. DoH3 carries the requests of DoH
-on HTTP/3, on UDP port 443. QUIC keeps a connection when a phone moves from Wi-Fi to mobile data,
-and a TCP connection breaks there. Both read the certificate of DoT, from the same two files, and
+on HTTP/3, on UDP port 443. A lost packet holds up only its own query. A connection stays on the
+address it started from: the server drops each packet of it from another address. So a phone that
+moves from Wi-Fi to mobile data opens a new connection, which costs one handshake. Following the
+client to its new address would let a packet from a forged address take over the answers. Both read the certificate of DoT, from the same two files, and
 `encrypted_allow_recursion` decides who gets answers. Every setting has its row in "DNS over QUIC"
 in [Configuration](configuration.md).
 

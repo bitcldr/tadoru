@@ -170,6 +170,12 @@ pub fn crypto(
 
 /// The quinn configuration of an endpoint: the TLS of `crypto`, and the limits of `tuning` and of
 /// `protocol`.
+///
+/// Connection migration is off. With it on, quinn moved a connection to the address of any packet
+/// that decrypts, and a stream that started on the old path ended on the new one with the context
+/// of the old, so a path in the IPv4-mapped form got its answer (review RM-002). With it off, quinn
+/// drops a packet of a connection from another address. A client whose address changes, such as a
+/// phone that leaves a network, opens a new connection, which DoQ and HTTP/3 cost one handshake.
 pub fn server_config(
     crypto: Arc<QuicServerConfig>,
     tuning: Tuning,
@@ -189,7 +195,15 @@ pub fn server_config(
     let mut config = quinn::ServerConfig::with_crypto(crypto);
     config
         .transport_config(Arc::new(transport))
-        .max_incoming(usize::try_from(tuning.backlog).unwrap_or(usize::MAX));
+        .max_incoming(usize::try_from(tuning.backlog).unwrap_or(usize::MAX))
+        .migration(false);
+    config
+}
+
+/// `config`, with connection migration off whatever it said, for every place a configuration of a
+/// caller reaches an endpoint ([`server_config`] says why).
+fn fixed(mut config: quinn::ServerConfig) -> quinn::ServerConfig {
+    config.migration(false);
     config
 }
 
@@ -268,13 +282,15 @@ pub struct Live {
 
 impl Live {
     /// The endpoint, the protocol it serves, the tuning it was built with, and the configuration
-    /// it started on.
+    /// it started on, with connection migration off whatever that said.
     pub fn new(
         endpoint: Listening,
         protocol: Protocol,
         tuning: Tuning,
         config: Option<quinn::ServerConfig>,
     ) -> Self {
+        // An install keeps this configuration, so migration stays off in it too.
+        let config = config.map(fixed);
         Self {
             endpoint,
             protocol,
@@ -389,13 +405,14 @@ impl Bound {
         self.address
     }
 
-    /// Start the endpoint on the socket, serving `config`. It must run inside the runtime.
+    /// Start the endpoint on the socket, serving `config` with connection migration off whatever it
+    /// said. It must run inside the runtime.
     pub fn endpoint(self, config: Option<quinn::ServerConfig>) -> io::Result<Listening> {
         let runtime = quinn::default_runtime()
             .ok_or_else(|| io::Error::other("no async runtime for the QUIC endpoint"))?;
         quinn::Endpoint::new(
             quinn::EndpointConfig::default(),
-            config,
+            config.map(fixed),
             self.socket,
             runtime,
         )
@@ -733,6 +750,30 @@ mod tests {
         assert!(connects(second_root, address).await);
         assert!(!connects(first_root, address).await);
         live.accepting().close(quinn::VarInt::from_u32(0), b"");
+    }
+
+    /// A configuration that asks for connection migration is kept with migration off, so an install
+    /// on a running endpoint cannot turn it back on.
+    #[tokio::test]
+    async fn a_running_endpoint_keeps_migration_off() {
+        let (certified, _) = testing::another_certified();
+        let mut config = server_config(
+            crypto(certified, Protocol::Doq).unwrap(),
+            TUNING,
+            Protocol::Doq,
+        );
+        config.migration(true);
+        assert!(
+            format!("{config:?}").contains("migration: true"),
+            "the control"
+        );
+        let listening = bind("127.0.0.1:0".parse().unwrap())
+            .unwrap()
+            .endpoint(None)
+            .unwrap();
+        let live = Live::new(listening, Protocol::Doq, TUNING, Some(config));
+        let kept = format!("{:?}", live.config.expect("a configuration"));
+        assert!(kept.contains("migration: false"), "{kept}");
     }
 
     /// The limits of the tuning and of the protocol reach the configuration that quinn reads.
