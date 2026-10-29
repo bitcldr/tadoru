@@ -207,8 +207,20 @@ pub fn settle_witness_commands(
     witness: &SerialWitness,
     now: i64,
 ) -> Result<Vec<SettledCommand>, StoreError> {
-    let file = witness.file()?;
     let mut settled = Vec::new();
+    settle_witness_commands_into(control, witness, now, &mut settled).map(|()| settled)
+}
+
+/// [`settle_witness_commands`], with each settle pushed into `settled` as soon as it is written. So
+/// where a later write fails, `settled` still names each settle that stands, for the log. The next
+/// writer settles the rest.
+pub fn settle_witness_commands_into(
+    control: &ControlStore,
+    witness: &SerialWitness,
+    now: i64,
+    settled: &mut Vec<SettledCommand>,
+) -> Result<(), StoreError> {
+    let file = witness.file()?;
     for audit in control.received_witness_commands()? {
         let entry = witness.applied(audit.command)?;
         let state = settle_of(&audit, &file, entry.as_ref());
@@ -236,7 +248,7 @@ pub fn settle_witness_commands(
             });
         }
     }
-    Ok(settled)
+    Ok(())
 }
 
 /// The settle of each audit row at `received` in `ledger`, the `control.sqlite` that a restore

@@ -27,10 +27,14 @@ mod applied;
 mod audit;
 mod intent;
 mod merge;
+mod start;
 
 pub use intent::{IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, new_command_id};
 pub use merge::{MergeKind, MergedRow, WitnessMerge};
+pub use start::{ASIDE_FILE, DAMAGED_FILE, MAX_FILE_BYTES, NEW_FILE, WitnessFound, WitnessStart};
 
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub use applied::fail_next_settle_for_tests;
 pub use applied::{
     APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, MAX_APPLIED,
     MAX_RESTORED_APPLIED,
@@ -38,7 +42,7 @@ pub use applied::{
 pub(crate) use audit::summary;
 pub use audit::{
     AuditState, MAX_SUMMARY, SettledCommand, WitnessAudit, settle_of,
-    settle_restored_witness_commands, settle_witness_commands,
+    settle_restored_witness_commands, settle_witness_commands, settle_witness_commands_into,
 };
 
 /// The file name inside the state root.
@@ -321,21 +325,34 @@ impl SerialWitness {
     /// [`WitnessRows::past_bound`], so the other rows still read and the zone of that apex alone
     /// stops.
     ///
+    /// It reads [`MAX_WITNESS_ROWS`] rows at most, the limit of every write, and one more to find
+    /// a file past it. So a file that a hand edit filled costs no more memory than a full one.
+    ///
     /// # Errors
     ///
     /// [`StoreError::Unreadable`] for a row whose apex is no lowercased name in wire form, or
     /// whose columns do not read. Such a row can stand for the row of a name, so the whole file
-    /// does not read.
+    /// does not read. The same for a file of more rows than the limit, which no write makes.
     pub fn read_all(&self) -> Result<WitnessRows, StoreError> {
         let connection = self.lock();
         let mut statement = connection
-            .prepare(&format!("SELECT {COLUMNS} FROM witness ORDER BY apex"))
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM witness ORDER BY apex LIMIT {}",
+                MAX_WITNESS_ROWS + 1
+            ))
             .map_err(|error| StoreError::failed("reading the witness", &error))?;
         let rows = statement
             .query_map([], read_row)
             .map_err(|error| StoreError::failed("reading the witness", &error))?;
         let mut read = WitnessRows::default();
-        for row in rows {
+        for (count, row) in rows.enumerate() {
+            if count == MAX_WITNESS_ROWS {
+                return Err(StoreError::unreadable(
+                    "witness",
+                    format!("{}", count + 1),
+                    format!("a row past the limit of {MAX_WITNESS_ROWS}, which no write makes"),
+                ));
+            }
             let row = row.map_err(|error| StoreError::failed("reading the witness", &error))??;
             if is_inside_bound(row.serial, row.first) {
                 read.rows.push(row);
@@ -507,6 +524,27 @@ impl SerialWitness {
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn fail_next_write(&self) {}
+
+    /// Write `row` as it is, with no rule of the table of transitions and no check of the bound,
+    /// as a hand edit or a damaged write would leave it. No write of this store makes a row past
+    /// the bound, so a test of `config` makes one here to show the stop of its zone. It builds as
+    /// [`SerialWitness::fail_next_write`] does.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn write_row_as_is(&self, row: &WitnessRow) -> Result<(), StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        upsert(&transaction, row)?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("committing the serial witness", &error))
+    }
+
+    /// The twin of [`SerialWitness::write_row_as_is`], as for the hook above.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn write_row_as_is(&self) {}
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A poisoned lock means a thread panicked holding it, which leaves the database whole.

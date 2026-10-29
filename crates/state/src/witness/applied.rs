@@ -157,6 +157,13 @@ impl SerialWitness {
                 &"a settle names a state other than open",
             ));
         }
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if FAIL_NEXT_SETTLE.with(|fail| fail.replace(false)) {
+            return Err(StoreError::failed(
+                "settling an entry of applied",
+                &"the test seam failed this settle",
+            ));
+        }
         let mut connection = self.lock();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -224,6 +231,25 @@ impl SerialWitness {
         Ok(pruned)
     }
 }
+
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+thread_local! {
+    /// The seam of a failed settle of an entry, for this thread.
+    static FAIL_NEXT_SETTLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Make the next [`SerialWitness::settle_applied`] of this thread fail before it writes, so a test
+/// of `config` reaches a settle at a start that fails after another settle stood. It builds as
+/// [`SerialWitness::fail_next_write`] does.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub fn fail_next_settle_for_tests() {
+    FAIL_NEXT_SETTLE.with(|fail| fail.set(true));
+}
+
+/// The twin of [`fail_next_settle_for_tests`], as for the hook of a failed write.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn fail_next_settle_for_tests() {}
 
 pub(super) const COLUMNS: &str = "command, lineage, fingerprint, at, settled, settled_at";
 
