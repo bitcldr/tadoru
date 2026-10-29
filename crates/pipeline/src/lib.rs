@@ -25366,6 +25366,7 @@ mod tests {
     /// Ask `query` twice. The first leads, and the second arrives at the moment its leader has
     /// sent the answer and not yet left, which the hook of `resolver::InFlight` holds open: the
     /// leader's task waits in it, on a thread of its own, until the second query has its answer.
+    /// It returns once the leader has left, so a query the caller asks next leads a new flight.
     async fn ask_at_the_send(
         service: &Arc<DnsService>,
         query: &[u8],
@@ -25423,6 +25424,17 @@ mod tests {
             "the second query waited for an answer already sent"
         );
         let first = leading.await.unwrap();
+        // The first client has its answer, and the leader may not have left yet: it leaves after
+        // the hook returns, on its own task. A query asked now could still join the flight and
+        // read the answer it kept, which is the very thing the caller means to rule out. So wait
+        // for the flight to empty, and yield rather than sleep so the leader's task can run.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !flights.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the leader did not leave within five seconds");
         (
             Message::parse(&first).unwrap().into_owned(),
             Message::parse(&late).unwrap().into_owned(),
