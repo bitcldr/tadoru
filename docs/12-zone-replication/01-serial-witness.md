@@ -1025,6 +1025,85 @@ lost journal stops its zone (ADR-079) and a lost aging clock holds aging (ADR-15
   node served before the loss, or a new name. Only a `raise` that names it lifts it, because nothing
   else says what its secondaries hold.
 
+Task 7 built the start of the witness, and settled these points. Where the design left a choice,
+the task chose the side that fails closed. The plan pass of Codex (P7-01 to P7-10) and the review
+of Codex and Athena (RW7-001 to RW7-010, RW7A-001 to RW7A-008) shaped it:
+
+- **The open.** `SerialWitness::open_at_start(state_root, control, now)` reads the mark
+  `witness_since` and what stands under the name, and gives `WitnessFound`: `First` (no mark, and
+  no file or a database with no schema), `Unmarked` (no mark, a store that reads), `Marked`,
+  `Lost { moved }` (the mark and no store) or `Damaged { moved, problem }`. `moved` names each
+  file that the start moved aside. It reads the file with no write of a schema first: a database
+  that SQLite reads as none or as malformed, an integrity check that finds a fault, or a schema
+  version that is no number, is damage (RW7-006). The integrity check, and not the quick one,
+  holds each index to its table, so a damaged index of the apexes cannot hide a row (RW7-003). It
+  runs at each start, and reads the whole file. Before it, a file that holds more octets with its
+  `-wal` than `MAX_FILE_BYTES` is damage, so the check has a bound: room for 100,000 rows of 2 KiB
+  with their index and 100,000 entries of 512 octets (RW7C-001). The open then brings the schema to this build,
+  and a table or a column of this build that is missing after the migrations is damage (P7-08,
+  RW7A-002). So is `StoreError::Unreadable` from the open or the read of the rows. The read of the
+  rows stops one row past the limit of 100,000, and such a file is damaged too, so a file that a
+  hand edit filled costs no more memory than a full one (RW7-004).
+- **What is no damage.** Any other failure, such as the permissions of the file, the disk, a
+  schema of a newer build, or a failed migration, refuses the start and moves nothing. Moving the
+  file aside would lose a history that a fix of the cause keeps. The operator can move it aside by
+  hand, which the next start reads as a lost witness.
+- **No mark, and a store that existed.** A damaged file, or a `-wal` or `-shm` with no file beside
+  it, is a lost witness with or without the mark (P7-05). Where no mark stands, the start writes
+  the mark first. So a crash after that reads as the same loss, and never as a first start.
+- **The move aside.** The start chooses the first free name of `serials.sqlite.damaged`,
+  `serials.sqlite.damaged.2` and on, and records it in `serials.sqlite.aside`, synced. The file
+  goes there, and the directory syncs. Then its `-wal` and its `-shm` go to the same name, each with
+  a sync of the directory (P7-04). A crash between the moves therefore never leaves the file under
+  its name without its log. A start that a crash cut short reads the record, and moves the rest to
+  the same name, so the group stays together (P7-07, RW7-009). The record stays until the new
+  store opens, so a start that a crash cut short reports each file of the group, those that an
+  earlier start moved too, and so does an error after the last rename (RW7C-002).
+  A record whose name is taken for a file that still stands is stale, and a new name serves. No
+  move takes a name that stands. SQLite drops a `-wal` that it cannot read as it closes the file,
+  so the copy aside keeps what remains.
+- **The new store.** The start makes it under `serials.sqlite.new` and sets `history_lost`. It
+  takes the file out of write-ahead logging, which writes the whole log into the file, and reads
+  the mark back from the file alone, by the path with no link in its directory, as every open
+  does (RW7A-001). Then it syncs the file, renames it into place and syncs the directory (P7-06).
+  So no file under the name ever lacks the mark after a loss. A start deletes a
+  `serials.sqlite.new` that a crash left. A failure of the remake is
+  `StoreError::WitnessRemake`, which names the step and each file moved aside by then (RW7-005).
+- **The settle and the prune.** `ConfigManager::open_witness(now)` runs before the recovery of
+  the start. After the open, it runs `state::settle_witness_commands` and the prune of `applied`.
+  Each settle gets a log line with the id of the command and its intended rows: `applied` at info,
+  `failed` at warning ("run it again"), and `unknown` at error. An entry whose audit row is gone
+  has a line of its own, which says that its intended rows are gone with it (RW7-010). A store
+  with `history_lost` logs the error line of a lost witness, with each file moved aside, at each
+  start. A failed open, remake, settle or prune refuses the start, and `WitnessStartError` says
+  which stage failed and what the start left (RW7A-004). A settle that fails after others stood
+  names each of them, with their log lines (`state::settle_witness_commands_into`, RW7C-003).
+- **The stops that need no candidate.** A row past the bound stops the zone of its apex with
+  `witness-bound`. A fenced row stops it with `witness-fenced`, and an apex with no row in a store
+  with `history_lost` with `witness-history-lost`. Each reason names its way out. The replay of the
+  start adds them to its stops, so they last until the process ends, and each generation adds them
+  through `keep_stops`, a zone that it makes included. A zone turned off gets none until a
+  generation turns it on. The judgment of a candidate against a row, and each move, are task 8.
+- **The seed.** Inside `replay_and_publish`, after the checks across the files and before the
+  publish, a `First` or `Unmarked` store gets one batch of `serve` writes. It holds a row for each
+  apex of a zone of the operator that is turned on, that no stop holds and that has no row: F and W
+  at the serial of the replayed zone, and its digest. A row that exists stays as it is, so a
+  reconcile never lowers or rewrites a row. A store with `history_lost` takes no seed. Then the mark
+  `witness_since`. A failed seed or mark refuses the start, and the next start reconciles.
+- **A publish before the seed (P7-01).** The reconcile of the start can publish a generation before
+  the replay. While the seed is owed, each generation publishes each zone that the witness covers
+  and whose apex has no row stopped, with the reason `witness`, in that snapshot alone. The replay
+  publishes again after the seed. So no zone serves before its row at a first start.
+- **What task 7 leaves.** A zone at an apex with no row after the first start, at a start or in a
+  generation, gets its row from the serve gate of task 8 and the generation path of task 9 (P7-02).
+  The judgment of a kept row against the zone that serves is the serve gate too (P7-03). Task 12
+  owns the order of the start, the first publish included.
+- **The binary waits (RW7-001, RW7-002).** Until the call of the binary lands, no start opens the
+  witness, so the code of this task changes no start. The maintainer chose on 2026-10-29 that the
+  call lands with task 13, which gives a lost witness its way out, and with task 17. A restore
+  onto a new machine carries the mark in `control.sqlite`, and without a backup of
+  `serials.sqlite` it would read as a lost witness and stop every zone.
+
 ### Backup and restore (decided on 2026-10-27)
 
 The witness belongs to this node, and a restore must not take it back. An archive still carries a
@@ -1407,7 +1486,9 @@ sees. Its line says so with "(ADR-194)".
       - Tests: each with its control, and an apex with a quarantine row and no witness row on one
         side.
 - [ ] 7. `config` and `tadoru`: the first start, a reconcile, a lost witness, and the settle at a
-      start (ADR-194).
+      start (ADR-194). The code of `state` and `config` is done. The call of the binary at the
+      start, with its text in `manual/`, waits for tasks 13 and 17, as the maintainer chose on
+      2026-10-29.
       - The durable order of the first start, with a new lineage, and the reconcile of a file with
         no mark.
       - An open of the store that reports `WitnessOpened::New` while the mark `witness_since`
@@ -1429,6 +1510,11 @@ sees. Its line says so with "(ADR-194)".
       - Tests: a pending row of a change of records holds the move until it settles, and the settle
         then moves the zone with no unjudged answer. A stop of every zone holds it. A cut and a
         remake before the start each lead to one move. A crash in the move gives one extra serial.
+      - Two tests of task 7 hold what the serve gate does not do yet, and this task turns them
+        (RW7-001): in `config/src/command/witness/tests.rs`, the test of a fault at each step of
+        the first start asserts that a kept row of `lab.test` stays while the zone serves serial 0
+        with other records, and that a marked store gives `other.test` no row. The serve gate moves
+        the first zone past its row and writes the row of the second.
 - [ ] 9. `config`: the generation path (ADR-194).
       - Each zone whose content changed is judged in the staging. A move goes in the staged text
         through `serial_moved`, the rows are written before the flip in one batch, and the record of
@@ -1471,6 +1557,9 @@ sees. Its line says so with "(ADR-194)".
         lift it.
 - [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
       (ADR-194).
+      - The call of the binary that task 7 left lands with this task and with task 17: the start
+        opens the witness, and its text goes into `manual/troubleshooting.md` and
+        `manual/install.md`.
       - Each with the server stopped, the protocol of the audit, the reserve of `applied`, and
         `manual/cli.md`.
       - Tests: delete the file, `raise` one apex, and the other zones still answer SERVFAIL. The
@@ -1527,6 +1616,9 @@ sees. Its line says so with "(ADR-194)".
         statement, and a cut below it drops it. A prune keeps it, and a remake after it stops the
         zone again. The success text names a stop that remains, such as `witness-fenced`.
 - [ ] 17. Backup and restore (ADR-194).
+      - The call of the binary that task 7 left lands with this task and with task 13. Before it,
+        a restore onto a new machine carries the mark of the witness in `control.sqlite` and no
+        `serials.sqlite`, which a start reads as a lost witness.
       - The copy in the archive, the order of the settles, the call of the merge, the fence on a
         node with no witness, the judgment of the revision of the restore, the preview, and the mark
         in the restored `control.sqlite`.

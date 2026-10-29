@@ -2445,18 +2445,28 @@ impl ConfigManager {
         // that it stopped, a zone deleted and made again under its name too (R8A-006), and every
         // zone, the zones that this generation adds too, where it stopped every zone (R8Q-001).
         let from_start = self.start_stops_of(&snapshot.zones);
+        // The stops of the serial witness: each lasts as the stops of the start do. A zone whose
+        // row the start has yet to seed waits for it, in this snapshot alone (ADR-194).
+        let from_witness = self.witness_stops_of(&snapshot.zones);
+        let waits = self.witness_waits_of(&snapshot.zones);
         let mut stopped = self
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, reason) in from_start {
+        for (id, reason) in from_start.into_iter().chain(from_witness) {
             stopped.entry(id).or_insert(reason);
         }
-        if !stopped.is_empty() {
-            let stops: Vec<(zone::ZoneId, Arc<str>)> = stopped
-                .iter()
-                .map(|(id, reason)| (id.clone(), Arc::clone(reason)))
-                .collect();
+        let mut stops: Vec<(zone::ZoneId, Arc<str>)> = stopped
+            .iter()
+            .map(|(id, reason)| (id.clone(), Arc::clone(reason)))
+            .collect();
+        drop(stopped);
+        for (id, reason) in waits {
+            if !stops.iter().any(|(stopped, _)| *stopped == id) {
+                stops.push((id, reason));
+            }
+        }
+        if !stops.is_empty() {
             snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         }
     }
@@ -2836,6 +2846,17 @@ impl ConfigManager {
                 None => replayed.stopped.push((id, reason.to_string())),
             }
         }
+        // The stops of the serial witness, which a row gives: past the bound, fenced, or no row
+        // after a lost history (ADR-194). Where another stop holds the zone, its reason comes
+        // first.
+        for (id, reason) in self.witness_stops_of(&snapshot.zones) {
+            match replayed.stopped.iter_mut().find(|(zone, _)| *zone == id) {
+                Some((_, stop)) => {
+                    *stop = format!("{stop}. The serial witness stops it too: {reason}");
+                }
+                None => replayed.stopped.push((id, reason.to_string())),
+            }
+        }
         // The zones as the replay leaves them, before the stops take their records: the seed of
         // a first start reads their serials and their digests.
         let replayed_zones = Arc::clone(&snapshot.zones);
@@ -2875,9 +2896,11 @@ impl ConfigManager {
             .map(|zone| (zone.id().clone(), zone.policy().is_some()))
             .collect();
         // The seed and the mark of a first start, after the checks and before the publish, so no
-        // zone serves before its row (ADR-194 Decision 11).
+        // zone serves before its row (ADR-194 Decision 11). A generation of the start that
+        // published a zone waiting for its row is published away here.
+        let waited = self.witness_waits_published();
         self.seed_witness(&replayed_zones, &replayed.stopped)?;
-        if replayed.needs_publish(live, revision) {
+        if waited || replayed.needs_publish(live, revision) {
             publish(snapshot)?;
         }
         self.settle_replayed(&replayed);

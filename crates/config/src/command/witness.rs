@@ -8,9 +8,13 @@
 //! row in memory.
 //!
 //! Inside the replay of the start, before its publish, a first start seeds a row for each zone that
-//! serves, and writes the mark `witness_since` ([`ConfigManager::seed_witness`]).
+//! serves, and writes the mark `witness_since` ([`ConfigManager::seed_witness`]). Every publish of
+//! this process stops each zone that a row says to stop: a row past the bound, a fenced row, and an
+//! apex with no row in a store whose history is lost ([`ConfigManager::witness_stops_of`]). Those
+//! stops need no candidate serial. The judgment of a candidate, and the moves, are the serve gate.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use state::{
     AuditState, PastBoundRow, SerialWitness, SettledCommand, WitnessFound, WitnessRow,
@@ -19,6 +23,16 @@ use state::{
 use zone::Origin;
 
 use super::{CommandError, ConfigManager};
+
+/// The reason of a stop for a row past the bound.
+pub const STOP_BOUND: &str = "witness-bound";
+/// The reason of a stop for a fenced row.
+pub const STOP_FENCED: &str = "witness-fenced";
+/// The reason of a stop for an apex with no row in a store whose history is lost.
+pub const STOP_HISTORY_LOST: &str = "witness-history-lost";
+/// The reason of a stop that waits for the witness: here, a zone that a generation of a first
+/// start publishes before the replay of the start seeds its row. It lifts at that publish.
+pub const STOP_WAITS: &str = "witness";
 
 /// The witness that this process holds from its start.
 pub(super) struct Held {
@@ -34,6 +48,9 @@ pub(super) struct Held {
     /// Whether the seed is still owed: a first start, or a first start that stopped before its
     /// mark, until the replay of the start seeds and marks.
     seed_owed: bool,
+    /// Whether a publish of this process carried a stop of [`STOP_WAITS`], which the replay of the
+    /// start must publish away.
+    waits_published: bool,
     /// Stop the seed before the mark, as a crash there leaves it.
     #[cfg(test)]
     crash_before_mark: bool,
@@ -104,6 +121,50 @@ fn apex_of(zone: &zone::Zone) -> Vec<u8> {
 /// build serves itself has no row, and a zone turned off serves nothing.
 fn witnessed(zone: &zone::Zone) -> bool {
     zone.origin() == Origin::Operator && zone.enabled()
+}
+
+/// A stop that the witness gives a zone.
+enum Stop {
+    /// It lasts until the process ends, as a stop of the replay of the start.
+    Lasting(String),
+    /// It waits for the seed of the start, and lifts at its publish.
+    Waits(String),
+}
+
+impl Held {
+    /// The stop of `zone` that its row gives, with its reason, or `None`.
+    fn stop_of(&self, zone: &zone::Zone) -> Option<Stop> {
+        let apex = apex_of(zone);
+        let name = zone.apex();
+        if let Some(past) = self.past_bound.get(&apex) {
+            return Some(Stop::Lasting(format!(
+                "{STOP_BOUND}: the serial witness holds serial {} for {name}, at or past 2^31 \
+                 from its first serial {}, so the zone serves nothing. Stop the server, and run \
+                 `tadoru zone witness reset {name}` to start its history again on purpose",
+                past.serial, past.first
+            )));
+        }
+        match self.rows.get(&apex) {
+            Some(row) if row.state == WitnessState::Fenced => Some(Stop::Lasting(format!(
+                "{STOP_FENCED}: the row of {name} in the serial witness came from a restore, \
+                 and nothing says which serials its secondaries hold. Stop the server, and run \
+                 `tadoru zone witness accept`, or `tadoru zone witness raise {name} <serial>` \
+                 with the serial that its secondaries hold"
+            ))),
+            Some(_) => None,
+            None if self.lost => Some(Stop::Lasting(format!(
+                "{STOP_HISTORY_LOST}: the serial witness was lost, so nothing says which serials \
+                 {name} served. Stop the server, and run `tadoru zone witness raise {name} \
+                 <serial>` with the serial that its secondaries hold, or `tadoru zone witness \
+                 accept` where none holds a serial ahead of the one that the zone serves now"
+            ))),
+            None if self.seed_owed => Some(Stop::Waits(format!(
+                "{STOP_WAITS}: the start writes the row of {name} in the serial witness before \
+                 the zone serves"
+            ))),
+            None => None,
+        }
+    }
 }
 
 impl ConfigManager {
@@ -204,11 +265,68 @@ impl ConfigManager {
                 .collect(),
             at: now,
             seed_owed,
+            waits_published: false,
             #[cfg(test)]
             crash_before_mark: false,
         };
         *self.witness_lock() = Some(held);
         Ok(started)
+    }
+
+    /// The stop of each zone of `zones` that the witness covers and that its row stops, with the
+    /// reason: a row past the bound, a fenced row, and an apex with no row in a store whose
+    /// history is lost. Each lasts until the process ends. Nothing where the process holds no
+    /// witness, as for the command line.
+    pub(super) fn witness_stops_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
+        self.witness_stops(zones, |stop| match stop {
+            Stop::Lasting(reason) => Some(reason),
+            Stop::Waits(_) => None,
+        })
+    }
+
+    /// The stop of each zone of `zones` that the witness covers and whose apex has no row, while
+    /// the seed of a first start is owed. A generation that the start publishes before its replay
+    /// carries these, and the replay publishes them away once it seeds. So no zone serves before
+    /// its row is written. Calling this notes that a publish carries them.
+    pub(super) fn witness_waits_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
+        let waits = self.witness_stops(zones, |stop| match stop {
+            Stop::Waits(reason) => Some(reason),
+            Stop::Lasting(_) => None,
+        });
+        if !waits.is_empty()
+            && let Some(held) = self.witness_lock().as_mut()
+        {
+            held.waits_published = true;
+        }
+        waits
+    }
+
+    fn witness_stops(
+        &self,
+        zones: &zone::Zones,
+        pick: impl Fn(Stop) -> Option<String>,
+    ) -> Vec<(zone::ZoneId, Arc<str>)> {
+        let held = self.witness_lock();
+        let Some(held) = held.as_ref() else {
+            return Vec::new();
+        };
+        zones
+            .iter()
+            .filter(|zone| witnessed(zone))
+            .filter_map(|zone| {
+                held.stop_of(zone)
+                    .and_then(&pick)
+                    .map(|reason| (zone.id().clone(), Arc::from(reason)))
+            })
+            .collect()
+    }
+
+    /// Whether a publish of this process carried a stop that waits for the seed, so the replay of
+    /// the start must publish.
+    pub(super) fn witness_waits_published(&self) -> bool {
+        self.witness_lock()
+            .as_ref()
+            .is_some_and(|held| held.waits_published)
     }
 
     /// The seed and the mark of a first start, inside the replay of the start, after its checks
@@ -300,6 +418,7 @@ impl ConfigManager {
             })
         })?;
         held.seed_owed = false;
+        held.waits_published = false;
         Ok(())
     }
 
