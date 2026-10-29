@@ -1092,7 +1092,11 @@ pub(crate) mod tests {
         let mut bytes = Vec::new();
         query.write(&mut bytes).unwrap();
         let context = pipeline::QueryContext {
-            client: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 5353)),
+            client: pipeline::PeerAddress::new(SocketAddr::from((
+                std::net::Ipv4Addr::LOCALHOST,
+                5353,
+            )))
+            .expect("not mapped"),
             arrived_on: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
             transport: pipeline::Transport::Udp,
             max_udp_payload: 1232,

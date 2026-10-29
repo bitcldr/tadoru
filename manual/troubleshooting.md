@@ -2310,6 +2310,16 @@ UDP header on TCP, and a version 1 header in a datagram. The counter `dns_proxy_
 counts the headers that were read, by `version`: `1`, `2`, or `local` for a header that named no
 client, such as the health check of a load balancer.
 
+## A source in IPv6 form that gets no answer
+
+A packet whose source is an IPv4 address written as an IPv6 address, such as `::ffff:192.0.2.1`,
+gets no answer from a DNS listener. The datagram is dropped, the connection is closed, and a
+QUIC connection that moves to such an address is closed. The server opens every IPv6 listener as
+IPv6 only, so no real client reaches it in that form, and such a source was written by somebody
+who wants the rules of the IPv4 address. `dns_forged_peers_total` counts each, by `transport`. A count
+that rises means such packets reach the server. Find where they come from in the firewall log. A
+NAT64 address such as `64:ff9b::c000:201` is an IPv6 address, and it is answered as one.
+
 ## A client that stops getting answers, with no error
 
 A client that sends too many queries in a minute gets no answer over UDP until its minute

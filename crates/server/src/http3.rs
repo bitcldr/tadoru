@@ -79,8 +79,14 @@ pub async fn serve(
                     break;
                 };
                 while requests.try_join_next().is_some() {}
+                // A connection that moved to a peer in the mapped form is on a forged path
+                // (`04-blocking-and-first-deploy/05-client-identity.md`).
+                let Some(client) = crate::peer_of(quic.remote_address(), "https") else {
+                    quic.close(Protocol::Http3.no_error(), b"");
+                    break;
+                };
                 let context = QueryContext {
-                    client: quic.remote_address(),
+                    client,
                     arrived_on,
                     transport: Transport::Https,
                     max_udp_payload,

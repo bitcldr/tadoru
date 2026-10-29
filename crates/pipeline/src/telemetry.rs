@@ -168,6 +168,12 @@ pub const PROXY_HEADERS: &str = "dns_proxy_headers_total";
 /// source outside `proxy_protocol_from`.
 pub const PROXY_HEADER_FAILURES: &str = "dns_proxy_header_failures_total";
 
+/// Peers dropped because the address a socket reported is in the IPv4-mapped form, by `transport`.
+/// Every IPv6 listener is IPv6 only, so no real client arrives in that form, and each one is a
+/// forged source: a datagram, a TCP connection, or a QUIC connection or path
+/// (`04-blocking-and-first-deploy/05-client-identity.md`).
+pub const FORGED_PEERS: &str = "dns_forged_peers_total";
+
 /// Reads and accepts that failed, by `transport`.
 ///
 /// A listener goes on after one of these, so nothing else says they happened. A
@@ -196,7 +202,7 @@ pub const UDP_DATAGRAMS: &str = "dns_udp_datagrams_received_total";
 /// `oversized` for a datagram past the size limit, `proxy_header` for one whose PROXY header the
 /// worker refused or whose client address no rule can name, and `silent` for one that the
 /// pipeline answered with silence, such as a packet that does not read or a client over its rate
-/// limit. A datagram that the kernel dropped before the worker read it is in [`UDP_KERNEL_DROPS`].
+/// limit, and `forged` for one whose source is in the IPv4-mapped form ([`FORGED_PEERS`]). A datagram that the kernel dropped before the worker read it is in [`UDP_KERNEL_DROPS`].
 pub const UDP_DROPPED: &str = "dns_udp_datagrams_dropped_total";
 
 /// Datagrams that the kernel dropped for a socket of a UDP worker before the worker saw them, by
@@ -365,6 +371,7 @@ mod tests {
         TCP_REFUSED,
         PROXY_HEADERS,
         PROXY_HEADER_FAILURES,
+        FORGED_PEERS,
         TLS_HANDSHAKE_FAILURES,
         TLS_CERTIFICATE_EXPIRY,
         ACME_ORDERS,
@@ -420,6 +427,7 @@ mod tests {
         TCP_REFUSED,
         PROXY_HEADERS,
         PROXY_HEADER_FAILURES,
+        FORGED_PEERS,
         TLS_HANDSHAKE_FAILURES,
         HTTPS_RESPONSES,
         QUIC_REFUSED,

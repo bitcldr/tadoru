@@ -915,7 +915,7 @@ mod tests {
         let address =
             |text: &str, port| std::net::SocketAddr::new(text.parse().expect("an address"), port);
         Observed {
-            client: address(client, 53535),
+            client: tadoru_core::PeerAddress::new(address(client, 53535)).expect("not mapped"),
             arrived_on: address(arrived_on, 53),
             transport: Transport::Udp,
         }
