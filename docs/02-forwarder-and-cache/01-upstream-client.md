@@ -498,12 +498,14 @@ queued behind a close and a resend whose new connection failed counted wrongly.
       A FORMERR that carries an OPT record of its own is about the question. A request that asked
       for DNSSEC must not be asked again without the DO bit (RFC 6891 section 6.2.2). The client
       holds the same two conditions for its own retry, and this held neither. Found by review.
-- [ ] The per-address bound is tested before an attempt and charged after it. So one address can
+- [x] The per-address bound is tested before an attempt and charged after it. So one address can
       receive more than three queries for one resolution. The worst case is six. An attempt that
       truncates, falls back to a stream, and then retries with no OPT record spends four, and it
       starts with two already spent. A ceiling passed into the exchange is the shape that fixes it.
       The walk of `05-recursive-resolver/01-iterative-resolution.md` needs the same ceiling, so both
-      land together with that file's bounds. Found by review.
+      land together with that file's bounds. Found by review. Built as the allowance above, by
+      transport as RFC 9520 section 3.1 counts. The six were three datagrams and three streams,
+      which the RFC allows, and the real excess was a fourth stream through the case sequence.
 - [x] A referral is caught in both of its shapes. RFC 2308 section 2.1 shows the
       second one: the alias is answered, its target is in another zone, and the
       authority section delegates to that zone. So the test is "no record of the

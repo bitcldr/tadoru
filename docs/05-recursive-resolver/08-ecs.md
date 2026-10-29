@@ -353,8 +353,11 @@ is section 11.2, and it is the same class of rule as the case check in
 attacker has to guess.
 
 A REFUSED answer to a query that carried the option means one retry without it, which is
-section 7.3. Both exchanges spend from the budget of the walk as each query leaves, so the retry
-stops at the bound of the walk (`01-iterative-resolution.md`). Review found the retry reserved before the first exchange was charged.
+section 7.3. The retry is the same question to the same address, so it spends what the first
+exchange left of the allowance of RFC 9520 section 3.1
+(`01-iterative-resolution.md`). With no datagram left it does not go, and the REFUSED stands.
+Both exchanges spend from the budget of the walk as each query leaves, so the retry stops at the
+bound of the walk too. Review found the retry reserved before the first exchange was charged.
 
 No option in the answer means SCOPE 0, so the answer goes in the plain cache rather than the
 scoped store.

@@ -156,7 +156,8 @@ planned.
 The walk moves on from every server of a zone that has more than one. Where no server answered
 and one of them replied in another case, the first such server gets the rest of the sequence.
 `exchange_after_mismatch` runs it. That starts at TCP, so the server costs three queries,
-the same as a zone of one server, which escalates at once. The plan was to escalate on the last
+the same as a zone of one server, which escalates at once. It spends what the first exchange left
+of the address, and where no stream is left it does not run. The plan was to escalate on the last
 server listed. Review found the gap: a silent last server, or one with no address, left the zone
 unresolvable where the one reachable server rewrote the case.
 

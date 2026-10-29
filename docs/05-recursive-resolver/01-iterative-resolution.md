@@ -570,8 +570,12 @@ pub struct Walk {
     /// Names whose addresses this resolution is already resolving, so a cycle
     /// between two zones ends.
     resolving: Vec<Name<'static>>,
-    /// What each address was sent, for the per-address bound.
-    sent: Vec<(SocketAddr, u32)>,
+    /// Which address was asked which whole question, for the rule of one first
+    /// exchange per address and question.
+    sent: Vec<Sent>,
+    /// What each address may still receive for each question, by transport
+    /// (RFC 9520 section 3.1). A shortened query spends from it too.
+    allowances: Vec<(Sent, Allowance)>,
     /// The queries of the resolution, counted before each one leaves by every
     /// exchange of it, and given back where one never left.
     budget: Budget,
@@ -810,18 +814,21 @@ A reply the rules refuse counts once, whatever the reason. The reply that reache
 resolution. A server that sends one is not asked again at its other addresses, because it holds
 the same zone at each of them.
 
-The allowance of each address in `resolution.rs` bounds what one server receives from the
-forwarding path: three queries of the question over each transport (RFC 9520 section 3.1),
-spent before each query leaves (`02-forwarder-and-cache/01-upstream-client.md`). It reads what
-the exchange sent, rather than the final reply that missed the stream after a truncated datagram.
-Review found that under-count.
+What one server receives for one question is bounded by RFC 9520 section 3.1: three queries
+to one address over one transport, for one name, type and class. Each exchange spends from an
+allowance before each query leaves (`02-forwarder-and-cache/01-upstream-client.md`), so no
+fallback inside it passes the bound. The forwarding path keeps the allowance of each address in
+`resolution.rs`, and the walk keeps one per address and question in `Walk`.
 
-The walk has a rule of its own: one exchange per address and question, which is what RFC 9520
-section 3.1 bounds. The exchange sends five at most, and each is another form of the question.
-Those are a stream after a truncated datagram, the question without an OPT record after a
-server refused it, and the steps of the case sequence. A count of queries tested before each
-exchange let a second exchange take an address from two to six. Keyed by the address alone, it
-made three unrelated questions to one root address refuse a fourth. Review found both.
+The walk asks each address a whole question in one first exchange. A second exchange for the
+same question spends what the first left. There are two: the rest of the case sequence for a
+server that replied in another case, and the question again without the client subnet option
+after a server refused the option (`08-ecs.md`). The second could otherwise take a full
+allowance of its own, and one address could receive ten queries for one question. A shortened
+query with the same name, type and class spends from the same allowance, because it is the same
+query on the wire. It does not stop the walk from asking the question whole. Keyed by the address
+alone, an older count made three unrelated questions to one root address refuse a fourth. Review
+found that.
 
 The probe of a zone under a negative trust anchor (`07-dnssec-validation/04-trust-anchors.md`)
 spends from the budget of its walk as its exchange goes out, before it validates the reply, so
@@ -1045,6 +1052,12 @@ again without the client subnet option stops at the bound of the walk. The forwa
 stop at the bound between two of them, and a lookup the deadline cuts short leaves counted what it
 sent. A probe is counted before it validates, and a query withheld after a reply counts as a
 reply in the loop and in the hedge alike.
+
+**What one address receives.** The zone of a client subnet query is a scripted server that
+truncates every datagram, refuses the OPT record over the stream, rewrites the case of the stream
+without it, and refuses the option. The walk sends it three datagrams and three streams for the
+question, the retry without the option included. A shortened query and the whole one share the
+allowance of one address, and the second address of a hedge needs a datagram left.
 
 **The reader, over hand-built messages.** One test per rule, and each message is one this
 test wrote:
