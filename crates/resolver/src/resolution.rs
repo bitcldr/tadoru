@@ -203,6 +203,13 @@ impl Resolution {
         // both are a handful of addresses and a scan beats a hash.
         let mut edns_blind: Vec<SocketAddr> = Vec::new();
         let mut allowances: Vec<(SocketAddr, Allowance)> = Vec::new();
+        // Addresses that sent an answer whose alias chain cannot be walked, and the first such
+        // failure. Such an address is not asked again in this resolution: the next reply is the same
+        // zone, read the same way. The failure is what the resolution says where nobody answered and
+        // no upstream sent a failure code, whatever failed after it, so the client learns why. Found
+        // by review.
+        let mut unwalkable: Vec<SocketAddr> = Vec::new();
+        let mut unwalked: Option<UpstreamError> = None;
         // Doubling carried forward, so no shift can overflow however large the
         // retry count is set.
         let mut backoff = self.policy.backoff;
@@ -219,8 +226,34 @@ impl Resolution {
         let attempts = self.attempts(upstreams.len());
 
         for attempt in 0..attempts {
+            // A retry goes somewhere else. Asking the address that just failed
+            // to answer usually fails again, and it is the one upstream we have
+            // evidence against. The address rotates as well as the upstream:
+            // one operator's primary and secondary are separate machines, so
+            // retrying an upstream without moving to its other address asks the
+            // dead machine again.
+            let moving = moved.is_some();
+            let (chosen, turn) = moved.take().unwrap_or((
+                (first + attempt) % upstreams.len(),
+                attempt / upstreams.len(),
+            ));
+            let upstream = &upstreams[chosen];
+            // Which of this upstream's addresses the rotation lands on, so the
+            // measurement goes against the machine that was actually asked.
+            let address = turn % upstream.addresses().len().max(1);
+            let rotated = upstream.rotated(turn);
+            let target = rotated.addresses()[0].socket();
+
+            // An address that sent an answer whose alias chain cannot be walked is not asked again,
+            // and the turn that comes back to it sends nothing. So it waits for no backoff and
+            // counts no retry. The first version skipped it after both, which spent the deadline
+            // and counted retries that never went out. Found by review.
+            if unwalkable.contains(&target) {
+                continue;
+            }
+
             // A move to an open connection waits for no backoff: the last attempt asked nobody.
-            if attempt > 0 && moved.is_none() {
+            if attempt > 0 && !moving {
                 let Some(left) = self.remaining(started) else {
                     break;
                 };
@@ -238,22 +271,6 @@ impl Resolution {
             };
             let deadline = Instant::now() + left.min(self.client.timeout());
 
-            // A retry goes somewhere else. Asking the address that just failed
-            // to answer usually fails again, and it is the one upstream we have
-            // evidence against. The address rotates as well as the upstream:
-            // one operator's primary and secondary are separate machines, so
-            // retrying an upstream without moving to its other address asks the
-            // dead machine again.
-            let (chosen, turn) = moved.take().unwrap_or((
-                (first + attempt) % upstreams.len(),
-                attempt / upstreams.len(),
-            ));
-            let upstream = &upstreams[chosen];
-            // Which of this upstream's addresses the rotation lands on, so the
-            // measurement goes against the machine that was actually asked.
-            let address = turn % upstream.addresses().len().max(1);
-            let rotated = upstream.rotated(turn);
-
             // Counted here rather than before the wait, so a backoff that
             // consumed the budget does not record a retry that never happened.
             if attempt > 0 {
@@ -263,7 +280,6 @@ impl Resolution {
             // An address with nothing left over the transport of this upstream is skipped rather
             // than asked again. The rotation can come back to it, and RFC 9520 section 3.1 counts
             // queries to one server over one transport, not attempts by us.
-            let target = rotated.addresses()[0].socket();
             let protocol = rotated.protocol();
             let allowance = allowances
                 .iter()
@@ -368,7 +384,8 @@ impl Resolution {
                     | UpstreamError::ConnectionLost { .. }
                     | UpstreamError::Down { .. }
                     | UpstreamError::Protocol { .. }
-                    | UpstreamError::Http { .. },
+                    | UpstreamError::Http { .. }
+                    | UpstreamError::Unwalkable { .. },
                 ) => health.record_unanswered(
                     chosen,
                     address,
@@ -435,6 +452,10 @@ impl Resolution {
                         ..
                     },
                 ) => return Err(error),
+                Err(error @ UpstreamError::Unwalkable { .. }) => {
+                    unwalkable.push(target);
+                    unwalked.get_or_insert(error);
+                }
                 Err(error) => last = Some(error),
             }
         }
@@ -454,7 +475,7 @@ impl Resolution {
 
         // No attempt ran, so the deadline was already spent when we started.
         // Reporting `NoAddresses` here would name the wrong cause.
-        Err(last.unwrap_or(UpstreamError::DeadlineSpent {
+        Err(unwalked.or(last).unwrap_or(UpstreamError::DeadlineSpent {
             deadline: self.policy.deadline,
         }))
     }
@@ -483,6 +504,53 @@ pub(crate) mod tests {
         Code(Rcode),
         /// Say nothing, so the attempt times out.
         Silence,
+        /// Answer NOERROR with an alias chain that cannot be walked, of this shape.
+        Broken(Broken),
+        /// The same shape under another response code, one that is not a failure code.
+        Coded(Rcode, Broken),
+    }
+
+    /// The shapes of an answer whose alias chain cannot be walked, each with its readable twin.
+    #[derive(Clone, Copy, Debug)]
+    enum Broken {
+        /// The asked name is an alias and owns an address too.
+        Crowded,
+        /// The asked name has two aliases with two targets.
+        Forked,
+        /// Seventeen links.
+        Long,
+        /// The readable twin of each: one alias and the address at its target.
+        Readable,
+    }
+
+    impl Broken {
+        fn records(self, name: &Name<'_>) -> Vec<Record<'static>> {
+            let owned = name.clone().into_owned();
+            let at = |owner: &Name<'static>, rdata: RData<'static>| {
+                Record::new(owner.clone(), Class::IN, Ttl::new(300).unwrap(), rdata)
+            };
+            let host = |n: usize| Name::from_text(&format!("h{n}.test")).unwrap();
+            let address = RData::A([192, 0, 2, 9].into());
+            match self {
+                Self::Crowded => vec![
+                    at(&owned, RData::Cname(host(1))),
+                    at(&owned, address.clone()),
+                    at(&host(1), address),
+                ],
+                Self::Forked => vec![
+                    at(&owned, RData::Cname(host(1))),
+                    at(&owned, RData::Cname(host(2))),
+                    at(&host(1), address),
+                ],
+                Self::Long => {
+                    let mut records = vec![at(&owned, RData::Cname(host(1)))];
+                    records.extend((1..=16).map(|n| at(&host(n), RData::Cname(host(n + 1)))));
+                    records.push(at(&host(17), address));
+                    records
+                }
+                Self::Readable => vec![at(&owned, RData::Cname(host(1))), at(&host(1), address)],
+            }
+        }
     }
 
     /// An upstream that answers, or does not, and counts what it was asked.
@@ -513,6 +581,14 @@ pub(crate) mod tests {
                     match answer {
                         Reply::Silence => continue,
                         Reply::Code(code) => reply.set_rcode(code),
+                        Reply::Broken(shape) => {
+                            reply.set_rcode(Rcode::NOERROR);
+                            reply.answers = shape.records(&query.questions[0].name);
+                        }
+                        Reply::Coded(code, shape) => {
+                            reply.set_rcode(code);
+                            reply.answers = shape.records(&query.questions[0].name);
+                        }
                         Reply::Address(address) | Reply::Slow { address, .. } => {
                             reply.set_rcode(Rcode::NOERROR);
                             reply.answers.push(Record::new(
@@ -566,6 +642,171 @@ pub(crate) mod tests {
                 backoff: Duration::from_millis(10),
             },
         )
+    }
+
+    /// An upstream whose answer cannot be walked is a failed reply, and the next upstream answers.
+    /// The broken one is asked once, though the retries would come back to it: its next reply is the
+    /// same. Each shape, against its readable twin, which answers. Found by review.
+    #[tokio::test]
+    async fn an_answer_that_cannot_be_walked_asks_the_next_upstream() {
+        for shape in [Broken::Crowded, Broken::Forked, Broken::Long] {
+            let broken = Counting::bind(Reply::Broken(shape)).await;
+            let good = Counting::bind(Reply::Address([2, 2, 2, 2])).await;
+            let measured = UpstreamHealth::new(&[broken.upstream(), good.upstream()]);
+            let answer = quick()
+                .resolve(
+                    &Request::new(question()),
+                    &[broken.upstream(), good.upstream()],
+                    &measured,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                answer.answers[0].rdata,
+                RData::A([2, 2, 2, 2].into()),
+                "{shape:?}"
+            );
+            assert_eq!((broken.asked(), good.asked()), (1, 1), "{shape:?}");
+            assert!(
+                measured.smoothed(0).is_some(),
+                "{shape:?}: no sample for the broken one"
+            );
+
+            let twin = Counting::bind(Reply::Broken(Broken::Readable)).await;
+            let answer = quick()
+                .resolve(&Request::new(question()), &[twin.upstream()], &health())
+                .await
+                .unwrap();
+            assert_eq!(answer.answers.len(), 2, "the twin of {shape:?}");
+        }
+    }
+
+    /// Where no upstream gives a clean answer, the resolution says why: the broken answer, whatever
+    /// failed after it. A failure code from another upstream is still what the client gets, because
+    /// it is a reply. Found by review.
+    #[tokio::test]
+    async fn the_broken_answer_is_the_failure_where_nobody_answered() {
+        let broken = Counting::bind(Reply::Broken(Broken::Crowded)).await;
+        let error = quick()
+            .resolve(&Request::new(question()), &[broken.upstream()], &health())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                UpstreamError::Unwalkable {
+                    fault: crate::Unreadable::Crowded,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!((error.label(), broken.asked()), ("unwalkable", 1));
+
+        let broken = Counting::bind(Reply::Broken(Broken::Forked)).await;
+        let silent = Counting::bind(Reply::Silence).await;
+        let error = quick()
+            .resolve(
+                &Request::new(question()),
+                &[broken.upstream(), silent.upstream()],
+                &health(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.label(), "unwalkable", "{error}");
+
+        let broken = Counting::bind(Reply::Broken(Broken::Long)).await;
+        let failing = Counting::bind(Reply::Code(Rcode::SERVFAIL)).await;
+        let answer = quick()
+            .resolve(
+                &Request::new(question()),
+                &[broken.upstream(), failing.upstream()],
+                &health(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+    }
+
+    /// Every response code that is not a failure code is read, YXDOMAIN among them: its records
+    /// go to the validation and the client as an answer does. A crowded YXDOMAIN asks the next
+    /// upstream, whose clean answer wins, and one alone ends the resolution as a broken answer. The
+    /// readable twin under the same code is the answer. The first version read NOERROR and NXDOMAIN
+    /// alone. Found by review.
+    #[tokio::test]
+    async fn an_answer_under_any_code_but_a_failure_is_walked() {
+        let broken = Counting::bind(Reply::Coded(Rcode::YXDOMAIN, Broken::Crowded)).await;
+        let good = Counting::bind(Reply::Address([2, 2, 2, 2])).await;
+        let answer = quick()
+            .resolve(
+                &Request::new(question()),
+                &[broken.upstream(), good.upstream()],
+                &health(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (answer.rcode(), &answer.answers[0].rdata),
+            (Rcode::NOERROR, &RData::A([2, 2, 2, 2].into()))
+        );
+        assert_eq!((broken.asked(), good.asked()), (1, 1));
+
+        let broken = Counting::bind(Reply::Coded(Rcode::YXDOMAIN, Broken::Crowded)).await;
+        let error = quick()
+            .resolve(&Request::new(question()), &[broken.upstream()], &health())
+            .await
+            .unwrap_err();
+        assert_eq!(error.label(), "unwalkable", "{error}");
+
+        let twin = Counting::bind(Reply::Coded(Rcode::YXDOMAIN, Broken::Readable)).await;
+        let answer = quick()
+            .resolve(&Request::new(question()), &[twin.upstream()], &health())
+            .await
+            .unwrap();
+        assert_eq!((answer.rcode(), answer.answers.len()), (Rcode::YXDOMAIN, 2));
+    }
+
+    /// The turn that comes back to an address that sent a broken answer sends nothing, so it waits
+    /// for no backoff and counts no retry. Here the broken upstream comes first and a silent one
+    /// second, with a long backoff: one wait and one retry for the silent upstream, and none for
+    /// the third turn, which is the broken one again. The first version waited the doubled backoff
+    /// and counted a second retry before it skipped. Found by review.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_skipped_address_waits_for_no_backoff_and_counts_no_retry() {
+        let broken = Counting::bind(Reply::Broken(Broken::Crowded)).await;
+        let silent = Counting::bind(Reply::Silence).await;
+        let backoff = Duration::from_millis(700);
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(60)),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 2,
+                backoff,
+            },
+        );
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let started = Instant::now();
+        let error = metrics::with_local_recorder(&recorder, || {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(resolution.resolve(
+                    &Request::new(question()),
+                    &[broken.upstream(), silent.upstream()],
+                    &health(),
+                ))
+            })
+        })
+        .unwrap_err();
+        let took = started.elapsed();
+        assert_eq!(error.label(), "unwalkable", "{error}");
+        assert_eq!((broken.asked(), silent.asked()), (1, 1));
+        // One backoff, and not the doubled one after it.
+        assert!(took < backoff * 2, "{took:?}");
+        let rendered = handle.render();
+        assert!(
+            rendered.contains("dns_upstream_retries_total 1\n"),
+            "{rendered}"
+        );
     }
 
     #[tokio::test]
