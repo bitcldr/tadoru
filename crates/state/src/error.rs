@@ -120,6 +120,21 @@ pub enum StoreError {
         serial: u32,
     },
 
+    /// The start found the serial witness lost, and could not make it again (ADR-194 Decision
+    /// 12). It names the step that failed, and each file that it had moved aside by then, so the
+    /// operator finds the evidence. The next start takes the loss up where this one stopped.
+    #[error(
+        "the serial witness was lost, and the start could not make it again: {step}: {problem}. \
+         {}",
+        moved_aside(.moved)
+    )]
+    WitnessRemake {
+        step: &'static str,
+        /// Each file that the start moved aside before the failure, where it went.
+        moved: Vec<std::path::PathBuf>,
+        problem: String,
+    },
+
     /// A row of the copy of the serial witness in an archive holds a last serial at or past 2^31
     /// from its first serial. No write makes such a row, so the copy is damaged, and a restore
     /// merges nothing of it. A row left out could let the apex start a new history.
@@ -231,5 +246,20 @@ impl StoreError {
             id: id.into(),
             problem: problem.into(),
         }
+    }
+}
+
+/// The files that a start moved aside, in words, for [`StoreError::WitnessRemake`].
+fn moved_aside(moved: &[std::path::PathBuf]) -> String {
+    match moved {
+        [] => String::from("It moved nothing aside"),
+        moved => format!(
+            "It moved aside: {}",
+            moved
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
