@@ -88,6 +88,13 @@ path closes the connection. `QueryContext.client` holds the same type, so the co
 client table, recursion, the rate limits, ECS and the query log read no other form. The address a
 UDP answer goes to stays with the worker, which names it `reply_to`.
 
+The doors of the API and the console close such a peer at the accept as well, before the places
+of the door, the cap of a peer and `api_trust`, and count it in `dns_api_forged_peers_total` by
+`door`. Before, the door unmapped it, so with `192.0.2.10` a proxy of `api_trust`, a forged
+`::ffff:192.0.2.10` was that proxy, and named any client it liked in its header (review RM-001). `TcpPeer` and
+`Remote::peer` hold a `PeerAddress`, so a reader after the accept cannot meet the mapped form. The
+http-01 responder closes one with nothing read and no count, because its tokens are public.
+
 Only that range is refused. The NAT64 prefixes `64:ff9b::/96` (RFC 6052) and `64:ff9b:1::/48`
 (RFC 8215), the translated form `::ffff:0:0:0/96` and the compatible form `::a.b.c.d` are IPv6
 addresses, and they stay as they are. A claimed address is different: a PROXY header or an HTTP
@@ -414,6 +421,11 @@ content is keyed by the source and its settings rather than by a revision number
       `dns_forged_peers_total` counts each by transport. `Observed.client` and
       `QueryContext.client` take the type, so the connection cap, the client table, recursion,
       the rate limits, ECS and the query log never read the mapped form.
+- [x] The doors of the API and the console close a peer in the mapped form at the accept, before
+      their places, the cap of a peer and `api_trust`, and count it in
+      `dns_api_forged_peers_total`. `TcpPeer` and `Remote::peer` hold a `PeerAddress`. The http-01
+      responder closes one without a count. A test on a door of both families that trusts every
+      peer and is full sees the connection closed and counted (review RM-001).
 - [ ] The QUIC accept drops a mapped peer before the connection cap, with `Incoming::ignore`, and
       a test moves a DoQ connection to a mapped path and sees it closed.
 - [ ] A claim in the mapped form, from a PROXY header or an HTTP header, meets ECS as the IPv4

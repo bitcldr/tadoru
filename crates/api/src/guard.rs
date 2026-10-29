@@ -65,7 +65,7 @@ fn no_door() -> Problem {
 pub struct Remote {
     /// The TCP peer: the client, or a proxy in front of it. Nothing reads it yet. The audit rows
     /// of a login will carry it (`01-console-listener.md`, "The address of a caller").
-    pub peer: std::net::SocketAddr,
+    pub peer: tadoru_core::PeerAddress,
     /// The client. The peer, or the address that a proxy of `api_trust` named in this request.
     pub client: std::net::IpAddr,
 }
@@ -146,7 +146,8 @@ pub async fn remote(
     else {
         return no_peer().into_response();
     };
-    let peer_ip = peer.ip().to_canonical();
+    // Never in the mapped form: the accept loop closed such a peer.
+    let peer_ip = peer.ip();
     let node = state.live.snapshot();
     let trusted = trusts(&node.node, peer_ip);
     let client = if trusted {
@@ -1170,7 +1171,7 @@ mod tests {
             super::Client::from_request_parts(&mut parts, &()).await
         };
         let remote = Remote {
-            peer: "192.0.2.9:40000".parse().unwrap(),
+            peer: tadoru_core::PeerAddress::new("192.0.2.9:40000".parse().unwrap()).unwrap(),
             client: "198.51.100.1".parse().unwrap(),
         };
         assert_eq!(client(Some(Door::Socket), None).await.unwrap().0, None);

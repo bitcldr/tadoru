@@ -501,7 +501,11 @@ mod tests {
             let mut request = local("dynamic-zone");
             request.extensions_mut().insert(door);
             request.extensions_mut().insert(crate::guard::Remote {
-                peer: std::net::SocketAddr::from(([192, 0, 2, 9], 40000)),
+                peer: tadoru_core::PeerAddress::new(std::net::SocketAddr::from((
+                    [192, 0, 2, 9],
+                    40000,
+                )))
+                .unwrap(),
                 client: std::net::IpAddr::from([192, 0, 2, 9]),
             });
             let (status, _, body) = call(&bare, request).await;
