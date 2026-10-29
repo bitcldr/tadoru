@@ -74,6 +74,18 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
         return Cacheable::default();
     }
 
+    // An answer whose aliases cannot be walked keeps nothing: two links at one name, or a name that
+    // is an alias and owns other data, of any type and not only the one asked for. This reads the
+    // link rule of the walk the pipeline reads, a DNAME included, so the cache and the scrub agree
+    // on which answers have one chain (`alias_chain`). A chain past the bound is read below, link
+    // by link. Found by review.
+    if matches!(
+        crate::AliasWalk::of(&reply.answers, question).end,
+        crate::WalkEnd::Ambiguous | crate::WalkEnd::Crowded
+    ) {
+        return Cacheable::default();
+    }
+
     let mut sets: Vec<RecordSet> = Vec::new();
     let mut wanted = question.name.clone();
 
@@ -136,6 +148,16 @@ pub fn cacheable(reply: &Message<'_>, question: &Question<'_>) -> Cacheable {
 
         // Otherwise the chain goes on, through the one alias it is allowed.
         let alias = match aliases[..] {
+            // A DNAME above the name makes it an alias, and the reply sent no CNAME
+            // for it (RFC 6672 section 5.3.1). The chain goes on at a name this does
+            // not store a link to, so the links before it are kept and no denial: the
+            // name is not denied, it is somewhere else. Read as a denial, such a reply
+            // stored a NODATA for a name that has an answer. Found by review. A DNAME
+            // whose rewrite of the name is too long is the same: the answer is
+            // YXDOMAIN (RFC 6672 section 2.2), and a NODATA would say another thing.
+            [] if crate::alias_chain::below_dname(&reply.answers, &wanted, question.qclass) => {
+                return Cacheable { sets, denial: None };
+            }
             // No alias and nothing of the type asked for. The chain ended here,
             // and a denial is what such a reply carries.
             [] => return denied(reply, question, &wanted, sets),
@@ -728,17 +750,18 @@ mod tests {
         );
     }
 
-    /// A query for the alias itself is the one case where both are one answer.
-    ///
-    /// The alias is the type that was asked for, so the guard above does not
-    /// apply to it. The address beside it belongs to nobody who asked, and the
-    /// rule that keeps only what the question reached leaves it out.
+    /// A query for the alias itself meets the same rule. An address beside the alias is data the
+    /// name cannot own, whatever the type asked for, so the reply keeps nothing. The first version
+    /// kept the alias and dropped the address, which stored half of a reply that says two things.
+    /// Found by review.
     #[test]
-    fn an_alias_query_keeps_the_alias_beside_an_address() {
+    fn an_alias_query_beside_an_address_keeps_nothing() {
         let asked = question(WWW, RecordType::CNAME);
         let answered = reply(&asked, vec![address(WWW, 1), alias(WWW, CDN)]);
+        assert!(cacheable(&answered, &asked).sets.is_empty());
 
-        let kept = cacheable(&answered, &asked);
+        let alone = reply(&asked, vec![alias(WWW, CDN)]);
+        let kept = cacheable(&alone, &asked);
         assert_eq!(kept.sets.len(), 1);
         assert_eq!(kept.sets[0].rtype(), RecordType::CNAME);
     }
@@ -791,6 +814,137 @@ mod tests {
                 minimum,
             }),
         )
+    }
+
+    /// A DNAME above the name with no CNAME for it is a link the reply did not spell out (RFC 6672
+    /// section 5.3.1), so the name is somewhere else and not denied. The reply keeps the links before
+    /// it and no denial. With the CNAME beside it, the link is the CNAME and it is kept. Read as a
+    /// denial, the first stored a NODATA for a name that has an answer. Found by review.
+    #[test]
+    fn a_dname_without_its_cname_is_no_denial() {
+        let asked = question(WWW, RecordType::A);
+        let dname = Record::new(
+            name(b"\x07example\x03com\x00"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Dname(name(CDN)),
+        );
+        let mut bare = reply(&asked, vec![dname.clone()]);
+        bare.authorities.push(soa(300, 300));
+        let kept = cacheable(&bare, &asked);
+        assert!(kept.sets.is_empty() && kept.denial.is_none(), "{kept:?}");
+
+        let rewritten = Name::from_text("www.cdn.other.com").unwrap();
+        let spelt = reply(
+            &asked,
+            vec![
+                dname,
+                Record::new(
+                    name(WWW),
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::Cname(rewritten.clone()),
+                ),
+                Record::new(
+                    rewritten,
+                    Class::IN,
+                    Ttl::new(300).unwrap(),
+                    RData::A(Ipv4Addr::new(192, 0, 2, 1)),
+                ),
+            ],
+        );
+        let kept = cacheable(&spelt, &asked);
+        assert_eq!(kept.sets.len(), 2, "the link and the address");
+    }
+
+    /// A DNAME that rewrites the name asked for past 255 octets leaves the name below it, where it
+    /// owns nothing. An address beside it keeps nothing, and the DNAME alone with an SOA keeps no
+    /// denial, because the answer is YXDOMAIN and not NODATA (RFC 6672 section 2.2). The first
+    /// version stored the address as the direct answer, and the DNAME alone as a NODATA. Found by
+    /// review.
+    #[test]
+    fn a_dname_that_rewrites_past_255_octets_keeps_nothing() {
+        let label = "a".repeat(63);
+        let long = Name::from_text(&format!("{label}.{label}.{label}.example.com")).unwrap();
+        let asked = Question {
+            name: long.clone(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        };
+        let dname = Record::new(
+            name(b"\x07example\x03com\x00"),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Dname(Name::from_text(&format!("{label}.example.net")).unwrap()),
+        );
+        let beside = Record::new(
+            long,
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(Ipv4Addr::new(192, 0, 2, 1)),
+        );
+        let answered = reply(&asked, vec![dname.clone(), beside]);
+        let kept = cacheable(&answered, &asked);
+        assert!(kept.sets.is_empty() && kept.denial.is_none(), "{kept:?}");
+
+        let mut alone = reply(&asked, vec![dname]);
+        alone.authorities.push(soa(300, 300));
+        let kept = cacheable(&alone, &asked);
+        assert!(kept.sets.is_empty() && kept.denial.is_none(), "{kept:?}");
+    }
+
+    /// A question for the NSEC type at a name below a DNAME keeps nothing of an NSEC there, below a
+    /// DNAME that rewrites the name and below one whose rewrite is too long. No zone holds such an
+    /// NSEC, because the name is in no zone. The first version stored it as the answer. Found by
+    /// review.
+    #[test]
+    fn an_nsec_below_a_dname_is_not_kept() {
+        let label = "a".repeat(63);
+        let long = Name::from_text(&format!("{label}.{label}.{label}.example.com")).unwrap();
+        let rewrites = Name::from_text("other.test").unwrap();
+        let overflows = Name::from_text(&format!("{label}.example.net")).unwrap();
+        for (asked_name, target) in [(name(WWW), rewrites), (long, overflows)] {
+            let asked = Question {
+                name: asked_name.clone(),
+                qtype: RecordType::NSEC,
+                qclass: Class::IN,
+            };
+            let dname = Record::new(
+                name(b"\x07example\x03com\x00"),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Dname(target),
+            );
+            let nsec = Record::new(
+                asked_name,
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Nsec(dns_proto::Nsec {
+                    next_domain_name: name(b"\x01z\x07example\x03com\x00"),
+                    type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+                }),
+            );
+            let kept = cacheable(&reply(&asked, vec![dname, nsec]), &asked);
+            assert!(kept.sets.is_empty() && kept.denial.is_none(), "{kept:?}");
+        }
+    }
+
+    /// An alias beside data of another type than the one asked for is the same broken name, and the
+    /// reply keeps nothing. The first guard read the type asked for alone. Found by review.
+    #[test]
+    fn an_alias_beside_any_other_data_keeps_nothing() {
+        let asked = question(WWW, RecordType::A);
+        let mx = Record::new(
+            name(WWW),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::Mx {
+                preference: 10,
+                exchange: name(CDN),
+            },
+        );
+        let answered = reply(&asked, vec![alias(WWW, CDN), mx, address(CDN, 1)]);
+        assert!(cacheable(&answered, &asked).sets.is_empty());
     }
 
     /// A name that does not exist is an answer worth keeping.

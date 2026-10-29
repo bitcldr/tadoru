@@ -44,7 +44,7 @@ pub mod upstream;
 pub mod walk;
 pub mod wall;
 
-pub use alias_chain::ChainEnd;
+pub use alias_chain::{AliasWalk, ChainEnd, Unreadable, WalkEnd};
 pub use allowance::{Allowance, BoundStep, Used};
 pub use anchors::{
     AnchorKey, Anchors, BuiltIn, Change, Effect, KeyState, Observed, ROOT_ANCHORS, Tracker,
