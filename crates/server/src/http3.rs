@@ -269,6 +269,15 @@ mod tests {
         let crypto = quic::crypto(certified, Protocol::Http3).unwrap();
         let config = quic::server_config(crypto, tuning, Protocol::Http3);
         let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        (serving_bound(bound, config, service), root)
+    }
+
+    /// An endpoint of HTTP/3 on `bound`, on `config`, serving `service`. Answers its address.
+    fn serving_bound(
+        bound: quic::Bound,
+        config: quinn::ServerConfig,
+        service: DnsService,
+    ) -> SocketAddr {
         let address = bound.address();
         let endpoint = bound.endpoint(Some(config)).unwrap();
         let http: LiveHttp = Arc::new(arc_swap::ArcSwap::from_pointee(
@@ -291,7 +300,7 @@ mod tests {
                 )
             },
         ));
-        (address, root)
+        address
     }
 
     /// An HTTP/3 client of the endpoint at `address`.
@@ -346,6 +355,61 @@ mod tests {
             out.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
         }
         (response, out)
+    }
+
+    /// Migration is off, so a request that started on the `::1` path and sends its body after the
+    /// client moved to a path in the mapped form is never read to its end: the pipeline never sees
+    /// its query, and nothing answers it. The endpoint drops each packet of the new path. With
+    /// migration on, the pipeline answered it with the context of the old path (review RM-002). A
+    /// relay carries the client over `::1` and then over 127.0.0.1, which the endpoint of both
+    /// families sees as `::ffff:127.0.0.1`. A request on the `::1` path first is the control.
+    #[test]
+    fn a_request_ended_after_a_move_to_the_mapped_form_gets_no_answer() {
+        if !testing::ipv6_loopback() {
+            return;
+        }
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let (certified, root) = testing::another_certified();
+                let tuning = quic::Tuning {
+                    idle_timeout: Duration::from_secs(30),
+                    max_streams: 100,
+                    backlog: 256,
+                };
+                let crypto = quic::crypto(certified, Protocol::Http3).unwrap();
+                let config = quic::server_config(crypto, tuning, Protocol::Http3);
+                let service = DnsService::new().with_zones(testing::zones());
+                let port = serving_bound(quic::Bound::dual_stack(), config, service).port();
+                let (relay, moved) = testing::moving_relay(port).await;
+                let mut send = client(relay, root).await;
+                let post = || {
+                    Request::post("https://example.test/dns-query")
+                        .header(CONTENT_TYPE, "application/dns-message")
+                        .body(())
+                        .unwrap()
+                };
+                let (response, body) = ask(&mut send, post(), Some(query())).await;
+                holds_the_answer(&response, &body);
+
+                let mut stream = send.send_request(post()).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                moved.store(true, std::sync::atomic::Ordering::SeqCst);
+                stream.send_data(Bytes::from(query())).await.unwrap();
+                stream.finish().await.unwrap();
+                let response = tokio::time::timeout(Duration::from_secs(2), stream.recv_response());
+                assert!(response.await.is_err(), "the request was answered");
+            });
+        });
+        assert_eq!(
+            tally.of(pipeline::telemetry::QUERIES, "transport", "https"),
+            1,
+            "the pipeline read the query that ended on the mapped path"
+        );
     }
 
     /// The headers and the message of an answer over HTTP/3 are those of HTTP/2: status 200, the

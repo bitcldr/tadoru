@@ -332,6 +332,16 @@ mod tests {
         read_timeout: Duration,
     ) -> SocketAddr {
         let bound = quic::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        serving_bound(bound, config, service, read_timeout)
+    }
+
+    /// [`serving_on`], on a socket that is bound already.
+    fn serving_bound(
+        bound: quic::Bound,
+        config: quinn::ServerConfig,
+        service: DnsService,
+        read_timeout: Duration,
+    ) -> SocketAddr {
         let address = bound.address();
         let endpoint = bound.endpoint(Some(config)).unwrap();
         let serving = service.clone();
@@ -367,6 +377,61 @@ mod tests {
             .unwrap()
             .await
             .unwrap()
+    }
+
+    /// Migration is off, so a connection does not move to a path in the mapped form: a stream that
+    /// started on the `::1` path and ends after the client moved is never read to its end, so the
+    /// pipeline never sees its query and nothing answers it. The endpoint drops each packet of the
+    /// new path. With migration on, quinn moved the connection, and the pipeline answered the
+    /// query with the context of the old path (review RM-002). A relay carries the client over
+    /// `::1` and then over 127.0.0.1, which the endpoint of both families sees as
+    /// `::ffff:127.0.0.1`. A query on the `::1` path first is the control.
+    #[test]
+    fn a_stream_ended_after_a_move_to_the_mapped_form_gets_no_answer() {
+        if !testing::ipv6_loopback() {
+            return;
+        }
+        let tally = testing::Tally::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        metrics::with_local_recorder(&tally, || {
+            runtime.block_on(async {
+                let (certified, root) = testing::another_certified();
+                let tuning = quic::Tuning {
+                    idle_timeout: Duration::from_secs(30),
+                    max_streams: 100,
+                    backlog: 256,
+                };
+                let crypto = quic::crypto(certified, Protocol::Doq).unwrap();
+                // A configuration that asks for migration, which the endpoint turns off.
+                let mut config = quic::server_config(crypto, tuning, Protocol::Doq);
+                config.migration(true);
+                let bound = quic::Bound::dual_stack();
+                let port = serving_bound(bound, config, service(), READ_TIMEOUT).port();
+                let (relay, moved) = testing::moving_relay(port).await;
+                let connection = connect(relay, root).await;
+                let control = ask(&connection, &frame(&query(0)).unwrap()).await;
+                assert!(control.is_ok(), "the control");
+
+                let framed = frame(&query(0)).unwrap();
+                let (mut send, mut recv) = connection.open_bi().await.unwrap();
+                send.write_all(&framed[..4]).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                moved.store(true, std::sync::atomic::Ordering::SeqCst);
+                send.write_all(&framed[4..]).await.unwrap();
+                send.finish().unwrap();
+                let answer =
+                    tokio::time::timeout(Duration::from_secs(2), recv.read_to_end(LARGEST_STREAM));
+                assert!(answer.await.is_err(), "the stream was answered");
+            });
+        });
+        assert_eq!(
+            tally.of(telemetry::QUERIES, "transport", "quic"),
+            1,
+            "the pipeline read the query that ended on the mapped path"
+        );
     }
 
     /// Send `stream` on a new stream, end it, and read what comes back to its end.

@@ -2313,8 +2313,8 @@ client, such as the health check of a load balancer.
 ## A source in IPv6 form that gets no answer
 
 A packet whose source is an IPv4 address written as an IPv6 address, such as `::ffff:192.0.2.1`,
-gets no answer on any listener. The datagram is dropped, the connection is closed, and a QUIC
-connection that moves to such an address is closed. The server opens every IPv6 listener as IPv6
+gets no answer on any listener. The datagram is dropped, and the connection is closed. A QUIC
+connection never moves to a new address, so a packet of it from such an address is dropped. The server opens every IPv6 listener as IPv6
 only, so no real client reaches it in that form, and such a source was written by somebody who
 wants the rules of the IPv4 address. `dns_forged_peers_total` counts each on a DNS listener, by
 `transport`, and `dns_api_forged_peers_total` on a door of the API or the console, by `door`. The

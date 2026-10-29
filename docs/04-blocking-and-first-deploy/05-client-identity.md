@@ -83,10 +83,12 @@ an IPv4 address. Unmapping it would give that source the rules of `192.0.2.1`: i
 group, `allow_recursion` and its rate budget. So `PeerAddress::new` refuses it, and each transport
 drops it at the read and counts it in `dns_forged_peers_total` by `transport`. UDP drops the
 datagram and the TCP accept closes the connection, before the connection cap. The QUIC accept
-ignores the attempt, before the cap and before a Retry, so it costs no state. A DoQ stream and an
-HTTP/3 request read the address again, because a QUIC connection can move, and a move to such a
-path closes the connection. `QueryContext.client` holds the same type, so the connection cap, the
-client table, recursion, the rate limits, ECS and the query log read no other form. The address a
+ignores the attempt, before the cap and before a Retry, so it costs no state. QUIC connection
+migration is off, so quinn drops a packet of a connection from any other address, and a stream that
+started on a good path cannot end on a mapped one (review RM-002). `quic::Bound::endpoint` and
+`quic::Live::new` turn it off in any configuration they are given. A DoQ stream and an HTTP/3
+request still read the address again, and a connection on such a path closes, as a second guard.
+`QueryContext.client` holds the same type, so the connection cap, the client table, recursion, the rate limits, ECS and the query log read no other form. The address a
 UDP answer goes to stays with the worker, which names it `reply_to`.
 
 The doors of the API and the console close such a peer at the accept as well, before the places
@@ -441,6 +443,13 @@ content is keyed by the source and its settings rather than by a revision number
       its address and closes, and three `compile_fail` examples hold that (review RMC-001). A
       test with the cap full and a Retry for every unproven address sees no Retry go to the
       mapped peer, and the control on `::1` connects (review RMA-003).
+- [x] QUIC connection migration is off (`quinn::ServerConfig::migration(false)`), in
+      `quic::server_config` and in any configuration that `quic::Bound::endpoint` or
+      `quic::Live::new` is given, so a DoQ stream or an HTTP/3 request that started on a good
+      path and ends after a move to a mapped path is never read to its end: tests through a relay
+      that moves from `::1` to 127.0.0.1 see no answer and no query in the pipeline, and fail with
+      migration on (review RM-002, RMA-005, RMC-001). `manual/encrypted-dns.md` says a client
+      that moves opens a new connection.
 - [ ] A claim in the mapped form, from a PROXY header or an HTTP header, meets ECS as the IPv4
       address it holds: the outbound option is of family 1 at the IPv4 width, and an IPv4 trust
       range honours its inbound option. NAT64 and the translated form are IPv6 (MP-002).
