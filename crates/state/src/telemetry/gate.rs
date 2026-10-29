@@ -12,11 +12,11 @@
 //! state root writes the file with `.reached` after its name at the point, and waits while the
 //! file is there.
 //!
-//! Only the tests of this crate and the feature `test-support` build this. An ordinary build of
-//! the binary has the twin in `telemetry.rs`, which does nothing. The gate across processes needs
-//! `debug_assertions` as well. A build with `--all-targets` turns `test-support` on for the binary
-//! too, because the tests of `tadoru` need it, so without that a release binary built that way
-//! would read the variable. With it, no release binary reads it, whatever its features.
+//! Only the tests of this crate, and the feature `test-support` in a build with debug assertions,
+//! build this. An ordinary build of the binary has the twin in `telemetry.rs`, which does nothing.
+//! A build with `--all-targets` turns `test-support` on for the binary too, because the tests of
+//! `tadoru` need it, so without the second condition a release binary built that way would read
+//! the variable. With it, no release binary reads it, whatever its features.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};

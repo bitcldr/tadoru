@@ -1921,6 +1921,7 @@ pub(crate) mod tests {
 
     /// A settled zone whose view lacks an input of its version answers a 503 on the records and
     /// the export that says so, and not that an update did not settle.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_zone_with_no_inputs_of_its_version_is_a_503_that_says_so() {
         let (_dir, router, manager) = four_zones_with_manager();
@@ -1941,6 +1942,7 @@ pub(crate) mod tests {
 
     /// A view whose states do not read, such as one whose revision has no record that reads,
     /// answers a 503 problem on both routes, never a healthy zone.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn states_that_do_not_read_are_a_503() {
         let (_dir, router, manager) = four_zones_with_manager();
@@ -1968,6 +1970,7 @@ pub(crate) mod tests {
 
     /// The records and the export of a zone whose last update did not settle, or of a zone
     /// stopped for its journal, are a 503: the records that such a zone serves are not known.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn an_unsettled_or_stopped_zone_has_no_records_to_read() {
         let (_dir, router, manager) = four_zones_with_manager();

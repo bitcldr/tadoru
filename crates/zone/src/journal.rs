@@ -66,14 +66,14 @@ const _: () = assert!(MAX_FRAME - layout::LENGTH <= u32::MAX as usize);
 /// The bound of [`Transaction::write`]: [`MAX_FRAME`], or the smaller bound that a test sets. A
 /// test can only lower it, so no build writes a frame past [`MAX_FRAME`].
 fn writer_bound() -> usize {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     if let Some(bound) = WRITER_BOUND.with(std::cell::Cell::get) {
         return bound.min(MAX_FRAME);
     }
     MAX_FRAME
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Set by a test to hold the writer to fewer octets than [`MAX_FRAME`], so a test tells the
     /// bound of the writer from the reader with a frame of a few records.
@@ -84,8 +84,9 @@ thread_local! {
 /// [`MAX_FRAME`] where `bound` is larger, and give the bound before it back when `run` returns or
 /// panics. For a test of another crate that needs a frame past the bound of the writer without a
 /// frame of 512 MiB, such as the cut of `config` (review JFFP-008). The feature `test-support`
-/// turns it on, which a crate names in its `[dev-dependencies]` alone.
-#[cfg(any(test, feature = "test-support"))]
+/// turns it on in a build with debug assertions, which a crate names in its `[dev-dependencies]`
+/// alone.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn with_writer_bound<T>(bound: usize, run: impl FnOnce() -> T) -> T {
     /// Gives the bound before it back on its drop, a panic included.
     struct Held(Option<usize>);
@@ -97,6 +98,12 @@ pub fn with_writer_bound<T>(bound: usize, run: impl FnOnce() -> T) -> T {
     let _held = Held(WRITER_BOUND.with(|held| held.replace(Some(bound))));
     run()
 }
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn with_writer_bound() {}
 
 #[cfg(test)]
 thread_local! {

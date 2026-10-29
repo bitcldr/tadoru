@@ -441,6 +441,7 @@ mod tests {
     }
 
     /// `wait`, or a failure after 30 seconds, so a regression fails rather than hangs.
+    #[cfg(debug_assertions)]
     async fn within<T>(wait: impl std::future::Future<Output = T>) -> T {
         let bound = std::time::Duration::from_secs(30);
         tokio::time::timeout(bound, wait)
@@ -449,12 +450,14 @@ mod tests {
     }
 
     /// The id of a source of [`FILE`].
+    #[cfg(debug_assertions)]
     fn id(name: &str) -> blocklist::SourceId {
         blocklist::SourceId::new(name).unwrap()
     }
 
     /// A panic in the pass over `b` answers 500. `a` keeps what its pass did, the pass is free,
     /// and the timer still sweeps, `b` included.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_run_that_panics_answers_500_and_keeps_the_sources_before_it() {
         let (_dir, mut state, manager, _token) = crate::testing::served();
@@ -489,6 +492,7 @@ mod tests {
 
     /// A run past the wait answers 202 and keeps the pass: a second request is 409 until the run
     /// ends, and 200 after it. The clock is paused, so the wait costs no time.
+    #[cfg(debug_assertions)]
     #[tokio::test(start_paused = true)]
     async fn a_run_past_the_wait_answers_202_and_holds_the_pass_until_it_ends() {
         let (_dir, mut state, manager, _token) = crate::testing::served();
@@ -517,6 +521,7 @@ mod tests {
 
     /// A revision that lands while `a` is read moves `a` and drops `b`: `a` is `superseded` with
     /// its row and no record, and `b` is `removed` with neither.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_revision_during_the_run_answers_superseded_and_removed() {
         let (_dir, mut state, manager, _token) = crate::testing::served();
@@ -545,6 +550,7 @@ mod tests {
 
     /// A source that a revision drops during its own pass is `removed`, with no row and no record,
     /// and the run goes on with the next source.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_source_dropped_during_its_own_pass_is_removed() {
         let (_dir, mut state, manager, _token) = crate::testing::served();

@@ -68,6 +68,13 @@ jobs:
       - name: cargo test -p zone --release
         run: cargo test -p zone --release
 
+      # A release build of every target, which turns the `test-support` feature of the crates on
+      # through the dev-dependencies. Each test hook of those crates is behind `debug_assertions`
+      # as well, and holds a twin of its name in a build without it, so a hook that lost that
+      # gate fails this build (`03-config-store-and-api/04-command-write-path.md`).
+      - name: cargo check --release --all-targets
+        run: cargo check --release --all-targets
+
       # Builds the criterion benchmarks and runs none of them. A timing assertion on a shared
       # runner measures the runner, so a number here would be a test people learn to ignore. What
       # this catches is a benchmark that stopped compiling, which is otherwise found by the next

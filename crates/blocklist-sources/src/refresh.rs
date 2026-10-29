@@ -389,16 +389,16 @@ pub struct Refresher {
     /// One pass at a time.
     passing: Arc<Passing>,
     /// The source whose pass panics, which is how a test reaches the answer a panic gives.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     panic_at: std::sync::OnceLock<blocklist::SourceId>,
     /// The source whose pass waits, with what it adds a permit to as it starts to wait and what it
     /// waits for. How a test holds a run in the middle.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     wait_at: std::sync::OnceLock<Waiting>,
 }
 
 /// The source of `Refresher::wait_at`, the permit it adds as it waits, and the permit it waits for.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 type Waiting = (
     blocklist::SourceId,
     Arc<tokio::sync::Semaphore>,
@@ -528,16 +528,16 @@ impl Refresher {
             held,
             reported,
             passing,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             panic_at: std::sync::OnceLock::new(),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             wait_at: std::sync::OnceLock::new(),
         }
     }
 
     /// Make every pass over `id` in a refresh somebody asked for panic, and no pass of the sweep.
     /// It is armed once: a second call panics, and the first one holds.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn panic_at(&self, id: blocklist::SourceId) {
         if self.panic_at.set(id).is_err() {
             panic!("armed once");
@@ -547,7 +547,7 @@ impl Refresher {
     /// Make every pass over `id` in a refresh somebody asked for add a permit to `entered`, then
     /// wait for a permit of `gate` and give it back. No pass of the sweep waits. It is armed once: a
     /// second call panics, and the first one holds.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn wait_at(
         &self,
         id: blocklist::SourceId,
@@ -558,6 +558,16 @@ impl Refresher {
             panic!("armed once");
         }
     }
+
+    /// A build without debug assertions holds neither hook above. Twins of their names make such a
+    /// build fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn panic_at(&self) {}
+
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn wait_at(&self) {}
 
     /// One pass over one source, now, because somebody asked for it.
     ///
@@ -737,11 +747,11 @@ impl Refresher {
         accepting: Option<blocklist::Checksum>,
         bodies: Option<&mut Bodies>,
     ) -> Passed {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if self.panic_at.get() == Some(source.id()) {
             panic!("a test asked the pass over this source to panic");
         }
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if let Some((id, entered, gate)) = self.wait_at.get()
             && id == source.id()
         {
@@ -873,9 +883,9 @@ pub async fn keep_current(
         held,
         reported,
         passing,
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             panic_at: _,
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             wait_at: _,
     } = refresher.as_ref();
     // What is on disk was loaded before the listeners were bound, by the caller. Doing it here

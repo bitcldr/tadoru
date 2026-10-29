@@ -462,10 +462,10 @@ pub use prune_rounds::{
     RoundsEnd,
 };
 pub use record_prune::WINDOW_BATCH;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use remake::fail_journal_step_for_tests;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
@@ -763,6 +763,12 @@ impl ConfigManager {
         self.older_build
             .store(on, std::sync::atomic::Ordering::SeqCst);
     }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn older_build_for_tests(&self) {}
 
     /// Read this gate before a new or changed negative trust anchor is written.
     #[must_use]

@@ -57,9 +57,11 @@ rustix.workspace = true
 # the triggers small, and that let a test of the API put a view of the zones in place. The hooks
 # that make a step of `tadoru zone journal cut` or `remake` fail: the write of the new journal, the
 # record in the ledger, the move of the old journal aside and the record in place. The switch that
-# writes a file under a name the walk of the config root skips, as an older build did, which needs
-# debug assertions too, so that no release build holds it, even one of `--all-targets` that turns
-# this on for the binary. Off in every build but the tests of `tadoru` and `api`.
+# writes a file under a name the walk of the config root skips, as an older build did. Every one of
+# them needs debug assertions too, so that no release build holds one, even a build of
+# `--all-targets` that turns this on for the binary. A twin of each name in a build without debug
+# assertions fails that build where a hook lost the gate. Off in every build but the tests of
+# `tadoru` and `api`.
 test-support = []
 
 [dev-dependencies]

@@ -22,6 +22,8 @@ use crate::live::Live;
 
 mod pending;
 mod replay;
+// Its tests draw the ids of a change through a hook that a release build does not hold.
+#[cfg(debug_assertions)]
 mod twin;
 mod way_out;
 

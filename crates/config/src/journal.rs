@@ -1205,7 +1205,7 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Set by a test to make the next new journal of this thread fail at the write of its header.
     static FAIL_NEXT_NEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1214,18 +1214,24 @@ thread_local! {
 /// Make the next new journal of this thread fail at the write of its header, as a full disk
 /// does, for a test of the binary, which cannot fill a disk: the step 1 of a cut or a remake that
 /// records nothing (plan pass CBP-003).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn fail_next_new_journal_for_tests() {
     FAIL_NEXT_NEW.with(|fail| fail.set(true));
 }
 
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn fail_next_new_journal_for_tests() {}
+
 /// Whether a test asked the next new journal to fail. Never in a build without the hook.
 fn new_journal_fails_for_a_test() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     {
         FAIL_NEXT_NEW.with(|fail| fail.replace(false))
     }
-    #[cfg(not(any(test, feature = "test-support")))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     {
         false
     }
