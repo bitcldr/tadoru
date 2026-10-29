@@ -108,7 +108,14 @@ async fn ask(
         // The client checks the ID, the source and the question of each reply, and asks again over
         // TCP where a datagram came back truncated. A question with no reply is asked again, as a
         // walk asks a server again, because one lost datagram is no reason to give up a primary.
+        // The tries are one question to one address, so they share one allowance: three queries
+        // over each transport (RFC 9520 section 3.1). Each try could otherwise send five.
+        let mut allowance = resolver::Allowance::FULL;
         for _ in 0..QUESTION_TRIES {
+            if allowance.left(resolver::UpstreamProtocol::Udp) == 0 {
+                resolver::BoundStep::Initial.refused();
+                break;
+            }
             // Each copy waits the timeout of the client, the `upstream_timeout` of the revision,
             // and the refresh as a whole waits no longer than `until`.
             let attempt = until.min(tokio::time::Instant::now() + client.timeout());
@@ -120,9 +127,10 @@ async fn ask(
                     attempt,
                     resolver::Recursion::Clear,
                     resolver::client::OnMismatch::Escalate,
-                    resolver::Allowance::FULL,
+                    allowance,
                 )
                 .await;
+            allowance = allowance.after(exchange.used);
             reply = exchange.reply.map_err(|error| error.to_string());
             if reply.is_ok() || tokio::time::Instant::now() >= until {
                 break;
@@ -771,6 +779,68 @@ pub(crate) mod tests {
         )
         .await
         .expect_err("three copies at most");
+    }
+
+    /// A primary on one port for UDP and TCP that refuses the OPT record, truncates the question
+    /// without it, and never answers over TCP. Each try of a question then wants two datagrams
+    /// and a stream. Answers the address and the queries that came over UDP and over TCP.
+    async fn refusing_primary() -> (SocketAddr, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let (socket, listener) = 'pair: {
+            for _ in 0..20 {
+                let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+                let port = socket.local_addr().unwrap().port();
+                if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    break 'pair (socket, listener);
+                }
+            }
+            panic!("no port was free for both UDP and TCP");
+        };
+        let address = socket.local_addr().unwrap();
+        let (udp, tcp) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let counted = Arc::clone(&udp);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, sender)) = socket.recv_from(&mut buffer).await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                match query.edns.is_some() {
+                    true => {
+                        reply.edns = None;
+                        reply.set_rcode(Rcode::FORMERR);
+                    }
+                    false => reply.flags = reply.flags.with_truncated(true),
+                }
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, sender).await;
+            }
+        });
+        let counted = Arc::clone(&tcp);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                held.push(stream);
+            }
+        });
+        (address, udp, tcp)
+    }
+
+    /// The tries of one question to one primary share one allowance of three queries over each
+    /// transport (RFC 9520 section 3.1). The first try spends two datagrams and a stream that never
+    /// answers. The second has one datagram left: its refusal of the OPT record ends the question.
+    /// With an allowance for each try, the primary received six datagrams and three streams.
+    /// Found by review.
+    #[tokio::test]
+    async fn the_tries_of_a_question_share_one_allowance() {
+        let (address, udp, tcp) = refusing_primary().await;
+        let failed = refresh(&client(), &name("corp.example"), &[address], until()).await;
+        assert!(failed.is_err(), "{failed:?}");
+        assert_eq!(
+            (udp.load(Ordering::SeqCst), tcp.load(Ordering::SeqCst)),
+            (3, 1)
+        );
     }
 
     /// The next refresh: at once with nothing learned, at the end of the refresh of the timers
