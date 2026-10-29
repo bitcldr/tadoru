@@ -30393,14 +30393,14 @@ mod tests {
 
         /// A walk that spends its budget holds the client's prefix off that name for a second:
         /// the second query gets SERVFAIL and the root hears nothing. Another prefix still walks.
-        /// A budget of four is the reserve of one exchange, so each walk here spends its budget.
+        /// A budget of one query is the priming alone, so each walk here spends its budget.
         #[tokio::test]
         async fn a_costly_failure_holds_the_prefix_off_for_a_second() {
             let (root, asked) = fake_root().await;
             let service = recursing_within(
                 root,
                 resolver::Limits {
-                    queries: 4,
+                    queries: 1,
                     ..resolver::Limits::default()
                 },
             );
@@ -30453,7 +30453,7 @@ mod tests {
             let service = recursing_within(
                 root,
                 resolver::Limits {
-                    queries: 4,
+                    queries: 1,
                     ..resolver::Limits::default()
                 },
             );
@@ -30541,7 +30541,7 @@ mod tests {
             let service = recursing_within(
                 root,
                 resolver::Limits {
-                    queries: 4,
+                    queries: 1,
                     ..resolver::Limits::default()
                 },
             );

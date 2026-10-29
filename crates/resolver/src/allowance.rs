@@ -13,6 +13,9 @@
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md` and
 //! `docs/05-recursive-resolver/01-iterative-resolution.md`.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use metrics::counter;
 
 use crate::telemetry::ADDRESS_BOUND;
@@ -125,8 +128,80 @@ impl Used {
 pub enum Ceiling {
     /// The three queries of one question to one address over one transport.
     Address,
-    /// A bound of the caller's own on one exchange.
+    /// The queries of the whole resolution, or a bound of the caller's own on one exchange, such
+    /// as the chase of root priming.
     Resolution,
+}
+
+/// What one resolution may still send, whatever address each query goes to, shared by every
+/// exchange of it.
+///
+/// A query is counted before anything is set up for it. Where it never left, a cancelled attempt
+/// gives it back, and a failed one keeps it as work, so no other exchange can take it in between.
+/// So the two halves of a hedge spend from one count, and an exchange dropped while it waits, the
+/// loser of a hedge or the forwarders of a stub cut short by the deadline, leaves counted what it
+/// sent. A test of the bound
+/// before each exchange, with the most one exchange can send held back, refused a server that
+/// would have answered with one query. Found by review.
+#[derive(Debug, Clone)]
+pub struct Budget(Arc<Spending>);
+
+#[derive(Debug)]
+struct Spending {
+    spent: AtomicU32,
+    limit: u32,
+}
+
+impl Budget {
+    pub fn new(limit: u32) -> Self {
+        Self(Arc::new(Spending {
+            spent: AtomicU32::new(0),
+            limit,
+        }))
+    }
+
+    /// The queries counted so far.
+    pub fn spent(&self) -> u32 {
+        self.0.spent.load(Ordering::Relaxed)
+    }
+
+    /// The queries left before the bound.
+    pub fn left(&self) -> u32 {
+        self.0.limit.saturating_sub(self.spent())
+    }
+
+    /// Count `queries` that no exchange took, such as a test's walk that starts with most of its
+    /// bound spent. It needs no room, so nothing that sends a query counts through it: a failed
+    /// attempt once did, after giving its query back, and passed the bound. Found by review.
+    pub fn add(&self, queries: u32) {
+        let _ = self
+            .0
+            .spent
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+                Some(spent.saturating_add(queries))
+            });
+    }
+
+    /// Count one query before it leaves, where the bound has room for it.
+    pub(crate) fn take(&self) -> bool {
+        let limit = self.0.limit;
+        self.0
+            .spent
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+                (spent < limit).then_some(spent + 1)
+            })
+            .is_ok()
+    }
+
+    /// Give back one query counted that never left.
+    pub(crate) fn give_back(&self) {
+        let _ = self
+            .0
+            .spent
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |spent| {
+                spent.checked_sub(1)
+            });
+    }
 }
 
 /// The step of an exchange that the bound on one address stopped, the label of
@@ -243,15 +318,16 @@ mod tests {
         }
     }
 
-    /// A permit dropped before its query left, which is a cancellation, gives back the allowance
-    /// and the count together. An attempt that ended before its query left gives back the
-    /// allowance and stays counted, as the work of the attempt. A permit kept where the bytes leave
-    /// stays counted, the attempt ended or not. Found by review.
+    /// A permit dropped before its query left, which is a cancellation, gives back the allowance,
+    /// the budget and the count together. An attempt that ended before its query left gives back
+    /// the allowance, and keeps the count and the budget, as the work of the attempt. A permit kept
+    /// where the bytes leave stays counted, the attempt ended or not. Found by review.
     #[test]
     fn a_permit_gives_back_what_its_query_did_not_spend() {
         let tls = UpstreamProtocol::Tls;
         let one = Allowance::FULL.after(Used::one(tls)).after(Used::one(tls));
-        let sends = crate::client::Sends::within(one);
+        let budget = Budget::new(5);
+        let sends = crate::client::Sends::within(one).spending(&budget);
         let permit = sends.take(tls, BoundStep::Initial).unwrap();
         assert_eq!(
             sends.take(tls, BoundStep::Resend).err(),
@@ -259,17 +335,25 @@ mod tests {
             "past the allowance"
         );
         drop(permit);
-        assert_eq!((sends.count(), sends.used().on(tls)), (0, 0), "cancelled");
+        assert_eq!(
+            (sends.count(), sends.used().on(tls), budget.spent()),
+            (0, 0, 0),
+            "cancelled"
+        );
         sends.take(tls, BoundStep::Initial).unwrap().done();
         assert_eq!(
-            (sends.count(), sends.used().on(tls)),
-            (1, 0),
+            (sends.count(), sends.used().on(tls), budget.spent()),
+            (1, 0, 1),
             "ended unsent"
         );
         let mut kept = sends.take(tls, BoundStep::Initial).unwrap();
         kept.mark_sent();
         kept.done();
-        assert_eq!((sends.count(), sends.used().on(tls)), (2, 1), "sent");
+        assert_eq!(
+            (sends.count(), sends.used().on(tls), budget.spent()),
+            (2, 1, 2),
+            "sent"
+        );
     }
 }
 
@@ -337,6 +421,169 @@ mod exchange_tests {
         (exchange, server.counts(), refused)
     }
 
+    /// Two exchanges of one walk race for its last query, and the bound holds whichever wins. One
+    /// that takes the last query holds it while its query waits, so a DNS over TLS query to a port
+    /// that refuses the connection, asked meanwhile, sends nothing and charges nothing. One that
+    /// takes it and fails before its query leaves keeps it, as the work of its attempt, so the
+    /// exchange after it is refused. A failed attempt once charged its work after the fact, with no
+    /// place in the budget, and the budget then passed its bound. Found by review.
+    #[tokio::test]
+    async fn two_exchanges_racing_for_the_last_query_stay_inside_the_budget() {
+        let peer = crate::dot::tests::peer(crate::dot::tests::NAME).await;
+        let client = UpstreamClient::new().with_encrypted(crate::Encrypted::new(
+            &crate::TlsClients::new(peer.roots.clone()).unwrap(),
+        ));
+        let closed = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let refusing =
+            crate::upstream::Upstream::tls(peer.address.server_name().cloned().unwrap(), [closed]);
+        let refusing = refusing.addresses()[0].clone();
+        // A server that hears and never answers holds a query while it waits.
+        let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let waiting = UpstreamAddress::plain(silent.local_addr().unwrap());
+        let asked = request();
+        let (before, after) = (Budget::new(1), Budget::new(1));
+        let (holds, races) = (
+            Sends::default().spending(&before),
+            Sends::default().spending(&before),
+        );
+        let (fails, follows) = (
+            Sends::default().spending(&after),
+            Sends::default().spending(&after),
+        );
+        let ask = |protocol, address, sends| {
+            client.exchange_counted(
+                &asked,
+                protocol,
+                address,
+                tokio::time::Instant::now() + Duration::from_millis(300),
+                Recursion::Clear,
+                OnMismatch::Escalate,
+                sends,
+            )
+        };
+        let spent = |reply: &Result<Message<'static>, UpstreamError>| {
+            matches!(
+                reply,
+                Err(UpstreamError::Bounded {
+                    ceiling: Ceiling::Resolution,
+                    ..
+                })
+            )
+        };
+
+        // The datagram first: it takes the last query, and the TLS query asked while it waits is
+        // refused before it connects.
+        let budget = &before;
+        let holding = ask(UpstreamProtocol::Udp, &waiting, &holds);
+        tokio::pin!(holding);
+        tokio::select! {
+            _ = &mut holding => panic!("the silent server answered"),
+            () = async {
+                while budget.spent() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        let refused = ask(UpstreamProtocol::Tls, &refusing, &races).await;
+        assert!(spent(&refused.reply), "{:?}", refused.reply);
+        assert_eq!((refused.queries, budget.spent()), (0, 1));
+        let timed_out = holding.await;
+        assert_eq!((timed_out.queries, budget.spent()), (1, 1));
+
+        // The TLS query first: it takes the last query and fails at the connect, and keeps it, so
+        // the datagram after it is refused.
+        let budget = &after;
+        let failed = ask(UpstreamProtocol::Tls, &refusing, &fails).await;
+        assert!(!spent(&failed.reply), "{:?}", failed.reply);
+        assert_eq!(
+            (failed.queries, failed.used, budget.spent()),
+            (1, Used::default(), 1)
+        );
+        let refused = ask(UpstreamProtocol::Udp, &waiting, &follows).await;
+        assert!(spent(&refused.reply), "{:?}", refused.reply);
+        assert_eq!((refused.queries, budget.spent()), (0, 1));
+    }
+
+    /// A resend after a lost connection that never left, because its new connection was refused,
+    /// keeps its place in the budget, as a first send does. So the exchange after it, which would
+    /// pass the bound, is refused. Such a resend was given back as if it had been cancelled, the
+    /// exchange charged one query for two places, and the walk then did more than its bound
+    /// counted. Found by review.
+    #[tokio::test]
+    async fn a_resend_that_never_left_keeps_its_place_in_the_budget() {
+        use crate::dot::tests::{NAME, peer, read_frame, write_frame};
+        let mut peer = peer(NAME).await;
+        let client = UpstreamClient::new().with_encrypted(crate::Encrypted::new(
+            &crate::TlsClients::new(peer.roots.clone()).unwrap(),
+        ));
+        let address = peer.address.clone();
+        let mut streams =
+            std::mem::replace(&mut peer.streams, tokio::sync::mpsc::unbounded_channel().1);
+        // The server echoes the first query, which proves the connection answers, and closes on
+        // the second once it read it.
+        let (echoed, heard) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut stream = streams.recv().await.unwrap();
+            let frame = read_frame(&mut stream).await.unwrap();
+            write_frame(&mut stream, &frame).await;
+            let _ = echoed.send(());
+            read_frame(&mut stream).await.unwrap();
+        });
+        let asked = request();
+        let ask = |protocol, address, sends| {
+            client.exchange_counted(
+                &asked,
+                protocol,
+                address,
+                tokio::time::Instant::now() + Duration::from_secs(2),
+                Recursion::Clear,
+                OnMismatch::Escalate,
+                sends,
+            )
+        };
+        let (warm, budget) = (Sends::default(), Budget::new(2));
+        let (lost, after) = (
+            Sends::default().spending(&budget),
+            Sends::default().spending(&budget),
+        );
+        // The echo is no answer, but it opens the connection, outside the budget.
+        let _ = ask(UpstreamProtocol::Tls, &address, &warm).await;
+        heard.await.unwrap();
+        // No new connection gets in.
+        peer.accepting.abort();
+        let _ = (&mut peer.accepting).await;
+
+        let failed = ask(UpstreamProtocol::Tls, &address, &lost).await;
+        assert!(failed.reply.is_err());
+        assert_eq!(
+            (
+                failed.queries,
+                failed.used.on(UpstreamProtocol::Tls),
+                budget.spent()
+            ),
+            (2, 1, 2),
+            "the send that left, and the resend that did not"
+        );
+        let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let waiting = UpstreamAddress::plain(silent.local_addr().unwrap());
+        let refused = ask(UpstreamProtocol::Udp, &waiting, &after).await;
+        assert!(
+            matches!(
+                refused.reply,
+                Err(UpstreamError::Bounded {
+                    ceiling: Ceiling::Resolution,
+                    ..
+                })
+            ),
+            "{:?}",
+            refused.reply
+        );
+        assert_eq!((refused.queries, budget.spent()), (0, 2));
+    }
+
     fn address_of(exchange: &crate::client::Exchange) -> Option<RData<'static>> {
         exchange
             .reply
@@ -371,13 +618,14 @@ mod exchange_tests {
     }
 
     /// A query that fails before it leaves, here for want of a socket, spends nothing of the
-    /// allowance of the address. The attempt is still charged, because it is work.
+    /// allowance of the address. The budget of the resolution counts the attempt, which is work.
     /// The first version took the allowance before the socket, so such a failure spent it. Found
     /// by review.
     #[tokio::test]
     async fn a_query_that_never_left_spends_no_allowance() {
         let client = UpstreamClient::new().with_max_sockets(0);
-        let sends = Sends::default();
+        let budget = Budget::new(10);
+        let sends = Sends::default().spending(&budget);
         let address = UpstreamAddress::plain(std::net::SocketAddr::from((
             std::net::Ipv4Addr::LOCALHOST,
             9,
@@ -399,7 +647,7 @@ mod exchange_tests {
             exchange.reply
         );
         assert_eq!(exchange.used, Used::default());
-        assert_eq!((exchange.queries, sends.count()), (1, 1));
+        assert_eq!((exchange.queries, sends.count(), budget.spent()), (1, 1, 1));
     }
 
     /// A truncated datagram is followed by a stream only where the address has a stream left. A
