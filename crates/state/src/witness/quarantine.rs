@@ -9,7 +9,7 @@
 //! table of its own, because a `reset` of an apex with no zone deletes the witness row, and a
 //! zone made again at the apex must still wait (IXC-001).
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::{apex_text, hex};
 use crate::error::StoreError;
@@ -97,6 +97,19 @@ pub(super) fn read(connection: &Connection) -> Result<Vec<QuarantineRow>, StoreE
     Ok(read)
 }
 
+/// The quarantine row of `apex`, or `None`.
+fn stored(transaction: &Transaction<'_>, apex: &[u8]) -> Result<Option<QuarantineRow>, StoreError> {
+    transaction
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM quarantine WHERE apex = ?1"),
+            params![apex],
+            read_row,
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading a row of the quarantine", &error))?
+        .transpose()
+}
+
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, StoreError>> {
     let apex: Vec<u8> = row.get(0)?;
     let command: Vec<u8> = row.get(3)?;
@@ -122,6 +135,84 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, S
         })
     })();
     Ok(built)
+}
+
+/// Write the quarantine row of `apex` for the command `command` at `now`, with the EXPIRE of the
+/// witness row and the stated one in `counted`. A row that stands adds its own EXPIRE, so a reset
+/// counts what an earlier statement gave before the fallback (R5AA-002). `until` becomes `now`
+/// plus the larger, or plus [`UNKNOWN_EXPIRE`] where none holds one. A row that stands keeps the
+/// later `until` and the larger EXPIRE. The caller checked the apex, and pruned the passed rows.
+///
+/// # Errors
+///
+/// [`StoreError::QuarantineFull`] where `apex` has no row and the table holds
+/// [`MAX_QUARANTINE_ROWS`] already.
+pub(super) fn write(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    counted: Option<u32>,
+    command: [u8; 16],
+    now: i64,
+) -> Result<(), StoreError> {
+    let old = stored(transaction, apex)?;
+    let counted = counted.max(old.as_ref().and_then(|old| old.max_expire));
+    let until = now.saturating_add(i64::from(counted.unwrap_or(UNKNOWN_EXPIRE)));
+    let until = match &old {
+        Some(old) => old.until.max(until),
+        None => {
+            let rows: i64 = transaction
+                .query_row("SELECT COUNT(*) FROM quarantine", [], |row| row.get(0))
+                .map_err(|error| StoreError::failed("counting the quarantine", &error))?;
+            if usize::try_from(rows).unwrap_or(usize::MAX) >= MAX_QUARANTINE_ROWS {
+                return Err(StoreError::QuarantineFull {
+                    apex: apex_text(apex).unwrap_or_default(),
+                    limit: MAX_QUARANTINE_ROWS,
+                });
+            }
+            until
+        }
+    };
+    let max_expire = counted;
+    transaction
+        .execute(
+            "INSERT INTO quarantine (apex, name, until, max_expire, command)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (apex) DO UPDATE SET name = ?2, until = ?3, max_expire = ?4,
+               command = ?5",
+            params![
+                apex,
+                apex_text(apex).unwrap_or_default(),
+                until,
+                max_expire,
+                command.as_slice(),
+            ],
+        )
+        .map(|_| ())
+        .map_err(|error| StoreError::failed("writing a row of the quarantine", &error))
+}
+
+/// Delete each quarantine row whose `until` is at or before `now`, and give how many went.
+pub(super) fn prune(transaction: &Transaction<'_>, now: i64) -> Result<usize, StoreError> {
+    transaction
+        .execute("DELETE FROM quarantine WHERE until <= ?1", params![now])
+        .map_err(|error| StoreError::failed("pruning the quarantine", &error))
+}
+
+impl super::SerialWitness {
+    /// Delete each quarantine row whose deadline passed at `now`, and give how many went. The
+    /// start and the hourly tick run it beside [`super::SerialWitness::prune_applied`], and each
+    /// audited command runs it first.
+    pub fn prune_quarantine(&self, now: i64) -> Result<usize, StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        let pruned = prune(&transaction, now)?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("pruning the quarantine", &error))?;
+        Ok(pruned)
+    }
 }
 
 #[cfg(test)]

@@ -27,7 +27,7 @@ fn command_for(store: &SerialWitness, octet: u8, writes: &[WitnessWrite]) -> App
         kind,
         lineage: file.lineage,
         history_lost: file.history_lost,
-        fingerprint: store.intent_of(kind, writes).unwrap().fingerprint(),
+        fingerprint: store.intent_of(kind, writes, NOW).unwrap().fingerprint(),
     }
 }
 
@@ -268,6 +268,7 @@ fn a_full_table_still_takes_an_accept_by_the_delete_of_the_oldest_settled_entry(
     let accept = WitnessWrite::Accept {
         row: served("home.arpa", 3, 4),
         head: FreezeHead::NotFrozen,
+        stated_expire: None,
     };
     store
         .record_command(
@@ -334,7 +335,7 @@ fn step_2_refuses_rows_that_are_not_the_rows_of_its_audit_row() {
     let accepted = WitnessIntent {
         kind: WitnessCommandKind::Accept,
         rows: store
-            .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")])
+            .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
             .unwrap()
             .rows,
     };

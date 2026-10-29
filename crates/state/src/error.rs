@@ -169,6 +169,15 @@ pub enum StoreError {
     #[error("the serial witness would hold {rows} rows, past its limit of {limit}")]
     WitnessFull { rows: usize, limit: usize },
 
+    /// An audited command needs a new quarantine row for `apex` while the quarantine of the serial
+    /// witness holds its limit of apexes (ADR-177). The command writes nothing.
+    #[error(
+        "the quarantine of the serial witness holds {limit} apexes, its limit, so {apex} cannot \
+         get the deadline of a new history, and the command writes nothing. A quarantine row goes \
+         once its deadline passes"
+    )]
+    QuarantineFull { apex: String, limit: usize },
+
     /// An audited command names a lineage of the serial witness that the store does not have:
     /// the file was made again since the command wrote its audit row. The command writes nothing,
     /// and its audit row settles `unknown`.
