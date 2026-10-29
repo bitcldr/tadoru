@@ -3878,6 +3878,37 @@ mod tests {
         assert_eq!(states, vec![Some(Validation::Secure); 3]);
     }
 
+    /// The walk of a probe is charged the exchange it sent before the reply is validated, so the
+    /// chase that validates it spends from what is left. The first version reserved the exchange and
+    /// never charged it, and the chase could take the walk past its bound. Found by review.
+    #[tokio::test]
+    async fn a_probe_is_charged_its_exchange_before_it_validates() {
+        let (_root, _servers, namespace) = split_example(&[true]).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        // The walk of the probe's first state fills the store with the zone.
+        namespace.iteration.probe(&name("example"), deadline).await;
+        let (zone, addresses) = namespace
+            .iteration
+            .probed_servers(&name("example"))
+            .expect("the zone is in the store");
+        let request = Request {
+            dnssec_ok: true,
+            checking_disabled: true,
+            ..Request::new(Question {
+                name: name("example"),
+                qtype: RecordType::SOA,
+                qclass: Class::IN,
+            })
+        };
+        let (walk, _) = namespace
+            .iteration
+            .probe_step(&zone, &request, addresses[0], deadline)
+            .await
+            .expect("the server answers");
+        assert_eq!(walk.spent().queries, 1, "the exchange of the probe");
+        assert!(walk.asked(namespace.iteration.socket(addresses[0]), &request.question));
+    }
+
     /// One broken server among fixed ones gives a Bogus state, so the entry stays (RFC 7646
     /// section 4). The walk's own reply comes from the fixed server that leads.
     #[tokio::test]
@@ -4764,6 +4795,134 @@ mod tests {
             root.queries() <= 4,
             "the root was asked {} times",
             root.queries()
+        );
+    }
+
+    /// A query the bound withheld after a reply says the server is up, and one withheld before
+    /// anything left says nothing, in the loop and in the loser of a hedge alike. The hedge read
+    /// every error it did not name as a useless reply, so a server never asked counted as heard.
+    /// Found by review.
+    #[test]
+    fn a_bounded_exchange_says_a_reply_came_only_where_one_did() {
+        let address = SocketAddr::from((ip(3), 53));
+        let bounded = |replied, queries| Exchange {
+            queries,
+            used: crate::allowance::Used::default(),
+            reply: Err(UpstreamError::Bounded {
+                address,
+                replied,
+                ceiling: Ceiling::Address,
+            }),
+        };
+        assert!(replied(&bounded(true, 1)), "a truncated datagram came");
+        assert!(!replied(&bounded(false, 0)), "nothing left");
+        assert!(matches!(
+            told(
+                &UpstreamError::Bounded {
+                    address,
+                    replied: true,
+                    ceiling: Ceiling::Address,
+                },
+                false
+            ),
+            Told::UselessReply
+        ));
+        assert!(matches!(
+            told(
+                &UpstreamError::Bounded {
+                    address,
+                    replied: false,
+                    ceiling: Ceiling::Address,
+                },
+                false
+            ),
+            Told::Nothing
+        ));
+    }
+
+    /// A server that answers with one query is asked with one to four queries left of the bound.
+    /// The walk to `www.example.com` sends three, so a bound of three to six leaves one to four
+    /// for the answer. A reserve of five before each exchange, the first version, refused all of
+    /// them. Found by review.
+    #[tokio::test]
+    async fn an_answer_of_one_query_needs_one_query_left() {
+        for queries in 3..=6 {
+            let (root, com) = root_and_com().await;
+            let example = example_com().await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(2), &com), (ip(3), &example)],
+                Limits {
+                    queries,
+                    ..Limits::default()
+                },
+            );
+            let reply = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap_or_else(|error| panic!("a bound of {queries}: {error:?}"));
+            assert_eq!(reply.rcode(), Rcode::NOERROR, "a bound of {queries}");
+            assert_eq!(
+                root.queries() + com.queries() + example.queries(),
+                3,
+                "a bound of {queries}"
+            );
+        }
+    }
+
+    /// A walk that starts with 60 of its 64 spent sends four more and no fifth, whatever the
+    /// servers make each exchange want. Each server of the zone truncates every datagram and
+    /// refuses the OPT record over the stream, so one exchange wants four. The first server
+    /// takes the four, and the second is not asked.
+    #[tokio::test]
+    async fn a_walk_near_its_bound_never_passes_it() {
+        use crate::scripted::{Act, Over, Scripted};
+        let hostile = || {
+            Scripted::serve(Box::new(|over, _, _| match over {
+                Over::Udp => Act::Truncate,
+                Over::Tcp => Act::Code(Rcode::FORMERR),
+            }))
+        };
+        let (first, second) = (hostile().await, hostile().await);
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "example",
+                &[("ns1.example", Some(ip(2))), ("ns2.example", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        let mut namespace = Namespace::new(&[(ip(1), &root)], Limits::default());
+        namespace.iteration.routes.extend([
+            (IpAddr::V4(ip(2)), first.address),
+            (IpAddr::V4(ip(3)), second.address),
+        ]);
+        let mut walk = Walk::new(Limits::default());
+        walk.spend(59);
+        let request = Request::new(Question {
+            name: name("www.example"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let failed = namespace
+            .iteration
+            .walk(
+                &mut walk,
+                &request,
+                Instant::now() + Duration::from_secs(3),
+                None,
+            )
+            .await;
+        assert!(
+            matches!(failed, Err(IterationError::Spent(Bound::Queries))),
+            "{:?}",
+            failed.err()
+        );
+        assert_eq!(walk.spent().queries, 64);
+        let (one, two) = (first.counts(), second.counts());
+        assert_eq!(
+            one.0 + one.1 + two.0 + two.1,
+            4,
+            "the root's one, and four for the zone"
         );
     }
 
@@ -5886,6 +6045,76 @@ mod tests {
                 .find(|known| *known.value().name() == name("a.root-servers.net"))
                 .expect("the direct answer joined the delegation");
             assert_eq!(found.source(), Source::Answer);
+        }
+
+        /// A response that names four servers and no address takes five direct questions to reach
+        /// three servers with one: A and AAAA for the first two, and A for the third. The chase
+        /// stops inside its bound of eight because each exchange is given what is left of it. A
+        /// reserve of the most one exchange sends, five, stopped it after four questions, short of
+        /// three servers. Found by review.
+        #[tokio::test]
+        async fn the_chase_reaches_three_servers_inside_its_bound() {
+            const NAMES: &[(&str, Option<Ipv4Addr>)] = &[
+                ("a.root-servers.net", None),
+                ("b.root-servers.net", None),
+                ("c.root-servers.net", None),
+                ("d.root-servers.net", None),
+            ];
+            let (root, asked_of) = root(NAMES, the_root_itself).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold(
+                &[(ip(1), &root), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+
+            namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+
+            assert_eq!(asked_of.direct.load(Ordering::SeqCst), 5);
+            let held = namespace
+                .iteration
+                .delegations()
+                .closest(&Name::root(), RecordType::NS, std::time::Instant::now())
+                .unwrap();
+            let reachable = held
+                .server_names()
+                .filter(|server| {
+                    held.addresses()
+                        .iter()
+                        .any(|known| known.value().name() == *server)
+                })
+                .count();
+            assert_eq!(reachable, 3);
+        }
+
+        /// The last exchange of the chase starts at seven of its eight and would send two: its datagram
+        /// comes back truncated. The allowance of what is left of the bound withholds the stream, so
+        /// the chase stops at eight. Found by review.
+        #[tokio::test]
+        async fn the_last_question_of_the_chase_stops_inside_its_bound() {
+            const NAMES: &[(&str, Option<Ipv4Addr>)] = &[
+                ("a.root-servers.net", None),
+                ("b.root-servers.net", None),
+                ("c.root-servers.net", None),
+                ("d.root-servers.net", None),
+            ];
+            /// No address for anybody, and the eighth question truncated.
+            fn useless(query: &Message<'_>, name: &str) -> Message<'static> {
+                let mut message = reply(query, true);
+                if name == "d.root-servers.net" && query.questions[0].qtype == RecordType::AAAA {
+                    message.flags = message.flags.with_truncated(true);
+                }
+                message
+            }
+            let (root, asked_of) = root(NAMES, useless).await;
+            let namespace = Namespace::cold(&[(ip(1), &root)], &[ip(1)], Duration::from_secs(5));
+
+            let _ = namespace.resolve("www.example.com", RecordType::A).await;
+
+            assert_eq!(asked_of.direct.load(Ordering::SeqCst), 8);
         }
 
         /// A response that already names three servers with an address starts no direct question.
@@ -7586,6 +7815,59 @@ mod tests {
             assert!(sent[0].is_some() && sent[1].is_none());
         }
 
+        /// Both exchanges of a question with the option spend from the bound of the walk. Here the
+        /// bound is seven: the root and the suffix take two, the question with the option one, and
+        /// the retry without it four of the five it wants. The sixth query to the zone is
+        /// withheld, and the walk ends with its bound spent. The retry was reserved before the
+        /// first exchange was charged, and the walk finished past its bound. Found by review.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_retry_without_the_option_spends_the_bound_of_the_walk() {
+            use crate::scripted::{Act, Over, Scripted};
+            let (root, _) =
+                recording(|query| Some(referral(query, "co.uk", &[("ns.co.uk", Some(ip(2)))])))
+                    .await;
+            let (suffix, _) = recording(|query| {
+                Some(referral(
+                    query,
+                    "example.co.uk",
+                    &[("ns1.example.co.uk", Some(ip(3)))],
+                ))
+            })
+            .await;
+            // U1 with the option, REFUSED. Then the retry: U2 truncated, T1 FORMERR, U3 truncated,
+            // T2 in another case. T3 in the caller's case is the eighth query of the walk.
+            let zone = Scripted::serve(Box::new(|over, at, _| match (over, at) {
+                (Over::Udp, 1) => Act::Code(Rcode::REFUSED),
+                (Over::Udp, _) => Act::Truncate,
+                (Over::Tcp, 1) => Act::Code(Rcode::FORMERR),
+                (Over::Tcp, 2) => Act::Flipped([203, 0, 113, 1]),
+                (Over::Tcp, _) => Act::Answer([203, 0, 113, 1]),
+            }))
+            .await;
+            let mut namespace = Namespace::new(
+                &[(ip(1), &root), (ip(2), &suffix)],
+                Limits {
+                    queries: 7,
+                    ..Limits::default()
+                },
+            );
+            namespace.iteration.client = UpstreamClient::new()
+                .with_timeout(Duration::from_millis(300))
+                .with_case_randomisation(true);
+            namespace
+                .iteration
+                .routes
+                .push((IpAddr::V4(ip(3)), zone.address));
+
+            let failed = walked(&namespace).await;
+
+            assert!(
+                matches!(failed, Err(IterationError::Spent(Bound::Queries))),
+                "{failed:?}"
+            );
+            assert_eq!(zone.counts(), (3, 2), "five to the zone, and no sixth");
+        }
+
         /// A request that carries no subnet sends none anywhere.
         #[tokio::test]
         async fn no_subnet_sends_none() {
@@ -9164,6 +9446,35 @@ mod tests {
                 "{failed:?}"
             );
             assert_eq!(empty.queries(), 2, "each family asked once");
+        }
+
+        /// A lookup the deadline cuts short leaves counted every query it sent. A silent forwarder
+        /// is asked again until the deadline, and the walk counts at least what it heard. Charging
+        /// what the lookup cost after it ended charged nothing here. Found by review.
+        #[tokio::test]
+        async fn a_lookup_cut_short_leaves_its_queries_counted() {
+            let silent = FakeServer::serve(Box::new(|_| None)).await;
+            let Ordinary::Forward(forwarders) = forwarding(&silent) else {
+                panic!("a forwarding route");
+            };
+            let namespace = Namespace::new(&[], Limits::default());
+            let mut walk = Walk::new(Limits::default());
+            let until = Instant::now() + Duration::from_millis(450);
+            let failed = namespace
+                .iteration
+                .ask_forwarders(&forwarders, &mut walk, &name("ns.elsewhere.example"), until)
+                .await;
+            assert!(
+                matches!(failed, Err(IterationError::DeadlineSpent)),
+                "{failed:?}"
+            );
+            assert!(silent.queries() >= 2, "{} queries", silent.queries());
+            assert!(
+                walk.spent().queries as usize >= silent.queries(),
+                "{} counted for {} sent",
+                walk.spent().queries,
+                silent.queries()
+            );
         }
 
         /// A resend after a lost connection that the bound of the walk has no room for ends the

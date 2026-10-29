@@ -1039,6 +1039,13 @@ apex, one for the NS set, and one per glue set that survives the rules.
 
 The reader and the walk are tested apart, because one has no IO and the other is all IO.
 
+**The bound of the walk.** A server that answers with one query is asked with one to four
+queries left. A walk that starts with 60 of 64 spent sends four more and no fifth. The question
+again without the client subnet option stops at the bound of the walk. The forwarders of a stub
+stop at the bound between two of them, and a lookup the deadline cuts short leaves counted what it
+sent. A probe is counted before it validates, and a query withheld after a reply counts as a
+reply in the loop and in the hedge alike.
+
 **The reader, over hand-built messages.** One test per rule, and each message is one this
 test wrote:
 
