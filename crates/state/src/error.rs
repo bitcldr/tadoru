@@ -42,6 +42,10 @@ pub enum StoreError {
         path: PathBuf,
         version: u32,
         problem: String,
+        /// SQLite answered `SQLITE_ERROR`: the schema that the migration found is not the one
+        /// that its version names, such as a table that is gone or a column that stands already.
+        /// A cause such as the disk or a lock answers another code.
+        schema: bool,
     },
 
     /// A statement failed.

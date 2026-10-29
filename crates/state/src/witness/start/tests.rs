@@ -405,10 +405,9 @@ fn a_file_of_the_first_migration_reads_and_a_gap_in_it_is_damage() {
             .unwrap();
             hand.execute_batch(MIGRATIONS[0].statements).unwrap();
             hand.execute(
-                &format!(
-                    "INSERT INTO witness ({COLUMNS}) VALUES (?1, 'home.arpa.', 40, 40, NULL, 1,
-                       'served', NULL, 0)"
-                ),
+                "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
+                   zone_id, served_at)
+                 VALUES (?1, 'home.arpa.', 40, 40, NULL, 1, 'served', NULL, 0)",
                 rusqlite::params![apex("home.arpa")],
             )
             .unwrap();
@@ -589,5 +588,57 @@ fn a_file_past_the_limit_of_its_size_is_damaged() {
                 assert!(problem.contains("octets"), "{problem}");
             }
         }
+    }
+}
+
+/// A file of the second migration, as task 5 left it, opens marked: the open brings it to the
+/// third migration before the check of the schema, so its row reads with no EXPIRE and its
+/// quarantine is empty. The controls: the same file with the table `applied` of the second
+/// migration gone is damaged, so the check reads the schema after the migration, and with the
+/// table `witness` gone it is damaged too, though migration 3 fails on it (R5AA-004).
+#[test]
+fn a_file_of_the_second_migration_opens_marked_with_the_third() {
+    for drop in [None, Some("applied"), Some("witness")] {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let (hand, before) =
+                open_versioned(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..2])
+                    .unwrap();
+            assert_eq!(before, 0);
+            hand.execute(
+                "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
+                   zone_id, served_at)
+                 VALUES (?1, 'home.arpa.', 40, 40, zeroblob(32), 1, 'served', NULL, 0)",
+                rusqlite::params![apex("home.arpa")],
+            )
+            .unwrap();
+            if let Some(table) = drop {
+                hand.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+            }
+        }
+        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        let found = start(&dir);
+        if let Some(table) = drop {
+            // With `witness` gone, migration 3 itself fails on the schema (R5AA-004).
+            let WitnessFound::Damaged { problem, .. } = &found.found else {
+                panic!("{table}: {:?}", found.found);
+            };
+            let said = match table {
+                "witness" => "migration to version 3",
+                _ => "missing",
+            };
+            assert!(problem.contains(said), "{table}: {problem}");
+            continue;
+        }
+        assert_eq!(found.found, WitnessFound::Marked);
+        assert_eq!(found.rows.rows.len(), 1);
+        assert_eq!(found.rows.rows[0].max_expire, None);
+        assert_eq!(found.rows.quarantine, []);
+        let version: u32 = by_hand(&dir)
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, 3);
     }
 }
