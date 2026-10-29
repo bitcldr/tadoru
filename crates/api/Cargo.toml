@@ -37,6 +37,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 utoipa.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "macros"] }
+# The socket of a door, which is IPv6 only before its bind (`IPV6_V6ONLY`).
+socket2.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 h2.workspace = true

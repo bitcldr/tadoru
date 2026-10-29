@@ -14,7 +14,7 @@ use std::time::Duration;
 use metrics::{Counter, counter};
 use pipeline::telemetry;
 use pipeline::{DnsService, QueryContext, Response, Transport};
-use socket2::{Domain, Protocol, Socket, Type};
+use socket2::{Protocol, Type};
 use tokio::net::UdpSocket;
 use tokio::sync::Semaphore;
 use tracing::{Instrument, debug, trace_span, warn};
@@ -262,11 +262,7 @@ fn reject_wildcard(address: SocketAddr) -> io::Result<()> {
 /// the server as its own user and let nothing else run as that user. Phase 04
 /// packaging owns that part.
 fn bind(address: SocketAddr, share_address: bool) -> io::Result<std::net::UdpSocket> {
-    let domain = match address {
-        SocketAddr::V4(_) => Domain::IPV4,
-        SocketAddr::V6(_) => Domain::IPV6,
-    };
-    let socket = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
+    let socket = crate::listening_socket(address, Type::DGRAM, Protocol::UDP)?;
 
     // Asked for only when several workers share the address. A single worker
     // needs no sharing, and a socket that does not share cannot be joined, so

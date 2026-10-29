@@ -62,8 +62,8 @@ An entry is an IP address, with a port after it or left out to default to 5300. 
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
 configures. A wildcard address answers from an address the query did not arrive on, and a
 client discards that reply. An IPv4 address written as an IPv6 address is refused as well.
-`::ffff:192.168.1.5` is one, and a socket bound to it reports every client in that form, so
-`allow_recursion` holds none of them. Port zero gives every worker a different port, and a client
+`::ffff:192.168.1.5` is one. The server opens every IPv6 listener as IPv6 only, so it takes no
+IPv4 traffic, and it cannot listen on such an address. Write `192.168.1.5`. Port zero gives every worker a different port, and a client
 knows none of them. The same address twice can be bound once, and the second failure names the
 wrong listener. An empty list is a server that answers nothing.
 
