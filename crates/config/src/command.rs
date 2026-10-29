@@ -444,6 +444,7 @@ mod skipped_names;
 mod thaw;
 mod updates;
 pub mod view;
+mod witness;
 pub use audit_prune::AUDIT_BATCH;
 pub use checkpoint::JournalCount;
 pub use checkpoint::{
@@ -469,6 +470,7 @@ pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
+pub use witness::{WitnessStartError, WitnessStarted};
 
 /// The one writer of every config file.
 pub struct ConfigManager {
@@ -592,6 +594,9 @@ pub struct ConfigManager {
     /// The frame of the ledger arm of the prunes for this process (ADR-166 point 2,
     /// `command/ledger_prune.rs`), set at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
+    /// The serial witness and its rows, from [`ConfigManager::open_witness`] at the start of the
+    /// server (ADR-194, `command/witness.rs`). `None` for the command line, which never opens it.
+    witness: Mutex<Option<witness::Held>>,
 }
 
 /// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
@@ -729,6 +734,7 @@ impl ConfigManager {
             prunes: Mutex::default(),
             clock: None,
             ledger_frame: Mutex::default(),
+            witness: Mutex::default(),
         }
     }
 
