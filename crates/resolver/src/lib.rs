@@ -28,6 +28,9 @@ pub mod ports;
 pub mod priming;
 pub mod request;
 pub mod resolution;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod scripted;
 pub mod selection;
 pub mod serial_time;
 pub mod signature;

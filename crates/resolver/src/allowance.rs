@@ -272,3 +272,213 @@ mod tests {
         assert_eq!((sends.count(), sends.used().on(tls)), (2, 1), "sent");
     }
 }
+
+/// The exchange held to its allowance, against a server that answers by a script.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod exchange_tests {
+    use super::*;
+    use crate::client::{OnMismatch, Sends, UpstreamClient};
+    use crate::error::UpstreamError;
+    use crate::request::{Recursion, Request};
+    use crate::scripted::{Act, Over, Scripted};
+    use crate::upstream::UpstreamAddress;
+    use dns_proto::{Class, Message, Name, Question, RData, Rcode, RecordType};
+    use std::time::Duration;
+
+    const REAL: [u8; 4] = [192, 0, 2, 7];
+
+    fn request() -> Request<'static> {
+        Request::new(Question {
+            name: Name::parse(b"\x07example\x03com\x00", 0)
+                .unwrap()
+                .0
+                .into_owned(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        })
+    }
+
+    /// `allowance` less `udp` datagrams and `tcp` streams.
+    fn less(udp: u8, tcp: u8) -> Allowance {
+        Allowance::FULL.after(Used::from_counts([udp, tcp, 0, 0, 0]))
+    }
+
+    /// One exchange with `server` under `allowance`, its server's counts, and the refusals
+    /// counted at each step.
+    async fn exchanged(
+        client: &UpstreamClient,
+        server: &Scripted,
+        allowance: Allowance,
+    ) -> (crate::client::Exchange, (usize, usize), String) {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let sends = Sends::within(allowance);
+        let asked = request();
+        let address = UpstreamAddress::plain(server.address);
+        let asking = client.exchange_counted(
+            &asked,
+            UpstreamProtocol::Udp,
+            &address,
+            tokio::time::Instant::now() + Duration::from_secs(2),
+            Recursion::Clear,
+            OnMismatch::Escalate,
+            &sends,
+        );
+        let exchange = metrics::with_local_recorder(&recorder, || {
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(asking))
+        });
+        let refused = handle
+            .render()
+            .lines()
+            .filter(|line| line.starts_with(crate::telemetry::ADDRESS_BOUND))
+            .collect::<Vec<_>>()
+            .join("\n");
+        (exchange, server.counts(), refused)
+    }
+
+    fn address_of(exchange: &crate::client::Exchange) -> Option<RData<'static>> {
+        exchange
+            .reply
+            .as_ref()
+            .ok()
+            .and_then(|reply| reply.answers.first())
+            .map(|record| record.rdata.clone())
+    }
+
+    /// An exchange to an address with no datagram left of the question sends nothing, and counts
+    /// the refusal of its first query.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_exchange_with_nothing_left_sends_nothing() {
+        let script = |_: Over, _: usize, _: bool| Act::Answer(REAL);
+        let client = UpstreamClient::new();
+        let server = Scripted::serve(Box::new(script)).await;
+        let (exchange, counts, refused) = exchanged(&client, &server, less(3, 0)).await;
+        assert!(
+            matches!(
+                exchange.reply,
+                Err(UpstreamError::Bounded {
+                    replied: false,
+                    ceiling: Ceiling::Address,
+                    ..
+                })
+            ),
+            "{:?}",
+            exchange.reply
+        );
+        assert_eq!((exchange.queries, counts), (0, (0, 0)));
+        assert_eq!(refused, "dns_address_bound_total{step=\"initial\"} 1");
+    }
+
+    /// A query that fails before it leaves, here for want of a socket, spends nothing of the
+    /// allowance of the address. The attempt is still charged, because it is work.
+    /// The first version took the allowance before the socket, so such a failure spent it. Found
+    /// by review.
+    #[tokio::test]
+    async fn a_query_that_never_left_spends_no_allowance() {
+        let client = UpstreamClient::new().with_max_sockets(0);
+        let sends = Sends::default();
+        let address = UpstreamAddress::plain(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            9,
+        )));
+        let exchange = client
+            .exchange_counted(
+                &request(),
+                UpstreamProtocol::Udp,
+                &address,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+                Recursion::Clear,
+                OnMismatch::Escalate,
+                &sends,
+            )
+            .await;
+        assert!(
+            matches!(exchange.reply, Err(UpstreamError::NoSocketsLeft { .. })),
+            "{:?}",
+            exchange.reply
+        );
+        assert_eq!(exchange.used, Used::default());
+        assert_eq!((exchange.queries, sends.count()), (1, 1));
+    }
+
+    /// A truncated datagram is followed by a stream only where the address has a stream left. A
+    /// truncated reply is not an answer, so the exchange fails, and the failure says a reply came.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_stream_after_a_truncated_datagram_waits_for_the_allowance() {
+        let script = |over: Over, _: usize, _: bool| match over {
+            Over::Udp => Act::Truncate,
+            Over::Tcp => Act::Answer(REAL),
+        };
+        let client = UpstreamClient::new();
+        let server = Scripted::serve(Box::new(script)).await;
+        let (exchange, counts, refused) = exchanged(&client, &server, less(0, 3)).await;
+        assert!(
+            matches!(
+                exchange.reply,
+                Err(UpstreamError::Bounded { replied: true, .. })
+            ),
+            "{:?}",
+            exchange.reply
+        );
+        assert_eq!((exchange.queries, counts), (1, (1, 0)));
+        assert_eq!(refused, "dns_address_bound_total{step=\"stream\"} 1");
+
+        let server = Scripted::serve(Box::new(script)).await;
+        let (exchange, counts, refused) = exchanged(&client, &server, Allowance::FULL).await;
+        assert_eq!(address_of(&exchange), Some(RData::A(REAL.into())));
+        assert_eq!((exchange.queries, counts), (2, (1, 1)));
+        assert_eq!(refused, "", "a full allowance refuses nothing");
+    }
+
+    /// The question again without an OPT record goes out only where the address has a datagram
+    /// left. Without one, the refusal of the record is what the server said.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_retry_without_an_opt_record_waits_for_the_allowance() {
+        let script = |_: Over, _: usize, edns: bool| match edns {
+            true => Act::Code(Rcode::FORMERR),
+            false => Act::Answer(REAL),
+        };
+        let client = UpstreamClient::new();
+        let server = Scripted::serve(Box::new(script)).await;
+        let (exchange, counts, refused) = exchanged(&client, &server, less(2, 0)).await;
+        assert_eq!(
+            exchange.reply.as_ref().map(Message::rcode).ok(),
+            Some(Rcode::FORMERR)
+        );
+        assert_eq!(counts, (1, 0));
+        assert_eq!(refused, "dns_address_bound_total{step=\"plain\"} 1");
+
+        let server = Scripted::serve(Box::new(script)).await;
+        let (exchange, counts, _) = exchanged(&client, &server, Allowance::FULL).await;
+        assert_eq!(address_of(&exchange), Some(RData::A(REAL.into())));
+        assert_eq!(counts, (2, 0));
+    }
+
+    /// The case sequence stops where the address has no stream left. The reply in another case
+    /// stands as the failure. With a stream left, the caller's case gets the answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_case_sequence_stops_at_the_allowance() {
+        // Every reply rewrites the case, except a stream that is not the first.
+        let script = |over: Over, at: usize, _: bool| match (over, at) {
+            (Over::Tcp, 2..) => Act::Answer(REAL),
+            _ => Act::Flipped(REAL),
+        };
+        let client = UpstreamClient::new().with_case_randomisation(true);
+        let server = Scripted::serve(Box::new(script)).await;
+        let (exchange, counts, refused) = exchanged(&client, &server, less(0, 2)).await;
+        assert!(
+            matches!(exchange.reply, Err(UpstreamError::CaseMismatch { .. })),
+            "{:?}",
+            exchange.reply
+        );
+        assert_eq!(counts, (1, 1));
+        assert_eq!(refused, "dns_address_bound_total{step=\"case\"} 1");
+
+        let client = UpstreamClient::new().with_case_randomisation(true);
+        let server = Scripted::serve(Box::new(script)).await;
+        let (exchange, counts, _) = exchanged(&client, &server, Allowance::FULL).await;
+        assert_eq!(address_of(&exchange), Some(RData::A(REAL.into())));
+        assert_eq!(counts, (1, 2));
+    }
+}

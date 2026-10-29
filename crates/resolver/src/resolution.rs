@@ -1155,6 +1155,117 @@ mod tests {
         );
     }
 
+    /// The worst a server can make of one forwarded question to one address: it truncates every
+    /// datagram, refuses the OPT record over the stream, and rewrites the case of the stream
+    /// without the record. The first attempt costs a datagram and a stream, and the second runs the
+    /// longest exchange there is. The address receives three datagrams and three streams, which is
+    /// the bound of RFC 9520 section 3.1 for each transport, and no fourth on either. Before the
+    /// allowance it received three datagrams and four streams.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_address_receives_no_more_than_the_bound_in_the_worst_case() {
+        use crate::scripted::{Act, Over, Scripted};
+        // Written by hand, in the order the queries arrive:
+        // attempt 1: U1 with OPT, truncated. T1 with OPT, SERVFAIL.
+        // attempt 2: U2 with OPT, truncated. T2 with OPT, FORMERR. U3 plain, truncated. T3 plain,
+        //            in another case. The stream in the caller's case would be T4, and is withheld.
+        // attempts 3 and 4: no datagram left, so the address is not asked.
+        let server = Scripted::serve(Box::new(|over, at, edns| match (over, at, edns) {
+            (Over::Udp, _, _) => Act::Truncate,
+            (Over::Tcp, 1, _) => Act::Code(Rcode::SERVFAIL),
+            (Over::Tcp, _, true) => Act::Code(Rcode::FORMERR),
+            (Over::Tcp, _, false) => Act::Flipped([192, 0, 2, 9]),
+        }))
+        .await;
+        let resolution = Resolution::new(
+            UpstreamClient::new()
+                .with_timeout(Duration::from_millis(500))
+                .with_case_randomisation(true),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let answer = resolution
+            .resolve(
+                &Request::new(question()),
+                &[Upstream::udp([server.address])],
+                &health(),
+            )
+            .await
+            .expect("the SERVFAIL of the first attempt is a reply");
+
+        assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+        assert_eq!(server.counts(), (3, 3), "datagrams and streams");
+    }
+
+    /// A query with DO set gets no retry without the OPT record, so a refusal of the record costs
+    /// one datagram. Two such refusals and then an answer are three datagrams to one address, inside
+    /// the bound, and the answer arrives. An over-charge for each refusal spent the bound at the
+    /// second, and the attempt that answers was never made. Found by review.
+    #[tokio::test]
+    async fn two_refusals_of_the_opt_record_leave_room_for_the_answer() {
+        use crate::scripted::{Act, Over, Scripted};
+        let server = Scripted::serve(Box::new(|over, at, _| match (over, at) {
+            (Over::Udp, 1 | 2) => Act::Code(Rcode::FORMERR),
+            _ => Act::Answer([192, 0, 2, 9]),
+        }))
+        .await;
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(500)),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 2,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let request = Request {
+            dnssec_ok: true,
+            ..Request::new(question())
+        };
+        let answer = resolution
+            .resolve(&request, &[Upstream::udp([server.address])], &health())
+            .await
+            .unwrap();
+
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert_eq!(server.counts(), (3, 0));
+    }
+
+    /// The same server without the rewrite of the case answers on the stream without the OPT
+    /// record. Three datagrams and three streams again, and the answer arrives inside the bound.
+    #[tokio::test]
+    async fn the_answer_after_every_fallback_arrives_inside_the_bound() {
+        use crate::scripted::{Act, Over, Scripted};
+        let server = Scripted::serve(Box::new(|over, at, edns| match (over, at, edns) {
+            (Over::Udp, _, _) => Act::Truncate,
+            (Over::Tcp, 1, _) => Act::Code(Rcode::SERVFAIL),
+            (Over::Tcp, _, true) => Act::Code(Rcode::FORMERR),
+            (Over::Tcp, _, false) => Act::Answer([192, 0, 2, 9]),
+        }))
+        .await;
+        let resolution = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(500)),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let answer = resolution
+            .resolve(
+                &Request::new(question()),
+                &[Upstream::udp([server.address])],
+                &health(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert_eq!(answer.answers[0].rdata, RData::A([192, 0, 2, 9].into()));
+        assert_eq!(server.counts(), (3, 3));
+    }
+
     /// A truncated datagram and the stream that follows it cost the address one of each.
     ///
     /// The exchange counts both, each against its own transport, so the fourth attempt against
