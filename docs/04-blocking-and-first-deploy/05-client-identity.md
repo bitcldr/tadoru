@@ -426,6 +426,12 @@ content is keyed by the source and its settings rather than by a revision number
       `dns_api_forged_peers_total`. `TcpPeer` and `Remote::peer` hold a `PeerAddress`. The http-01
       responder closes one without a count. A test on a door of both families that trusts every
       peer and is full sees the connection closed and counted (review RM-001).
+- [x] A test drives UDP, the TCP accept and `serve_stream` with a peer in the mapped form, on a
+      test socket of both families, and sees it dropped and counted, with a peer of `::1` on the
+      same socket answered. The cap of a connection is full first, so a drop after it fails the
+      test. `serve_stream` is for the tests of `server` alone, so no caller hands it a stream of a
+      socket of both families (review RM-003). A machine with no IPv6 loopback skips these tests
+      and says so (review RM-006).
 - [ ] The QUIC accept drops a mapped peer before the connection cap, with `Incoming::ignore`, and
       a test moves a DoQ connection to a mapped path and sees it closed.
 - [ ] A claim in the mapped form, from a PROXY header or an HTTP header, meets ECS as the IPv4

@@ -275,8 +275,8 @@ client that sends half a message holds one for the same time. A handshake that f
 connection, and nothing plain is ever read from it. That is the RFC 7858 section 3.1 rule, and it
 costs no code: the TLS stream returns no bytes until the handshake is done.
 
-After the handshake, the stream goes to the connection loop of `tcp.rs`. The public `serve_stream`
-takes a client permit of its own. A TLS connection already holds its permits from before the
+After the handshake, the stream goes to the connection loop of `tcp.rs`. `serve_stream`, which
+the tests of the crate use, takes a client permit of its own. A TLS connection already holds its permits from before the
 handshake, so a second admission charges it twice. So `tcp.rs` has a `pub(crate)` entry point,
 `serve_admitted`. It takes the stream and an `Admission`, which holds the client permit and the
 listener slot together. The admission lives until the close is over. The TCP accept loop builds
