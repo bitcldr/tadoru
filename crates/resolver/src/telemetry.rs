@@ -10,11 +10,12 @@
 
 /// Questions asked of an upstream, one per attempt. Labelled by protocol.
 ///
-/// One attempt can put four datagrams on the wire: a stream after a truncated reply, and a retry
-/// with no OPT record for a server that refused the first. Those are the same question, so they
-/// count once here, and the ratio below stays a ratio of questions. `Exchange::queries` is the count
-/// of what went out, which the per-address transmission bound reads
-/// (`05-recursive-resolver/01-iterative-resolution.md`). Review asked which of the two this was.
+/// One attempt can put five queries on the wire: a stream after a truncated reply, a retry with no
+/// OPT record for a server that refused the first, and the steps of the case sequence. Those are
+/// the same question, so they count once here, and the ratio below stays a ratio of questions.
+/// `Exchange::queries` is the count of what went out, and `Exchange::used` is what the allowance of
+/// each address reads (`05-recursive-resolver/01-iterative-resolution.md`). Review asked which of
+/// the two this was.
 pub const UPSTREAM_QUERIES: &str = "dns_upstream_queries_total";
 
 /// TLS handshakes with an encrypted upstream that finished. Labelled by protocol, and by
@@ -66,9 +67,9 @@ pub const UPSTREAM_RETRIES: &str = "dns_upstream_retries_total";
 /// Queries the bound on one server address withheld, labelled by the `step` of the exchange
 /// that would have sent them (`crate::allowance::BoundStep`). RFC 9520 section 3.1 allows three
 /// queries of one question to one address over one transport, so a climbing count names the
-/// fallback that pays for a server that truncates, refuses EDNS or rewrites the case. A bound of the
-/// caller's own on one exchange is not an address bound, and a query it withholds is not counted
-/// here.
+/// fallback that pays for a server that truncates, refuses EDNS or rewrites the case. The bound of a
+/// whole resolution, the 64 queries of a walk or the eight of the chase of root priming, is not an
+/// address bound, and a query it withholds is not counted here.
 pub const ADDRESS_BOUND: &str = "dns_address_bound_total";
 
 /// Queries that joined a question already in flight, instead of sending one of

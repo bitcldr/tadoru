@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use dns_proto::{Name, Question, Record, RecordType};
 
-use crate::client::Exchange;
+use crate::allowance::Budget;
 
 /// The bounds of one resolution.
 ///
@@ -103,6 +103,9 @@ pub struct Walk {
     /// count by address alone made three unrelated questions to one root address refuse a fourth.
     /// Found by review.
     sent: Vec<Sent>,
+    /// The queries of this resolution, counted before each one leaves, by every exchange of it and
+    /// of its nested lookups. `spent.queries` is not used; this is the count.
+    budget: Budget,
     /// The widest SCOPE a server returned to an EDNS Client Subnet option of this resolution, or
     /// `None` where no reply to one came back. The widest, so an answer built from several
     /// replies is held to the most specific network any of them named
@@ -131,6 +134,7 @@ impl Walk {
             resolving: Vec::new(),
             fell_back: false,
             sent: Vec::new(),
+            budget: Budget::new(limits.queries),
             subnet_scope: None,
             arrived: None,
             seen: None,
@@ -179,25 +183,33 @@ impl Walk {
         self.arrived = held;
     }
 
-    pub const fn spent(&self) -> Spent {
-        self.spent
+    pub fn spent(&self) -> Spent {
+        Spent {
+            queries: self.budget.spent(),
+            ..self.spent
+        }
     }
 
-    /// Permission to send one exchange, taken before it is sent.
+    /// The count of the queries of this resolution, which every exchange of it spends from before
+    /// each query leaves. An exchange that reaches the bound stops there, whatever it was in the
+    /// middle of.
+    pub fn budget(&self) -> &Budget {
+        &self.budget
+    }
+
+    /// Permission to start one exchange: the bound has a query left.
     ///
-    /// The whole of what an exchange can charge is reserved, rather than the bound tested after the
-    /// fact. One exchange charges up to [`Exchange::MOST_QUERIES`], so a walk that tested afterwards
-    /// finishes three past its bound. The walk stops with a query or two unspent instead. Review
-    /// found the overshoot.
+    /// The bound is held at each query rather than here. An exchange can send five, and a reserve
+    /// of five before it, the first version, refused a server that would have answered with one
+    /// query at 60 of 64. Testing after the exchange, the version before that, let it finish four
+    /// past the bound. Both found by review.
     pub fn permit(&self) -> Result<(), Bound> {
         self.permits(1)
     }
 
-    /// Permission to have `exchanges` in flight at once, taken before the first is sent. A hedge
-    /// takes two, so the second send cannot pass the bound the first left room for.
+    /// Permission to have `exchanges` in flight at once, each with a query left. A hedge takes two.
     pub fn permits(&self, exchanges: u32) -> Result<(), Bound> {
-        let reserved = Exchange::MOST_QUERIES.saturating_mul(exchanges);
-        match self.spent.queries.saturating_add(reserved) <= self.limits.queries {
+        match self.budget.left() >= exchanges {
             true => Ok(()),
             false => Err(Bound::Queries),
         }
@@ -206,9 +218,9 @@ impl Walk {
     /// Whether `address` was already asked `question` in this resolution.
     ///
     /// One exchange per address and question, which is what RFC 9520 section 3.1 bounds. The
-    /// exchange sends four at most, and each is another form of the question rather than the same
-    /// one again: a stream after a truncated datagram, and the question without an OPT record after
-    /// a server refused it. A count of queries tested before an exchange let a second exchange take
+    /// exchange sends five at most, and each is another form of the question rather than the same
+    /// one again: a stream after a truncated datagram, the question without an OPT record after a
+    /// server refused it, and the steps of the case sequence. A count of queries tested before an exchange let a second exchange take
     /// an address from two to six. Found by review.
     ///
     /// Not a bound on the resolution, because another address can still answer.
@@ -216,9 +228,9 @@ impl Walk {
         self.sent.iter().any(|sent| sent.is(address, question))
     }
 
-    /// Charge what one exchange with `address` for `question` cost.
-    pub fn charge(&mut self, address: SocketAddr, question: &Question<'_>, queries: u32) {
-        self.spent.queries = self.spent.queries.saturating_add(queries);
+    /// Hold `address` to `question` after one exchange. The budget counted its queries as they
+    /// left.
+    pub fn charge(&mut self, address: SocketAddr, question: &Question<'_>) {
         if !self.asked(address, question) {
             self.sent.push(Sent {
                 address,
@@ -228,13 +240,10 @@ impl Walk {
         }
     }
 
-    /// Charge queries against the budget without holding the address to the question.
-    ///
-    /// For priming, which asks the hints and a root server on the caller's behalf. Marking those
-    /// questions asked would stop the walk from asking the same address the same question for the
-    /// client, such as the address of a root server's own name. Found by review.
+    /// Count `queries` against the bound that no exchange of this walk counted, such as a test's
+    /// walk that starts with most of its bound spent.
     pub fn spend(&mut self, queries: u32) {
-        self.spent.queries = self.spent.queries.saturating_add(queries);
+        self.budget.add(queries);
     }
 
     /// Charge the aliases a reply led through, which is the count [`crate::step::Reading`] carries.
@@ -372,23 +381,21 @@ mod tests {
         }
     }
 
-    /// The reserve is the most one exchange can charge, so the walk never passes its bound.
+    /// A permit needs one query left, and two for a hedge. The bound itself holds at each query.
     #[test]
-    fn a_permit_reserves_what_one_exchange_can_charge() {
+    fn a_permit_needs_a_query_left() {
         let mut walk = Walk::new(Limits {
-            queries: 8,
+            queries: 10,
             ..Limits::default()
         });
-        let asked = question("www.example.com");
-        assert_eq!(walk.permit(), Ok(()));
-        walk.charge(address(1), &asked, 4);
-        assert_eq!(walk.permit(), Ok(()), "4 spent, and 4 more fit in 8");
-        walk.charge(address(2), &asked, 1);
-        assert_eq!(
-            walk.permit(),
-            Err(Bound::Queries),
-            "5 spent, and 4 more pass 8"
-        );
+        walk.spend(8);
+        assert_eq!(walk.permits(2), Ok(()), "8 spent, and two left of 10");
+        walk.spend(1);
+        assert_eq!(walk.permit(), Ok(()), "one left");
+        assert_eq!(walk.permits(2), Err(Bound::Queries), "no room for a hedge");
+        walk.spend(1);
+        assert_eq!(walk.permit(), Err(Bound::Queries));
+        assert_eq!(walk.spent().queries, 10);
     }
 
     /// One address is asked one question once, and another address is still asked. Another
@@ -398,15 +405,10 @@ mod tests {
         let mut walk = Walk::new(Limits::default());
         let (asked, other) = (question("www.example.com"), question("ns.example.net"));
         assert!(!walk.asked(address(1), &asked));
-        walk.charge(address(1), &asked, 4);
+        walk.charge(address(1), &asked);
         assert!(walk.asked(address(1), &asked));
         assert!(!walk.asked(address(2), &asked));
         assert!(!walk.asked(address(1), &other));
-        assert_eq!(
-            walk.spent().queries,
-            4,
-            "the charge is what the exchange sent"
-        );
     }
 
     /// The answer's time is the earliest reply it holds, in whatever order the replies are noted.

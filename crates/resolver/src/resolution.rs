@@ -19,7 +19,7 @@ use dns_proto::{Message, Rcode};
 use metrics::counter;
 use tokio::time::Instant;
 
-use crate::allowance::{Allowance, BoundStep};
+use crate::allowance::{Allowance, BoundStep, Budget, Ceiling};
 use crate::client::{Sends, UpstreamClient};
 use crate::error::UpstreamError;
 use crate::health::UpstreamHealth;
@@ -164,14 +164,22 @@ impl Resolution {
         upstreams: &[Upstream],
         health: &UpstreamHealth,
     ) -> Result<Message<'static>, UpstreamError> {
-        self.resolve_attempts(request, upstreams, health).await
+        self.resolve_spending(request, upstreams, health, None)
+            .await
     }
 
-    async fn resolve_attempts(
+    /// The same, counting each query in `budget` before it leaves, where there is one. The walk asks
+    /// a stub's forwarders through this, with its own budget, so the forwarders spend from the
+    /// bound of the walk query by query, and a lookup the deadline cut short leaves counted what it
+    /// sent. Charging the most they could cost left a walk with nothing for the server after them,
+    /// and charging what they cost after the fact charged nothing for a lookup cut short. Both found
+    /// by review.
+    pub async fn resolve_spending(
         &self,
         request: &Request<'_>,
         upstreams: &[Upstream],
         health: &UpstreamHealth,
+        budget: Option<&Budget>,
     ) -> Result<Message<'static>, UpstreamError> {
         if upstreams.is_empty() {
             return Err(UpstreamError::NoAddresses);
@@ -274,7 +282,10 @@ impl Resolution {
             // The attempt sends no query past what the address has left, the stream after a
             // truncated datagram, the retry without an OPT record and the resend after a lost
             // connection included.
-            let sends = Sends::within(allowance);
+            let sends = match budget {
+                Some(budget) => Sends::within(allowance).spending(budget),
+                None => Sends::within(allowance),
+            };
             let outcome = if blind {
                 self.client
                     .clone()
@@ -416,6 +427,14 @@ impl Resolution {
                         None => return Err(error),
                     }
                 }
+                // The bound of the resolution of a caller, the walk of a stub, has no query left.
+                // No other upstream can relieve that, so the resolution ends.
+                Err(
+                    error @ UpstreamError::Bounded {
+                        ceiling: Ceiling::Resolution,
+                        ..
+                    },
+                ) => return Err(error),
                 Err(error) => last = Some(error),
             }
         }
@@ -443,7 +462,7 @@ impl Resolution {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl};
     use std::net::{Ipv4Addr, SocketAddr};
@@ -1716,7 +1735,7 @@ mod tests {
 
     /// What the scripted DoT server does with each query it reads, in order across connections.
     #[derive(Debug, Clone, Copy)]
-    enum Act {
+    pub(crate) enum Act {
         Answer,
         Silent,
         Close,
@@ -1724,7 +1743,9 @@ mod tests {
 
     /// A DoT server that acts on its queries by `script`, and closes once the script ends. It
     /// counts the queries it read.
-    async fn scripted(script: Vec<Act>) -> (crate::dot::tests::Peer, Upstream, Arc<AtomicUsize>) {
+    pub(crate) async fn scripted(
+        script: Vec<Act>,
+    ) -> (crate::dot::tests::Peer, Upstream, Arc<AtomicUsize>) {
         use crate::dot::tests::{NAME, peer, read_frame, write_frame};
 
         let mut peer = peer(NAME).await;
