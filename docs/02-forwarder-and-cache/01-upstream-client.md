@@ -551,6 +551,17 @@ queued behind a close and a resend whose new connection failed counted wrongly.
       configured as, and passing its answer section on would tell the client the
       name has no records of this type. NODATA looks the same from the answer
       section, so the SOA is what separates them (RFC 2308 section 2.2).
+- [x] An answer whose alias chain cannot be walked fails the attempt, and the next upstream or
+      address is asked. Two links at one name, a name that is an alias and owns other data of
+      any type, and a chain past 16 links are read on the reply as it arrived, before the
+      validation, the cache and every client see it (`alias_chain::AliasWalk`). The error is
+      `UpstreamError::Unwalkable`, label `unwalkable`, sampled as an upstream that did not
+      answer. An address that sent one is not asked again in the resolution, and the turn that
+      comes back to it waits for no backoff and counts no retry, because it sends nothing. Every
+      response code that is not a failure code is read, YXDOMAIN among them, because the pipeline
+      validates and serves its records. Where nobody answers and no upstream sent a failure code,
+      the resolution fails with it, whatever failed after it. Found by review
+      (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
 - [x] A stream reply with TC set fails the attempt. Over TCP the frame limit is
       65535 bytes, so RFC 7766 section 8 expects no truncation, and asking the
       same upstream again returns the same cut answer. Handing a client part of
