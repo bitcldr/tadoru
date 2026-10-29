@@ -82,7 +82,8 @@ client arrives in that form. A peer in it is an IPv6 packet whose source was wri
 an IPv4 address. Unmapping it would give that source the rules of `192.0.2.1`: its client, its
 group, `allow_recursion` and its rate budget. So `PeerAddress::new` refuses it, and each transport
 drops it at the read and counts it in `dns_forged_peers_total` by `transport`. UDP drops the
-datagram and the TCP accept closes the connection, before the connection cap. A DoQ stream and an
+datagram and the TCP accept closes the connection, before the connection cap. The QUIC accept
+ignores the attempt, before the cap and before a Retry, so it costs no state. A DoQ stream and an
 HTTP/3 request read the address again, because a QUIC connection can move, and a move to such a
 path closes the connection. `QueryContext.client` holds the same type, so the connection cap, the
 client table, recursion, the rate limits, ECS and the query log read no other form. The address a
@@ -432,8 +433,14 @@ content is keyed by the source and its settings rather than by a revision number
       test. `serve_stream` is for the tests of `server` alone, so no caller hands it a stream of a
       socket of both families (review RM-003). A machine with no IPv6 loopback skips these tests
       and says so (review RM-006).
-- [ ] The QUIC accept drops a mapped peer before the connection cap, with `Incoming::ignore`, and
-      a test moves a DoQ connection to a mapped path and sees it closed.
+- [x] The QUIC accept ignores a mapped peer with `Incoming::ignore`, before the endpoint budget,
+      the cap and the Retry, and counts it. `quic::accept` takes a `quic::Listening`, which only
+      `quic::Bound::endpoint` makes, so no caller can hand it an endpoint on a socket of both
+      families, whose IPv4 clients arrive in the mapped form (review RM-003). It never gives the
+      `quinn::Endpoint` out, so no caller can rebind it or change its configuration: it answers
+      its address and closes, and three `compile_fail` examples hold that (review RMC-001). A
+      test with the cap full and a Retry for every unproven address sees no Retry go to the
+      mapped peer, and the control on `::1` connects (review RMA-003).
 - [ ] A claim in the mapped form, from a PROXY header or an HTTP header, meets ECS as the IPv4
       address it holds: the outbound option is of family 1 at the IPv4 width, and an IPv4 trust
       range honours its inbound option. NAT64 and the translated form are IPv6 (MP-002).
