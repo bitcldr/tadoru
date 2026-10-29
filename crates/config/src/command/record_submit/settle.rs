@@ -1231,10 +1231,13 @@ mod stop_tests {
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::super::tests::{kept_at, stored, submission};
+    #[cfg(debug_assertions)]
+    use super::super::tests::kept_at;
+    use super::super::tests::{stored, submission};
     use super::fixture::{Pending, pending_row};
     use super::*;
     use crate::command::updates::ZoneState;
@@ -1449,6 +1452,7 @@ mod tests {
     /// head is `Unsettled` at the place of its journal, the health report gives the reason, which
     /// names no command of tadoru, nothing is owed, and the row is as it was. At the second, a row
     /// of the same status and body with another problem of its command disagrees too.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_row_that_disagrees_stops_the_zone() {
         for case in [
@@ -1641,6 +1645,7 @@ mod tests {
     /// An `applied` must name the change of its pending row too: a row that names another place,
     /// or another revision, than the journal before the append is refused before the ledger is
     /// asked, and the zone stops. The row stays as it was.
+    #[cfg(debug_assertions)]
     #[test]
     fn an_applied_is_bound_to_its_row() {
         for case in ["place", "revision"] {
@@ -1707,6 +1712,7 @@ mod tests {
     }
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod landing {
@@ -2080,6 +2086,7 @@ mod landing {
     /// between the admission and the start holds the zone as owing its result; a quota that
     /// another writer filled answers `429`. Neither makes a row of this request, and the next
     /// change appends to the journal.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_start_refused_after_the_journal_leaves_it_empty() {
         for case in ["pending", "quota"] {

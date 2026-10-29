@@ -10,6 +10,10 @@
 //! `debug_assertions` anywhere in it. A twin or a fallback names `debug_assertions` as well, and
 //! passes. A fixture that only adds to the crate and changes no production path may stay on the
 //! feature alone, and `ADDITIVE` names it with the reason.
+//!
+//! A hook with no `cfg` at all cannot be found that way, so a second rule reads the names: a
+//! `pub fn` whose name ends in `_for_tests` needs a `cfg` that names `test` or `debug_assertions`,
+//! unless it sits in a module that only a test builds.
 
 #![allow(clippy::expect_used)]
 
@@ -65,6 +69,27 @@ fn every_hook_of_a_test_feature_is_behind_debug_assertions() {
          `--all-targets` holds what they gate. Add `debug_assertions`, or list a fixture that \
          changes no production path in `ADDITIVE` with its reason:\n{}",
         bad.join("\n")
+    );
+    let mut bare = Vec::new();
+    for file in &files {
+        let shown = file
+            .strip_prefix(&root)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        if shown.contains("/tests/") {
+            continue;
+        }
+        let text = fs::read_to_string(file).expect("a Rust file");
+        for (line, name) in ungated_hooks(&text) {
+            bare.push(format!("{shown}:{line}: pub fn {name}"));
+        }
+    }
+    assert!(
+        bare.is_empty(),
+        "these hooks have no `cfg` that names `test` or `debug_assertions`, so every build holds \
+         them. Gate each like the hooks of `config` and give it a twin:\n{}",
+        bare.join("\n")
     );
     for (index, (path, held, reason)) in ADDITIVE.iter().enumerate() {
         assert!(
@@ -185,4 +210,107 @@ fn the_scan_reads_a_predicate_that_spans_lines_and_skips_comments_and_twins() {
         .collect();
     assert_eq!(found.len(), 3, "{found:?}");
     assert_eq!(lines, [2], "{found:?}");
+}
+
+/// The `pub fn` items named `*_for_tests` in `source` that have no `cfg` naming `test` or
+/// `debug_assertions` above them and sit in no module that `cfg(test)` builds alone, with the line
+/// and the name.
+fn ungated_hooks(source: &str) -> Vec<(usize, String)> {
+    let lines: Vec<String> = source.lines().map(without_comment).collect();
+    let mut found = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let Some(rest) = trimmed.strip_prefix("pub fn ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !name.ends_with("_for_tests") {
+            continue;
+        }
+        if names_a_test_gate(&attributes_above(source, index)) || in_a_test_module(&lines, index) {
+            continue;
+        }
+        found.push((index + 1, name));
+    }
+    found
+}
+
+/// The attribute lines, joined, right above line `index` of `source`.
+fn attributes_above(source: &str, index: usize) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut at = index;
+    let mut out = Vec::new();
+    while at > 0 {
+        let above = lines[at - 1].trim_start();
+        if above.starts_with("#[") || above.starts_with("///") {
+            out.push(above);
+            at -= 1;
+        } else {
+            break;
+        }
+    }
+    out.join(" ")
+}
+
+/// Whether some `cfg(...)` among the attributes names `test` or `debug_assertions`.
+fn names_a_test_gate(attributes: &str) -> bool {
+    predicates(attributes).iter().any(|(_, predicate)| {
+        // The words outside the quotes, so `feature = "test-support"` does not name `test`.
+        let outside: String = predicate
+            .split('"')
+            .step_by(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        outside
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == "test" || word == "debug_assertions")
+    })
+}
+
+/// Whether line `index` lies in an inline `mod` that has `cfg(test)` among its attributes.
+fn in_a_test_module(lines: &[String], index: usize) -> bool {
+    let mut depth = lines[index].len() - lines[index].trim_start().len();
+    for at in (0..index).rev() {
+        let line = &lines[at];
+        let indent = line.len() - line.trim_start().len();
+        if line.trim().is_empty() || indent >= depth {
+            continue;
+        }
+        if line.trim_start().contains("mod ") && line.trim_end().ends_with('{') {
+            let mut up = at;
+            while up > 0 && lines[up - 1].trim_start().starts_with("#[") {
+                up -= 1;
+            }
+            if lines[up..at]
+                .iter()
+                .any(|attribute| attribute.contains("cfg(test)"))
+            {
+                return true;
+            }
+        }
+        depth = indent;
+        if depth == 0 {
+            break;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_hook_with_no_cfg_is_found_and_a_gated_one_or_one_in_a_test_module_is_not() {
+    let source = "impl Store {\n    pub fn lock_for_tests(&self) {}\n\n    \
+                  #[doc(hidden)]\n    #[cfg(any(test, all(debug_assertions, feature = \"test-support\")))]\n    \
+                  pub fn gated_for_tests(&self) {}\n\n    #[cfg(feature = \"test-support\")]\n    \
+                  pub fn feature_only_for_tests(&self) {}\n}\n\n#[cfg(test)]\nmod tests {\n    \
+                  pub fn inside_for_tests() {}\n}\n";
+    let found = ungated_hooks(source);
+    let names: Vec<&str> = found.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["lock_for_tests", "feature_only_for_tests"],
+        "{found:?}"
+    );
 }

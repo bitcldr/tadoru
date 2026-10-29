@@ -3,6 +3,7 @@
 //! process stamps the rows with no stamp, caps the stamps past its frame time, and deletes no row
 //! in its first 7 days and 1 hour. The batch is the store's, with a frame of the test, as the
 //! ledger arm of config runs it.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ const HOLD: u64 = 608_400;
 const ORIGINS: [&str; 3] = ["dynamic-update", "acme", "aging"];
 
 /// One finished row of each origin of the prune, tagged `tag`, with the stamp `stamp`.
+#[cfg(debug_assertions)]
 fn rows(root: &Path, tag: &str, stamp: Option<i64>) {
     let control = state::ControlStore::open(root).unwrap();
     let connection = control.lock_for_tests();
@@ -34,11 +36,13 @@ fn rows(root: &Path, tag: &str, stamp: Option<i64>) {
 }
 
 /// The stamp of each row of `tag`, or `None` for a row that is gone.
+#[cfg(debug_assertions)]
 fn stamps(root: &Path, tag: &str) -> Vec<Option<Option<i64>>> {
     stamps_in(&state::ControlStore::open(root).unwrap(), tag)
 }
 
 /// [`stamps`] through `control`, which may be a store that reads alone.
+#[cfg(debug_assertions)]
 fn stamps_in(control: &state::ControlStore, tag: &str) -> Vec<Option<Option<i64>>> {
     let connection = control.lock_for_tests();
     ORIGINS
@@ -68,6 +72,7 @@ fn stamps_in(control: &state::ControlStore, tag: &str) -> Vec<Option<Option<i64>
 /// The first process after a restore: a batch at its start, which sets nothing gone, then a batch
 /// a second before the end of its hold, with every row of `tags` still there, then one a second
 /// past it, which takes every row of `tags`. The counts of the first batch.
+#[cfg(debug_assertions)]
 fn first_process(root: &Path, tags: &[&str]) -> state::LedgerCounts {
     let control = state::ControlStore::open(root).unwrap();
     let start = Instant::now();
@@ -203,6 +208,7 @@ fn archives_before_15_come_in_as_they_were() {
 
 /// An archive of this build with stamps of another frame: stamps far in the past stay through
 /// the hold, and stamps far in the future come down to the frame time at the first batch.
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_stamps_of_another_frame_is_held_and_capped() {
     let (dir, roots) = adopted();
@@ -218,6 +224,7 @@ fn an_archive_with_stamps_of_another_frame_is_held_and_capped() {
 
 /// An archive with no ledger keeps the ledger here with its stamps, and the hold of the next
 /// process covers them.
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_no_ledger_keeps_the_stamps_here() {
     let (dir, roots) = adopted();

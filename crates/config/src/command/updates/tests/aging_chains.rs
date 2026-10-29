@@ -3,6 +3,7 @@
 //! `10-dynamic-updates-later.md`). The journal holds a carry of A1a4 and three changes of times
 //! alone, which no writer of this build writes (A3 will, after A2b). So the test writes those into
 //! the journal by hand, as `mended_four` writes its frames.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::num::NonZeroU64;
 
@@ -146,6 +147,7 @@ fn renumbered(frame: &Transaction, sequence: u64, (before, after): (u32, u32)) -
 /// Write `frames` into the journal of `dir` in place of its frames, under the same header, and
 /// mark it in the running revision from its header to the last frame. Where `damaged`, the head
 /// mark holds another checksum. Gives the id of the journal.
+#[cfg(debug_assertions)]
 fn rewrite(dir: &tempfile::TempDir, frames: &[Transaction], damaged: bool) -> [u8; 16] {
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (_, reading) = Journal::open(&zones, &example_test()).unwrap();
@@ -192,6 +194,7 @@ fn frames_of(dir: &tempfile::TempDir) -> Vec<Transaction> {
 /// mark holds another checksum, so a start stops the zone for its journal and a cut can take
 /// frames 0 to 4, as `mended_four` does. Gives the directory and the revision that put the marked
 /// files in place.
+#[cfg(debug_assertions)]
 fn timed_journal(damaged: bool) -> (tempfile::TempDir, u64) {
     let (dir, manager) = manager();
     let live = Arc::new(Live::starting());
@@ -251,6 +254,7 @@ fn timed_journal(damaged: bool) -> (tempfile::TempDir, u64) {
 
 /// A start replays the five frames and gives the times of the last. Break: drop the time change
 /// of `Zone::onto`, and frames 1, 3 and 5 change nothing.
+#[cfg(debug_assertions)]
 #[test]
 fn a_start_gives_the_times_of_the_journal() {
     let (dir, _) = timed_journal(false);
@@ -275,6 +279,7 @@ fn journal_id(dir: &tempfile::TempDir) -> [u8; 16] {
 /// stops for its journal, so the head mark of the journal, and then of the cut, holds another
 /// checksum. Breaks: drop the time change of `Zone::onto`, or the marks of the files in
 /// `Zone::from_file`, and the times of a point differ.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_and_a_cut_of_the_cut_keep_the_times_of_their_point() {
     for at in 0..=4u64 {
@@ -319,6 +324,7 @@ fn a_cut_and_a_cut_of_the_cut_keep_the_times_of_their_point() {
 /// A cut that a crash stops after each step of its publication is finished by the next run, and a
 /// start then serves the times of its point, never those of the whole journal or of none. The
 /// points are 2, and 4, after the deletion of `web`. Break: drop the time change of `Zone::onto`.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_that_a_crash_stops_keeps_the_times_of_its_point() {
     for point in [2, 4] {
@@ -353,6 +359,7 @@ fn a_cut_that_a_crash_stops_keeps_the_times_of_its_point() {
 /// neither. A rollback between files that differ only by marks moves no serial. Breaks: drop the
 /// marks of the files in `Zone::from_file`, and the times go; compare the times in the rollback
 /// (`same_checkpoint_state` in place of `same_records`), and the serial moves.
+#[cfg(debug_assertions)]
 #[test]
 fn a_rollback_takes_the_times_of_its_files() {
     let (dir, marked) = timed_journal(false);
@@ -417,6 +424,7 @@ fn a_rollback_takes_the_times_of_its_files() {
 /// replays over none of them. Break: take `Payload::Adopt` out of the put back in
 /// `ConfigManager::stage_and_flip`, and the marks follow the running revision, so the journal
 /// replays.
+#[cfg(debug_assertions)]
 #[test]
 fn a_restore_takes_the_times_of_its_files() {
     let (dir, _) = timed_journal(false);
@@ -458,6 +466,7 @@ fn soa_at(serial: u32) -> dns_proto::Record<'static> {
 /// The marked zone with its journal holding `changes`, one frame each from serial 1 on, written in
 /// by hand as [`timed_journal`] writes its frames. Each change carries no time, as a frame of a
 /// build before A1a4 and every frame of a turn off or a turn on.
+#[cfg(debug_assertions)]
 fn journal_of(changes: &[zone::Change]) -> tempfile::TempDir {
     let (dir, manager) = manager();
     let live = Arc::new(Live::starting());
@@ -525,6 +534,7 @@ fn checkpointed_text(manager: &ConfigManager, applied: &crate::Applied) -> Strin
 /// of a build before A1a4, which carries no time, and a turn off then a turn on, which carry none.
 /// Each case keeps the layout, its spacing and the mark of `web`. Breaks: `change_between` with no
 /// times; rule 6 that keeps the mark of a new lifetime with no time.
+#[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
     let www_60 = host("www", 80, 60);
@@ -593,6 +603,7 @@ fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
 /// times by frames of times alone, give the times of the head, here none, and the text holds no
 /// mark (A2b-4, review B4C-003). Break: `change_between` with no times, which keeps the marks of
 /// the file.
+#[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_after_frames_of_times_alone_gives_the_times_of_the_head() {
     let (dir, _) = timed_journal(false);

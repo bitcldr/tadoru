@@ -1,5 +1,6 @@
 //! The recovery of the changes of records at a start, through `recover` and the replay of the
 //! start, on the disk of a crash (plan 3 of tasks 8a and 8b).
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
 
@@ -330,6 +331,7 @@ pub(super) fn settled_by_another(
 
 /// Put `command` back at `received`, past the trigger that holds the state of a command to its
 /// result, as a settlement that broke the order leaves it, and put the trigger back.
+#[cfg(debug_assertions)]
 pub(super) fn left_received(manager: &ConfigManager, command: &CommandId) {
     let connection = manager.control.lock_for_tests();
     let trigger: String = connection
@@ -360,6 +362,7 @@ pub(super) fn state_of(manager: &ConfigManager, command: &CommandId) -> CommandS
 /// it, stops its zone at the start: it answers SERVFAIL with the reason, which names the command,
 /// and the other zone serves. Where its command stayed at `received`, it is not moved on, and the
 /// zone owes it (R8P-001).
+#[cfg(debug_assertions)]
 #[test]
 fn a_settled_row_whose_frame_is_served_stops_its_zone() {
     for (case, received) in [
@@ -416,6 +419,7 @@ fn a_settled_row_whose_frame_is_served_stops_its_zone() {
 /// A settled row whose command stayed at `received` is moved on where its journal agrees: an
 /// `applied` row at its frame. Its zone owes nothing and takes changes. Where the journal does not
 /// read, the check does not run: the command stays at `received` and the zone owes it.
+#[cfg(debug_assertions)]
 #[test]
 fn a_settled_row_that_agrees_is_repaired() {
     for case in ["agrees", "a journal that does not read"] {
@@ -461,6 +465,7 @@ fn a_settled_row_that_agrees_is_repaired() {
 /// start stops its zone for another row, or stops every zone: every row is checked before any
 /// repair, and a stop holds the zone (R8AA-006 a and b). The command stays at `received`, and its
 /// zone owes it.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_that_the_start_stops_repairs_no_row() {
     // A second change of example-test, which adds a name more than the first, so it appends.
@@ -534,6 +539,7 @@ fn a_zone_that_the_start_stops_repairs_no_row() {
 /// A settled row that names a zone that is no zone id, or whose journal is a journal of another
 /// zone, gives no journal that the start can check, so every zone stops, with a reason that names
 /// the zone or the command (R8AA-006 c and d).
+#[cfg(debug_assertions)]
 #[test]
 fn a_row_with_no_journal_of_its_zone_stops_every_zone() {
     for case in ["no zone id", "a journal of another zone"] {
@@ -613,6 +619,7 @@ fn a_failed_row_whose_frame_waits_in_an_unread_journal_stops_its_zone() {
 /// Where the ledger cannot say which commands rows name, the start moves no command on: a settled
 /// row that agrees with its journal and stayed at `received` stays there, and its zone owes it
 /// (R8AA-009, R8AA-006 h).
+#[cfg(debug_assertions)]
 #[test]
 fn a_ledger_that_cannot_name_the_commands_of_rows_repairs_nothing() {
     let (dir, manager, _live) = two_zones();
@@ -718,6 +725,7 @@ fn a_finish_that_fails_stops_a_zone_with_a_settled_row() {
 /// does not decode as the read of one row decodes it (R8A-001), and where a result that names no
 /// place holds a place (R8A-002). The reason names the key of the row. A zone that a generation
 /// adds after the start stops too.
+#[cfg(debug_assertions)]
 #[test]
 fn a_ledger_that_does_not_read_stops_every_zone() {
     for case in [
@@ -886,7 +894,11 @@ fn the_start_checks_a_full_window() {
         .map(|zone| if *zone == id() { 2 } else { 1 })
         .collect();
     {
-        let mut connection = manager.control.lock_for_tests();
+        // A connection of its own, because the hook of the store is not in a release build, where
+        // this runs.
+        let mut connection =
+            rusqlite::Connection::open(dir.path().join("state").join(state::control::FILE))
+                .unwrap();
         let names: Vec<String> = connection
             .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")
             .unwrap()

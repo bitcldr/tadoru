@@ -2,6 +2,7 @@
 //! store (task L2b2b of `10-dynamic-updates-later.md`). The rows of the ledger and the failure of
 //! the store come through a second connection to `control.sqlite`: a trigger that aborts the stamp
 //! rolls the whole batch back, as a full disk does.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
 
@@ -32,12 +33,14 @@ fn server() -> (tempfile::TempDir, PathBuf, ConfigManager) {
 }
 
 /// Run `sql` on a connection of its own to the ledger under `root`.
+#[cfg(debug_assertions)]
 fn on_the_side(root: &Path, sql: &str) {
     let control = state::ControlStore::open(root).unwrap();
     control.lock_for_tests().execute_batch(sql).unwrap();
 }
 
 /// `count` finished commands of the prune, tagged `tag`, of the three origins in turn.
+#[cfg(debug_assertions)]
 fn finished(root: &Path, tag: &str, count: usize) {
     for index in 0..count {
         let origin = ORIGINS[index % ORIGINS.len()];
@@ -52,6 +55,7 @@ fn finished(root: &Path, tag: &str, count: usize) {
 }
 
 /// Make each stamp of the ledger fail, as a full disk would, or stop that.
+#[cfg(debug_assertions)]
 fn failing(root: &Path, fail: bool) {
     on_the_side(
         root,
@@ -65,6 +69,7 @@ fn failing(root: &Path, fail: bool) {
 }
 
 /// The rows of `tag` that have a stamp.
+#[cfg(debug_assertions)]
 fn stamped(root: &Path, tag: &str) -> i64 {
     let control = state::ControlStore::open(root).unwrap();
     control
@@ -102,6 +107,7 @@ fn tick(manager: &ConfigManager, warnings: &mut Warnings, at: Instant) -> Vec<St
 /// after it stamps the 2 rows that waited; past the hold every row goes, and the gauge reads 0, as
 /// it does at the next tick, which deletes nothing (review L2BA-002). Breaks: the counts of a
 /// batch taken before its commit, and a gauge set from the deletes.
+#[cfg(debug_assertions)]
 #[test]
 fn real_rounds_count_the_ledger_after_a_commit_alone() {
     let (_dir, root, manager) = server();
@@ -156,6 +162,7 @@ fn real_rounds_count_the_ledger_after_a_commit_alone() {
 /// an hour later. A batch that commits, one of no rows too, starts the hour again, so the next
 /// failure warns at once. Breaks: a commit of no rows that clears nothing, and a warning at every
 /// failure.
+#[cfg(debug_assertions)]
 #[test]
 fn a_failing_ledger_warns_once_an_hour_and_again_after_a_commit_of_no_rows() {
     let (_dir, root, manager) = server();
@@ -196,6 +203,7 @@ fn a_failing_ledger_warns_once_an_hour_and_again_after_a_commit_of_no_rows() {
 /// The gauge follows the hold while every batch fails (review L2B-001): a start whose batch fails
 /// reads 1, and a failure past the end of the hold reads 0. The batch that commits after it,
 /// which stamps and deletes nothing, reads 0 too. Break: a failure that leaves the gauge.
+#[cfg(debug_assertions)]
 #[test]
 fn the_gauge_follows_the_hold_while_the_batches_fail() {
     let (_dir, root, manager) = server();

@@ -1,6 +1,7 @@
 //! The way out of each stop that the recovery of a start makes for a change of records (ADR-170,
 //! R8AA-002): with the server stopped, a cut below the place of the change and a remake of the
 //! journal take the zone, though the replay does not stop it, and the next start serves it.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use tadoru_core::CommandId;
 
@@ -29,6 +30,7 @@ enum Stop {
 
 /// A disk on which the recovery of the next start stops example-test for `stop`, with the command
 /// that the reason names.
+#[cfg(debug_assertions)]
 fn stopped_for(stop: Stop) -> (tempfile::TempDir, CommandId) {
     let (dir, manager, live) = two_zones();
     let command = match stop {
@@ -114,6 +116,7 @@ fn stopped_for(stop: Stop) -> (tempfile::TempDir, CommandId) {
 /// past the place keeps a cut below the place from it, and the refusal names the remake, its way
 /// out. A journal that ends in a freeze with the digest of the change keeps it from both, by the
 /// rule that no journal command drops a freeze: the refusal names the freeze, not the stop.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_or_a_remake_takes_a_zone_that_the_start_stops() {
     let stops = [
