@@ -21,6 +21,7 @@ use metrics::counter;
 use tadoru_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value};
 use tokio::time::Instant;
 
+use crate::allowance::Allowance;
 use crate::chase::{Chase, Chased, Judged, Speaker, Trust, Validator, Verdict};
 use crate::client::{Exchange, OnMismatch, Sends, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
@@ -852,6 +853,7 @@ impl Iteration {
                 deadline.min(now + self.client.timeout()),
                 Recursion::Clear,
                 OnMismatch::MoveOn,
+                Allowance::FULL,
             )
             .await;
         let reply = exchange.reply.ok()?;
@@ -1718,6 +1720,7 @@ impl Iteration {
                                 until,
                                 Recursion::Clear,
                                 on_mismatch,
+                                Allowance::FULL,
                             )
                             .await;
                         let exchange = match carries {
@@ -1861,6 +1864,7 @@ impl Iteration {
                         &UpstreamAddress::plain(socket),
                         until,
                         Recursion::Clear,
+                        &Sends::default(),
                     )
                     .await;
                 let exchange = match carries {
@@ -1982,10 +1986,12 @@ impl Iteration {
                     until,
                     Recursion::Clear,
                     on_mismatch,
+                    Allowance::FULL,
                 )
                 .await;
             return Ok(Exchange {
                 queries: exchange.queries + retry.queries,
+                used: exchange.used.and(retry.used),
                 reply: retry.reply,
             });
         }
@@ -2005,6 +2011,7 @@ impl Iteration {
                 counter!(ECS_MISMATCHES).increment(1);
                 Ok(Exchange {
                     queries: exchange.queries,
+                    used: exchange.used,
                     reply: Err(UpstreamError::SubnetMismatch {
                         address: self.socket(address),
                     }),

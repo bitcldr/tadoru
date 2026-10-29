@@ -467,8 +467,10 @@ The channel to the writer holds at most 100 frames, the bound of the pending map
 A write of one frame has a limit of `upstream_timeout_ms`. The write is `write_all` and then
 `flush`, under one deadline. `write_all` can return while the ciphertext still waits in `rustls`,
 so a deadline on it alone misses a blocked last frame. A write past that limit closes the
-connection. Every entry then fails with `ConnectionLost`, and the permit goes back. A server that
-stops reading therefore holds the slots for one timeout at most. Without the limit, a blocked
+connection. Every waiting query then fails with `ConnectionLost`. The entry that a caller
+abandoned goes at once, and the entry of each other query goes when that query stops waiting,
+once it has read whether its frame went out. A server that stops reading therefore holds the
+slots for one timeout at most. Without the limit, a blocked
 writer kept every queued entry, and new queries failed with `Busy`.
 
 An abandoned ID is never drawn again while its entry exists. A late answer therefore cannot reach

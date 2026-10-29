@@ -63,6 +63,14 @@ pub const UPSTREAM_REJECTIONS: &str = "dns_upstream_rejections_total";
 /// deadline had room for another try.
 pub const UPSTREAM_RETRIES: &str = "dns_upstream_retries_total";
 
+/// Queries the bound on one server address withheld, labelled by the `step` of the exchange
+/// that would have sent them (`crate::allowance::BoundStep`). RFC 9520 section 3.1 allows three
+/// queries of one question to one address over one transport, so a climbing count names the
+/// fallback that pays for a server that truncates, refuses EDNS or rewrites the case. A bound of the
+/// caller's own on one exchange is not an address bound, and a query it withholds is not counted
+/// here.
+pub const ADDRESS_BOUND: &str = "dns_address_bound_total";
+
 /// Queries that joined a question already in flight, instead of sending one of
 /// their own.
 pub const COALESCED: &str = "dns_coalesced_queries_total";
@@ -194,6 +202,7 @@ mod tests {
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
         UPSTREAM_REJECTIONS,
+        ADDRESS_BOUND,
         COALESCED,
         COALESCED_SENT,
         ABANDONED,
@@ -213,6 +222,7 @@ mod tests {
         UPSTREAM_RETRIES,
         EDNS_FALLBACKS,
         UPSTREAM_REJECTIONS,
+        ADDRESS_BOUND,
         COALESCED,
         COALESCED_SENT,
         ABANDONED,
@@ -269,6 +279,7 @@ mod tests {
         assert_eq!(UPSTREAM_RETRIES, "dns_upstream_retries_total");
         assert_eq!(EDNS_FALLBACKS, "dns_upstream_edns_fallbacks_total");
         assert_eq!(UPSTREAM_REJECTIONS, "dns_upstream_rejections_total");
+        assert_eq!(ADDRESS_BOUND, "dns_address_bound_total");
         assert_eq!(COALESCED, "dns_coalesced_queries_total");
         assert_eq!(COALESCED_SENT, "dns_coalesced_answers_total");
         assert_eq!(ABANDONED, "dns_coalesced_abandoned_total");

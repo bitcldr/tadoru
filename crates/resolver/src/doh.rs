@@ -27,8 +27,9 @@ use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 use crate::UpstreamError;
+use crate::allowance::BoundStep;
 use crate::budget::SocketBudget;
-use crate::client::Sends;
+use crate::client::{SendPermit, Sends};
 use crate::client::{connect, socket_error};
 use crate::connections::{
     Budgeted, Key, OpenConnection, Outbound, Pool, SWEEP_EVERY, handshake_error,
@@ -117,6 +118,21 @@ impl Doh {
         let key = Key::of(UpstreamProtocol::Https, address);
         let uri = format!("https://{}{path}", authority(name, target.port()));
         let body = Bytes::copy_from_slice(query);
+        // Taken before anything is set up, so a connection that fails holds the query until the
+        // attempt ends, and an exchange dropped while it waits, such as the loser of a hedge, gives
+        // it back. The allowance of the address can have none left, and then nothing is asked
+        // (RFC 9520 section 3.1).
+        let mut first = sends
+            .take(UpstreamProtocol::Https, BoundStep::Initial)
+            .map_err(|ceiling| UpstreamError::Bounded {
+                address: target,
+                replied: false,
+                ceiling,
+            })?;
+        // The resend, where there is one, outlives the wait like the first, so a resend that a
+        // new connection or the deadline stopped before it left still counts as work, and a
+        // cancel alone gives it back. Found by review.
+        let mut again: Option<SendPermit<'_>> = None;
         let asking = async {
             let mut resent = false;
             let mut moved = false;
@@ -136,14 +152,19 @@ impl Doh {
                     })
                     .await
                     .map_err(|error| error.upstream(target))?;
-                // Counted before the query leaves, so an exchange dropped while it waits, such as the
-                // loser of a hedge, still counts it. A connection that sends nothing takes it back.
-                sends.add(1);
-                match pooled.connection.ask(&uri, body.clone(), target).await {
+                // The connection keeps the permit only where the bytes begin to leave.
+                let permit = match again.as_mut() {
+                    Some(permit) => permit,
+                    None => &mut first,
+                };
+                match pooled
+                    .connection
+                    .ask(&uri, body.clone(), target, permit)
+                    .await
+                {
                     Ok(answer) => return Ok(answer),
                     Err(Refusal::Failed(error)) => return Err(error),
                     Err(Refusal::Closed) => {
-                        sends.take_back();
                         self.pool.lost(&key, pooled.generation);
                         if !moved {
                             moved = true;
@@ -154,9 +175,13 @@ impl Doh {
                     Err(Refusal::Lost { served }) => {
                         self.pool.lost(&key, pooled.generation);
                         // Once, where the connection answered before and the address has a send
-                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`).
+                        // left (`MAX_TRANSMISSIONS` of `resolution.rs`). A query that never left
+                        // goes again on its own permit, and one that left takes a second.
                         if served && resend && !resent {
                             resent = true;
+                            if first.sent() {
+                                again = Some(sends.take_resend(UpstreamProtocol::Https, target)?);
+                            }
                             continue;
                         }
                         return Err(UpstreamError::ConnectionLost { address: target });
@@ -164,9 +189,14 @@ impl Doh {
                 }
             }
         };
-        tokio::time::timeout_at(deadline, asking)
+        let asked = tokio::time::timeout_at(deadline, asking)
             .await
-            .unwrap_or(Err(UpstreamError::TimedOut { address: target }))
+            .unwrap_or(Err(UpstreamError::TimedOut { address: target }));
+        first.done();
+        if let Some(again) = again {
+            again.done();
+        }
+        asked
     }
 }
 
@@ -274,7 +304,13 @@ pub(crate) struct DohConnection {
 
 impl DohConnection {
     /// POST `body` to `uri` on this connection and read the answer of `target`.
-    async fn ask(&self, uri: &str, body: Bytes, target: SocketAddr) -> Result<Answer, Refusal> {
+    async fn ask(
+        &self,
+        uri: &str,
+        body: Bytes,
+        target: SocketAddr,
+        permit: &mut SendPermit<'_>,
+    ) -> Result<Answer, Refusal> {
         if self.sender.is_closed() {
             return Err(Refusal::Closed);
         }
@@ -288,6 +324,9 @@ impl DohConnection {
             // A name and a path that the configuration checked always make a URI.
             .map_err(|_| Refusal::Failed(UpstreamError::no_transport(UpstreamProtocol::Https)))?;
         let mut sender = self.sender.clone();
+        // The request goes to the connection here, so the query stays counted. A closed
+        // connection found before it leaves the permit unsent.
+        permit.mark_sent();
         let response = match sender.send_request(request).await {
             Ok(response) => response,
             Err(_) => return Err(Refusal::Lost { served }),
@@ -367,6 +406,12 @@ pub(crate) mod tests {
     use tokio_rustls::TlsAcceptor;
 
     use super::*;
+
+    /// A count of its own for each query of a test, so no test spends from another's allowance.
+    /// Leaked, because a query can outlive the statement that asked it, and a test is short.
+    fn sent() -> &'static crate::client::Sends {
+        Box::leak(Box::new(crate::client::Sends::default()))
+    }
     use crate::TlsClients;
     use crate::upstream::Upstream;
 
@@ -550,10 +595,6 @@ pub(crate) mod tests {
         Doh::new(Arc::clone(TlsClients::new(roots).unwrap().doh()))
     }
 
-    /// A count of sends that no test here reads, shared by the tests of the module.
-    static SENT: std::sync::LazyLock<crate::client::Sends> =
-        std::sync::LazyLock::new(crate::client::Sends::default);
-
     /// A budget that no test here fills, shared by the tests of the module.
     static PLENTY: std::sync::LazyLock<crate::SocketBudget> =
         std::sync::LazyLock::new(crate::SocketBudget::default);
@@ -575,7 +616,7 @@ pub(crate) mod tests {
     async fn a_query_goes_as_a_post_and_its_answer_comes_back() {
         let mut server = server(&[b"h2"], echo(), Close::Never).await;
         let answer = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, &SENT, true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
             .await
             .unwrap();
         assert_eq!(answer.bytes, query());
@@ -605,7 +646,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], failing, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, &SENT, true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
             .await
             .unwrap_err();
         assert!(
@@ -625,7 +666,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], html, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, &SENT, true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
             .await
             .unwrap_err();
         assert!(
@@ -647,7 +688,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], aged, Close::Never).await;
         let answer = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, &SENT, true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
             .await
             .unwrap();
         assert_eq!(answer.age, 100);
@@ -664,7 +705,7 @@ pub(crate) mod tests {
         });
         let server = server(&[b"h2"], long, Close::Never).await;
         let error = doh(server.roots.clone())
-            .ask(&server.address, &query(), soon(), &PLENTY, &SENT, true)
+            .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
             .await
             .unwrap_err();
         assert_eq!(error.label(), "unparsable", "{error}");
@@ -686,7 +727,7 @@ pub(crate) mod tests {
             let mut client = (**TlsClients::new(server.roots.clone()).unwrap().doh()).clone();
             client.alpn_protocols = offered;
             let error = Doh::new(Arc::new(client))
-                .ask(&server.address, &query(), soon(), &PLENTY, &SENT, true)
+                .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
                 .await
                 .unwrap_err();
             assert_eq!(error.label(), "handshake", "{alpn:?}: {error}");
@@ -702,7 +743,7 @@ pub(crate) mod tests {
         let doh = doh(server.roots.clone());
         for _ in 0..2 {
             let answer = doh
-                .ask(&server.address, &query(), soon(), &PLENTY, &SENT, true)
+                .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
                 .await
                 .unwrap();
             assert_eq!(answer.bytes, query());
@@ -718,7 +759,7 @@ pub(crate) mod tests {
         let doh = doh(server.roots.clone());
         for _ in 0..2 {
             let answer = doh
-                .ask(&server.address, &query(), soon(), &PLENTY, &SENT, true)
+                .ask(&server.address, &query(), soon(), &PLENTY, sent(), true)
                 .await
                 .unwrap();
             assert_eq!(answer.bytes, query());
