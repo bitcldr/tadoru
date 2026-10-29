@@ -355,6 +355,30 @@ mod tests {
             "sent"
         );
     }
+
+    /// The budget of the resolution refuses at its bound, whatever the allowance of the address
+    /// still holds, and the refusal leaves the allowance as it was.
+    #[test]
+    fn the_budget_refuses_at_its_bound() {
+        let udp = UpstreamProtocol::Udp;
+        let budget = Budget::new(1);
+        let sends = crate::client::Sends::default().spending(&budget);
+        sends.take(udp, BoundStep::Initial).unwrap().mark_sent();
+        assert_eq!(
+            sends.take(udp, BoundStep::Initial).err(),
+            Some(Ceiling::Resolution)
+        );
+        assert_eq!(
+            (sends.used().on(udp), budget.spent(), budget.left()),
+            (1, 1, 0)
+        );
+        // A second exchange of the same resolution shares the count.
+        let other = crate::client::Sends::default().spending(&budget);
+        assert_eq!(
+            other.take(udp, BoundStep::Initial).err(),
+            Some(Ceiling::Resolution)
+        );
+    }
 }
 
 /// The exchange held to its allowance, against a server that answers by a script.
@@ -728,5 +752,26 @@ mod exchange_tests {
         let (exchange, counts, _) = exchanged(&client, &server, Allowance::FULL).await;
         assert_eq!(address_of(&exchange), Some(RData::A(REAL.into())));
         assert_eq!(counts, (1, 2));
+    }
+
+    /// The longest exchange there is: a datagram and its stream, both again without the OPT record,
+    /// and one more stream in the caller's case. Two datagrams and three streams, which is
+    /// [`crate::Exchange::MOST_QUERIES`], and inside the allowance of three per transport.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_exchange_sends_five_at_most() {
+        let script = |over: Over, at: usize, edns: bool| match (over, edns, at) {
+            (Over::Udp, _, _) => Act::Truncate,
+            (Over::Tcp, true, _) => Act::Code(Rcode::FORMERR),
+            (Over::Tcp, false, 2) => Act::Flipped(REAL),
+            (Over::Tcp, false, _) => Act::Answer(REAL),
+        };
+        let client = UpstreamClient::new().with_case_randomisation(true);
+        let server = Scripted::serve(Box::new(script)).await;
+        let (exchange, counts, refused) = exchanged(&client, &server, Allowance::FULL).await;
+        assert_eq!(address_of(&exchange), Some(RData::A(REAL.into())));
+        assert_eq!((exchange.queries, counts), (5, (2, 3)));
+        assert_eq!(exchange.queries, crate::client::Exchange::MOST_QUERIES);
+        assert_eq!(exchange.used, Used::from_counts([2, 3, 0, 0, 0]));
+        assert_eq!(refused, "");
     }
 }
