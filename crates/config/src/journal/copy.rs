@@ -166,7 +166,7 @@ mod tests {
     use crate::journal::new_id;
     use dns_proto::{Class, Name, RData, Record, Ttl};
     use zone::ZoneId;
-    use zone::journal::{Added, Addition, JournalError, JournalId, Kind, Transaction};
+    use zone::journal::{Added, Addition, JournalId, Kind, Transaction};
 
     /// The frames of a journal with their checksums, as its applier wrote them.
     type Written = Vec<(Transaction, [u8; 32])>;
@@ -245,6 +245,7 @@ mod tests {
     /// with `TooLong`, and takes the first. The copy then holds the header of the cut and the
     /// octets of the first two frames as the old file holds them, and reads as those two frames
     /// (review JFFP-008).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_frame_past_the_bound_of_the_writer_is_copied_as_the_file_holds_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -263,7 +264,7 @@ mod tests {
             )
         });
         assert!(
-            matches!(refused, Err(JournalError::TooLong { .. })),
+            matches!(refused, Err(zone::journal::JournalError::TooLong { .. })),
             "{refused:?}"
         );
         assert_eq!(taken, Ok(()));
@@ -400,8 +401,10 @@ mod tests {
 
     /// A draw of numbers for the test over drawn journals, seeded, so a failure runs again the
     /// same.
+    #[cfg(debug_assertions)]
     struct Draw(u64);
 
+    #[cfg(debug_assertions)]
     impl Draw {
         fn below(&mut self, bound: usize) -> usize {
             self.0 ^= self.0 << 13;
@@ -420,6 +423,7 @@ mod tests {
     /// the length of the file after each append, and from the fault: the copy works where the
     /// point is at or past the base, and each frame up to it comes before the fault. Otherwise it
     /// is refused below the base, and stops at the start of the first frame that is not whole.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_copy_holds_the_octets_of_its_journal_up_to_its_point() {
         let mut draw = Draw(0x9e37_79b9_7f4a_7c15);

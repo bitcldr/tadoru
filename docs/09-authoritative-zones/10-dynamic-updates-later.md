@@ -164,7 +164,7 @@ the design of each stays in `05-dynamic-updates.md`.
       their peaks of memory, in `docs/99-reference/benchmarks.md`.
 - [x] A cut that keeps a frame past `MAX_FRAME`, 1 of 7: a test of another crate runs a closure
       under a smaller bound of the writer of a journal (`zone::journal::with_writer_bound`, feature
-      `test-support`). The bound only goes down, and the bound before comes back when the closure
+      `test-support` in a build with debug assertions). The bound only goes down, and the bound before comes back when the closure
       returns or panics. A crate names the feature in its `[dev-dependencies]` alone. Before this
       task, a cut whose point keeps a frame past `MAX_FRAME` failed at each run:
       `Journal::write_new` wrote each kept frame again with the writer, whose bound refuses it.

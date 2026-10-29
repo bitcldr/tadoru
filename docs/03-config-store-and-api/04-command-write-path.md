@@ -379,12 +379,28 @@ original outcome, so a retry gets the same answer as the attempt it is retrying.
       `bootstrap.toml` or a path inside it at the top). Before, the stage wrote it and the manifest
       recorded it, and the next command, which reads the set by the walk, dropped it. Found by
       review in phase 09, in `04-zone-files.md`.
-- [ ] Keep every test hook of the `test-support` feature out of a release build. A build with
+- [x] Keep every test hook of the `test-support` feature out of a release build. A build with
       `cargo build --release --all-targets` turns the feature on through the dev-dependencies, so
       hooks such as `note_due_for_tests` (`command/checkpoint.rs`) and
-      `fail_journal_step_for_tests` (`command/remake.rs`) compile into it. Gate each one on
-      `debug_assertions` as well, as the switch of an older build already is, and test that a
-      release build has none. Found by the review of the task above.
+      `fail_journal_step_for_tests` (`command/remake.rs`) compiled into it. Each hook of `config`,
+      `state`, `zone`, `blocklist-sources` and `resolver` (`test-routes` and `test-flight`) is
+      behind `debug_assertions` and the feature, or behind `test`:
+      `cfg(any(test, all(debug_assertions, feature = "test-support")))`. A test that calls one
+      from another crate carries `#[cfg(debug_assertions)]`, and so does a module of tests that
+      is built on one. The gate is for a hook that changes a production path: a fault, a clock,
+      a switch. A fixture that only adds to the crate may stay on the feature alone, such as
+      `zone::testing::apply_strict`, which the fuzz target `zone_differences` uses
+      (`12-zone-replication/03-ixfr.md`). Two guards hold it. Each hook has a private twin of its
+      name that exists only in a build with the feature and without debug assertions, so a hook
+      that loses its gate is a duplicate definition and `cargo check --release --all-targets`
+      (a step of `ci.yml`) fails. And `tadoru/tests/hook_gates.rs` reads every Rust file and
+      refuses a `cfg` that names one of the three features without `debug_assertions`, so a new
+      hook that has no twin fails `cargo test`. Found by the review of the task above.
+- [ ] Gate `ControlStore::lock_for_tests` and `stage_again_for_tests` (`state/src/control.rs`).
+      They are `#[doc(hidden)]` methods that no feature gates, so every build holds a way to
+      take the connection of the ledger and to stage a command twice. Their callers are tests
+      of `state` and of `config`; put them behind the same gate, with twins, and the callers
+      behind `#[cfg(debug_assertions)]`. Found by the review of the task above.
 - [x] `Rollback`, as a new revision copying an old one's content, checked against
       the manifest that revision was recorded with. A generation that has grown or
       lost a file since is refused rather than restored. ADR-019 records why a

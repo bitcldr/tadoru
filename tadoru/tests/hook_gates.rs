@@ -1,0 +1,188 @@
+//! Every test hook that a `cfg` names by a test feature is behind `debug_assertions` as well.
+//!
+//! The features `test-support`, `test-routes` and `test-flight` are on in a build of
+//! `cargo build --release --all-targets`, because the dev-dependencies of `api`, `pipeline` and
+//! `tadoru` turn them on. A hook behind the feature alone is then in a release binary. A hook
+//! behind `debug_assertions` too is not, and each carries a twin of its name that fails a release
+//! build where the gate is lost (`03-config-store-and-api/04-command-write-path.md`). The twin
+//! guards the hooks that exist. This test guards the next one: it reads every Rust file of
+//! `crates/` and `tadoru/` and refuses a `cfg` whose predicate names one of the features without
+//! `debug_assertions` anywhere in it. A twin or a fallback names `debug_assertions` as well, and
+//! passes. A fixture that only adds to the crate and changes no production path may stay on the
+//! feature alone, and `ADDITIVE` names it with the reason.
+
+#![allow(clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The features that open a hook.
+const FEATURES: [&str; 3] = ["test-support", "test-routes", "test-flight"];
+
+/// Fixtures that stay on the feature alone: the file as its path ends, the text that the predicate
+/// holds, and why the fixture changes no production path. The test fails on an entry that matches
+/// nothing, so the list does not outlive its fixtures.
+const ADDITIVE: &[(&str, &str, &str)] = &[];
+
+#[test]
+fn every_hook_of_a_test_feature_is_behind_debug_assertions() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for top in ["crates", "tadoru"] {
+        collect(&root.join(top), &mut files);
+    }
+    assert!(
+        files.len() > 100,
+        "found {} files, so the scan is wrong",
+        files.len()
+    );
+
+    let mut bad = Vec::new();
+    let mut used = vec![false; ADDITIVE.len()];
+    for file in &files {
+        let shown = file
+            .strip_prefix(&root)
+            .unwrap_or(file)
+            .display()
+            .to_string();
+        let text = fs::read_to_string(file).expect("a Rust file");
+        for (line, predicate) in predicates(&text) {
+            if !names_a_feature(&predicate) || predicate.contains("debug_assertions") {
+                continue;
+            }
+            let allowed = ADDITIVE.iter().position(|(path, held, _)| {
+                shown.replace('\\', "/").ends_with(path) && predicate.contains(held)
+            });
+            match allowed {
+                Some(index) => used[index] = true,
+                None => bad.push(format!("{shown}:{line}: cfg({predicate})")),
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "these predicates name a test feature without `debug_assertions`, so a release build of \
+         `--all-targets` holds what they gate. Add `debug_assertions`, or list a fixture that \
+         changes no production path in `ADDITIVE` with its reason:\n{}",
+        bad.join("\n")
+    );
+    for (index, (path, held, reason)) in ADDITIVE.iter().enumerate() {
+        assert!(
+            used[index],
+            "ADDITIVE names {path} with `{held}` ({reason}), which no predicate matches"
+        );
+    }
+}
+
+/// Whether the predicate has `feature = "<name>"` for one of the features.
+fn names_a_feature(predicate: &str) -> bool {
+    FEATURES
+        .iter()
+        .any(|name| predicate.contains(&format!("feature = \"{name}\"")))
+}
+
+/// The Rust files under `directory`, but not the build output or the fuzz workspaces, which have
+/// their own manifests and no hooks.
+fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if path.is_dir() {
+            if name != "target" && name != "fuzz" {
+                collect(&path, files);
+            }
+        } else if path.extension().is_some_and(|extension| extension == "rs")
+            && name != "hook_gates.rs"
+        {
+            files.push(path);
+        }
+    }
+}
+
+/// The text between the parentheses of each `cfg(`, `cfg_attr(` and `cfg!(` in `source`, with the
+/// line it starts on. Comments are dropped first, and a predicate may span lines.
+fn predicates(source: &str) -> Vec<(usize, String)> {
+    let code: Vec<String> = source.lines().map(without_comment).collect();
+    let flat = code.join("\n");
+    let bytes = flat.as_bytes();
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = flat[from..].find("cfg") {
+        let start = from + at;
+        from = start + 3;
+        let before = flat[..start].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let mut open = start + 3;
+        if flat[open..].starts_with("_attr") {
+            open += 5;
+        }
+        if flat[open..].starts_with('!') {
+            open += 1;
+        }
+        if bytes.get(open) != Some(&b'(') {
+            continue;
+        }
+        let (mut depth, mut quoted, mut end) = (0_i32, false, open);
+        for (offset, byte) in bytes[open..].iter().enumerate() {
+            match byte {
+                b'"' => quoted = !quoted,
+                b'(' if !quoted => depth += 1,
+                b')' if !quoted => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let line = flat[..start].matches('\n').count() + 1;
+        found.push((
+            line,
+            flat[open + 1..end]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+        ));
+    }
+    found
+}
+
+/// `line` up to a `//` that is not inside a string.
+fn without_comment(line: &str) -> String {
+    let mut quoted = false;
+    let mut previous = '\0';
+    for (index, c) in line.char_indices() {
+        match c {
+            '"' if previous != '\\' => quoted = !quoted,
+            '/' if !quoted && previous == '/' => return line[..index - 1].to_string(),
+            _ => {}
+        }
+        previous = c;
+    }
+    line.to_string()
+}
+
+#[test]
+fn the_scan_reads_a_predicate_that_spans_lines_and_skips_comments_and_twins() {
+    let source = "// cfg(feature = \"test-support\") in a comment\n\
+                  #[cfg(any(\n    test,\n    feature = \"test-support\"\n))]\n\
+                  #[cfg(all(not(test), not(debug_assertions), feature = \"test-routes\"))]\n\
+                  #[cfg(all(debug_assertions, feature = \"test-flight\"))]\n";
+    let found = predicates(source);
+    let lines: Vec<_> = found
+        .iter()
+        .filter(|(_, predicate)| {
+            names_a_feature(predicate) && !predicate.contains("debug_assertions")
+        })
+        .map(|(line, _)| *line)
+        .collect();
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(lines, [2], "{found:?}");
+}

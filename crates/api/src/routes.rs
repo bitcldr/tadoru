@@ -11437,6 +11437,7 @@ mod tests {
     /// A store that fails while `POST /api/setup` reads the token answers a 500 with no cause in
     /// it, because a stranger reads it. The cause, the table `tokens` here, is in the log, and
     /// the token and the password are not.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_500_of_reading_the_setup_token_names_no_store_error() {
         let (kept, _guard) = crate::testing::capture();
@@ -11452,6 +11453,7 @@ mod tests {
 
     /// The same for the write of the account: the token reads, and the table `accounts` fails
     /// inside the step that spends it.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_500_of_writing_the_credential_names_no_store_error() {
         let (kept, _guard) = crate::testing::capture();
@@ -11472,6 +11474,7 @@ mod tests {
 
     /// A store that fails while `POST /api/session` reads the account answers a 500 with no
     /// cause in it, the same for a name with an account and a name without one.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_500_of_reading_the_account_of_a_login_names_no_store_error() {
         let (kept, _guard) = crate::testing::capture();
@@ -11509,6 +11512,7 @@ mod tests {
 
     /// The same for the write of the session: the account reads and the password is right, and
     /// the table `sessions` fails.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_500_of_starting_a_session_names_no_store_error() {
         let (kept, _guard) = crate::testing::capture();
@@ -11586,6 +11590,7 @@ mod tests {
         assert_eq!(failed.count(), 3, "all count as failed attempts: {log}");
     }
 
+    #[cfg(debug_assertions)]
     fn assert_fixed_login_500(body: &str, kept: &crate::testing::Kept, line: &str, table: &str) {
         assert!(
             body.contains("the server could not finish the login. The log of the server says why"),
@@ -11603,6 +11608,7 @@ mod tests {
         );
     }
 
+    #[cfg(debug_assertions)]
     fn assert_fixed_setup_500(body: &str, kept: &crate::testing::Kept, line: &str, table: &str) {
         assert!(
             body.contains("the server could not finish the setup. The log of the server says why"),
@@ -11619,6 +11625,7 @@ mod tests {
         );
     }
 
+    #[cfg(debug_assertions)]
     fn assert_log_holds_no_secret(kept: &crate::testing::Kept, token: &tadoru_core::Secret) {
         let log = kept.text();
         assert!(!log.contains(token.expose()), "the token is in the log");
@@ -12664,6 +12671,7 @@ mod tests {
     /// `query-log-starting` and does not wait for the open: the gate still holds it when they
     /// answer (`10-web-console/06-query-log.md`). Break: a route that answers the error of the
     /// store as `storage`, and 500.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_query_log_routes_answer_starting_while_the_log_opens() {
         let (_dir, mut state, _manager, _, writer) =
@@ -12693,6 +12701,7 @@ mod tests {
     /// A redaction asked while the log opens clears nothing: the rows of the start keep their
     /// names once it is open. Break: a route that waits on the queue, which answers after the
     /// open and clears the names.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_redaction_while_the_log_opens_clears_nothing() {
         let (_dir, mut state, _manager, _, writer) =
@@ -12767,6 +12776,7 @@ mod tests {
     /// Turning the names off while the log opens still says that the log may carry them, with
     /// no count: the count is not known, which is not zero. Break: `Starting` counted as zero,
     /// and the row is missing.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn turning_names_off_while_the_log_opens_reports_an_unknown_count() {
         let (_dir, mut state, _manager, _, writer) =

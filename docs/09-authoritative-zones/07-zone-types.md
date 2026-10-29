@@ -1624,9 +1624,9 @@ as for the other `zone` commands.
 - [x] The record change of ADR-095, task 2c4c: `tadoru`: tests of several restores, each key of
       each archive checked, and of a stop at these points of a restore: among the files, before
       and after `control.sqlite`, through a stop inside `state::backup::put_in_place` that only
-      the feature `test-support` of `state` builds, and after the era, the sessions of an
-      archive that carries `auth.sqlite` and a session, which is gone at the stop, the manager,
-      the adoption and the reconcile. A start of the binary against a state root with a mark
+      the feature `test-support` of `state` builds in a build with debug assertions, and after
+      the era, the sessions of an archive that carries `auth.sqlite` and a session, which is gone
+      at the stop, the manager, the adoption and the reconcile. A start of the binary against a state root with a mark
       exits before it opens a database. Restores of archives whose ledger is at migrations 10 and
       11. A failure of `mark_finished` is not tested apart: it leaves the mark as the stop after
       the reconcile does. The feature is off in an ordinary build of the binary; a build with

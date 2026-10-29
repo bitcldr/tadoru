@@ -2586,6 +2586,7 @@ mod tests {
 
     /// Put back a view of the zones from before the last change, as a route that read the view
     /// just before another writer landed sees it.
+    #[cfg(debug_assertions)]
     fn stale_view(manager: &config::ConfigManager, view: &config::command::view::ZoneView) {
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::clone(&view.snapshot),
@@ -2598,6 +2599,7 @@ mod tests {
     /// between the check of a route and its submit. The stub holds `zone.toml` alone, so a list of
     /// the files of the primary is not the list of the stub: a deletion that submitted the list it
     /// checked would ask for a `records.zone` that is gone (SD1-003, SDN1-01).
+    #[cfg(debug_assertions)]
     fn turn_into_a_stub(manager: &config::ConfigManager) {
         let path = |name: &str| std::path::PathBuf::from(format!("zones/static-zone/{name}"));
         manager
@@ -2623,6 +2625,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(debug_assertions)]
     fn stub_of_static(manager: &config::ConfigManager) -> bool {
         let snapshot = manager.live().unwrap().snapshot();
         snapshot
@@ -2637,6 +2640,7 @@ mod tests {
     /// stub by the files of the revision that runs, `zone.toml` alone. A deletion that submitted
     /// the list it checked, with no revision under it, would ask for the `records.zone` of the
     /// primary and fail. Review found the stub deleted or changed by a check made before it.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_change_that_lands_after_the_check_is_checked_again() {
         for (method, body) in [("DELETE", ""), ("PATCH", r#"{"enabled": false}"#)] {
@@ -2683,6 +2687,7 @@ mod tests {
     /// again and answers 404, and the stub stays. A deletion that names it checks again too, and
     /// deletes the stub by the files of the revision that runs. Review found `If-Match` dropping
     /// the base.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn if_match_does_not_skip_the_revision_of_the_check() {
         for (method, body) in [("DELETE", ""), ("PATCH", r#"{"enabled": false}"#)] {
@@ -2814,6 +2819,7 @@ mod tests {
 
     /// Where the record of the revision that the route checked does not say which files the zone
     /// holds, the deletion is a 500 and nothing is submitted or recorded.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_deletion_whose_files_cannot_be_listed_submits_nothing() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);

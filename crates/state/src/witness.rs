@@ -499,6 +499,12 @@ impl SerialWitness {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn fail_next_write(&self) {}
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
         // A poisoned lock means a thread panicked holding it, which leaves the database whole.
         self.connection

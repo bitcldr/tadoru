@@ -41,9 +41,9 @@ mod peak;
 
 use std::path::Path;
 
-#[cfg(feature = "test-support")]
+#[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::fail_journal_step_for_tests;
-#[cfg(feature = "test-support")]
+#[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::fail_next_thaw_append_for_tests;
 pub use command::{
     Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
@@ -53,7 +53,7 @@ pub use command::{
     ZoneState, command_id, command_id_against, command_id_for_key, edit_text, holds_record,
     record_tag_of, skipped_record_refusal,
 };
-#[cfg(feature = "test-support")]
+#[cfg(all(debug_assertions, feature = "test-support"))]
 pub use journal::fail_next_new_journal_for_tests;
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.

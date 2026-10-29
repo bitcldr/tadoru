@@ -895,6 +895,7 @@ mod tests {
 
     /// A thaw that passed the check of the view after another thaw landed meets the zone thawed
     /// in the manager, and answers the same 409 `zone-not-frozen` rather than a 422.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_thaw_that_loses_a_race_is_not_frozen() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -913,6 +914,7 @@ mod tests {
 
     /// A view whose states do not read is a 503, and a stopped zone, which the view never shows
     /// frozen, goes to the manager rather than to the 409 of a zone that is not frozen.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_manager_decides_where_the_view_cannot() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -945,6 +947,7 @@ mod tests {
     /// race to another, and then a freeze, and a thaw refused for its serial, and then an edit that
     /// moves the serial. The retry of each key is the 409 `already-refused`, and the zone stays
     /// frozen. Review found the key thawing on the retry.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_keyed_refusal_of_the_manager_keeps_its_answer() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
@@ -1056,6 +1059,7 @@ mod tests {
     /// `thaw-unfinished`, and a retry of its key gets the same while the thaw waits for the start,
     /// not the 200 of a thaw that serves: from the ledger, and where the retry meets the first try
     /// in the manager. Review found the 200.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn a_keyed_retry_of_an_unfinished_thaw_is_unfinished() {
         let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);

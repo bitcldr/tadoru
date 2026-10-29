@@ -12067,6 +12067,7 @@ mod tests {
 
     /// A thaw whose journal takes no write fails through the manager to the command, and says
     /// why the write failed and that the start finishes the thaw.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_zone_thaw_says_why_the_journal_took_no_thaw() {
         let (dir, roots) = adopted();
@@ -12473,6 +12474,7 @@ mod tests {
 
     /// A root whose zone `home-arpa` takes the journal command `case`: a cut of a damaged
     /// journal, or a remake of a zone with no journal.
+    #[cfg(debug_assertions)]
     fn journal_command_root(case: &str) -> (tempfile::TempDir, Roots) {
         let (dir, roots) = adopted();
         match case {
@@ -12486,6 +12488,7 @@ mod tests {
     }
 
     /// The journal command `case` on zone `home-arpa`, as the command line runs it.
+    #[cfg(debug_assertions)]
     fn run_journal_command(roots: &Roots, case: &str) -> Result<String, String> {
         match case {
             "cut" => cut_journal(roots, "home-arpa", None),
@@ -12494,6 +12497,7 @@ mod tests {
     }
 
     /// The audit rows of the journal command `case`.
+    #[cfg(debug_assertions)]
     fn journal_command_rows(roots: &Roots, case: &str) -> usize {
         let control = state::ControlStore::open(&roots.state.path).unwrap();
         let audit = control.audit(0, 10).unwrap();
@@ -12505,6 +12509,7 @@ mod tests {
 
     /// The first line that the journal command `case` of [`journal_command_root`] says once it is
     /// made, what it drops, and the start of its last line.
+    #[cfg(debug_assertions)]
     fn journal_command_lines(case: &str) -> (&'static str, &'static str) {
         match case {
             "cut" => (
@@ -12519,6 +12524,7 @@ mod tests {
     }
 
     /// The id of the journal that the file `name` of zone `home-arpa` holds, in hexadecimal.
+    #[cfg(debug_assertions)]
     fn journal_id_of(roots: &Roots, name: &str) -> String {
         let bytes = std::fs::read(roots.state.path.join("zones/home-arpa").join(name)).unwrap();
         let (header, _) = zone::journal::Header::read(&bytes).unwrap();
@@ -12533,6 +12539,7 @@ mod tests {
     /// A cut or a remake whose new journal fails at its write records nothing, and says that a run
     /// again decides afresh. It says nothing of what is gone, because nothing is. The run again
     /// works, and says what it dropped before its last line (plan pass CBP-003).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_journal_command_whose_new_journal_fails_records_nothing() {
         for case in ["cut", "remake"] {
@@ -12566,6 +12573,7 @@ mod tests {
     /// journal stays in `updates.jnl.new`. The run again moves that file to
     /// `updates.jnl.replaced`, decides afresh, says what it drops, and records one row (review
     /// RCB-001).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_journal_command_whose_record_fails_is_decided_afresh() {
         for case in ["cut", "remake"] {
@@ -12605,6 +12613,7 @@ mod tests {
     /// that the next run finishes it, and what it drops then, with each command that waits: the cut
     /// has one. The run again finishes it and names the new journal and the point alone, with the
     /// one row of the first run (review RCB-002, RCBC-003).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_journal_command_that_fails_after_its_record_says_what_it_drops() {
         for case in ["cut", "remake"] {
@@ -12658,6 +12667,7 @@ mod tests {
     /// that its new journal is in place, that a run again or a start records it where the ledger
     /// did not, and what it drops. The ledger holds it in place, so the run again finds a zone
     /// that replays, is refused, and changes no file and no row (review RCBC-001).
+    #[cfg(debug_assertions)]
     #[test]
     fn a_journal_command_whose_record_in_place_fails_says_its_journal_is_in_place() {
         for case in ["cut", "remake"] {

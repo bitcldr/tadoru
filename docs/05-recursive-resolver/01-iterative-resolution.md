@@ -874,7 +874,8 @@ Phase 05 gave a query with the DO bit no signatures in this mode, because the re
 Phase 07 keeps the signatures over each record that the reader keeps, and checks them
 (`07-dnssec-validation/01-chain-of-trust.md`).
 The pipeline's tests serve a root on loopback through `Iteration::with_route`. Only the
-`test-routes` feature of `resolver` builds it, and only a dev-dependency turns that on.
+`test-routes` feature of `resolver` builds it, in a build with debug assertions, and only a
+dev-dependency turns that on.
 
 `Route::Upstream` in `pipeline` is the arm for every name no zone and no `[[forward]]`
 covers. It gains a second destination, and a setting decides which:
