@@ -3497,6 +3497,9 @@ Decided 2026-10-20, with the task `api::tls` of `10-web-console/01-console-liste
   - A client that speaks TLS 1.2 alone fails the handshake of a door, and counts as `protocol`.
   - DoT and DoH keep TLS 1.2, for older phones (`08-encrypted-transports/01-dot.md`). Their cache of
     sessions has the same unbounded age, which a task of `01-dot.md` takes.
+- **Superseded in part by ADR-175:** the two points "Why not keep TLS 1.2 and bound it" and "Why
+  not TLS 1.2 without resumption". A store of sessions that ages bounds TLS 1.2, with no ticketer
+  of our own. The decision stands: the doors take TLS 1.3 alone.
 
 ## ADR-094: Every writer of a zone leaves room for its checkpoint
 
@@ -6979,3 +6982,91 @@ Findings RSA-005, RG-001 and RGA-001 of the review of that task.
   - The design text of the restore in `01-serial-witness.md` points at this decision.
   - `manual/backup.md` says that an archive of a node with a lost witness stops the zones that it
     restores until `accept` or `raise`.
+
+## ADR-175: DoT and DoH keep their TLS sessions in a store of their own for 12 hours, and send no ticket that holds its own secret (supersedes two points of ADR-100)
+
+Decided 2026-10-29, with the task of `08-encrypted-transports/01-dot.md` that bounds the age of a
+resumed TLS 1.2 session. The maintainer chose option A of the plan and a bound of 12 hours. The
+lane folded in the plan pass of Codex (TA-001 to TA-009) and the review (RT-001 to RT-004,
+RTA-001 to RTA-008).
+
+- **Context:**
+  - RFC 9325 section 3.4 asks a TLS 1.2 server not to resume a session that is too old, because
+    TLS 1.2 keeps one master secret for the whole session. It asks that ticket keys change on a
+    schedule and that old keys are destroyed, and that a ticket lasts a reasonable time.
+  - rustls 0.23 bounds no age on the server. Its ring ticketer changes its key only when a ticket
+    is used, so after a quiet stretch the old key still opens a ticket. A TLS 1.2 resumption
+    renews the ticket with the same master secret and a new time. Its cache of sessions keeps 256
+    entries by count. It reads the age of a TLS 1.3 ticket only to decide on early data.
+  - ADR-100 kept TLS 1.2 off the doors, and said that a bound needs a ticketer of our own.
+- **Decision:**
+  1. DoT and DoH issue no ticket that holds its own secret. The builder leaves the ticketer of
+     rustls that issues none.
+  2. They keep every session in `server::sessions::Sessions`, an implementation of
+     `rustls::server::StoresServerSessions`, one per configuration. rustls then stores a TLS 1.2
+     session under its session ID once, at the full handshake, and reads it at each resumption.
+     It stores a TLS 1.3 ticket under a random ID and takes it at the resumption, so a ticket
+     serves once.
+  3. An entry resumes for 12 hours after it was stored, and never after, on a monotonic clock. So a
+     TLS 1.2 session ends 12 hours after its full handshake, whatever resumed it in between. Each
+     TLS 1.3 ticket ends 12 hours after the handshake that issued it, and a resumption issues a
+     new one, so a chain of TLS 1.3 resumptions ends only at a restart or a new certificate. 12
+     hours is the lifetime that the tickets of these listeners advertised before. It is a
+     constant, not a setting, as the other choices of the TLS of these listeners are.
+  4. The store holds 4096 entries at most and drops the oldest first. It refuses a key that is not
+     32 octets before it takes its lock, and a session larger than 512 octets.
+     `dns_tls_sessions_evicted_total` counts, by `transport`, each fresh entry that a full store
+     drops, and nothing else. An entry that it counts can be one its client had already left. A
+     restart and a new certificate drop every session without a count.
+  5. The listeners send one TLS 1.3 ticket per handshake, so a client that keeps resuming holds one
+     entry. The capacity counts sessions that nobody resumed yet, not clients: each full handshake
+     stores one. One peer that never resumes, such as a probe every 10 seconds, fills the store in
+     12 hours and pushes out every other session, and so does a flood of new clients, in seconds.
+     No limit per peer or per rate of handshakes holds it. A task of `01-dot.md` takes that.
+  6. The store wipes the session of an entry when it drops the entry (`zeroize::Zeroizing`; the
+     crate is already built for rustls). It drops old entries at its next call rather than on a
+     timer. No call returns an old entry, so a quiet store only keeps old secrets in memory until
+     the next handshake. The copy that a read hands to rustls is not wiped.
+  7. DoQ, DoH3 and the doors keep the ring ticketer. They speak TLS 1.3 alone.
+- **Why not a ticketer of our own:** it would have to tell TLS 1.2 from TLS 1.3 inside `encrypt`,
+  and only the private format of the session of rustls says which. It would also write key
+  rotation and encryption, which ADR-001 leaves to rustls.
+- **Why not TLS 1.2 without resumption:** the store bounds TLS 1.2 to the second, and a phone that
+  speaks TLS 1.2 alone keeps its resumption.
+- **Why not six hours:** one period of the old key. The tickets advertised 12 hours, and a home
+  network gains little from a shorter bound.
+- **What this supersedes:** the points "Why not keep TLS 1.2 and bound it" and "Why not TLS 1.2
+  without resumption" of ADR-100. Neither needs a ticketer of our own, only a store that ages.
+  The decision of ADR-100 stands: the doors take TLS 1.3 alone.
+- **Consequences:**
+  - A TLS 1.2 client resumes by session ID. A client that resumes by ticket alone gets a full
+    handshake each time.
+  - A TLS 1.3 ticket says it lasts 24 hours, the value that rustls writes for a ticket in a store,
+    and the server refuses it after 12. A client that offers it then makes a full handshake.
+  - rustls takes early data only on a ticket from a store. The one guard left on DoT and DoH is
+    `max_early_data_size = 0`, which a debug build checks and a test holds for each listener.
+  - Memory: at most about 3 MB per configuration, about 1 MB for sessions of a usual size.
+  - A flood of new clients, or one peer that never resumes, can push every session out. One
+    thread of the test machine made about 3050 full handshakes a second, the client side included,
+    so 4096 entries go in about 1.3 seconds. Each client then makes one full handshake when it
+    comes back. A larger store only delays that. A put that evicts costs about 1.5 microseconds
+    with eight threads on the lock, against about 330 microseconds for a handshake, so the lock is
+    no bottleneck. The call that drops 4096 entries at once takes about 1 millisecond, once per 12
+    hours at most (`docs/99-reference/benchmarks.md`).
+  - TLS 1.2 session IDs and TLS 1.3 ticket IDs share one map. A TLS 1.2 session ID travels in
+    clear text in the ServerHello, so anyone who observes the ID can offer it as a TLS 1.3
+    identity. That takes the session out, and rustls refuses it for its cipher suite before any
+    secret is used. The client of the session then pays one full handshake. It is accepted,
+    because it costs one full handshake and leaks no secret, as a flood of new clients does.
+  - These rules depend on two habits of rustls that it does not promise: no new store of a TLS 1.2
+    session at a resumption, and a take of a TLS 1.3 ticket. Tests fail if a later rustls changes
+    either.
+  - A chain of TLS 1.3 resumptions has no limit as a whole. Each resumption runs a new key
+    exchange, which RFC 9325 asks for, but RFC 8446 section 4.6.1 recommends a limit on the chain.
+    A task of `01-dot.md` takes it.
+  - The ring ticketer of DoQ, DoH3 and the doors still changes its key only when a ticket is
+    used. A task of `03-doq.md` takes DoQ and DoH3. The task of the doors belongs in
+    `10-web-console/01-console-listener.md`, which the other machine owns, so the other machine
+    must copy the line of `01-dot.md` there. The line stays in `01-dot.md` until it does.
+  - A restart and a new certificate start an empty store, so every client makes one full
+    handshake, as before.

@@ -594,6 +594,10 @@ The RFC index carries the status alone. This part says what each `partial` holds
       landed, and so does RFC 9204, which HTTP/3 uses. "The status of the RFCs" above says what each
       `partial` holds. Two sentences of the Design pointed to the index for the deviations. They
       point to that part now, because the index carries the status alone.
+- [ ] The ring ticketer of DoQ and DoH3 changes its key only when a ticket is used. So after a
+      quiet stretch an old key still opens a TLS 1.3 ticket of any age, against the rule of
+      RFC 9325 section 3.4 that old ticket keys are destroyed. Bound it while the tickets keep 0-RTT
+      off a second time, as "0-RTT" above says. Found by the plan pass of ADR-175.
 - [ ] The live check: `kdig +quic` and an HTTP/3 client get answers from outside the LAN. The
       query log shows `quic` and `https` (needs a public host name and its certificate).
 
