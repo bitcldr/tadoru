@@ -314,9 +314,9 @@ that is not trusted costs no request parse. That peer still gets its 403 as an H
 proxy log shows the reason.
 
 The TLS configuration is a second `rustls::ServerConfig`, built in `certificates.rs` beside the
-one of DoT. It has its own `ArcSwap`, its own ticketer and its own session cache. A certificate
+one of DoT. It has its own `ArcSwap` and its own store of sessions (ADR-175). A certificate
 change of `01-dot.md` rebuilds both configurations from the one key and publishes each. So one
-reload serves both listeners, and no ticket from one listener resumes on the other.
+reload serves both listeners, and no session from one listener resumes on the other.
 The DoH configuration offers ALPN `h2` and `http/1.1`, in that order. A client that offers no
 ALPN gets HTTP/1.1. A client that offers only `dot` fails the handshake. Versions, cipher suites,
 resumption and early data are those of DoT.

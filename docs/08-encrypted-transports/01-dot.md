@@ -184,10 +184,10 @@ A change builds a new `rustls::ServerConfig`, and one `ArcSwap` holds the curren
 is `server::tls::server_config`. It takes the `CertifiedKey` that `certificates.rs` built, through
 `rustls::sign::SingleCertAndKey`. `with_single_cert` builds the same resolver after it parses the key
 itself. The key is parsed and judged already. So this skips the second parse, and the second
-failure path with it. rustls builds a configuration whose ticketer issues no tickets. So the builder sets
-`ticketer` to a new `rustls::crypto::ring::Ticketer::new()`, before it publishes the
-configuration. The new configuration has new ticket keys and an empty session cache. So no
-client resumes a session that the old certificate authenticated. A reload that finds the same
+failure path with it. The builder sets `session_storage` to a new store of sessions,
+`server::sessions::Sessions`, before it publishes the configuration ("TLS settings" below). The
+new configuration has an empty store. So no client resumes a session that the old certificate
+authenticated. A reload that finds the same
 content builds nothing, so the hourly read costs no client a full handshake.
 The content is a SHA-256 digest of both files, which `certificates::load` returns beside the key.
 So the server keeps no second copy of the key text.
@@ -226,11 +226,13 @@ beside the other checks, and a leaf it cannot read is refused. The report is
 `tadoru_core::CertificateReport`, in `core` because the binary writes it and the API reads it.
 The listener set writes it at each commit and each hourly read.
 
-Three metrics:
+Four metrics:
 
 - `dns_tls_certificate_expiry_seconds`, a gauge, the Unix time at which the leaf expires.
 - `dns_tls_handshake_failures_total`, a counter, with a `reason` label: `timeout`, `protocol`
   and `eof`.
+- `dns_tls_sessions_evicted_total`, a counter, with a `transport` label, `tls` or `https`: the
+  sessions that a full store dropped before their 12 hours (ADR-175).
 - `dns_tcp_connections_open` gains a `transport` label, `tcp` or `tls`. The name stays, because a
   dashboard reads it.
 
@@ -340,11 +342,35 @@ holds that the answer arrives with no second query behind it.
 - ALPN: the server offers `dot`. A client that offers no ALPN is served. A client that offers only
   other protocols fails the handshake, as
   [RFC 7301](https://datatracker.ietf.org/doc/html/rfc7301) section 3.2 requires.
-- Resumption: tickets from the ring ticketer, which changes its key every six hours. rustls uses
-  one `ServerConfig::ticketer` for both versions, so a TLS 1.2 client gets a ticket as well, in
-  the form of RFC 5077. The stateful cache of 256 sessions stays as the rustls default. It serves
-  a TLS 1.2 client that sends no ticket extension. Ticket keys live in memory alone, so a restart
-  costs every client one full handshake.
+- Resumption: from a store of sessions of its own, `server::sessions::Sessions`, for 12 hours
+  after the handshake that stored each session (ADR-175). The plan was the ring ticketer, which
+  changes its key every six hours, with the rustls cache of 256 sessions. Review found that rustls
+  bounds no age: the ring ticketer changes its key only when a ticket is used, a TLS 1.2
+  resumption renews its ticket with the same master secret, and the cache keeps a session until
+  256 newer ones push it out. So a TLS 1.2 client could resume a session of any age, against
+  RFC 9325 section 3.4.
+
+  Now no ticket holds its own secret, so rustls keeps every session in the store. A TLS 1.2
+  client resumes by session ID. The store keeps its session from the full handshake, and a
+  resumption stores nothing, so the session ends 12 hours after its full handshake. A TLS 1.3
+  ticket is a random ID of the store. A resumption takes it, so it serves once, and the listener
+  sends one ticket per handshake, so a client that keeps resuming holds one entry. A ticket ends
+  12 hours after the handshake that issued it, so a chain of TLS 1.3 resumptions ends only at a
+  restart or a new certificate. The store keeps 4096 entries at most and drops the oldest first.
+  That counts sessions nobody resumed yet, not clients: every full handshake stores one, so one
+  peer that never resumes, such as a probe every 10 seconds, fills the store in 12 hours and
+  pushes out every other session. `dns_tls_sessions_evicted_total` counts each fresh entry that a
+  full store drops, and nothing else: a restart and a new certificate drop sessions without a
+  count, and an entry it counts may be one its client had left. The store wipes a session when it
+  drops it, and drops an old one at its next call rather than on a timer. It refuses a key that is not 32 octets before its lock,
+  because a TLS 1.3 client chooses the identities it offers, and a session larger than 512
+  octets. DoT and DoH have a store each. The sessions live in memory alone, so a restart costs
+  every client one full handshake.
+
+  What a client sees: a client that resumes TLS 1.2 by ticket alone gets a full handshake each
+  time. A TLS 1.3 ticket says it lasts 24 hours, which rustls writes for a ticket in a store, and
+  the server refuses it after 12. rustls takes early data only on a ticket from a store, so the
+  one guard left against it is `max_early_data_size = 0`, which a debug build checks.
 - Early data: off, which is the rustls default for a server. A replayed query
   costs this server a lookup and tells an observer that the same name was asked again. A
   connection that a phone holds for 30 seconds saves little from it.
@@ -484,7 +510,7 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
   full handshake and the new certificate. A client that connects before the change and sends its
   ClientHello after it also gets the new certificate.
 - A second connection with the ticket of the first resumes. This holds that the builder installs
-  a ticketer.
+  a store of sessions.
 - A reload with a changed file serves the next handshake, and a reload of a broken file keeps
   the old one.
 

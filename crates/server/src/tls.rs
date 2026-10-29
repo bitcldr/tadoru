@@ -26,6 +26,7 @@ use tokio_rustls::LazyConfigAcceptor;
 use tokio_rustls::server::TlsStream;
 use tracing::debug;
 
+use crate::sessions::Sessions;
 use crate::tcp::{Admission, Bound, Profile};
 
 /// How long one handshake has, from the accept to the finished handshake.
@@ -102,11 +103,13 @@ pub fn challenge_config(
 /// - The cipher suites of the `ring` provider, which are AEAD suites with forward secrecy, and
 ///   no compression.
 /// - `dot` as the one application protocol.
-/// - Tickets from the ring ticketer, which changes its key every six hours. rustls builds a
-///   configuration with a ticketer that issues none, so a client would pay a full handshake every
-///   time (RFC 7858 section 3.4 asks for resumption). One ticketer serves both versions, so a
-///   TLS 1.2 client gets a ticket in the form of RFC 5077. The keys live in memory alone, so a
-///   restart costs every client one full handshake.
+/// - Resumption from a store of its own, [`Sessions`], which keeps each session for 12 hours
+///   after the handshake that stored it (RFC 7858 section 3.4 asks for resumption, RFC 9325
+///   section 3.4 for a bound, ADR-175). No ticket holds its own secret, so a TLS 1.2 client
+///   resumes by session ID, and a TLS 1.3 ticket is an ID in the store that serves once. One
+///   ticket per handshake, so a TLS 1.3 client that resumes takes one and gets one, and holds one
+///   entry of the store. The sessions live in memory alone, so a restart costs every client one
+///   full handshake.
 /// - No early data and no client certificate, which are the rustls defaults. A replayed query
 ///   costs a lookup and tells an observer that a name was asked again, and a connection a phone
 ///   holds for 30 seconds saves little from it.
@@ -115,22 +118,47 @@ pub fn challenge_config(
 /// `with_single_cert` would parse the key a second time and fail a second time for the same
 /// reason. It builds the same resolver this does.
 pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
-    config_offering(certified, vec![ALPN.to_vec()])
+    config_offering(certified, vec![ALPN.to_vec()], "tls")
 }
 
-/// The TLS configuration of an encrypted listener, offering `alpn` in its order. Every other
+/// The TLS configuration of an encrypted TCP listener, offering `alpn` in its order. Every other
 /// choice is the one [`server_config`] describes, so DoT and DoH differ in the application
-/// protocol alone (`08-encrypted-transports/02-doh.md`).
+/// protocol alone (`08-encrypted-transports/02-doh.md`). `transport` labels the evictions of its
+/// store of sessions.
 pub(crate) fn config_offering(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
+    transport: &'static str,
 ) -> Result<ServerConfig, rustls::Error> {
-    config_of_versions(certified, alpn, rustls::DEFAULT_VERSIONS)
+    let mut config = base_config(certified, alpn, rustls::DEFAULT_VERSIONS)?;
+    // The builder leaves the ticketer that issues no ticket, so rustls keeps every session in the
+    // store, TLS 1.3 tickets included.
+    config.session_storage = Arc::new(Sessions::new(transport));
+    config.send_tls13_tickets = 1;
+    debug_assert!(!config.ticketer.enabled(), "no ticket holds its own secret");
+    // With tickets in the store, rustls would take early data on a resumed session where this
+    // allowed it. It stays 0.
+    debug_assert_eq!(config.max_early_data_size, 0, "early data stays off");
+    Ok(config)
 }
 
-/// The TLS configuration of [`config_offering`], limited to `versions`. QUIC takes TLS 1.3 alone
-/// (`08-encrypted-transports/03-doq.md`).
+/// The TLS configuration of a QUIC endpoint, limited to `versions`, with tickets from the ring
+/// ticketer, which changes its key every six hours (`08-encrypted-transports/03-doq.md`). rustls
+/// takes early data only from its store of sessions, so these tickets keep 0-RTT off a second
+/// time.
 pub(crate) fn config_of_versions(
+    certified: CertifiedKey,
+    alpn: Vec<Vec<u8>>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> Result<ServerConfig, rustls::Error> {
+    let mut config = base_config(certified, alpn, versions)?;
+    config.ticketer = rustls::crypto::ring::Ticketer::new()?;
+    Ok(config)
+}
+
+/// The choices that every encrypted listener shares: the provider, `versions`, no client
+/// certificate, the one certificate, and `alpn`.
+fn base_config(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
     versions: &[&'static rustls::SupportedProtocolVersion],
@@ -143,7 +171,6 @@ pub(crate) fn config_of_versions(
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
     config.alpn_protocols = alpn;
-    config.ticketer = rustls::crypto::ring::Ticketer::new()?;
     Ok(config)
 }
 
@@ -1071,7 +1098,8 @@ mod tests {
         listener.abort();
     }
 
-    /// A second connection resumes the session of the first, which is what the ticketer is for.
+    /// A second connection resumes the session of the first, which is what the store of sessions
+    /// is for.
     /// Without it every query of a phone pays for a full handshake.
     #[tokio::test]
     async fn a_second_connection_resumes_the_session_of_the_first() {

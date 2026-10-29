@@ -250,8 +250,8 @@ a `rustls::ServerConfig` with three differences from the DoT one:
    the rustls configuration allows early data.
 
 A certificate change of feature 01 rebuilds every TLS configuration from the one key: DoT, DoH,
-DoQ and DoH3. Each gets new ticket keys and an empty session cache. quinn holds its configuration
-inside the endpoint and reads no `ArcSwap`. So `Served` in `tadoru/src/listeners.rs` holds a
+DoQ and DoH3. DoQ and DoH3 get new ticket keys, and DoT and DoH an empty store of sessions. quinn
+holds its configuration inside the endpoint and reads no `ArcSwap`. So `Served` in `tadoru/src/listeners.rs` holds a
 `server::quic::Live` for each QUIC endpoint, beside the DoT and DoH slots. A `Live` is the
 endpoint with its protocol and the quinn configuration it started on. An install replaces the TLS
 part of that configuration alone. So the limits stay, and so does the key of the address token

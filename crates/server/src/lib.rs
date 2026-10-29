@@ -24,6 +24,7 @@ pub mod http3;
 pub mod https;
 pub mod proxy;
 pub mod quic;
+mod sessions;
 pub mod tcp;
 #[cfg(test)]
 mod testing;

@@ -418,8 +418,8 @@ point, inside its write of `current`. Only a check under the lock that the publi
 that gap.
 
 The ACME task loads the issued chain and key from their bytes, before it takes the lock. The load
-checks the key and builds each configuration with a new ticketer and an empty session cache, as
-the rebuild of `01-dot.md` does. Under the lock, the task writes the certificate and `current`, and
+checks the key and builds each configuration with new ticket keys or an empty store of sessions,
+as the rebuild of `01-dot.md` does. Under the lock, the task writes the certificate and `current`, and
 then publishes each configuration. The next handshake gets the new certificate, and a session that is open
 keeps what it has. Only one writer runs, because the revision picks one `CertificateSource`.
 
