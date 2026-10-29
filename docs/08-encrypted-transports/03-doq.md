@@ -290,6 +290,9 @@ proven there.
 
 For each `Incoming` that quinn yields:
 
+0. If its address is an IPv4 address in the mapped form, ignore it (`Incoming::ignore`), which
+   sends nothing and keeps no state. The socket is IPv6 only, so such a source is forged
+   (`04-blocking-and-first-deploy/05-client-identity.md`).
 1. If the endpoint budget is full, refuse it (`Incoming::refuse`), which sends
    CONNECTION_REFUSED.
 2. If the address is not proven, and either 64 handshakes are in progress or the client is at its
