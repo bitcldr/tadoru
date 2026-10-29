@@ -1,8 +1,11 @@
 use rusqlite::params;
 
 use super::*;
-use crate::witness::tests::{EXPIRE, apex, by_hand, served, store};
-use crate::witness::{SerialWitness, WitnessRow, WitnessWrite};
+use crate::witness::tests::{EXPIRE, NOW, apex, by_hand, served, store};
+use crate::witness::{
+    AppliedCommand, AppliedState, FreezeHead, SerialWitness, WitnessCommandKind, WitnessRow,
+    WitnessWrite, new_command_id,
+};
 
 /// `row` with the EXPIRE `max_expire`.
 fn expiring(row: WitnessRow, max_expire: Option<u32>) -> WitnessRow {
@@ -195,4 +198,357 @@ fn the_quarantine_rows_read_with_the_witness_rows() {
         .execute("DELETE FROM quarantine WHERE apex = ?1", params![capitals])
         .unwrap();
     assert_eq!(store.read_all().unwrap().quarantine.len(), 2);
+}
+
+/// Write `writes` as one audited command of a fresh id at `now`, with the intent that the store
+/// gives for them, settle its entry, and give its id.
+fn command_at(
+    store: &SerialWitness,
+    writes: &[WitnessWrite],
+    now: i64,
+) -> Result<[u8; 16], StoreError> {
+    let kind = writes
+        .first()
+        .and_then(WitnessWrite::command_kind)
+        .unwrap_or(WitnessCommandKind::Reset);
+    let file = store.file().unwrap();
+    let command = AppliedCommand {
+        command: new_command_id(),
+        kind,
+        lineage: file.lineage,
+        history_lost: file.history_lost,
+        fingerprint: store.intent_of(kind, writes, now)?.fingerprint(),
+    };
+    store.record_command(&command, writes, now)?;
+    store
+        .settle_applied(command.command, AppliedState::Applied, now)
+        .unwrap();
+    Ok(command.command)
+}
+
+fn reset(name: &str) -> WitnessWrite {
+    WitnessWrite::Reset { apex: apex(name) }
+}
+
+fn forget(name: &str) -> WitnessWrite {
+    WitnessWrite::Forget { apex: apex(name) }
+}
+
+/// The quarantine rows of `store`.
+fn quarantine(store: &SerialWitness) -> Vec<QuarantineRow> {
+    store.read_all().unwrap().quarantine
+}
+
+/// `accept`, `raise` and `reset` each write the quarantine row of the apex that they change, in
+/// the transaction of the row: the time of the command plus the larger of the largest EXPIRE of
+/// the row and the stated EXPIRE. A reset of an apex with no zone deletes the witness row and
+/// keeps the quarantine row. The control: an `accept` that changes nothing, a writer and the read
+/// of an intent write no quarantine row.
+#[test]
+fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
+    let (_dir, store) = store();
+    store
+        .record(&[
+            WitnessWrite::Serve(served("home.arpa", 5, 5)),
+            WitnessWrite::Serve(served("home.arpa", 5, 6)),
+            WitnessWrite::Serve(served("lab.test", 3, 3)),
+        ])
+        .unwrap();
+    let unchanged = WitnessWrite::Accept {
+        row: served("lab.test", 3, 3),
+        head: FreezeHead::NotFrozen,
+        stated_expire: Some(10),
+    };
+    store
+        .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
+        .unwrap();
+    command_at(&store, &[unchanged], NOW).unwrap();
+    assert_eq!(
+        quarantine(&store),
+        [],
+        "nothing changed, and no history starts"
+    );
+
+    let id = command_at(&store, &[reset("home.arpa")], NOW).unwrap();
+    let held = QuarantineRow {
+        apex: apex("home.arpa"),
+        until: NOW + i64::from(EXPIRE),
+        max_expire: Some(EXPIRE),
+        command: id,
+    };
+    assert_eq!(quarantine(&store), std::slice::from_ref(&held));
+
+    // A stated EXPIRE larger than the one of the row counts. A raise of a new row too.
+    let accept = WitnessWrite::Accept {
+        row: served("lab.test", 3, 4),
+        head: FreezeHead::NotFrozen,
+        stated_expire: Some(3_628_800),
+    };
+    let raise = WitnessWrite::Raise {
+        row: expiring(
+            WitnessRow {
+                digest: None,
+                ..served("new.test", 9, 9)
+            },
+            None,
+        ),
+        head: FreezeHead::NotFrozen,
+        stated_expire: Some(60),
+    };
+    let accepted = command_at(&store, &[accept], NOW).unwrap();
+    let raised = command_at(&store, &[raise], NOW).unwrap();
+    let read = quarantine(&store);
+    assert_eq!(
+        read,
+        [
+            QuarantineRow {
+                apex: apex("lab.test"),
+                until: NOW + 3_628_800,
+                max_expire: Some(3_628_800),
+                command: accepted,
+            },
+            QuarantineRow {
+                apex: apex("new.test"),
+                until: NOW + 60,
+                max_expire: Some(60),
+                command: raised,
+            },
+            held,
+        ]
+    );
+
+    store
+        .record(&[WitnessWrite::Serve(served("other.test", 1, 1))])
+        .unwrap();
+    assert_eq!(
+        quarantine(&store).len(),
+        3,
+        "a writer writes no quarantine row"
+    );
+    let gone = command_at(&store, &[forget("other.test")], NOW + 1).unwrap();
+    let read = store.read_all().unwrap();
+    assert!(!read.rows.iter().any(|row| row.apex == apex("other.test")));
+    assert!(
+        read.quarantine.contains(&QuarantineRow {
+            apex: apex("other.test"),
+            until: NOW + 1 + i64::from(EXPIRE),
+            max_expire: Some(EXPIRE),
+            command: gone,
+        }),
+        "a reset with no zone writes the quarantine row, which outlives the witness row: {:?}",
+        read.quarantine
+    );
+}
+
+/// `accept` and `raise` keep the largest EXPIRE that the row served (R5A-001): a write that
+/// carries another, larger or smaller, is refused, the no-op `accept` included, and the row keeps
+/// its EXPIRE. The controls: the stored EXPIRE is taken, and so is no EXPIRE, which keeps it. A
+/// stated EXPIRE goes into the quarantine row alone.
+#[test]
+fn accept_and_raise_keep_the_largest_expire() {
+    let (_dir, store) = store();
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 5, 5))])
+        .unwrap();
+    let accept = |serial: u32, max_expire: Option<u32>| WitnessWrite::Accept {
+        row: expiring(served("home.arpa", 5, serial), max_expire),
+        head: FreezeHead::NotFrozen,
+        stated_expire: Some(60),
+    };
+    let raise = |serial: u32, max_expire: Option<u32>| WitnessWrite::Raise {
+        row: expiring(
+            WitnessRow {
+                digest: None,
+                ..served("home.arpa", 5, serial)
+            },
+            max_expire,
+        ),
+        head: FreezeHead::NotFrozen,
+        stated_expire: Some(60),
+    };
+    for write in [
+        accept(5, Some(u32::MAX)),
+        accept(6, Some(EXPIRE + 1)),
+        raise(6, Some(EXPIRE - 1)),
+    ] {
+        match command_at(&store, &[write], NOW) {
+            Err(StoreError::WitnessRefused { problem, .. }) => {
+                assert!(problem.contains("keep the largest EXPIRE"), "{problem}");
+            }
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+    assert_eq!(home(&store).max_expire, Some(EXPIRE));
+    assert_eq!(quarantine(&store), []);
+
+    command_at(&store, &[raise(6, Some(EXPIRE))], NOW).unwrap();
+    command_at(&store, &[accept(7, None)], NOW).unwrap();
+    assert_eq!(
+        (home(&store).serial, home(&store).max_expire),
+        (7, Some(EXPIRE))
+    );
+    let read = quarantine(&store);
+    assert_eq!(
+        (read[0].until, read[0].max_expire),
+        (NOW + i64::from(EXPIRE), Some(EXPIRE))
+    );
+}
+
+/// An `accept` or a `raise` of a row that holds no EXPIRE, with no stated EXPIRE, is refused: the
+/// deadline needs one, and the fallback of 2^32 - 1 is for a reset of an older row alone
+/// (R5A-002). That holds for a new row, and for a row from before migration 3. The control: the
+/// same writes with a stated EXPIRE are taken.
+#[test]
+fn a_row_with_no_expire_needs_a_stated_one() {
+    let (_dir, store) = store();
+    store
+        .write_row_as_is(&expiring(served("old.test", 1, 5), None))
+        .unwrap();
+    let writes = |stated_expire: Option<u32>| {
+        [
+            WitnessWrite::Accept {
+                row: expiring(served("new.test", 9, 9), None),
+                head: FreezeHead::NotFrozen,
+                stated_expire,
+            },
+            WitnessWrite::Raise {
+                row: expiring(
+                    WitnessRow {
+                        digest: None,
+                        ..served("lab.test", 3, 3)
+                    },
+                    None,
+                ),
+                head: FreezeHead::NotFrozen,
+                stated_expire,
+            },
+            WitnessWrite::Raise {
+                row: expiring(
+                    WitnessRow {
+                        digest: None,
+                        ..served("old.test", 1, 6)
+                    },
+                    None,
+                ),
+                head: FreezeHead::NotFrozen,
+                stated_expire,
+            },
+        ]
+    };
+    for write in writes(None) {
+        match command_at(&store, std::slice::from_ref(&write), NOW) {
+            Err(StoreError::WitnessRefused { problem, .. }) => {
+                assert!(problem.contains("states the largest EXPIRE"), "{problem}");
+            }
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+    assert_eq!(quarantine(&store), []);
+    for write in writes(Some(3_600)) {
+        command_at(&store, &[write], NOW).unwrap();
+    }
+    let read = quarantine(&store);
+    assert_eq!(read.len(), 3);
+    assert!(read.iter().all(|row| row.until == NOW + 3_600), "{read:?}");
+}
+
+/// Fill the quarantine of `store` by hand with `rows` rows of the apexes `z000001.` on, each with
+/// the deadline `until`.
+fn fill_quarantine(store: &SerialWitness, rows: usize, until: i64) {
+    store
+        .lock()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO quarantine (apex, name, until, max_expire, command)
+             SELECT CAST(x'07' || CAST(printf('z%06d', i) AS BLOB) || x'00' AS BLOB),
+               printf('z%06d.', i), ?2, NULL, zeroblob(16) FROM n",
+            params![i64::try_from(rows).unwrap(), until],
+        )
+        .unwrap();
+}
+
+/// A full quarantine refuses a command that needs a new quarantine row, at step 2 and at the read
+/// of its intent before step 1, with a message that names the limit, and the witness row stays
+/// (ADR-177). The controls: an apex whose quarantine row stands takes the command, and so does a
+/// new apex once a row has passed its deadline, which neither the intent nor step 2 counts
+/// (R5AA-001). The read of the intent keeps its prune of the passed row nowhere.
+#[test]
+fn a_full_quarantine_refuses_a_new_quarantine_row() {
+    let (_dir, store) = store();
+    store
+        .record(&[
+            WitnessWrite::Serve(served("home.arpa", 5, 5)),
+            WitnessWrite::Serve(served("home.arpa", 5, 6)),
+            WitnessWrite::Serve(served("z000001", 1, 1)),
+            WitnessWrite::Serve(served("z000001", 1, 2)),
+        ])
+        .unwrap();
+    fill_quarantine(&store, MAX_QUARANTINE_ROWS, NOW + 1_000);
+    for result in [
+        store
+            .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
+            .map(|_| [0; 16]),
+        command_at(&store, &[reset("home.arpa")], NOW),
+    ] {
+        match result {
+            Err(error @ StoreError::QuarantineFull { .. }) => {
+                assert_eq!(
+                    error.to_string(),
+                    "the quarantine of the serial witness holds 100000 apexes, its limit, so \
+                     home.arpa. cannot get the deadline of a new history, and the command writes \
+                     nothing. A quarantine row goes once its deadline passes"
+                );
+            }
+            other => panic!("not full: {other:?}"),
+        }
+    }
+    assert_eq!(home(&store).first, 5, "the witness row stays");
+
+    command_at(&store, &[reset("z000001")], NOW).unwrap();
+    store
+        .lock()
+        .execute(
+            "UPDATE quarantine SET until = ?1 WHERE apex = ?2",
+            params![NOW, apex("z000002")],
+        )
+        .unwrap();
+    store
+        .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
+        .unwrap();
+    assert_eq!(quarantine(&store).len(), MAX_QUARANTINE_ROWS, "rolled back");
+    command_at(&store, &[reset("home.arpa")], NOW).unwrap();
+    let read = store.read_all().unwrap();
+    assert_eq!(read.quarantine.len(), MAX_QUARANTINE_ROWS);
+    assert!(
+        read.quarantine
+            .iter()
+            .any(|row| row.apex == apex("home.arpa"))
+    );
+    assert!(
+        !read
+            .quarantine
+            .iter()
+            .any(|row| row.apex == apex("z000002"))
+    );
+}
+
+/// A command that fails before its commit writes neither its witness rows nor its quarantine
+/// rows. The control: the same command again writes both.
+#[test]
+fn a_failed_command_writes_neither_its_rows_nor_its_quarantine() {
+    let (_dir, store) = store();
+    store
+        .record(&[WitnessWrite::Serve(served("home.arpa", 5, 5))])
+        .unwrap();
+    store.fail_next_write();
+    let failed = command_at(&store, &[forget("home.arpa")], NOW);
+    assert!(
+        matches!(&failed, Err(StoreError::Failed { problem, .. }) if problem.contains("seam")),
+        "{failed:?}"
+    );
+    let read = store.read_all().unwrap();
+    assert_eq!((read.rows.len(), read.quarantine.len()), (1, 0));
+    command_at(&store, &[forget("home.arpa")], NOW).unwrap();
+    let read = store.read_all().unwrap();
+    assert_eq!((read.rows.len(), read.quarantine.len()), (0, 1));
 }
