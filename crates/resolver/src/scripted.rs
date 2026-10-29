@@ -1,0 +1,154 @@
+//! A server for tests that answers by a script, over UDP and TCP on one port, and counts what
+//! each transport received. The tests of the allowance count the queries one address receives
+//! over each transport, which a server that answers both from one table cannot tell apart.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use dns_proto::{Class, Message, RData, Rcode, Record, Ttl};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
+
+/// The transport a query came over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Over {
+    Udp,
+    Tcp,
+}
+
+/// What the script does with one query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Act {
+    /// An answer with this address.
+    Answer([u8; 4]),
+    /// The same, with the first letter of the question in the other case. The letter is flipped
+    /// from what arrived, so the reply never matches a randomised query by chance.
+    Flipped([u8; 4]),
+    /// An empty reply with TC set.
+    Truncate,
+    /// A reply with this code and no OPT record, which is how a server that refuses EDNS answers
+    /// FORMERR.
+    Code(Rcode),
+}
+
+/// The script: the transport, the place of the query among those of its transport, from one, and
+/// whether it carried an OPT record.
+pub(crate) type Script = dyn Fn(Over, usize, bool) -> Act + Send + Sync;
+
+/// A server on one loopback port for both transports.
+pub(crate) struct Scripted {
+    pub(crate) address: SocketAddr,
+    udp: Arc<AtomicUsize>,
+    tcp: Arc<AtomicUsize>,
+}
+
+impl Scripted {
+    pub(crate) async fn serve(script: Box<Script>) -> Self {
+        let script: Arc<Script> = Arc::from(script);
+        // The port of the datagram socket, taken again by a listener. Another process can hold
+        // the same number for TCP, so the pair is tried again.
+        let (socket, listener) = 'pair: {
+            for _ in 0..20 {
+                let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+                let port = socket.local_addr().unwrap().port();
+                if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+                    break 'pair (socket, listener);
+                }
+            }
+            panic!("no port was free for both UDP and TCP");
+        };
+        let address = socket.local_addr().unwrap();
+        let (udp, tcp) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (counting, datagrams) = (Arc::clone(&udp), Arc::clone(&script));
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let Ok(query) = Message::parse(&buffer[..len]) else {
+                    continue;
+                };
+                let at = counting.fetch_add(1, Ordering::SeqCst) + 1;
+                let act = datagrams(Over::Udp, at, query.edns.is_some());
+                if let Some(reply) = reply(&query, act) {
+                    let _ = socket.send_to(&reply, from).await;
+                }
+            }
+        });
+        let counting = Arc::clone(&tcp);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (counting, script) = (Arc::clone(&counting), Arc::clone(&script));
+                tokio::spawn(async move {
+                    loop {
+                        let mut prefix = [0u8; 2];
+                        if stream.read_exact(&mut prefix).await.is_err() {
+                            return;
+                        }
+                        let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                        if stream.read_exact(&mut body).await.is_err() {
+                            return;
+                        }
+                        let Ok(query) = Message::parse(&body) else {
+                            return;
+                        };
+                        let at = counting.fetch_add(1, Ordering::SeqCst) + 1;
+                        let Some(reply) =
+                            reply(&query, script(Over::Tcp, at, query.edns.is_some()))
+                        else {
+                            continue;
+                        };
+                        let length = u16::try_from(reply.len()).unwrap();
+                        let _ = stream.write_all(&length.to_be_bytes()).await;
+                        let _ = stream.write_all(&reply).await;
+                    }
+                });
+            }
+        });
+        Self { address, udp, tcp }
+    }
+
+    /// The queries that came over UDP and over TCP.
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (
+            self.udp.load(Ordering::SeqCst),
+            self.tcp.load(Ordering::SeqCst),
+        )
+    }
+}
+
+/// The bytes of the reply `act` makes to `query`.
+fn reply(query: &Message<'_>, act: Act) -> Option<Vec<u8>> {
+    let mut message = Message::response_to(query, 1232).into_owned();
+    let address = match act {
+        Act::Truncate => {
+            message.flags = message.flags.with_truncated(true);
+            None
+        }
+        Act::Code(rcode) => {
+            message.edns = None;
+            message.set_rcode(rcode);
+            None
+        }
+        Act::Answer(address) | Act::Flipped(address) => Some(address),
+    };
+    if let Some(address) = address {
+        message.answers.push(Record::new(
+            query.questions[0].name.clone().into_owned(),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            RData::A(address.into()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    message.write(&mut bytes).unwrap();
+    if matches!(act, Act::Flipped(_)) {
+        // The question starts after the twelve bytes of the header, with the length of its first
+        // label. Its first letter goes to the other case.
+        if let Some(letter) = bytes.get_mut(13)
+            && letter.is_ascii_alphabetic()
+        {
+            *letter ^= 0x20;
+        }
+    }
+    Some(bytes)
+}
