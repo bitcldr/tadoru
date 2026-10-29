@@ -724,6 +724,31 @@ fn the_start_prunes_the_entries_that_settled_long_ago() {
     assert!(store.applied([0x29; 16]).unwrap().is_some());
 }
 
+/// The start prunes each quarantine row whose deadline passed, beside the prune of `applied`, so no
+/// passed row holds a place of the quarantine (R5AA-001). Its control: a row whose deadline is
+/// still ahead stays. A raise writes the row with the EXPIRE of the zone, 604,800 seconds.
+#[test]
+fn the_start_prunes_the_quarantine_rows_whose_deadline_passed() {
+    let day = 86_400;
+    for (raised_at, pruned) in [(NOW - 8 * day, 1), (NOW - 6 * day, 0)] {
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        drop(manager);
+        {
+            let control = ControlStore::open(&state_root(&dir)).unwrap();
+            raised(&dir, &control, [0x41; 16], 5, raised_at, true);
+        }
+        assert_eq!(rows_of(&dir).quarantine.len(), 1);
+        let (manager, _live, witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        assert_eq!(witness.pruned_quarantine, pruned, "{raised_at}");
+        drop(manager);
+        assert_eq!(rows_of(&dir).quarantine.len(), 1 - pruned);
+    }
+}
+
 /// An entry of `applied` left open, whose audit row is gone with its `control.sqlite`, settles
 /// `unknown` at the start with a line of its own: nothing says which rows its command intended.
 /// Its control is an entry whose audit row stands, which settles `applied` with the line that
