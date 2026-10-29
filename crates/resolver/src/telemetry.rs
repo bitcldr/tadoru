@@ -126,6 +126,11 @@ pub const UNRANDOMISED_RETRIES: &str = "dns_unrandomised_retries_total";
 /// 4697 section 2.2 calls lame. The info line beside the first one per server and zone names both.
 pub const LAME_ANSWERS: &str = "dns_lame_answers_total";
 
+/// Authoritative replies whose alias chain cannot be walked, by `fault`: `ambiguous` for two links at
+/// one name, and `crowded` for a name that is an alias and owns other data. The walk asks the next
+/// server of the zone (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+pub const UNWALKABLE_ANSWERS: &str = "dns_unwalkable_answers_total";
+
 /// Times every server of a zone was lame, so the walk asked them anyway (RFC 4697 section
 /// 2.2.1). A zone in that state is one its owner has to fix.
 pub const ALL_LAME: &str = "dns_all_lame_total";
@@ -293,6 +298,7 @@ mod tests {
         assert_eq!(CASE_MISMATCHES, "dns_case_mismatches_total");
         assert_eq!(UNRANDOMISED_RETRIES, "dns_unrandomised_retries_total");
         assert_eq!(LAME_ANSWERS, "dns_lame_answers_total");
+        assert_eq!(UNWALKABLE_ANSWERS, "dns_unwalkable_answers_total");
         assert_eq!(ALL_LAME, "dns_all_lame_total");
         assert_eq!(THROTTLED, "dns_throttled_addresses_total");
         assert_eq!(HEDGED, "dns_hedged_queries_total");

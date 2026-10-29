@@ -372,6 +372,28 @@ It stops at 12 aliases, which is the walk's own bound on alias restarts. The wal
 aliases the reader collects against that bound. Two aliases of one name with two targets,
 or a chain that comes back to a name, is `Useless::BrokenChain` rather than a guess.
 
+Before the reader keeps anything, the walk reads the reply as it arrived with
+`alias_chain::AliasWalk`, the walk the cache and the pipeline read too. A name the chain reaches
+that is an alias and owns other data, of any type and not only the type asked for, is a reply
+the rules refuse, and so are two links at one name. The reader would keep the alias and drop the
+rest, so the walk would store and serve one of two answers that the server sent. Such a reply
+counts in `dns_unwalkable_answers_total`, and the next server of the zone is asked. Where every
+server is asked and none answers usefully, a zone where one sent such a reply fails with
+`IterationError::Unwalkable`, a failure of the network that is cached as `Unresolvable` is. A
+chain past the bound inside one reply is not refused here: the walk follows it from where it
+stops. Found by review (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+
+The check reads the names the reader reads, with `AliasWalk::in_zone`. A DNAME owned above the zone
+asked is no link. A target outside the zone is the last name read, because the walk asks for it
+again where it lives. A question for every type stops at an ordinary CNAME, and a shortened query
+at its first name. It holds the reader's bound of 12 aliases in one reply, and the forwarder's
+bound of 16 does not apply. It reads every response code that is not a failure code, and it has no side
+effect, so three more readers share it. The hedge calls such a reply no answer, so it wins no race
+against a clean one. The probe of a negative trust anchor gives it no state, however well its sets
+are signed. And priming refuses a hint whose reply to a question of its DNSSEC chase is such a
+reply, and asks the next hint. The first version ran in the loop of the zone's servers alone, and
+read names the reader never read. Found by review.
+
 A DNAME is read before a CNAME at each name of the chain, because a name below a DNAME exists
 only through it. The reader rewrites the name with `Name::rewritten`, which `dns-proto` holds so
 that the pipeline's answer scrub reads the same arithmetic. It puts the DNAME and the CNAME it

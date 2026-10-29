@@ -18,6 +18,10 @@
 //!   DNAME above the name is a link of the chain whatever the type (RFC 6672 section 3.2), so a
 //!   question for a DNAME is never answered by one owned above the name.
 //!
+//! Beside the reader, `AliasWalk` reads the same reply: it stays inside its bound, reads no name
+//! twice, and reads the section the same in reverse. Read as the reader reads it, in the zone
+//! asked, it reads no name past the first target outside the zone.
+//!
 //! The first byte chooses what went out, and the rest is the reply. Bit 0 is the kind of query.
 //! Bit 1 chooses the question: clear takes the reply's own question, so the reader's rules are
 //! reached rather than stopped at the question check, and set asks a fixed one, so a reply to
@@ -181,4 +185,32 @@ fuzz_target!(|data: &[u8]| {
         }
         Step::Useless(_) => {}
     }
+
+    // The walk that the walk and the forwarder read every reply with before this reader, and that
+    // the pipeline and the cache read. It stops inside its bound, reads no name twice, and says
+    // the same of the section in reverse, because the order of the section decides nothing.
+    let question = dns_proto::Question {
+        name: name.clone(),
+        qtype,
+        qclass: Class::IN,
+    };
+    let walk = resolver::AliasWalk::of(&reply.answers, &question);
+    assert!(walk.targets.len() <= 16, "{} targets", walk.targets.len());
+    for (at, target) in walk.targets.iter().enumerate() {
+        assert!(*target != question.name && !walk.targets[..at].contains(target));
+    }
+    let mut reversed = reply.answers.clone();
+    reversed.reverse();
+    assert_eq!(resolver::AliasWalk::of(&reversed, &question), walk);
+
+    // The same walk as the reader reads the reply of a server of the zone. Every target before the
+    // last is inside the zone, because the first one outside it is the last name read.
+    let zoned = resolver::AliasWalk::in_zone(&reply.answers, asked);
+    assert!(zoned.targets.len() <= 16, "{} targets", zoned.targets.len());
+    if let Some((_, before)) = zoned.targets.split_last() {
+        for target in before {
+            assert!(target.is_subdomain_of(&zone), "{target} outside {zone}");
+        }
+    }
+    assert_eq!(resolver::AliasWalk::in_zone(&reversed, asked), zoned);
 });

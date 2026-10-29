@@ -24,10 +24,10 @@ use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
 use crate::inflight::{InFlight, Joined};
-use crate::iterate::Iteration;
+use crate::iterate::{Iteration, chain_fault};
 use crate::request::{Recursion, Request};
 use crate::signature::CryptoBudget;
-use crate::step::{glue, is_alias};
+use crate::step::{Asked, Query, glue, is_alias};
 use crate::telemetry::{PRIMING_FAILURES, PRIMINGS};
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Walk};
@@ -244,6 +244,17 @@ const ENOUGH_SERVERS: usize = 3;
 
 /// What a single-flight priming hands its waiters.
 pub(crate) type Primed = Result<Delegation, PrimingError>;
+
+/// What the chase of a priming reply says of the root NS set it carries.
+enum RootVerdict {
+    /// The verdict on the set.
+    Judged(Verdict),
+    /// No verdict: the walk does not validate, or the chase found no keys to judge with.
+    Unjudged,
+    /// A reply to a question of the chase had an alias chain that cannot be walked, so the hint
+    /// that sent it is a hint whose answer the rules refuse.
+    Unwalkable,
+}
 
 /// What priming shares between every query, behind the `Iteration` that owns it.
 #[derive(Debug)]
@@ -569,19 +580,29 @@ impl Iteration {
                 .judge_root(walk, &reply, socket, deadline, &mut budget)
                 .await?
             {
-                Some(verdict) if matches!(verdict.validation, Validation::Bogus(_)) => {
+                RootVerdict::Judged(verdict)
+                    if matches!(verdict.validation, Validation::Bogus(_)) =>
+                {
                     tracing::debug!(address = %hint, "a root hint's NS set is Bogus");
                     walk.refuse().map_err(PrimingError::Spent)?;
                     continue;
                 }
                 // A Secure NS set lives no longer than its signatures allow (RFC 4035 section
                 // 5.3.3). An opt-out set has a TTL too, and it caps the same way.
-                Some(verdict) => {
+                RootVerdict::Judged(verdict) => {
                     if let Some(most) = verdict.sets.iter().filter_map(|judged| judged.ttl).min() {
                         delegation = capped(delegation, arrived, most);
                     }
                 }
-                None => {}
+                RootVerdict::Unjudged => {}
+                // The chase read the keys out of a reply that says two things about one name, so
+                // its verdict would be one of two answers. The next hint is asked, as for a Bogus
+                // set. The first version handed such a reply to the chase whole. Found by review.
+                RootVerdict::Unwalkable => {
+                    tracing::debug!(address = %hint, "a root hint sent an alias chain that cannot be walked");
+                    walk.refuse().map_err(PrimingError::Spent)?;
+                    continue;
+                }
             }
             self.chase(walk, &mut delegation, socket, deadline).await?;
             // Stored before it is answered with, and only what the store takes is an answer. A
@@ -641,9 +662,9 @@ impl Iteration {
         socket: SocketAddr,
         deadline: Deadline,
         budget: &mut CryptoBudget,
-    ) -> Result<Option<Verdict>, PrimingError> {
+    ) -> Result<RootVerdict, PrimingError> {
         let Some(validator) = &self.validator else {
-            return Ok(None);
+            return Ok(RootVerdict::Unjudged);
         };
         let root = Name::root();
         let question = Question {
@@ -662,8 +683,9 @@ impl Iteration {
     }
 
     /// The loop of [`Self::judge_root`]. A key set that no reply brought leaves the NS set for
-    /// the chase of each answer to judge, and so does a clock the gate does not trust. The chase
-    /// comes back on every exit.
+    /// the chase of each answer to judge, and so does a clock the gate does not trust. A reply to a
+    /// question of the chase whose alias chain cannot be walked ends it, as the walk reads such a
+    /// reply ([`crate::iterate::unwalkable`]). The chase comes back on every exit.
     async fn drive_root(
         &self,
         walk: &mut Walk,
@@ -671,7 +693,7 @@ impl Iteration {
         mut chase: Chase,
         socket: SocketAddr,
         deadline: Deadline,
-    ) -> (Chase, Result<Option<Verdict>, PrimingError>) {
+    ) -> (Chase, Result<RootVerdict, PrimingError>) {
         let root = Name::root();
         let system_time = std::time::SystemTime::now();
         let wall = validator.wall(&root, system_time, Instant::now());
@@ -714,8 +736,8 @@ impl Iteration {
             };
             chase = back;
             let asked = match next {
-                Chased::Done(verdict) => return (chase, Ok(Some(verdict))),
-                Chased::Unresolvable => return (chase, Ok(None)),
+                Chased::Done(verdict) => return (chase, Ok(RootVerdict::Judged(verdict))),
+                Chased::Unresolvable => return (chase, Ok(RootVerdict::Unjudged)),
                 Chased::Ask(asked) => asked,
             };
             if let Err(bound) = walk.permit() {
@@ -741,7 +763,18 @@ impl Iteration {
                 )
                 .await;
             match exchange.reply {
-                Ok(keys) => chase.hear(&asked, Some(&keys)),
+                Ok(keys) => {
+                    let read = Asked {
+                        name: &asked.name,
+                        qtype: asked.qtype,
+                        zone: &root,
+                        query: Query::Whole,
+                    };
+                    if chain_fault(&keys, read).is_some() {
+                        return (chase, Ok(RootVerdict::Unwalkable));
+                    }
+                    chase.hear(&asked, Some(&keys));
+                }
                 Err(UpstreamError::NoSocketsLeft { limit }) => {
                     return (chase, Err(PrimingError::NoSocketsLeft { limit }));
                 }

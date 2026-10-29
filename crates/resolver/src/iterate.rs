@@ -38,7 +38,7 @@ use crate::step::{
 use crate::stub::ProbeReply;
 use crate::telemetry::{
     ECS_MISMATCHES, ECS_SENT, ECS_UNSUPPORTED, HEDGED, LAME_ANSWERS, MINIMISATION_FALLBACKS,
-    MINIMISED, THROTTLED,
+    MINIMISED, THROTTLED, UNWALKABLE_ANSWERS,
 };
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
@@ -123,6 +123,13 @@ pub enum IterationError {
     /// Every server of a zone was asked, and none said anything useful.
     #[error("no server of {zone} answered usefully")]
     Unresolvable { zone: Name<'static> },
+    /// Every server of a zone was asked, none said anything useful, and one of them sent an
+    /// answer whose alias chain cannot be walked: two links at one name, or a name that is an alias
+    /// and owns other data (`04-blocking-and-first-deploy/08-cname-cloaking.md`).
+    #[error(
+        "no server of {zone} answered usefully, and one sent an alias chain that cannot be walked"
+    )]
+    Unwalkable { zone: Name<'static> },
     /// An alias chain came back to a name it passed through, across zones.
     #[error("the alias chain loops")]
     AliasLoop,
@@ -161,6 +168,7 @@ impl IterationError {
         matches!(
             self,
             Self::Unresolvable { .. }
+                | Self::Unwalkable { .. }
                 | Self::AliasLoop
                 | Self::Spent(Bound::Aliases | Bound::Refused)
         )
@@ -171,6 +179,7 @@ impl IterationError {
         match self {
             Self::Priming(_) => "priming",
             Self::Unresolvable { .. } => "unresolvable",
+            Self::Unwalkable { .. } => "unwalkable",
             Self::AliasLoop => "alias_loop",
             Self::Spent(bound) => bound.label(),
             Self::DeadlineSpent => "deadline_spent",
@@ -180,6 +189,52 @@ impl IterationError {
             Self::StubExpired { .. } => "stub_expired",
         }
     }
+}
+
+/// Why the alias chain of an authoritative reply cannot be walked: two links at one name, or a name
+/// that is an alias and owns other data. Read on the reply as it arrived, before `Step::read` keeps
+/// the records it follows and drops the rest, and so before the walk validates or stores anything of
+/// it. Such a reply is one the rules refuse, and the next server of the zone is asked. A chain past
+/// the bound inside one reply is not refused here: the walk follows it on from where it stops, under
+/// its own bound on aliases. Found by review.
+///
+/// It reads the names `Step::read` reads, in the zone asked ([`crate::AliasWalk::in_zone`]), and
+/// every response code that is not a failure code. It has no side effect, so the hedge reads it on
+/// a reply it may never read for its data, and the probe on a reply it judges alone. The first
+/// version ran in the loop of `ask_zone` alone, so the hedge called a crowded reply useful and
+/// dropped the clean one, and the probe validated what the walk refuses. Found by review.
+pub(crate) fn unwalkable(reply: &Message<'_>, asked: Asked<'_>) -> Option<crate::Unreadable> {
+    match reply.flags.authoritative() {
+        true => chain_fault(reply, asked),
+        false => None,
+    }
+}
+
+/// The same, whether or not AA is set, for a reply whose records a chase reads whole: the reply to
+/// a chain question of a priming. Nothing in a reply with a failure code, or with no alias, is read.
+pub(crate) fn chain_fault(reply: &Message<'_>, asked: Asked<'_>) -> Option<crate::Unreadable> {
+    if crate::is_failure_code(reply.rcode())
+        || !reply
+            .answers
+            .iter()
+            .any(|record| matches!(record.record_type(), RecordType::CNAME | RecordType::DNAME))
+    {
+        return None;
+    }
+    match crate::AliasWalk::in_zone(&reply.answers, asked).fault() {
+        Some(fault @ (crate::Unreadable::Ambiguous | crate::Unreadable::Crowded)) => Some(fault),
+        Some(crate::Unreadable::TooLong) | None => None,
+    }
+}
+
+/// [`unwalkable`], counted and logged, for a reply the walk reads.
+fn unwalkable_reply(reply: &Message<'_>, asked: Asked<'_>, socket: SocketAddr) -> bool {
+    let Some(fault) = unwalkable(reply, asked) else {
+        return false;
+    };
+    counter!(UNWALKABLE_ANSWERS, "fault" => fault.label()).increment(1);
+    tracing::debug!(%socket, fault = fault.label(), "name server sent an alias chain that cannot be walked");
+    true
 }
 
 /// What one shortened query said, in the terms the walk acts on (RFC 9156 section 3, step 6).
@@ -867,6 +922,12 @@ impl Iteration {
             zone: zone.apex(),
             query: Query::Whole,
         };
+        // The reply the walk would refuse gives no state: its sets can each be signed, and the
+        // reader keeps the alias and drops the rest, so the probe would call Secure what the walk
+        // never serves. Found by review.
+        if unwalkable_reply(&reply, asked, socket) {
+            return None;
+        }
         let step = self
             .judge(
                 &mut walk,
@@ -1244,7 +1305,9 @@ impl Iteration {
             }) => (step, from, arrived),
             // A zone whose servers all failed the short name, and nothing else. A bound spent on
             // the way ends the resolution, as it does everywhere. Found by review.
-            Err(error @ IterationError::Unresolvable { .. }) => {
+            Err(
+                error @ (IterationError::Unresolvable { .. } | IterationError::Unwalkable { .. }),
+            ) => {
                 return match fall_back(walk) {
                     true => Ok(Short::Whole),
                     false => Err(error),
@@ -1606,6 +1669,9 @@ impl Iteration {
             false => OnMismatch::MoveOn,
         };
         let mut escalate: Option<(IpAddr, SocketAddr)> = None;
+        // A server of the zone sent an answer whose alias chain cannot be walked, which says why the
+        // zone failed where no server said anything useful.
+        let mut unwalkable = false;
         // Whether a server of this zone may hear the client's subnet at all (RFC 7871 section 12.1).
         let subnet_zone = asking.client_subnet.is_some()
             && crate::subnet::may_carry(zone.apex(), &self.subnet_exclusions);
@@ -1830,9 +1896,16 @@ impl Iteration {
                 };
                 let arrived = std::time::Instant::now();
                 silence.heard();
-                if let Some(step) =
-                    self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
-                {
+                let judged = match unwalkable_reply(&reply, asked, socket) {
+                    true => {
+                        unwalkable = true;
+                        None
+                    }
+                    false => {
+                        self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
+                    }
+                };
+                if let Some(step) = judged {
                     self.sample(address, took);
                     self.delegations.answered(zone.apex());
                     return Ok(Heard {
@@ -1921,9 +1994,16 @@ impl Iteration {
                 if let Ok(reply) = exchange.reply {
                     let arrived = std::time::Instant::now();
                     silence.heard();
-                    if let Some(step) =
-                        self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
-                    {
+                    let judged = match unwalkable_reply(&reply, asked, socket) {
+                        true => {
+                            unwalkable = true;
+                            None
+                        }
+                        false => {
+                            self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
+                        }
+                    };
+                    if let Some(step) = judged {
                         return Ok(Heard {
                             step,
                             from: address,
@@ -1952,9 +2032,14 @@ impl Iteration {
             self.delegations
                 .fail(zone.apex(), zone.servers().value(), now, self.failure);
         }
-        Err(IterationError::Unresolvable {
-            zone: zone.apex().clone(),
-        })
+        match unwalkable {
+            true => Err(IterationError::Unwalkable {
+                zone: zone.apex().clone(),
+            }),
+            false => Err(IterationError::Unresolvable {
+                zone: zone.apex().clone(),
+            }),
+        }
     }
 
     /// Leave `address` alone for `zone`, because it answered for the zone as though it did not
@@ -3047,6 +3132,12 @@ fn useful(reply: &Result<Message<'static>, UpstreamError>, sent: &Outgoing<'_, '
     let Ok(reply) = reply else {
         return false;
     };
+    // A reply the walk refuses for its alias chain is no answer, so it wins no race: the other half
+    // is read where it is useful. Read as the data it holds, a crowded reply beat a clean one, and
+    // the zone failed with the clean answer dropped. Found by review.
+    if unwalkable(reply, sent.asked).is_some() {
+        return false;
+    }
     match Step::read(reply, sent.asked, std::time::Instant::now()).step {
         Step::Useless(_) => false,
         Step::Referred(child) => follows(&child, &sent.asking.question),
@@ -3745,6 +3836,15 @@ mod tests {
     async fn split_example(
         keeps: &[bool],
     ) -> (FakeServer, Vec<(FakeServer, Arc<AtomicUsize>)>, Namespace) {
+        split_example_crowding(keeps, None).await
+    }
+
+    /// The same, where the server at index `crowded` answers the SOA question at the apex with an
+    /// alias there that owns the SOA as well, each set signed, and the SOA at the alias's target.
+    async fn split_example_crowding(
+        keeps: &[bool],
+        crowded: Option<usize>,
+    ) -> (FakeServer, Vec<(FakeServer, Arc<AtomicUsize>)>, Namespace) {
         let root_zone = crate::chase::testing::Signed::around_now(".");
         let example = crate::chase::testing::Signed::around_now("example");
         let root_keys = root_zone.key_set();
@@ -3784,9 +3884,9 @@ mod tests {
             }),
         );
         let mut servers = Vec::new();
-        for &keep in keeps {
+        for (at, &keep) in keeps.iter().enumerate() {
             let keys = example.key_set();
-            let (www, proof, apex) = match keep {
+            let (www, proof, mut apex) = match keep {
                 true => {
                     let mut proof = example.sign(vec![soa("example")]);
                     proof.extend(example.sign(vec![nsec.clone()]));
@@ -3799,6 +3899,11 @@ mod tests {
                     vec![soa("example")],
                 ),
             };
+            if crowded == Some(at) {
+                apex = example.sign(vec![cname("example", "t.example")]);
+                apex.extend(example.sign(vec![soa("example")]));
+                apex.extend(example.sign(vec![soa("t.example")]));
+            }
             let heard: Arc<AtomicUsize> = Arc::default();
             let counted = Arc::clone(&heard);
             let server = FakeServer::serve(Box::new(move |query| {
@@ -4027,6 +4132,23 @@ mod tests {
             states,
             [Some(Validation::Secure), Some(Validation::Secure), None],
             "the walk, the leading server, and the silent one last"
+        );
+    }
+
+    /// A server whose reply the walk refuses for its alias chain gives no state, though each set of
+    /// it is signed. The apex owns an alias and an SOA, and the reader would keep the alias and drop
+    /// the SOA beside it. The walk's own reply and the other server's are Secure. The first version
+    /// judged the probe's reply as it came, and gave the crowded one a state. Found by review.
+    #[tokio::test]
+    async fn a_crowded_probe_gives_no_state() {
+        let (_root, _servers, namespace) = split_example_crowding(&[true, true], Some(0)).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut states = namespace.iteration.probe(&name("example"), deadline).await;
+        states.sort_by_key(Option::is_some);
+        assert_eq!(
+            states,
+            [None, Some(Validation::Secure), Some(Validation::Secure)],
+            "the crowded server, the walk, the clean server"
         );
     }
 
@@ -5754,8 +5876,16 @@ mod tests {
             root: &crate::chase::testing::Signed,
             signer: &crate::chase::testing::Signed,
         ) -> (FakeServer, Namespace, Arc<std::sync::atomic::AtomicBool>) {
+            signed_priming_keys(root, signer, root.key_set()).await
+        }
+
+        /// The same, answering the question for the root's keys with `keys`.
+        async fn signed_priming_keys(
+            root: &crate::chase::testing::Signed,
+            signer: &crate::chase::testing::Signed,
+            keys: Vec<Record<'static>>,
+        ) -> (FakeServer, Namespace, Arc<std::sync::atomic::AtomicBool>) {
             let servers = signer.sign(vec![ns(".", "a.root-servers.net")]);
-            let keys = root.key_set();
             let with_do = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let seen = Arc::clone(&with_do);
             let server = FakeServer::serve(Box::new(move |query| {
@@ -5808,6 +5938,35 @@ mod tests {
                     .is_none(),
                 "priming keeps its links apart"
             );
+        }
+
+        /// A hint whose reply to the question for the root's keys holds an alias at the root
+        /// beside them is a hint whose answer the rules refuse, so the next hint primes. Where it is
+        /// the only hint, priming fails. The keys are the root's own and signed, so the chase would
+        /// read the key set out of the reply and judge the NS set Secure. The first version handed
+        /// the reply to the chase whole. Found by review.
+        #[tokio::test]
+        async fn a_hint_whose_keys_sit_beside_an_alias_leaves_the_next_one_to_prime() {
+            let root = crate::chase::testing::Signed::around_now(".");
+            let mut crowded = root.key_set();
+            crowded.extend(root.sign(vec![cname(".", "elsewhere.test")]));
+            let (broken, _, _) = signed_priming_keys(&root, &root, crowded.clone()).await;
+            let (honest, _, _) = signed_priming(&root, &root).await;
+            let mut namespace = Namespace::cold_in_order(
+                &[(ip(1), &broken), (ip(2), &honest)],
+                &[ip(1), ip(2)],
+                Duration::from_secs(5),
+            );
+            namespace.iteration = namespace.iteration.with_validator(validator(root.anchor()));
+            assert!(prime(&namespace).await.is_ok());
+            assert!(broken.queries() >= 1, "the broken hint was asked first");
+            assert!(honest.queries() >= 1, "the broken hint primed");
+
+            let (_broken, alone, _) = signed_priming_keys(&root, &root, crowded).await;
+            assert!(matches!(
+                prime(&alone).await,
+                Err(PrimingError::Unreachable { tried: 1 })
+            ));
         }
 
         /// With validation on, priming asks with DO and judges the root NS set with the root
@@ -6947,6 +7106,331 @@ mod tests {
                 *example.1.lock().unwrap(),
                 [(String::from("www.example.com"), RecordType::DS)]
             );
+        }
+    }
+
+    mod unwalkable {
+        use super::*;
+
+        /// The root's referral to the two servers of `example.com`, at ip(6) and ip(3).
+        async fn root() -> FakeServer {
+            FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await
+        }
+
+        /// A server whose answer for every name is an alias that owns an address as well.
+        async fn crowded() -> FakeServer {
+            FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(answer(
+                    query,
+                    vec![
+                        cname(&qname, "t.example.com"),
+                        a(&qname, Ipv4Addr::new(198, 51, 100, 1)),
+                        a("t.example.com", Ipv4Addr::new(198, 51, 100, 2)),
+                    ],
+                ))
+            }))
+            .await
+        }
+
+        /// A server of a zone whose answer is an alias that owns an address too is a server that
+        /// said nothing useful, read on the reply as it arrived, before the reader keeps the alias
+        /// and drops the address. The next server of the zone answers. The broken server is asked,
+        /// and its answer reaches neither the client nor the store. Found by review.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_crowded_answer_asks_the_next_server_of_the_zone() {
+            let (root, broken, example) = (root().await, crowded().await, example_com().await);
+            let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+            let handle = recorder.handle();
+            // A fresh namespace each round, so no store answers, until the order of the servers has
+            // put the broken one first.
+            for round in 0..40 {
+                let namespace = Namespace::new(
+                    &[(ip(1), &root), (ip(6), &broken), (ip(3), &example)],
+                    Limits::default(),
+                );
+                let resolved = metrics::with_local_recorder(&recorder, || {
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current()
+                            .block_on(namespace.resolve("www.example.com", RecordType::A))
+                    })
+                })
+                .unwrap();
+                assert_eq!(
+                    resolved.answers,
+                    vec![a("www.example.com", Ipv4Addr::new(203, 0, 113, 1))],
+                    "round {round}"
+                );
+                if broken.queries() > 0 {
+                    break;
+                }
+            }
+            assert!(broken.queries() > 0, "the broken server was never asked");
+            assert!(
+                handle
+                    .render()
+                    .contains("dns_unwalkable_answers_total{fault=\"crowded\"} 1"),
+                "{}",
+                handle.render()
+            );
+        }
+
+        /// Where every server of the zone sends such an answer, the walk fails as a zone that said
+        /// nothing useful does, and says why. The failure is the network's, so it is cached.
+        #[tokio::test]
+        async fn a_zone_of_crowded_answers_ends_unwalkable() {
+            let (root, one, two) = (root().await, crowded().await, crowded().await);
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &one), (ip(3), &two)],
+                Limits::default(),
+            );
+            let error = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, IterationError::Unwalkable { zone } if *zone == name("example.com")),
+                "{error:?}"
+            );
+            assert!(error.is_network());
+            assert_eq!(error.label(), "unwalkable");
+            assert_eq!((one.queries(), two.queries()), (1, 1));
+        }
+
+        /// The records of an alias that owns an address too, for `qname`.
+        fn crowded_at(qname: &str) -> Vec<Record<'static>> {
+            vec![
+                cname(qname, "t.example.com"),
+                a(qname, Ipv4Addr::new(198, 51, 100, 1)),
+                a("t.example.com", Ipv4Addr::new(198, 51, 100, 2)),
+            ]
+        }
+
+        /// The clean answer for `qname`.
+        fn clean_at(qname: &str) -> Vec<Record<'static>> {
+            vec![a(qname, Ipv4Addr::new(203, 0, 113, 1))]
+        }
+
+        /// What a server of [`gated`] waits for and says. `asked` is told when a query arrives,
+        /// `replied` once its reply is sent, and the reply waits for `release` where there is one,
+        /// and for `gap` after it.
+        struct Signals {
+            asked: Arc<tokio::sync::Notify>,
+            release: Option<Arc<tokio::sync::Notify>>,
+            gap: Duration,
+            replied: Arc<tokio::sync::Notify>,
+        }
+
+        /// A server that answers each query with `records` of the name asked, when its signals let
+        /// it. Two such servers order their replies by what the other did, and not by a clock.
+        async fn gated(records: fn(&str) -> Vec<Record<'static>>, signals: Signals) -> FakeServer {
+            let socket = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap());
+            let address = socket.local_addr().unwrap();
+            let queries = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&queries);
+            let signals = Arc::new(signals);
+            let udp = tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let Ok(query) = Message::parse(&buffer[..len]) else {
+                        continue;
+                    };
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    signals.asked.notify_one();
+                    let (qname, _) = asked(&query);
+                    let mut wire = Vec::new();
+                    answer(&query, records(&qname)).write(&mut wire).unwrap();
+                    let (socket, signals) = (Arc::clone(&socket), Arc::clone(&signals));
+                    tokio::spawn(async move {
+                        if let Some(release) = &signals.release {
+                            release.notified().await;
+                        }
+                        tokio::time::sleep(signals.gap).await;
+                        let _ = socket.send_to(&wire, from).await;
+                        signals.replied.notify_one();
+                    });
+                }
+            });
+            FakeServer {
+                socket: address,
+                queries,
+                tasks: [udp, tokio::spawn(async {})],
+            }
+        }
+
+        /// A hedge reads a reply whose alias chain cannot be walked as no answer, in either order.
+        /// Where the crowded reply comes from the lead, the walk waits for the second address, and
+        /// where it comes from the second, the walk waits for the lead. Each server is asked once,
+        /// and the clean answer is the one read. The first version called the crowded reply useful
+        /// because the reader keeps the alias and drops the rest, so it won the race, the walk then
+        /// refused it, the clean server was booked as asked, and the zone failed. Found by review.
+        ///
+        /// The order of the replies is held by signals, not by a clock. The crowded lead replies
+        /// once the hedge asked the second address, and the clean second after the lead's reply.
+        /// The crowded second replies at once, and the clean lead after it. The timeout is five
+        /// seconds, so no reply is late. The gap of 50 milliseconds only lets the first reply be
+        /// read before the second arrives, which is what the first version failed on. The test
+        /// passes in any order of arrival. The first version of the test held the order with delays
+        /// of 30 milliseconds. Found by review.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_crowded_reply_wins_no_hedge_in_either_order() {
+            let gap = Duration::from_millis(50);
+            for crowded_leads in [true, false] {
+                let root = root().await;
+                let [lead_asked, lead_replied, second_asked, second_replied] =
+                    std::array::from_fn(|_| Arc::new(tokio::sync::Notify::new()));
+                let (lead, second) = match crowded_leads {
+                    true => (
+                        gated(
+                            crowded_at,
+                            Signals {
+                                asked: lead_asked,
+                                release: Some(Arc::clone(&second_asked)),
+                                gap: Duration::ZERO,
+                                replied: Arc::clone(&lead_replied),
+                            },
+                        )
+                        .await,
+                        gated(
+                            clean_at,
+                            Signals {
+                                asked: second_asked,
+                                release: Some(lead_replied),
+                                gap,
+                                replied: second_replied,
+                            },
+                        )
+                        .await,
+                    ),
+                    false => (
+                        gated(
+                            clean_at,
+                            Signals {
+                                asked: lead_asked,
+                                release: Some(Arc::clone(&second_replied)),
+                                gap,
+                                replied: lead_replied,
+                            },
+                        )
+                        .await,
+                        gated(
+                            crowded_at,
+                            Signals {
+                                asked: second_asked,
+                                release: None,
+                                gap: Duration::ZERO,
+                                replied: second_replied,
+                            },
+                        )
+                        .await,
+                    ),
+                };
+                let mut namespace = Namespace::new(
+                    &[(ip(1), &root), (ip(6), &lead), (ip(3), &second)],
+                    Limits::default(),
+                );
+                namespace.iteration.client =
+                    UpstreamClient::new().with_timeout(Duration::from_secs(5));
+                // The lead, ns1 at ip(6), is hedged after 30 milliseconds, three times its average.
+                let now = std::time::Instant::now();
+                let health = &namespace.iteration.health;
+                health.record(IpAddr::V4(ip(6)), Duration::from_millis(10), now);
+                health.record(IpAddr::V4(ip(3)), Duration::from_millis(20), now);
+
+                let resolved = namespace
+                    .resolve("www.example.com", RecordType::A)
+                    .await
+                    .unwrap_or_else(|error| panic!("crowded lead {crowded_leads}: {error:?}"));
+
+                assert_eq!(
+                    resolved.answers,
+                    clean_at("www.example.com"),
+                    "crowded lead {crowded_leads}"
+                );
+                assert_eq!(
+                    (lead.queries(), second.queries()),
+                    (1, 1),
+                    "crowded lead {crowded_leads}"
+                );
+            }
+        }
+
+        /// A reply is walked as far as the reader reads it. A target outside the zone is where the
+        /// walk asks again, so what the reply says about it is not read, and a crowded name there
+        /// costs nothing: the server of that zone answers it. A question for every type reads the
+        /// name of an ordinary CNAME alone, so a crowded name behind it costs nothing either. The
+        /// first version read every name the reply held, and failed the zone over records the reader
+        /// never read. Found by review.
+        #[tokio::test]
+        async fn a_reply_is_walked_as_far_as_the_reader_reads_it() {
+            let root = FakeServer::serve(Box::new(|query| {
+                let (qname, _) = asked(query);
+                Some(match qname.ends_with("other.test") {
+                    true => referral(query, "other.test", &[("ns.other.test", Some(ip(3)))]),
+                    false => referral(query, "example.com", &[("ns1.example.com", Some(ip(6)))]),
+                })
+            }))
+            .await;
+            let example = FakeServer::serve(Box::new(|query| {
+                let (qname, qtype) = asked(query);
+                Some(match qtype {
+                    RecordType::ANY => answer(
+                        query,
+                        vec![
+                            cname(&qname, "t.example.com"),
+                            cname("t.example.com", "u.example.com"),
+                            a("t.example.com", Ipv4Addr::new(198, 51, 100, 2)),
+                        ],
+                    ),
+                    _ => answer(
+                        query,
+                        vec![
+                            cname(&qname, "www.other.test"),
+                            cname("www.other.test", "x.test"),
+                            a("www.other.test", Ipv4Addr::new(198, 51, 100, 9)),
+                        ],
+                    ),
+                })
+            }))
+            .await;
+            let other = FakeServer::serve(Box::new(|query| {
+                Some(answer(
+                    query,
+                    vec![a("www.other.test", Ipv4Addr::new(203, 0, 113, 7))],
+                ))
+            }))
+            .await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &example), (ip(3), &other)],
+                Limits::default(),
+            );
+
+            let resolved = namespace
+                .resolve("www.example.com", RecordType::A)
+                .await
+                .unwrap();
+            assert_eq!(
+                resolved.answers,
+                vec![
+                    cname("www.example.com", "www.other.test"),
+                    a("www.other.test", Ipv4Addr::new(203, 0, 113, 7)),
+                ]
+            );
+            let any = namespace
+                .resolve("www.example.com", RecordType::ANY)
+                .await
+                .unwrap();
+            assert_eq!(any.answers, vec![cname("www.example.com", "t.example.com")]);
         }
     }
 

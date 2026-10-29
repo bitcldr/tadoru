@@ -417,6 +417,7 @@ These count the work of the recursive mode, which asks the authoritative servers
 | `dns_minimisation_fallbacks_total`   | counter |        | Times a shortened name failed and the whole name was sent once       |
 | `dns_hedged_queries_total`           | counter |        | Questions also sent to a second server because the first was slow    |
 | `dns_lame_answers_total`             | counter |        | Answers from a server that does not hold the zone it was asked about |
+| `dns_unwalkable_answers_total`       | counter | `fault` | Answers from a name server whose alias chain cannot be walked: `ambiguous` for two links at one name, `crowded` for a name that is an alias and owns other data. The next server of the zone is asked |
 | `dns_all_lame_total`                 | counter |        | Times every server of a zone answered that way                       |
 | `dns_throttled_addresses_total`      | counter |        | Server addresses put to rest for a minute after three silent replies |
 | `dns_case_mismatches_total`          | counter |        | Replies whose question came back in another letter case than sent    |
