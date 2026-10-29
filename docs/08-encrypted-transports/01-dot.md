@@ -448,6 +448,22 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       TLS 1.2 ticket keeps the master secret, so a TLS 1.2 client can resume a session of any age,
       against RFC 9325 section 3.4. A test holds a session past the bound to a full handshake.
       Found by the review of the TLS of the management API (ADR-100).
+- [ ] Bound the whole life of a chain of TLS 1.3 resumptions of DoT and DoH. Each ticket ends 12
+      hours after its handshake, but a client that resumes inside every 12 hours never makes a
+      full handshake, and RFC 8446 section 4.6.1 recommends a limit on the chain. Each resumption
+      runs a new key exchange, which RFC 9325 section 3.4 asks for. Today a new certificate and a
+      restart end the chain. tokio-rustls gives no hook between the ClientHello and the ticket that
+      could carry the time of the first handshake (ADR-175).
+- [ ] Limit the sessions that one peer, or one rate of full handshakes, can store in the store of
+      DoT and DoH. Each full handshake stores one session, so one peer that never resumes, or a
+      flood of new clients, pushes out every other session, and each client that returns pays one
+      full handshake (ADR-175). The counter `dns_tls_sessions_evicted_total` shows it.
+- [ ] For the machine of phase 10 (ADR-100): the ring ticketer of the doors of the API changes its
+      key only when a ticket is used, so after a quiet stretch an old key still opens a TLS 1.3
+      ticket of any age, against the rule of RFC 9325 section 3.4 that old ticket keys are
+      destroyed (ADR-175). This task belongs in `10-web-console/01-console-listener.md`, which the
+      other machine owns. The other machine must copy this line into that file. This line stays
+      here until it does.
 
 ## Testing
 
