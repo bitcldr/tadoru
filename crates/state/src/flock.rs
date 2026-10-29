@@ -1,4 +1,5 @@
-//! The `flock` of an empty lock file in the state root, such as `prune.lock`.
+//! The `flock` of an empty lock file in the state root, which `prune.lock`, `auth.gate` and
+//! `auth.lock` share.
 //!
 //! The kernel lets a hold go when the last open file description of it closes. That is the end of
 //! the process that holds it, by any means, unless the process forked after it took the hold: a
@@ -46,6 +47,8 @@ pub(crate) struct LockFile {
 pub(crate) enum Hold {
     /// Shared, waiting for an exclusive hold.
     Shared,
+    /// Shared, with no wait.
+    SharedNow,
     /// Exclusive, waiting for every hold.
     Exclusive,
     /// Exclusive, with no wait.
@@ -265,12 +268,14 @@ pub(crate) fn hold(
         };
         let locked = regular(&file, &path, lock)?;
         let operation = match how {
-            Hold::Shared => FlockOperation::NonBlockingLockShared,
+            Hold::Shared | Hold::SharedNow => FlockOperation::NonBlockingLockShared,
             Hold::Exclusive | Hold::ExclusiveNow => FlockOperation::NonBlockingLockExclusive,
         };
         match rustix::fs::flock(&file, operation) {
             Ok(()) => {}
-            Err(rustix::io::Errno::WOULDBLOCK) if how == Hold::ExclusiveNow => {
+            Err(rustix::io::Errno::WOULDBLOCK)
+                if matches!(how, Hold::SharedNow | Hold::ExclusiveNow) =>
+            {
                 return Ok(Found::Busy);
             }
             Err(rustix::io::Errno::WOULDBLOCK) => {
@@ -287,7 +292,7 @@ pub(crate) fn hold(
                     lock.noun
                 );
                 let blocking = match how {
-                    Hold::Shared => FlockOperation::LockShared,
+                    Hold::Shared | Hold::SharedNow => FlockOperation::LockShared,
                     Hold::Exclusive | Hold::ExclusiveNow => FlockOperation::LockExclusive,
                 };
                 rustix::fs::flock(&file, blocking)

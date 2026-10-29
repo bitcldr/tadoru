@@ -1808,14 +1808,19 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     use std::path::Component;
 
     // The locks of the node: their holders hold an inode, and a file put back over one is another
-    // lock (ADR-151). No archive that this writes holds them.
+    // lock (ADR-151, ADR-176). No archive that this writes holds them.
     let plain: PathBuf = path
         .components()
         .filter(|part| !matches!(part, Component::CurDir))
         .collect();
-    if [crate::prune_lock::FILE, crate::owner::FILE]
-        .iter()
-        .any(|lock| plain == Path::new(lock))
+    if [
+        crate::prune_lock::FILE,
+        crate::owner::FILE,
+        crate::auth_lock::FILE,
+        crate::auth_lock::GATE,
+    ]
+    .iter()
+    .any(|lock| plain == Path::new(lock))
     {
         return Err(StoreError::failed(
             "checking the archive",
@@ -3889,7 +3894,14 @@ mod tests {
 
         let archive = dir.path().join("backup.tar.gz");
         let backed = write(&what, &archive).unwrap();
-        for name in ["prune.lock", "./prune.lock", "owner.sqlite"] {
+        for name in [
+            "prune.lock",
+            "./prune.lock",
+            "owner.sqlite",
+            "auth.lock",
+            "./auth.lock",
+            "auth.gate",
+        ] {
             let mut manifest = backed.manifest.clone();
             let mut planted = manifest.entries[0].clone();
             planted.path = PathBuf::from(name);

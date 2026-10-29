@@ -13,6 +13,7 @@
 //! See `docs/03-config-store-and-api/08-state-stores.md`.
 
 pub mod auth;
+pub mod auth_lock;
 pub mod backup;
 pub mod control;
 pub mod error;
