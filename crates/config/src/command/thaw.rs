@@ -796,7 +796,7 @@ impl ConfigManager {
         thaw: &ThawRecord,
         generation: &crate::generation::ConfigGeneration,
     ) -> Result<Waits, String> {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if FAIL_THAW_APPEND.with(|fail| fail.replace(false)) {
             return Err("a write that fails, for a test".to_string());
         }
@@ -1065,7 +1065,7 @@ thread_local! {
     };
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Set by a test to fail the next append of a thaw.
     pub(super) static FAIL_THAW_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1073,10 +1073,16 @@ thread_local! {
 
 /// Fail the next append of a thaw on this thread, for a test of the binary, which cannot fill a
 /// disk.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn fail_next_thaw_append_for_tests() {
     FAIL_THAW_APPEND.with(|fail| fail.set(true));
 }
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn fail_next_thaw_append_for_tests() {}
 
 /// The text of `document`, the `records.zone` of `read`, with the serial of its SOA record moved to
 /// `serial` and nothing else changed ([`zone::Document::apply`]): the thaw with `--serial-bump` and

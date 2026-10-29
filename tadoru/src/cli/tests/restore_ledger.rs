@@ -6,7 +6,9 @@
 
 use std::time::{Duration, Instant};
 
-use super::restore_era::{archive_with_no_ledger, the_mark_refuses};
+use super::restore_era::archive_with_no_ledger;
+#[cfg(debug_assertions)]
+use super::restore_era::the_mark_refuses;
 use super::*;
 
 /// The wall time of the frame of the process after a restore.
@@ -91,6 +93,7 @@ fn first_process(root: &Path, tags: &[&str]) -> state::LedgerCounts {
 
 /// The version of the ledger under `state_root`, read through a connection that reads alone and
 /// runs no migration, so the read leaves the version as it found it (review L2TF-002).
+#[cfg(debug_assertions)]
 fn version_of(state_root: &Path) -> u32 {
     state::control::testing::version_read_only(state_root).unwrap()
 }
@@ -102,6 +105,7 @@ fn version_of(state_root: &Path) -> u32 {
 /// this build would migrate the ledger, so the test writes the archive from a copy, as the test of
 /// migrations 11 and 12 in `restore_era.rs` does, and checks it at `version` once staged (review
 /// L2T-001).
+#[cfg(debug_assertions)]
 fn archive_at(
     dir: &Path,
     roots: &Roots,
@@ -172,6 +176,7 @@ fn archive_at(
 /// restore opens it, shows the file that the restore installed, read by a store that migrates
 /// nothing (review L2TF-001). Breaks: a migration 14 that stamps the rows of an old archive, and
 /// a restore that puts the staged ledger in place without migrating it.
+#[cfg(debug_assertions)]
 #[test]
 fn archives_before_15_come_in_as_they_were() {
     use state::backup::stops::{Side, stop_at};
@@ -228,6 +233,7 @@ fn an_archive_with_no_ledger_keeps_the_stamps_here() {
 /// A restore that stops right before or right after `control.sqlite` is in place: the mark stands,
 /// and the ledger in place holds the stamps here or those of the archive. A rerun of the same
 /// archive finishes, and the first process holds and caps the archive's stamps.
+#[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_at_the_ledger_leaves_stamps_the_next_process_holds() {
     use state::backup::stops::{Side, stop_at};
@@ -265,6 +271,7 @@ fn a_restore_that_stops_at_the_ledger_leaves_stamps_the_next_process_holds() {
 /// The rows of an old ledger, in the SQL of migration 12: 1,500 updates that finished, an ACME add
 /// that no removal let go, an add that its removal let go, with that removal, and a sweep of aging
 /// that made a revision, which the prune never takes.
+#[cfg(debug_assertions)]
 const AT_12: &str = "
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
     INSERT INTO commands (id, origin, summary, state, received_at, finished_at)
@@ -286,6 +293,7 @@ const AT_12: &str = "
 ";
 
 /// A count of the ledger under `root` by the condition `condition`.
+#[cfg(debug_assertions)]
 fn count(root: &Path, condition: &str) -> i64 {
     let control = state::ControlStore::open(root).unwrap();
     let connection = control.lock_for_tests();
@@ -300,6 +308,7 @@ fn count(root: &Path, condition: &str) -> i64 {
 
 /// The rows that the ledger batches of `rounds` deleted and stamped, summed over its events, and
 /// the phase of the start hold of each of those events (review L2CA-004).
+#[cfg(debug_assertions)]
 fn ledger_of(
     rounds: &config::command::Rounds,
 ) -> (usize, usize, Vec<Option<config::command::HoldPhase>>) {
@@ -328,6 +337,7 @@ fn ledger_of(
 /// take the old rows, and the held add and the commands with a revision stay, the sweep of aging
 /// among them (review L2CA-002). Breaks: the cap of 1,000 rows of a batch, a held add taken, a
 /// hold that is never in force, and a prune that takes a command with a revision.
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     let (dir, roots) = adopted();

@@ -26,14 +26,15 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 
 #[cfg(test)]
 mod start_tests;
 
-/// Outside the tests and the feature `test-support`, a gate does nothing.
-#[cfg(not(any(test, feature = "test-support")))]
+/// Outside the tests, and outside the feature `test-support` in a build with debug assertions, a
+/// gate does nothing.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
 pub(crate) mod gate {
     /// Where a gate holds the writer, in a build that has none.
     #[derive(Debug, Clone, Copy)]

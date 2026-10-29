@@ -242,7 +242,7 @@ distinct question and removes a whole class of surprise.
 - [x] Join a flight at every point around the send of its answer, in `resolver` against a table
       written by hand, and in `pipeline` for a query with DO and no validator and for a plain
       query whose answer has a lifetime of zero. The `test-flight` feature of `resolver` opens
-      the hook to the tests of `pipeline`.
+      the hook to the tests of `pipeline`, in a build with debug assertions.
 
 ## Testing
 
@@ -272,7 +272,7 @@ distinct question and removes a whole class of surprise.
   query that ends or panics before its leader sends fails such a test at once,
   rather than leaving it to wait for a hook that never runs. The
   `test-flight` feature of `resolver` opens the hook to the tests of
-  `pipeline`.
+  `pipeline`, in a build with debug assertions.
 - **The counters count what a client read.** A table written by hand covers
   the server's own lookup, a client that leads and reads or gives up, a prefetch
   alone, a client that joins a prefetch and reads or gives up, a client that

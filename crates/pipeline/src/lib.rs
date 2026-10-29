@@ -22246,6 +22246,7 @@ mod tests {
 
     /// The recursive route is not asked at all, and it still counts as a route that validates. It
     /// talks to the authoritative servers themselves, so there is no middle box to strip anything.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_recursive_route_is_not_probed() {
         let root = resolver::testing::Signed::around_now(".");
@@ -25367,6 +25368,7 @@ mod tests {
     /// sent the answer and not yet left, which the hook of `resolver::InFlight` holds open: the
     /// leader's task waits in it, on a thread of its own, until the second query has its answer.
     /// It returns once the leader has left, so a query the caller asks next leads a new flight.
+    #[cfg(debug_assertions)]
     async fn ask_at_the_send(
         service: &Arc<DnsService>,
         query: &[u8],
@@ -25444,6 +25446,7 @@ mod tests {
     /// The helper above fails at once where the first query ends before its leader sends. A panic
     /// in the leader's task does that, and so does an answer that never reaches the flight. The
     /// helper otherwise waited for a hook that never runs.
+    #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[should_panic(expected = "the first query ended before its leader sent")]
     async fn a_first_query_that_ends_before_its_send_fails_at_once() {
@@ -25458,6 +25461,7 @@ mod tests {
     /// answer it. One that joins after the leader sent its answer and before the leader left gets
     /// that answer. It got SERVFAIL while the flight sent on a broadcast channel, which a waiter
     /// that subscribed after the send never heard.
+    #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_dnssec_query_that_joins_after_the_send_gets_the_answer() {
         let (upstream, asked) = counting_upstream([203, 0, 113, 66]).await;
@@ -25486,6 +25490,7 @@ mod tests {
 
     /// A plain query whose answer the leader did not store, here for a lifetime of zero. Its
     /// second look in the cache finds nothing, and the flight answers it.
+    #[cfg(debug_assertions)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_plain_query_that_joins_after_an_unstored_send_gets_the_answer() {
         let owner = Name::parse(b"\x07example\x03com\x00", 0)
@@ -30007,6 +30012,9 @@ mod tests {
         }
     }
 
+    // Its tests route the queries of a walk to servers on loopback, through a hook that a build
+    // without debug assertions does not hold.
+    #[cfg(debug_assertions)]
     mod recursing {
         use super::*;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32789,6 +32797,7 @@ mod tests {
 
         /// A denial above is named where the walk would answer the name from it, and not in the
         /// forwarding mode, which reads the name alone.
+        #[cfg(debug_assertions)]
         #[tokio::test]
         async fn a_denial_above_is_named_where_the_walk_reads_it() {
             let (root, _) = super::recursing::fake_root().await;
@@ -32963,6 +32972,7 @@ mod tests {
         ///
         /// A plain test rather than `#[tokio::test]`, because the recorder is installed for this
         /// thread and the runtime has to run inside it.
+        #[cfg(debug_assertions)]
         #[test]
         fn a_flush_reaches_every_store_and_is_not_an_eviction() {
             let tally = Tally::default();
@@ -34262,6 +34272,7 @@ mod tests {
 
         /// An upstream that answers every name with an address and code 6, where the query
         /// carries an OPT record. It counts the replies that carried the code.
+        #[cfg(debug_assertions)]
         async fn coding_upstream() -> (Upstream, Arc<AtomicUsize>) {
             let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0))
                 .await
@@ -34301,6 +34312,7 @@ mod tests {
         /// in the recursive mode. The answer is built from records alone, and the option comes
         /// from this server. A code passed on would say something of an answer this server did
         /// not judge.
+        #[cfg(debug_assertions)]
         #[tokio::test]
         async fn an_upstream_code_never_reaches_the_client() {
             // The query with OPT goes first, so that it reaches the upstream and not the cache.
@@ -35597,6 +35609,9 @@ mod tests {
     }
 
     /// The route of a stub zone (`09-authoritative-zones/07-zone-types.md`).
+    // Its tests route the queries of a walk to servers on loopback, through a hook that a build
+    // without debug assertions does not hold.
+    #[cfg(debug_assertions)]
     mod stub_route {
         use super::*;
         use std::sync::atomic::{AtomicUsize, Ordering};

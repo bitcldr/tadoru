@@ -1642,8 +1642,8 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
 }
 
 /// What the tests of another crate need of the account store. Only the feature `test-support`
-/// builds it.
-#[cfg(feature = "test-support")]
+/// builds it, and only in a build with debug assertions.
+#[cfg(all(debug_assertions, feature = "test-support"))]
 pub mod testing {
     use std::path::Path;
 
@@ -1672,6 +1672,11 @@ pub mod testing {
             .map_err(|error| StoreError::failed("breaking a table", &error))
     }
 }
+
+/// A build without debug assertions holds no module above. A twin of its name makes such a build fail to
+/// compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+mod testing {}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

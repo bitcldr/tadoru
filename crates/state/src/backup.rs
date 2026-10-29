@@ -1648,11 +1648,11 @@ mod hooks {
 
 /// The points where a test of another crate stops the files of a restore, as a crash would there:
 /// right before or right after the file of one path is put in place. Only the feature
-/// `test-support` builds them, and only the tests of `tadoru` turn that on, so an ordinary build
-/// of the binary has none. A build with `--all-targets` builds those tests, and so the stops too,
-/// which nothing outside a test sets (F4-006). Review asked for a stop inside the real loop of the
+/// `test-support` builds them, and only in a build with debug assertions. Only the tests of
+/// `tadoru` turn the feature on, so an ordinary build of the binary has none, and a release build
+/// of `--all-targets` has none either (F4-006). Review asked for a stop inside the real loop of the
 /// files (E4C-004).
-#[cfg(feature = "test-support")]
+#[cfg(all(debug_assertions, feature = "test-support"))]
 pub mod stops {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
@@ -1693,8 +1693,9 @@ pub mod stops {
     }
 }
 
-/// Outside the feature `test-support`, the stops of the files do nothing.
-#[cfg(not(feature = "test-support"))]
+/// Outside the feature `test-support`, or in a build without debug assertions, the stops of the
+/// files do nothing.
+#[cfg(not(all(debug_assertions, feature = "test-support")))]
 mod stops {
     use std::path::Path;
 

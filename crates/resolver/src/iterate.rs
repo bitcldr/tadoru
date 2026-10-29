@@ -105,7 +105,7 @@ pub struct Iteration {
     fence: Option<Arc<[Name<'static>]>>,
     /// Where a query to one address goes. Every name server listens on port 53, and a test sends
     /// the query to a server of its own instead.
-    #[cfg(any(test, feature = "test-routes"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
     routes: Vec<(IpAddr, SocketAddr)>,
 }
 
@@ -375,7 +375,7 @@ impl Iteration {
             bound: None,
             outside: None,
             fence: None,
-            #[cfg(any(test, feature = "test-routes"))]
+            #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
             routes: Vec::new(),
         }
     }
@@ -491,11 +491,20 @@ impl Iteration {
     ///
     /// For a test that serves a namespace on loopback, which the walk never asks, so it names its
     /// servers by documentation addresses and routes them here. Built only for this crate's own
-    /// tests and under the `test-routes` feature, which only a dev-dependency turns on.
-    #[cfg(any(test, feature = "test-routes"))]
+    /// tests and under the `test-routes` feature in a build with debug assertions, which only a
+    /// dev-dependency turns on.
+    #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
     #[must_use]
     pub fn with_route(mut self, address: IpAddr, socket: SocketAddr) -> Self {
         self.routes.push((address, socket));
+        self
+    }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-routes"))]
+    #[allow(dead_code)]
+    fn with_route(self) -> Self {
         self
     }
 
@@ -2883,7 +2892,7 @@ impl Iteration {
 
     /// Where a query to `address` goes.
     pub(crate) fn socket(&self, address: IpAddr) -> SocketAddr {
-        #[cfg(any(test, feature = "test-routes"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-routes")))]
         if let Some((_, route)) = self.routes.iter().find(|(from, _)| *from == address) {
             return *route;
         }

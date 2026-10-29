@@ -75,6 +75,7 @@ fn a_cut_past_the_highest_sequence_of_the_ledger_is_refused() {
 
 /// The update that adds a TXT record of three strings of 200 octets at `<label>.example.test`, so
 /// its frame is about five times as long as the frame of [`add`].
+#[cfg(debug_assertions)]
 fn add_text(label: &str) -> Update<'static> {
     let mut owner = vec![u8::try_from(label.len()).unwrap()];
     owner.extend_from_slice(label.as_bytes());
@@ -97,6 +98,7 @@ fn add_text(label: &str) -> Update<'static> {
 /// refuses that frame, and takes the small one. The cut is then made, and its file holds the
 /// header of the cut and the octets of frames 1 and 2 as the old file holds them. A start serves
 /// the zone, replays the kept frames past the floor, and an update lands at 3.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_keeps_a_frame_past_the_bound_of_the_writer() {
     for (case, large, floor) in [

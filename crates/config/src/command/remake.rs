@@ -891,7 +891,7 @@ impl Work {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// The step of ADR-079 at which a test makes the next cut or remake of this thread fail.
     static FAIL_STEP: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
@@ -903,15 +903,21 @@ thread_local! {
 /// journal, inside the transaction of the record, as a ledger that fails before its commit does.
 /// At step 3 the move of the old journal aside fails. At step 5 the record in place lands, and
 /// the step fails after it. No other step takes it.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn fail_journal_step_for_tests(step: u8) {
     FAIL_STEP.with(|fail| fail.set(Some(step)));
 }
 
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn fail_journal_step_for_tests() {}
+
 /// Whether a test asked step `step` of the next cut or remake to fail, which takes the request.
 /// Never in a build without the hook.
 fn step_fails_for_a_test(step: u8) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     {
         FAIL_STEP.with(|fail| {
             let asked = fail.get() == Some(step);
@@ -921,7 +927,7 @@ fn step_fails_for_a_test(step: u8) -> bool {
             asked
         })
     }
-    #[cfg(not(any(test, feature = "test-support")))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     {
         let _ = step;
         false

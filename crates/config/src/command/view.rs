@@ -536,10 +536,16 @@ impl ConfigManager {
 
     /// Publish `view` in place of the one the applier built, for the tests of a reader. The next
     /// writer builds its own again.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn publish_view_for_tests(&self, view: ZoneView) {
         self.view.store(Some(Arc::new(view)));
     }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn publish_view_for_tests(&self) {}
 }
 
 impl ZoneView {
@@ -547,7 +553,7 @@ impl ZoneView {
     /// stopped, or states that do not read. The inputs of the versions of the records are those of
     /// `inputs_of`, so a zone has a version only where that view gives it its inputs. With no
     /// view, no zone has a version. The next writer builds the view again.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn for_tests(
         snapshot: Arc<crate::live::Snapshot>,
         zones: Result<BTreeMap<zone::ZoneId, ZoneStatus>, Arc<str>>,
@@ -562,6 +568,12 @@ impl ZoneView {
             heads: inputs_of.map(|view| view.heads.clone()).unwrap_or_default(),
         }
     }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn for_tests() {}
 }
 
 /// A value behind a lock that counts each time a writer takes it to change it, so the applier

@@ -62,7 +62,7 @@ pub struct InFlight<T> {
     /// Whether this one feeds the coalescing metrics. The pipeline's does. Root priming has one of
     /// its own with one slot, and its gauge of one or zero would overwrite the pipeline's.
     counted: bool,
-    #[cfg(any(test, feature = "test-flight"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-flight")))]
     after_send: AfterSend,
     /// Every join, the leaders' included, so a test can count how often a caller joined.
     #[cfg(test)]
@@ -226,7 +226,7 @@ impl<T> InFlight<T> {
             asking: Mutex::new(HashMap::new()),
             limit,
             counted: true,
-            #[cfg(any(test, feature = "test-flight"))]
+            #[cfg(any(test, all(debug_assertions, feature = "test-flight")))]
             after_send: AfterSend(Mutex::new(None)),
             #[cfg(test)]
             joins: std::sync::atomic::AtomicUsize::new(0),
@@ -367,7 +367,7 @@ impl<T> Leader<T> {
     pub fn finish(self, answer: T) {
         self.asking.tally.answered.store(true, Ordering::Relaxed);
         self.asking.answer.send_modify(|slot| *slot = Some(answer));
-        #[cfg(any(test, feature = "test-flight"))]
+        #[cfg(any(test, all(debug_assertions, feature = "test-flight")))]
         self.flight.after_send.run();
         // `self` is dropped here, which forgets the question.
     }
@@ -380,10 +380,10 @@ impl<T> Drop for Leader<T> {
 }
 
 /// What a test runs inside the next leader's finish, after the send and before the leader leaves.
-#[cfg(any(test, feature = "test-flight"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-flight")))]
 struct AfterSend(Mutex<Option<Box<dyn FnOnce() + Send>>>);
 
-#[cfg(any(test, feature = "test-flight"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-flight")))]
 impl AfterSend {
     fn run(&self) {
         let hook = locked(&self.0).take();
@@ -393,21 +393,29 @@ impl AfterSend {
     }
 }
 
-#[cfg(any(test, feature = "test-flight"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-flight")))]
 impl std::fmt::Debug for AfterSend {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("AfterSend")
     }
 }
 
-#[cfg(any(test, feature = "test-flight"))]
+#[cfg(any(test, all(debug_assertions, feature = "test-flight")))]
 impl<T> InFlight<T> {
     /// Run `hook` once, in the next leader's finish, after its answer went out and before it
     /// leaves. A test joins there, which no ordering of tasks can arrange. Only in tests, and with
-    /// the `test-flight` feature for the tests of the pipeline.
+    /// the `test-flight` feature in a build with debug assertions, for the tests of the pipeline.
     pub fn after_send(&self, hook: impl FnOnce() + Send + 'static) {
         *locked(&self.after_send.0) = Some(Box::new(hook));
     }
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-flight"))]
+impl<T> InFlight<T> {
+    #[allow(dead_code)]
+    fn after_send(&self) {}
 }
 
 #[cfg(test)]

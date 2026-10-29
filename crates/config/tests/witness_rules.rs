@@ -5,6 +5,8 @@
 //! the two copies to one answer at the edges of the circle (RS-005).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+// The seam it uses is not in a build without debug assertions.
+#![cfg(debug_assertions)]
 
 use std::time::SystemTime;
 

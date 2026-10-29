@@ -53,7 +53,8 @@ arc-swap.workspace = true
 [features]
 # The hooks that make a pass that somebody asked for panic or wait, for the tests of the route
 # that refreshes every source. Off in every build that does not build the tests of `api`, the
-# release binary among them.
+# release binary among them. A build of `--all-targets` turns it on, and the hooks need debug
+# assertions as well, so no release build holds them.
 test-support = []
 
 [dev-dependencies]

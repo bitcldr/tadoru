@@ -40,7 +40,8 @@ rustix.workspace = true
 # processes through the variables `TADORU_TEST_QUERY_LOG_GATE` and
 # `TADORU_TEST_QUERY_LOG_GATE_ROOT` for the tests of the binary, which a build without
 # `debug_assertions` never reads. Off in an ordinary build of the binary. A build with
-# `--all-targets` turns it on, because it builds the tests of `tadoru` too.
+# `--all-targets` turns it on, because it builds the tests of `tadoru` too, and every hook needs
+# debug assertions as well, so no release build holds one.
 test-support = []
 
 [dev-dependencies]

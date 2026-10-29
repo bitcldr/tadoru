@@ -1290,7 +1290,7 @@ impl ConfigManager {
 
     /// Note that zone `zone` is due for a checkpoint now, for a test of the binary, which cannot
     /// send a thousand updates.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn note_due_for_tests(&self, zone: &zone::ZoneId) {
         let place = self.journal_head(zone).map_or(
             state::JournalPlace {
@@ -1315,6 +1315,12 @@ impl ConfigManager {
                 },
             );
     }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn note_due_for_tests(&self) {}
 
     /// Note each zone of `zones` whose journal holds more past its base than a checkpoint lets
     /// stand under revision `revision`, so a restart does not forget a checkpoint that was due.
@@ -1432,7 +1438,7 @@ impl ConfigManager {
 
     /// Make the limits of the triggers `transactions` and `bytes`, for a test that cannot send a
     /// thousand updates.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn set_checkpoint_limits_for_tests(&self, transactions: u64, bytes: u64) {
         let mut checkpoints = self
             .checkpoints
@@ -1441,6 +1447,12 @@ impl ConfigManager {
         checkpoints.limits.transactions = transactions;
         checkpoints.limits.bytes = bytes;
     }
+
+    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
+    /// fail to compile where the gate is lost (`04-command-write-path.md`).
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn set_checkpoint_limits_for_tests(&self) {}
 
     /// Make the bound that a read of the gauge settles past `settle`, for a test that counts the
     /// reads of samples a few milliseconds apart.

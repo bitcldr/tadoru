@@ -621,6 +621,7 @@ pub(super) fn the_mark_refuses(roots: &Roots, dir: &Path) {
 /// the era moves, and its rows answer again through the store, which reads no mark. A rerun of
 /// the same archive closes them, once. Review found the mark and the files written by the test
 /// rather than by the restore (E4C-004).
+#[cfg(debug_assertions)]
 #[test]
 fn a_restore_that_stops_among_its_files_is_finished_by_a_rerun() {
     use state::backup::stops::{Side, stop_at};
@@ -736,6 +737,7 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
 /// An archive whose ledger an older build wrote, at migration 10 or 11, with a settled row: the
 /// restore migrates the staged copy, puts it in place, and closes the row at era 2. Review asked
 /// for the restore of such an archive, not only of such a store (E4N-005).
+#[cfg(debug_assertions)]
 #[test]
 fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
     for migrations in [10, 11] {

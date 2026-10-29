@@ -751,6 +751,7 @@ mod tests {
     /// queued one, one being applied and an abandoned one included, and runs the due checkpoint
     /// once the queue is empty. Its preflight blocks until the test has every answer, so a timer
     /// that ran first would leave the updates waiting for the lock past the time of the test.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn the_timer_gives_way_to_the_queue_of_the_query_path() {
         let home = || zone::ZoneId::new("home-arpa").unwrap();
@@ -854,6 +855,7 @@ mod tests {
     /// A manager whose zone `home.arpa` took one update and is due for a checkpoint, with the
     /// revision before it. Its zones hook blocks the next update while `held` is set, until
     /// `release` gets a message, and says on `entered` that it blocks.
+    #[cfg(debug_assertions)]
     async fn due_zone() -> (
         tempfile::TempDir,
         Arc<ConfigManager>,
@@ -884,6 +886,7 @@ mod tests {
     }
 
     /// The timer of `manager` with a short tick, and what its ticks saw of `queue`.
+    #[cfg(debug_assertions)]
     fn timer_of(
         manager: &Arc<ConfigManager>,
         queue: &UpdateQueue,
@@ -914,6 +917,7 @@ mod tests {
     }
 
     /// Wait until `live` is past `before`, or ten seconds.
+    #[cfg(debug_assertions)]
     async fn past(live: &Live, before: u64) {
         let started = std::time::Instant::now();
         while live.revision() == before && started.elapsed() < std::time::Duration::from_secs(10) {
@@ -922,6 +926,7 @@ mod tests {
     }
 
     /// A request of `home.arpa` in `queue`, with `wait` before its deadline.
+    #[cfg(debug_assertions)]
     fn queued(
         queue: &UpdateQueue,
         wait: std::time::Duration,
@@ -941,6 +946,7 @@ mod tests {
     /// tick in that time sees the queue busy, and no checkpoint runs. A later tick waits for the
     /// lock that the update holds, so the test sees one. The checkpoint runs once the update is
     /// answered.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn an_update_being_applied_holds_the_timer_back() {
         let (_dir, manager, live, before, held, release, entered) = due_zone().await;
@@ -978,6 +984,7 @@ mod tests {
     /// An abandoned request holds its place while it waits in the channel: each tick before the
     /// loop starts sees the queue busy, and no checkpoint runs. The loop drops it, which gives the
     /// place back, and the checkpoint runs.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn an_abandoned_request_holds_its_place_until_it_is_dropped() {
         let (_dir, manager, live, before, _held, _release, _entered) = due_zone().await;
