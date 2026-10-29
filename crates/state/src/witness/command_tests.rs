@@ -1,12 +1,25 @@
 //! The kinds `accept` and `raise` of the table of transitions (ADR-194 Decision 2).
 
-use super::tests::{audited, refusal, row, served, store};
+use super::tests::{EXPIRE, audited, refusal, row, served, store};
 use super::*;
 
 const HALF: u32 = 1 << 31;
 
+/// `row` as an `accept` or a `raise` carries it: with no EXPIRE, so the row keeps the one that it
+/// served. The command states one, so a new row has a deadline.
+fn kept(row: WitnessRow) -> WitnessRow {
+    WitnessRow {
+        max_expire: None,
+        ..row
+    }
+}
+
 fn accept(row: WitnessRow, head: FreezeHead) -> WitnessWrite {
-    WitnessWrite::Accept { row, head }
+    WitnessWrite::Accept {
+        row: kept(row),
+        head,
+        stated_expire: Some(EXPIRE),
+    }
 }
 
 /// A raised row: a serial, no digest, served.
@@ -18,7 +31,11 @@ fn raised(first: u32, serial: u32) -> WitnessRow {
 }
 
 fn raise(row: WitnessRow, head: FreezeHead) -> WitnessWrite {
-    WitnessWrite::Raise { row, head }
+    WitnessWrite::Raise {
+        row: kept(row),
+        head,
+        stated_expire: Some(EXPIRE),
+    }
 }
 
 /// The problem of each refusal of `writes` one by one, each as an audited command.
@@ -55,7 +72,8 @@ fn a_raise_moves_w_ahead_with_room_for_one_more_step() {
         assert!(problem.contains(said), "{problem}");
     }
     audited(&store, &[raise(raised(0, HALF - 2), FreezeHead::NotFrozen)]).unwrap();
-    assert_eq!(store.read_all().unwrap().rows, [raised(0, HALF - 2)]);
+    // A raise keeps the EXPIRE of the row, and a new row holds none (ADR-195).
+    assert_eq!(store.read_all().unwrap().rows, [kept(raised(0, HALF - 2))]);
 
     let (_dir, store) = self::store();
     let fenced = row("home.arpa", 10, 20, 1, WitnessState::Fenced);
@@ -116,7 +134,7 @@ fn an_accept_lifts_a_fence_and_never_gives_one_serial_two_contents() {
     .unwrap();
     assert_eq!(
         store.read_all().unwrap().rows,
-        [served("lab.test", 4, 4), served("home.arpa", 10, 21)]
+        [kept(served("lab.test", 4, 4)), served("home.arpa", 10, 21)]
     );
 }
 

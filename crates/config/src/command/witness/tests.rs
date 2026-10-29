@@ -678,8 +678,11 @@ fn raised(
             ..old
         },
         head: state::FreezeHead::NotFrozen,
+        stated_expire: None,
     }];
-    let intent = store.intent_of(WitnessCommandKind::Raise, &writes).unwrap();
+    let intent = store
+        .intent_of(WitnessCommandKind::Raise, &writes, at)
+        .unwrap();
     let audit = control
         .record_witness_command(command, &intent, "uid:0", &store.file().unwrap(), at)
         .unwrap();

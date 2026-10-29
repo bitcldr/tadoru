@@ -121,10 +121,11 @@ pub fn new_command_id() -> [u8; 16] {
 }
 
 impl SerialWitness {
-    /// The intent of the audited command of kind `kind` that writes `writes`, read from the store
-    /// as it stands: the batch runs in a transaction that is rolled back. So the command checks
-    /// its writes and learns its rows before step 1, and step 2 meets the same rows unless another
-    /// writer came between.
+    /// The intent of the audited command of kind `kind` that writes `writes` at `now`, read from
+    /// the store as it stands: the batch runs in a transaction that is rolled back, with the prune
+    /// of the passed quarantine rows and the quarantine rows that step 2 writes. So the command
+    /// checks its writes and learns its rows before step 1, and step 2 meets the same rows unless
+    /// another writer came between.
     ///
     /// # Errors
     ///
@@ -134,7 +135,8 @@ impl SerialWitness {
         &self,
         kind: WitnessCommandKind,
         writes: &[super::WitnessWrite],
+        now: i64,
     ) -> Result<WitnessIntent, super::StoreError> {
-        self.intend(kind, writes)
+        self.intend(kind, writes, now)
     }
 }
