@@ -139,9 +139,11 @@ A question for an alias keeps the queried name alone, and the chain that alias s
 followed (RFC 1034 section 4.3.2).
 
 Two shapes keep the whole answer section. A chain that did not end cleanly is one, because a scrub
-against a set of names that stops early takes the last record out.
-`04-blocking-and-first-deploy/08-cname-cloaking.md` carries the refusal such an answer earns. A
-question in every class is the other. The walk matches the class of a record against the question's,
+against a set of names that stops early takes the last record out. No such answer reaches the
+scrub any more: the forwarder and the walk read each reply as it arrives, and take an answer whose
+chain cannot be walked from no server (`04-blocking-and-first-deploy/08-cname-cloaking.md`), so the
+rule is a guard. Before that, the scrub also mended an alias that owned other data into one of the
+two answers it held. A question in every class is the other. The walk matches the class of a record against the question's,
 so it reads no chain at all.
 
 The authority and the additional sections travel as they arrived. An SOA belongs to a zone above

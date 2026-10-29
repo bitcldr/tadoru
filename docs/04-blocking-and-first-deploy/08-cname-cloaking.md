@@ -337,16 +337,25 @@ about. `resolver::cacheable` treats a loop the same way.
 - [x] The `chain` field of `GET /api/queries` is a list of names.
 - [x] `cname_blocking` in the group of `GET /api/clients/groups`, absent where the group names no
       answer of its own.
-- [ ] An answer this server cannot walk is refused on every path, not only where a rule can block.
-      A group that blocks nothing, and a client the bypass list names, get the answer as it
-      arrived: two aliases at one name, a chain past the bound, or a DNAME over the name the walk
-      stopped at. The answer scrub of `02-forwarder-and-cache/02-l1-cache.md` leaves such an answer
-      alone as well, because the set of names it scrubs against stops early. Found by review.
-- [ ] A name that owns an alias and the type asked for is refused. The walk stops at such a name and
-      calls the chain ended, so the scrub takes the closing alias out and the client reads an answer
-      this server repaired. `resolver::cacheable` keeps nothing from that shape, and this path serves
-      it. The refusal belongs with the task above, because both are answers no rule can be read
-      against. Found by review.
+- [x] An answer this server cannot walk is refused on every path, not only where a rule can block.
+      What was built: the forwarder and the walk read each reply as it arrived, with
+      `alias_chain::AliasWalk`, before the validation, the scrub, the single flight and the cache.
+      Two links at one name, a name that is an alias and owns other data, and in a forwarded
+      reply a chain past 16 links, fail that attempt, and the next upstream or name server is
+      asked. A name below a DNAME is an alias, a DNAME whose rewrite is too long included, and
+      every response code that is not a failure code is read, YXDOMAIN among them. The hedge,
+      the probe of a negative trust anchor and the DNSSEC chase of a priming read the same
+      check. Where none gives a clean answer, the client gets SERVFAIL with Extended DNS Error 0
+      and a fixed text, and the failure is cached as any other. So a group that blocks nothing, a
+      client the bypass list names, a group with `cname_blocking` off and a validating route get
+      the same SERVFAIL. The maintainer chose the retry, the code and the cache on 2026-10-29.
+      Found by review.
+- [x] A name that owns an alias and the type asked for is refused. The walk did not stop at such a
+      name, as this line first said: it followed the alias, and the scrub then dropped the other
+      data, so the client read an answer this server repaired. Every record of the alias's class at
+      the name is read, not only the type asked for. An NSEC and the signatures over the CNAME and
+      the NSEC may sit there (RFC 4035 section 2.5), and nothing else may. It is refused with the
+      task above. Found by review.
 - [ ] A local alias to a blocked target is blocked once. The chase out of a local zone blocks the
       target and keeps the aliases in front. For a NOERROR block, the answer-side test then walks
       that answer, blocks the same target again and counts it a second time. Its answer replaces the

@@ -346,6 +346,7 @@ This is the whole list. A code that is not in this table is not sent.
 
 | Code | Goes on                                                                                                            | Extra text                                                     |
 | ---- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| 0    | The SERVFAIL where no server gave an answer whose alias chain can be walked, and one sent such an answer (`04-blocking-and-first-deploy/08-cname-cloaking.md`) | `an upstream answer whose alias chain cannot be read` |
 | 1    | An answer that is Insecure, because every DS names an algorithm this build does not have                           | none                                                           |
 | 2    | An answer that is Insecure, because every DS names a digest this build does not have                               | none                                                           |
 | 3    | A stale answer with records, or a stale NODATA                                                                     | none                                                           |
@@ -428,6 +429,10 @@ are today. `Answer::with_extended` pushes a code with no text:
 - `Answer::blocked` and `built_in_answer` push code 4 or 15, with `Answer::with_block_code`. That
   method reads the records of the answer it is called on, and takes the text as a closure. `cloaked`
   and the chase out of a local zone get the code from the `Answer::blocked` they call.
+- `Answer::unwalkable` pushes code 0 with its fixed text, for the forwarder's failure
+  `UpstreamError::Unwalkable` and the walk's `IterationError::Unwalkable`. The maintainer chose the
+  code on 2026-10-29. The failure is cached as any failure of the network is, and the SERVFAIL read
+  back from the failure cache carries no code, as the rule for a cached error below says.
 - `decide` pushes code 18 on the REFUSED for a client outside `allow_recursion`.
 - `ask_elsewhere` pushes code 20 on the REFUSED for RD clear. It also pushes code 20 on the
   NXDOMAIN it returns where no upstream exists at all. That NXDOMAIN stays as it is, and the code
