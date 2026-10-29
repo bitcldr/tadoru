@@ -370,6 +370,10 @@ content is keyed by the source and its settings rather than by a revision number
       mapped address, so the kernel never gives it a real IPv4 client as `::ffff:192.0.2.1`.
       Split from the line of review QFC1-001, after the plan pass found that unmapping a peer
       gives a forged source the rules of an IPv4 address (MP-001).
+- [x] `PeerAddress` in `core`: the source of a packet, whose one constructor refuses an address
+      in `::ffff:0:0/96` (RFC 4291 section 2.5.5.2) and keeps every other address as the socket
+      gave it. NAT64, the translated and the compatible forms are IPv6 and stay. Split from the
+      line below to keep each commit near 400 lines (review RMA-006).
 - [ ] The observed peer is read once, into `PeerAddress`, which cannot hold an address in
       `::ffff:0:0/96`. On an IPv6 only socket such a peer is forged, so UDP and the TCP accept
       drop it at the read, a DoQ stream and an HTTP/3 request close their connection, and

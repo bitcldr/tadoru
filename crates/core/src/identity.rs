@@ -63,6 +63,51 @@ pub struct Observed {
     pub transport: Transport,
 }
 
+/// The source address and port of a packet, as a socket of this server reported it, where the
+/// address is not in the IPv4-mapped range `::ffff:0:0/96` (RFC 4291 section 2.5.5.2).
+///
+/// Every listener of this server is IPv4, or IPv6 only, so the kernel never reports a real IPv4
+/// client in the mapped form. A peer in that form is an IPv6 packet whose source was written to
+/// look like an IPv4 address. Unmapping it would give that source the rules of the IPv4 address,
+/// so [`PeerAddress::new`] refuses it, and the reader of the socket drops what it sent
+/// (`04-blocking-and-first-deploy/05-client-identity.md`).
+///
+/// Only that range is refused. The NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`, the
+/// translated form `::ffff:0:0:0/96` and the deprecated compatible form `::a.b.c.d` are IPv6
+/// addresses, which an IPv6 peer can hold, and they stay as they are. The value is never changed,
+/// so the port, the flow label and the scope id are the ones the socket gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PeerAddress(SocketAddr);
+
+impl PeerAddress {
+    /// The peer a socket reported, or `None` where its address is in `::ffff:0:0/96`.
+    #[must_use]
+    pub const fn new(reported: SocketAddr) -> Option<Self> {
+        match reported {
+            SocketAddr::V6(six) if six.ip().to_ipv4_mapped().is_some() => None,
+            _ => Some(Self(reported)),
+        }
+    }
+
+    /// The address of the peer.
+    #[must_use]
+    pub const fn ip(self) -> IpAddr {
+        self.0.ip()
+    }
+
+    /// The port of the peer.
+    #[must_use]
+    pub const fn port(self) -> u16 {
+        self.0.port()
+    }
+}
+
+impl std::fmt::Display for PeerAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// What a sender claimed about the client inside the request.
 ///
 /// Empty in phase 04, and it is the door two later phases come through: the
@@ -146,5 +191,73 @@ mod tests {
         assert_eq!(identity.observed, observed());
         assert_eq!(identity.delegated, Delegated::default());
         assert_eq!(identity.derived, Derived::default());
+    }
+
+    /// The bits of an IPv6 address above the IPv4 address it would hold, written by hand: 80 zero
+    /// bits and then `ffff`.
+    const MAPPED_TOP: u128 = 0xffff << 32;
+
+    fn reported(text: &str) -> SocketAddr {
+        text.parse().expect("an address")
+    }
+
+    /// A peer is refused exactly where its address is in `::ffff:0:0/96`, and is otherwise kept
+    /// as the socket gave it, port and scope id included. A sample of IPv4 addresses, each in its
+    /// mapped form, and of the IPv6 space, beside the ends of the range and its neighbours.
+    #[test]
+    fn a_peer_in_the_mapped_form_is_refused_and_any_other_is_kept() {
+        for step in 0..4098u32 {
+            let four = match step {
+                4096 => 0,
+                4097 => u32::MAX,
+                _ => step.wrapping_mul(0x0010_0001),
+            };
+            let plain = SocketAddr::new(IpAddr::from(four.to_be_bytes()), 53535);
+            assert_eq!(
+                PeerAddress::new(plain).map(PeerAddress::ip),
+                Some(plain.ip())
+            );
+            let six = std::net::Ipv6Addr::from(MAPPED_TOP | u128::from(four));
+            assert_eq!(
+                PeerAddress::new(SocketAddr::new(six.into(), 53535)),
+                None,
+                "{six}"
+            );
+        }
+        let mut walk: u128 = 1;
+        for _ in 0..4096 {
+            walk = walk.wrapping_mul(0x2545_f491_4f6c_dd1d_9e37_79b9_7f4a_7c15) ^ (walk >> 61);
+            let six = SocketAddr::new(std::net::Ipv6Addr::from(walk).into(), 443);
+            let mapped = walk >> 32 == MAPPED_TOP >> 32;
+            assert_eq!(PeerAddress::new(six).is_none(), mapped, "{six}");
+        }
+        for refused in [
+            "[::ffff:0:0]:53",
+            "[::ffff:ffff:ffff]:53",
+            "[::ffff:192.0.2.1]:0",
+        ] {
+            assert_eq!(PeerAddress::new(reported(refused)), None, "{refused}");
+        }
+        for kept in [
+            "[::fffe:ffff:ffff]:53",
+            "[::1:0:0:0]:53",
+            "[::1:ffff:c000:201]:53",
+            "[::ffff:0:c000:201]:53",
+            "[::c000:201]:53",
+            "[64:ff9b::c000:201]:53",
+            "[64:ff9b:1::1]:53",
+            "[::]:53",
+            "[::1]:53",
+            "[2001:db8::1]:65535",
+            "[fe80::1%3]:53",
+            "192.0.2.1:53",
+        ] {
+            let peer = PeerAddress::new(reported(kept)).expect(kept);
+            assert_eq!(peer.to_string(), reported(kept).to_string(), "{kept}");
+            assert_eq!(
+                (peer.ip(), peer.port()),
+                (reported(kept).ip(), reported(kept).port())
+            );
+        }
     }
 }

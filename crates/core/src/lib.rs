@@ -49,7 +49,7 @@ pub use forward::{Dnssec, Forward, Forwards, StubRule, Via};
 pub use forwarder::{
     EncryptedForwarder, Encryption, Forwarder, ForwarderError, HostName, PeerName, UrlPath,
 };
-pub use identity::{Delegated, Derived, Identity, Observed};
+pub use identity::{Delegated, Derived, Identity, Observed, PeerAddress};
 pub use key::{CacheKey, Generation, PartRoute, Partition};
 pub use negative::{NegativeAnchor, NegativeAnchorState, NegativeAnchors};
 pub use prefetch::Prefetch;
