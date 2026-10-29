@@ -88,10 +88,11 @@ pub enum WitnessStartError {
         settled: Vec<SettledCommand>,
         error: state::StoreError,
     },
-    /// The prune of `applied` failed. The commands settled, and no row of the witness changed.
+    /// The prune of `applied`, or of the passed quarantine rows, failed. The commands settled, and
+    /// no row of the witness changed.
     #[error(
-        "the start could not prune the entries of the serial witness, and no row of the witness \
-         changed: {0}"
+        "the start could not prune the entries or the passed quarantine rows of the serial \
+         witness, and no row of the witness changed: {0}"
     )]
     Prune(state::StoreError),
 }
@@ -104,6 +105,8 @@ pub struct WitnessStarted {
     pub settled: Vec<SettledCommand>,
     /// How many settled entries of `applied` the prune deleted.
     pub pruned: usize,
+    /// How many quarantine rows whose deadline passed the prune deleted (ADR-195).
+    pub pruned_quarantine: usize,
     /// The good rows, and the rows past the bound.
     pub rows: usize,
     pub past_bound: usize,
@@ -202,6 +205,12 @@ impl ConfigManager {
             .store
             .prune_applied(now)
             .map_err(WitnessStartError::Prune)?;
+        // Beside it, the quarantine rows whose deadline passed, so none of them holds a place of
+        // the quarantine (R5AA-001).
+        let pruned_quarantine = start
+            .store
+            .prune_quarantine(now)
+            .map_err(WitnessStartError::Prune)?;
         let lost = start
             .store
             .file()
@@ -243,6 +252,7 @@ impl ConfigManager {
             found: start.found.clone(),
             settled,
             pruned,
+            pruned_quarantine,
             rows: start.rows.rows.len(),
             past_bound: start.rows.past_bound.len(),
             history_lost: lost,

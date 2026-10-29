@@ -13,6 +13,10 @@
 //! to the bound, so a row past it reads as damaged and never as absent. A row whose apex is no
 //! lowercased name fails the read of the whole file, because it can hide the row of a name.
 //!
+//! The table `quarantine` holds the deadline of each apex after a new history, before IXFR sends
+//! differences of it again (ADR-195). Each audited command writes it in the transaction of its
+//! rows.
+//!
 //! One writer. `synchronous=FULL`, because a lost write here is a serial that can go back.
 
 use std::path::{Path, PathBuf};
@@ -51,7 +55,9 @@ pub use audit::{
 pub const FILE: &str = "serials.sqlite";
 
 /// How many rows the witness holds. A row stays after its zone goes, so a zone made again at the
-/// apex counts from it. A row is about 120 octets.
+/// apex counts from it. A row is about 120 octets. The quarantine has a limit of its own
+/// ([`MAX_QUARANTINE_ROWS`]), so a reset of an apex with no zone frees a place here at once
+/// (ADR-177).
 pub const MAX_WITNESS_ROWS: usize = 100_000;
 
 /// Every migration, in order. Append only; never edit one that has shipped.
@@ -218,18 +224,31 @@ pub enum WitnessWrite {
     /// row with F and W at the serial, or W ahead of the old W inside the bound, or W equal with an
     /// equal digest of the same version. F never changes, and the row becomes `Served`. `head` is
     /// the freeze of the zone: frozen at H, W stays less than 2^31 - 1 ahead of H, and a new row
-    /// takes H itself. An audited command
-    /// writes it ([`SerialWitness::record_command`]).
-    Accept { row: WitnessRow, head: FreezeHead },
+    /// takes H itself. `stated_expire` is the largest EXPIRE that a secondary can hold, as the
+    /// operator states it with `--max-expire`: the quarantine row holds it, and its deadline counts
+    /// it (ADR-195). The row keeps the largest EXPIRE that it served, so `row.max_expire` is
+    /// `None`, which keeps it, or the stored one, and a row that holds none needs a stated EXPIRE.
+    /// An audited command writes it ([`SerialWitness::record_command`]).
+    Accept {
+        row: WitnessRow,
+        head: FreezeHead,
+        stated_expire: Option<u32>,
+    },
     /// `raise` writes a serial and no digest: a new row with F and W at the serial, or W ahead of
     /// the old W with W plus 1 still inside the bound, so the move past W has room (SWD-002). F
-    /// never changes, and the row becomes `Served`. `head` is H as for `accept`. An audited command
-    /// writes it.
-    Raise { row: WitnessRow, head: FreezeHead },
+    /// never changes, and the row becomes `Served`. `head`, `stated_expire` and `row.max_expire`
+    /// are as for `accept`. An audited command writes it.
+    Raise {
+        row: WitnessRow,
+        head: FreezeHead,
+        stated_expire: Option<u32>,
+    },
     /// `reset` of an apex with a zone: F becomes W, and the row becomes `Served`. An audited
     /// command writes it.
     Reset { apex: Vec<u8> },
-    /// `reset` of an apex with no zone: the row goes. An audited command writes it.
+    /// `reset` of an apex with no zone: the row goes, and its place with it, and its quarantine row
+    /// stays, so a zone made again at the apex still waits for the deadline (IXC-001, ADR-177). An
+    /// audited command writes it.
     Forget { apex: Vec<u8> },
 }
 
@@ -252,6 +271,16 @@ impl WitnessWrite {
             Self::Accept { .. } => Some(WitnessCommandKind::Accept),
             Self::Raise { .. } => Some(WitnessCommandKind::Raise),
             Self::Reset { .. } | Self::Forget { .. } => Some(WitnessCommandKind::Reset),
+        }
+    }
+
+    /// The EXPIRE that the operator states for the deadline, where the kind takes one.
+    fn stated_expire(&self) -> Option<u32> {
+        match self {
+            Self::Accept { stated_expire, .. } | Self::Raise { stated_expire, .. } => {
+                *stated_expire
+            }
+            Self::Serve(_) | Self::Import(_) | Self::Reset { .. } | Self::Forget { .. } => None,
         }
     }
 
@@ -285,7 +314,7 @@ pub enum FreezeHead {
 enum Batch<'a> {
     Writer,
     Command(&'a AppliedCommand, i64),
-    Intent(WitnessCommandKind),
+    Intent(WitnessCommandKind, i64),
 }
 
 /// The serial witness: one row per apex, and the store row.
@@ -409,10 +438,17 @@ impl SerialWitness {
     /// Write the rows of the audited command `command`, `writes`, with its entry in `applied`, in
     /// one transaction (step 2 of the audit). Each write is of the kind of the command. The entry
     /// opens at `now`. Before it, the batch prunes `applied`, and where the table is full, the
-    /// oldest settled entries give way. Then the batch computes the intent from the rows that it
-    /// meets and writes, and refuses it where its fingerprint is not the fingerprint of the audit
-    /// row. The audit row of the command settles the entry later
-    /// ([`SerialWitness::settle_applied`]).
+    /// oldest settled entries give way. The batch prunes the quarantine rows whose deadline passed
+    /// too. Then the batch computes the intent from the rows that it meets and writes, and refuses
+    /// it where its fingerprint is not the fingerprint of the audit row. The audit row of the
+    /// command settles the entry later ([`SerialWitness::settle_applied`]).
+    ///
+    /// Each apex whose row a write adds, changes or deletes gets its quarantine row in the same
+    /// transaction (ADR-195): no difference before `now` plus the largest of the EXPIRE of the
+    /// row, the stated EXPIRE of the write and the EXPIRE of a quarantine row that stands, or plus
+    /// [`UNKNOWN_EXPIRE`] where none holds one. A quarantine row that stands keeps the later
+    /// deadline and the larger EXPIRE. The fingerprint of the intent of version 1 does not cover
+    /// the quarantine row.
     ///
     /// # Errors
     ///
@@ -421,7 +457,8 @@ impl SerialWitness {
     /// its mark of a lost history changed since, [`StoreError::WitnessCommandOpen`] where an entry
     /// of another command is open, [`StoreError::WitnessCommandTaken`] for an id that `applied`
     /// holds, and [`StoreError::WitnessIntentMismatch`] for rows that are not the rows of the
-    /// fingerprint. Each writes nothing.
+    /// fingerprint, and [`StoreError::QuarantineFull`] for a new quarantine row past
+    /// [`MAX_QUARANTINE_ROWS`]. Each writes nothing.
     pub fn record_command(
         &self,
         command: &AppliedCommand,
@@ -432,13 +469,15 @@ impl SerialWitness {
             .map(|_| ())
     }
 
-    /// The intent of `writes` as a command of kind `kind`, from a transaction that is rolled back.
+    /// The intent of `writes` as a command of kind `kind` at `now`, from a transaction that is
+    /// rolled back.
     fn intend(
         &self,
         kind: WitnessCommandKind,
         writes: &[WitnessWrite],
+        now: i64,
     ) -> Result<WitnessIntent, StoreError> {
-        self.write_batch(Batch::Intent(kind), writes)?
+        self.write_batch(Batch::Intent(kind, now), writes)?
             .ok_or_else(|| StoreError::failed("reading an intent", &"no intent"))
     }
 
@@ -453,7 +492,7 @@ impl SerialWitness {
         // writes nothing, so it leaves the seam for the next write.
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         let fail = match batch {
-            Batch::Intent(_) => false,
+            Batch::Intent(..) => false,
             Batch::Writer | Batch::Command(..) => self
                 .fail_next
                 .swap(false, std::sync::atomic::Ordering::SeqCst),
@@ -468,7 +507,7 @@ impl SerialWitness {
         let kind = match batch {
             Batch::Writer => None,
             Batch::Command(command, _) => Some(command.kind),
-            Batch::Intent(kind) => Some(kind),
+            Batch::Intent(kind, _) => Some(kind),
         };
         if let Some(write) = writes.iter().find(|write| write.command_kind() != kind) {
             return Err(StoreError::WitnessRefused {
@@ -481,22 +520,49 @@ impl SerialWitness {
                 }),
             });
         }
-        if let Batch::Command(command, now) = batch {
-            applied::open_entry(&transaction, &file, command, now)?;
+        // A command, and the read of its intent, which is rolled back, prune the passed quarantine
+        // rows first, so no passed row counts against the limit of the quarantine (R5AA-001).
+        let command = match batch {
+            Batch::Writer => None,
+            Batch::Command(command, now) => {
+                applied::open_entry(&transaction, &file, command, now)?;
+                Some((command.command, now))
+            }
+            // The read of an intent keeps nothing, so its quarantine rows name no command.
+            Batch::Intent(_, now) => Some(([0; 16], now)),
+        };
+        if let Some((_, now)) = command {
+            quarantine::prune(&transaction, now)?;
         }
         let mut added = false;
         let mut rows = Vec::new();
         for write in writes {
-            let old = stored(&transaction, write.apex())?.map(|row| row.content());
+            let old = stored(&transaction, write.apex())?;
             added |= apply(&transaction, write, lost)?;
-            if kind.is_some() {
-                let new = stored(&transaction, write.apex())?.map(|row| row.content());
-                rows.push(IntendedRow {
-                    apex: write.apex().to_vec(),
-                    old,
-                    new,
-                });
+            if kind.is_none() {
+                continue;
             }
+            let new = stored(&transaction, write.apex())?;
+            let (old_content, new_content) = (
+                old.as_ref().map(WitnessRow::content),
+                new.as_ref().map(WitnessRow::content),
+            );
+            // A new history of the apex: each row that the command adds, changes or deletes.
+            if let Some((id, now)) = command
+                && old_content != new_content
+            {
+                let counted = [old.as_ref(), new.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .map(|row| row.max_expire)
+                    .fold(write.stated_expire(), Option::max);
+                quarantine::write(&transaction, write.apex(), counted, id, now)?;
+            }
+            rows.push(IntendedRow {
+                apex: write.apex().to_vec(),
+                old: old_content,
+                new: new_content,
+            });
         }
         let intent = kind.map(|kind| WitnessIntent { kind, rows });
         if added {
@@ -513,7 +579,7 @@ impl SerialWitness {
         }
         match (batch, &intent) {
             // An intent is read, and nothing of it is kept.
-            (Batch::Intent(_), _) => return Ok(intent),
+            (Batch::Intent(..), _) => return Ok(intent),
             (Batch::Command(command, _), Some(intent))
                 if intent.fingerprint() != command.fingerprint =>
             {
@@ -743,8 +809,10 @@ fn apply(
             let old = old.map(inside_bound).transpose()?;
             let allowed = match write {
                 WitnessWrite::Serve(_) => serve_allows(old.as_ref(), new, lost),
-                WitnessWrite::Accept { head, .. } => accept_allows(old.as_ref(), new, *head),
-                WitnessWrite::Raise { head, .. } => raise_allows(old.as_ref(), new, *head),
+                WitnessWrite::Accept { head, .. } => accept_allows(old.as_ref(), new, *head)
+                    .and_then(|()| expire_kept(old.as_ref(), new, write.stated_expire())),
+                WitnessWrite::Raise { head, .. } => raise_allows(old.as_ref(), new, *head)
+                    .and_then(|()| expire_kept(old.as_ref(), new, write.stated_expire())),
                 _ => import_allows(old.as_ref(), new, lost),
             };
             allowed.map_err(refused)?;
@@ -868,6 +936,32 @@ fn head_allows(serial: u32, head: FreezeHead) -> Result<(), &'static str> {
              journal first",
         ),
     }
+}
+
+/// The rule of the largest EXPIRE for an `accept` or a `raise` of `new` over `old`, with the stated
+/// EXPIRE `stated` (ADR-195). The row keeps the EXPIRE that it served, so `new` carries `None`,
+/// which keeps it, or the stored one (R5A-001). The deadline of the quarantine row needs an
+/// EXPIRE, so a row with none needs a stated one: only a reset of an older row meets the fallback
+/// of 2^32 - 1 (R5A-002).
+fn expire_kept(
+    old: Option<&WitnessRow>,
+    new: &WitnessRow,
+    stated: Option<u32>,
+) -> Result<(), &'static str> {
+    let kept = old.and_then(|old| old.max_expire);
+    if new.max_expire.is_some() && new.max_expire != kept {
+        return Err(
+            "accept and raise keep the largest EXPIRE that the row served, and the stated EXPIRE \
+             goes into the quarantine row",
+        );
+    }
+    if kept.is_none() && stated.is_none() {
+        return Err(
+            "the row holds no EXPIRE, so the command states the largest EXPIRE that a secondary \
+             can hold",
+        );
+    }
+    Ok(())
 }
 
 /// The rule of an `accept` write of `new` over `old`, with H `head` where the zone is frozen.

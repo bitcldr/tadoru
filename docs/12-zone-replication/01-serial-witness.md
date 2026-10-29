@@ -1455,7 +1455,7 @@ sees. Its line says so with "(ADR-194)".
       - Tests: the prune keeps an open entry and one settled 29 days ago, and deletes one settled 31
         days ago. A full table still takes an `accept`, by the delete of the oldest settled entry.
         Two commands never share an id. An `accept` and a `raise` past H are refused.
-- [ ] 5a. `state`: migration 3, the column `max_expire` and the table `quarantine` (ADR-195,
+- [x] 5a. `state`: migration 3, the column `max_expire` and the table `quarantine` (ADR-195,
       ADR-177).
       - A `serve` carries the EXPIRE of the SOA that it serves, and raises `max_expire`. `accept`,
         `raise` and `reset` write the quarantine row of each apex in the transaction of their
@@ -1468,6 +1468,12 @@ sees. Its line says so with "(ADR-194)".
         pruned, and one before it stays. A deadline with no `max_expire` and no stated value uses
         2^32 - 1 seconds. `accept` and `raise` keep `max_expire`, and a row with none needs a
         stated value. Each has its control.
+      - What it built, beyond the line. `WitnessWrite::Accept` and `Raise` carry `stated_expire`.
+        `SerialWitness::intent_of` takes the time of the command, so the read of the intent prunes
+        and writes the quarantine rows as step 2 does, in a transaction that it rolls back. The
+        fingerprint of the intent stays at version 1, and does not cover the quarantine row: task
+        13 makes it version 2. A migration that fails on the schema that it meets, such as a table
+        that is gone, is damage at a start, as a missing column is (R5AA-004).
       - The row of `serials.sqlite` in `docs/00-project/05-storage-layout.md` names the column and
         the table.
 - [x] 6. `state`: the merge of a copy (ADR-194).

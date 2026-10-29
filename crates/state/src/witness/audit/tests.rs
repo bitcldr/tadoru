@@ -2,7 +2,7 @@ use rusqlite::params;
 
 use super::*;
 use crate::error::StoreError;
-use crate::witness::tests::{NOW, apex, by_hand, served};
+use crate::witness::tests::{EXPIRE, NOW, apex, by_hand, served};
 use crate::witness::{
     APPLIED_KEEP_SECONDS, FreezeHead, IntendedRow, WitnessOpened, WitnessRow, WitnessState,
     WitnessWrite, new_command_id,
@@ -26,9 +26,12 @@ fn root() -> Root {
     }
 }
 
+/// A raised row of `home.arpa` at F and W `serial`, with no EXPIRE: a raise keeps the one of the
+/// row, and the command states one.
 fn raised(serial: u32) -> WitnessRow {
     WitnessRow {
         digest: None,
+        max_expire: None,
         ..served("home.arpa", serial, serial)
     }
 }
@@ -38,6 +41,7 @@ fn raise(serial: u32) -> Vec<WitnessWrite> {
     vec![WitnessWrite::Raise {
         row: raised(serial),
         head: FreezeHead::NotFrozen,
+        stated_expire: Some(EXPIRE),
     }]
 }
 
@@ -46,16 +50,18 @@ fn raise_on(serial: u32) -> Vec<WitnessWrite> {
     vec![WitnessWrite::Raise {
         row: WitnessRow {
             digest: None,
+            max_expire: None,
             ..served("home.arpa", 40, serial)
         },
         head: FreezeHead::NotFrozen,
+        stated_expire: Some(EXPIRE),
     }]
 }
 
 /// Step 1: the audit row of `writes` at `received`, with the intent that the witness gives.
 fn step_1(root: &Root, command: [u8; 16], writes: &[WitnessWrite]) -> WitnessAudit {
     let kind = writes.first().and_then(WitnessWrite::command_kind).unwrap();
-    let intent = root.witness.intent_of(kind, writes).unwrap();
+    let intent = root.witness.intent_of(kind, writes, NOW).unwrap();
     let file = root.witness.file().unwrap();
     root.control
         .record_witness_command(command, &intent, "uid:1000", &file, NOW)
@@ -294,10 +300,15 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
                 ..served("home.arpa", 10, 12)
             },
             head: FreezeHead::NotFrozen,
+            stated_expire: None,
         },
         WitnessWrite::Accept {
-            row: served("new.test", 7, 7),
+            row: WitnessRow {
+                max_expire: None,
+                ..served("new.test", 7, 7)
+            },
             head: FreezeHead::NotFrozen,
+            stated_expire: Some(EXPIRE),
         },
     ];
     let audit = step_1(&root, [1; 16], &writes);
@@ -356,7 +367,7 @@ fn one_audit_row_waits_at_received_at_a_time() {
     step_1(&root, [1; 16], &raise(40));
     let intent = root
         .witness
-        .intent_of(WitnessCommandKind::Raise, &raise(41))
+        .intent_of(WitnessCommandKind::Raise, &raise(41), NOW)
         .unwrap();
     let file = root.witness.file().unwrap();
     let second = root

@@ -118,7 +118,7 @@ pub(super) fn audited(store: &SerialWitness, writes: &[WitnessWrite]) -> Result<
         .first()
         .and_then(WitnessWrite::command_kind)
         .unwrap_or(WitnessCommandKind::Reset);
-    let intent = store.intent_of(kind, writes)?;
+    let intent = store.intent_of(kind, writes, NOW)?;
     let file = store.file().unwrap();
     let command = AppliedCommand {
         command: new_command_id(),
@@ -560,15 +560,21 @@ fn each_way_in_past_the_limit_is_refused() {
     }
     let audited_ways = [
         WitnessWrite::Accept {
-            row: served("new.test", 1, 1),
+            row: WitnessRow {
+                max_expire: None,
+                ..served("new.test", 1, 1)
+            },
             head: FreezeHead::NotFrozen,
+            stated_expire: Some(EXPIRE),
         },
         WitnessWrite::Raise {
             row: WitnessRow {
                 digest: None,
+                max_expire: None,
                 ..served("new.test", 1, 1)
             },
             head: FreezeHead::NotFrozen,
+            stated_expire: Some(EXPIRE),
         },
     ];
     for way in audited_ways {
@@ -580,6 +586,8 @@ fn each_way_in_past_the_limit_is_refused() {
     store
         .record(&[WitnessWrite::Serve(served("h7.test", 1, 2))])
         .unwrap();
+    // A reset of an apex with no zone deletes its witness row, and its place goes with it at once,
+    // though its quarantine row stays: the two tables have limits of their own (ADR-177).
     audited(
         &store,
         &[WitnessWrite::Forget {
@@ -587,10 +595,19 @@ fn each_way_in_past_the_limit_is_refused() {
         }],
     )
     .unwrap();
+    assert_eq!(rows(&store).len(), MAX_WITNESS_ROWS - 1);
+    let read = store.read_all().unwrap();
+    assert_eq!(read.quarantine.len(), 1);
+    assert_eq!(read.quarantine[0].apex, apex("h8.test"));
     store
         .record(&[WitnessWrite::Serve(served("new.test", 1, 1))])
         .unwrap();
     assert_eq!(rows(&store).len(), MAX_WITNESS_ROWS);
+    // The place is taken again, so the next new apex is refused.
+    match store.record(&[WitnessWrite::Serve(served("h8.test", 1, 1))]) {
+        Err(StoreError::WitnessFull { rows, .. }) => assert_eq!(rows, MAX_WITNESS_ROWS + 1),
+        other => panic!("not full: {other:?}"),
+    }
 }
 
 /// A write of an apex that is no lowercased name in wire form is refused, and the text of each

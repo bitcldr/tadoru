@@ -1095,8 +1095,11 @@ fn a_restore_settles_the_audit_rows_in_place_before_it_replaces_the_ledger() {
         let writes = [WitnessWrite::Raise {
             row: raised(served("a.test", 1, 7)),
             head: FreezeHead::NotFrozen,
+            stated_expire: None,
         }];
-        let intent = local.intent_of(WitnessCommandKind::Raise, &writes).unwrap();
+        let intent = local
+            .intent_of(WitnessCommandKind::Raise, &writes, NOW - 60)
+            .unwrap();
         let file = local.file().unwrap();
         let audit = control
             .record_witness_command([0x55; 16], &intent, "uid:1000", &file, NOW - 60)
