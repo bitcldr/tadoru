@@ -22,7 +22,7 @@ use tadoru_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validat
 use tokio::time::Instant;
 
 use crate::allowance::{Allowance, BoundStep, Ceiling};
-use crate::chase::{Chase, Chased, Judged, Speaker, Trust, Validator, Verdict};
+use crate::chase::{Chase, Chased, Judged, Share, Speaker, Trust, Validator, Verdict};
 use crate::client::{Exchange, OnMismatch, Sends, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
@@ -316,6 +316,10 @@ struct Judging {
     sets: Vec<Judged>,
     /// The crypto budget of the whole resolution, which every chase of it spends (ADR-048).
     budget: CryptoBudget,
+    /// The chain questions that the chases of a client question spent before this walk, where the
+    /// walk answers a later half of it and shares its count (ADR-179). `None` for every other walk,
+    /// whose chases count each on their own.
+    asked: Option<usize>,
     /// The count of flushes this resolution started under, so a link it proves is dropped where a
     /// flush ran since (`06-advanced-cache/04-cache-api.md`).
     seen: Option<tadoru_core::Seen>,
@@ -334,7 +338,17 @@ impl Judging {
             validator: Arc::clone(validator),
             sets: Vec::new(),
             budget: CryptoBudget::default(),
+            asked: None,
             held: std::collections::HashMap::new(),
+        }
+    }
+
+    /// The same judging, spending from `share`, the count and the crypto budget of a client question.
+    fn sharing(self, share: Share) -> Self {
+        Self {
+            budget: share.budget,
+            asked: Some(share.asked),
+            ..self
         }
     }
 
@@ -704,6 +718,48 @@ impl Iteration {
             verdict: judging.map(|judging| Verdict::of(judging.sets)),
             arrived: walk.arrived(),
         })
+    }
+
+    /// [`Iteration::resolve`], spending from `share`, the chain questions and the crypto budget of a
+    /// client question whose aliases crossed routes before this walk, and giving back what is left
+    /// (ADR-179). The walk keeps its own bound of queries besides. A walk that validates nothing
+    /// gives the share back as it came.
+    pub async fn resolve_sharing(
+        &self,
+        request: &Request<'_>,
+        deadline: Instant,
+        share: Share,
+    ) -> (Result<Walked, IterationError>, Share) {
+        let Some(validator) = self.validator.as_ref() else {
+            return (self.resolve(request, deadline).await, share);
+        };
+        let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
+        let mut walk = Walk::new(self.limits).seeing(seen);
+        let mut judging =
+            Judging::new(validator, &request.question.name, walk.seen()).sharing(share);
+        let resolved = self
+            .walk(&mut walk, request, deadline, Some(&mut judging))
+            .await;
+        let back = Share {
+            asked: judging.asked.unwrap_or(0),
+            budget: std::mem::take(&mut judging.budget),
+        };
+        let resolved = match resolved {
+            Ok(resolved) => resolved,
+            Err(error) => return (Err(error), back),
+        };
+        let mut reply = reply_of(request, resolved);
+        if let (Some(option), Some(scope)) = (request.client_subnet, walk.subnet_scope()) {
+            let edns = dns_proto::Edns::new(dns_proto::Edns::DEFAULT_PAYLOAD_SIZE)
+                .with_client_subnet(Some(&option.with_scope(scope)));
+            reply.edns = Some(edns);
+        }
+        let walked = Walked {
+            reply,
+            verdict: Some(Verdict::of(judging.sets)),
+            arrived: walk.arrived(),
+        };
+        (Ok(walked), back)
     }
 
     /// Walk to the reply for one chain question of another driver, and judge nothing of it: the
@@ -2610,8 +2666,15 @@ impl Iteration {
             return Err(IterationError::AliasLoop);
         }
         let chase = chase.with_budget(std::mem::take(&mut judging.budget));
+        let chase = match judging.asked {
+            Some(asked) => chase.with_asked(asked),
+            None => chase,
+        };
         let (chase, verdict) = self.drive(walk, judging, chase, deadline).await;
         // Back on every exit, so a chase that fails leaves no fresh budget behind it.
+        if let Some(asked) = judging.asked.as_mut() {
+            *asked = chase.asked();
+        }
         judging.budget = chase.into_budget();
         verdict
     }
@@ -4199,6 +4262,45 @@ mod tests {
         assert_eq!(zone.queries(), 2, "the answer and the keys of the zone");
     }
 
+    /// A walk that answers a later half of a client question spends the share of that question:
+    /// its chases count on from the questions spent before it and give the count back, and a share
+    /// with no question left stops the walk at the bound of the chain (ADR-179).
+    #[tokio::test]
+    async fn a_walk_spends_the_share_of_its_question() {
+        let request = Request::new(Question {
+            name: name("www.example"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let (_root, _zone, namespace) = signed_example(true).await;
+        let start = Share {
+            asked: 3,
+            ..Share::default()
+        };
+        let (walked, back) = namespace
+            .iteration
+            .resolve_sharing(&request, deadline, start)
+            .await;
+        let verdict = walked.expect("a walk").verdict.expect("the walk validates");
+        assert_eq!(verdict.validation, tadoru_core::Validation::Secure);
+        assert!(back.asked > 3, "{}", back.asked);
+        let (_root, _zone, namespace) = signed_example(true).await;
+        let spent = Share {
+            asked: crate::chase::MOST_QUESTIONS,
+            ..Share::default()
+        };
+        let (walked, back) = namespace
+            .iteration
+            .resolve_sharing(&request, deadline, spent)
+            .await;
+        assert!(
+            matches!(walked, Err(IterationError::Spent(Bound::Chain))),
+            "{walked:?}"
+        );
+        assert_eq!(back.asked, crate::chase::MOST_QUESTIONS);
+    }
+
     /// A denial the walk takes is judged with the proof of its own reply: an NXDOMAIN whose NSEC
     /// covers the name and the wildcard, and whose SOA is signed.
     #[tokio::test]
@@ -4272,6 +4374,7 @@ mod tests {
             )),
             sets: Vec::new(),
             budget: CryptoBudget::default(),
+            asked: None,
             held: std::collections::HashMap::new(),
         };
         let first = vec![dname("d.example.com", "example.net")];

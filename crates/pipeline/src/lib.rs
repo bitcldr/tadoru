@@ -3047,13 +3047,17 @@ impl Spend {
 
     /// What `chase` left, or nothing where the chase was lost at its deadline.
     fn give_back(&self, chase: Option<resolver::Chase>) {
-        let left = match chase {
+        self.give_share(match chase {
             Some(chase) => resolver::Share {
                 asked: chase.asked(),
                 budget: chase.into_budget(),
             },
             None => Self::spent(),
-        };
+        });
+    }
+
+    /// What a chase or a walk left of the share.
+    fn give_share(&self, left: resolver::Share) {
         if let Ok(mut held) = self.left.lock() {
             *held = Some(left);
         }
@@ -9281,10 +9285,32 @@ impl Forwarder {
         let deadline = until.map_or(own, |until| until.min(own));
         // Whether this later half got less than a whole budget, which only then fails alone.
         let inherited = until.is_some() && spend.is_some_and(Spend::reduced);
-        let walked = match walk {
-            RouteWalk::Root(walk) => walk.resolve(request, deadline).await,
-            RouteWalk::Stub(walk) => walk.resolve(request, deadline).await,
+        let walked = match (walk, spend) {
+            // The walk from the root judges its answer itself, so it takes the share of the
+            // question for its own chases and gives back the rest (ADR-179). Review found it
+            // starting each later half on a fresh budget.
+            (RouteWalk::Root(walk), Some(spend)) => {
+                let (walked, left) = walk.resolve_sharing(request, deadline, spend.take()).await;
+                spend.give_share(left);
+                walked
+            }
+            (RouteWalk::Root(walk), None) => walk.resolve(request, deadline).await,
+            (RouteWalk::Stub(walk), _) => walk.resolve(request, deadline).await,
         };
+        // A later half whose walk ran out of what an earlier half left of the budget of its
+        // question fails for that question alone (ADR-179 point 6). A whole budget run out is a
+        // failure of the name.
+        let ran_out = match &walked {
+            Ok(walked) => walked.verdict.as_ref().is_some_and(on_budget),
+            Err(error) => matches!(
+                error,
+                resolver::IterationError::Spent(resolver::Bound::Chain)
+                    | resolver::IterationError::DeadlineSpent
+            ),
+        };
+        if inherited && ran_out && matches!(walk, RouteWalk::Root(_)) {
+            return spent();
+        }
         match walked {
             Ok(walked) => {
                 // A chain that leaves a stub is no answer to the question until it is chased on the
