@@ -7489,7 +7489,7 @@ that follow ADR-199. Findings DI-01 to DI-09 of the plan pass.
   - A request with no key whose answer was lost, sent again after its revision moved, has a new
     name, as before. A key makes that exact, and a later task gives `tadoru config rollback` one.
 
-## ADR-305: A TLS session of DoT and DoH ends 12 hours after the full handshake that began its chain (amends ADR-175 points 3 and 4)
+## ADR-305: A TLS session of DoT and DoH ends 12 hours after the full handshake that began its chain, and a flood of full handshakes cannot push out a resumed one (amends ADR-175 points 3, 4 and 5)
 
 Decided 2026-10-30, with the tasks of `08-encrypted-transports/01-dot.md` that bound a chain of
 TLS 1.3 resumptions. The maintainer chose a bound in time of 12 hours. The lane folded in the plan
@@ -7527,8 +7527,19 @@ pass of Codex (TS-001 to TS-010).
      of point 3.
   5. The store drops the entry that ends first, in place of the oldest (ADR-175 point 4). For an
      entry of a new chain the two are the same.
+  6. The store has two parts. A session is new when a full handshake stored it, and resumed once
+     a client resumed from it: the ticket that a TLS 1.3 resumption stores, by the step of
+     point 4, and a TLS 1.2 session when that step sees its resumption, not when rustls only
+     read it. A full store drops the new session that ends first while 3072 or fewer of its 4096
+     are resumed, and the resumed one that ends first while more are. So new sessions use every
+     place that resumed ones leave, and a cold store holds 4096 new ones, but a flood of full
+     handshakes pushes out new sessions alone. `dns_tls_sessions_evicted_total` gains a
+     `reason` label, `capacity_new` or `capacity_resumed`.
 - **Why not a time inside the session data:** the store would have to read the private format
   of rustls to find it, as ADR-175 says of a ticketer of our own.
+- **Why not a fixed part for new sessions:** after a start, a new certificate or a quiet night,
+  no session is resumed, and a fixed part of 1024 would leave three quarters of the store empty
+  while new clients push each other out.
 - **Why not end the connection in the callback:** the callback comes after rustls chose the
   ticket. A client would see a failed connection rather than a full handshake.
 - **Consequences:**
@@ -7538,4 +7549,8 @@ pass of Codex (TS-001 to TS-010).
   - The rules depend on two more habits of rustls: it calls the store of the configuration of
     the handshake, and it hands back the data of the session it resumed. Tests fail if a later
     rustls changes either.
-  - The limits per peer and per rate of handshakes of ADR-175 point 5 are still open.
+  - A client that resumed once is safe from a flood of new clients. One that has not resumed
+    yet is not, and pays one full handshake more after a flood.
+  - Many addresses that each make a full handshake and a resumption still fill the resumed part,
+    at two handshakes an entry, as ADR-175 says of a flood. A limit per address and per prefix
+    is still open.

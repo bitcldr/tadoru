@@ -25,6 +25,12 @@
 //! data that rustls keeps with a session for the server, and `received_resumption_data` hands
 //! back the marker of the ticket that resumed.
 //!
+//! The store has two parts. A session that a full handshake stored is new. It moves to the
+//! resumed part once a handshake has resumed from it: a TLS 1.3 ticket that a resumption stores,
+//! and a TLS 1.2 session that a client resumed. A new session pushes out a resumed one only where
+//! more than three quarters of the store are resumed, so a flood of full handshakes cannot push
+//! out the clients that come back (ADR-305).
+//!
 //! The store wipes a session when it drops it, and drops an old session at its next call rather
 //! than on a timer. No call returns an old session, so a quiet store only holds old secrets in
 //! memory until the next handshake. The copy that a read hands to rustls is not wiped.
@@ -104,15 +110,22 @@ impl std::ops::Sub<Duration> for Moment {
 /// (ADR-305).
 pub(crate) const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// How many sessions one configuration keeps. The one that ends first goes first.
+/// How many sessions one configuration keeps.
 ///
-/// This counts sessions that nobody resumed yet, not clients. A client that keeps resuming holds
-/// one entry, because a TLS 1.3 resumption takes one ticket and gets one, and a TLS 1.2 resumption
-/// stores nothing. Every full handshake stores one more. So one peer that never resumes, such as
-/// a probe every 10 seconds, fills the store in 12 hours and pushes out every other session, and
-/// a flood of new clients does it in seconds. Each client that returns then pays one full
-/// handshake. At most about 3 MB (ADR-175).
+/// A client that keeps resuming holds one entry, because a TLS 1.3 resumption takes one ticket and
+/// gets one, and a TLS 1.2 resumption stores nothing. Every full handshake stores one more. At
+/// most about 3 MB (ADR-175).
 const CAPACITY: usize = 4096;
+
+/// How many resumed sessions a new one cannot push out from a store of `capacity`: three
+/// quarters of it, 3072 of the 4096.
+///
+/// New sessions use every place these leave, so a store that starts empty holds 4096 new ones.
+/// While more are resumed, a new session pushes out the resumed one that ends first, so new
+/// sessions keep a quarter of the store (ADR-305).
+const fn protected_of(capacity: usize) -> usize {
+    capacity - capacity / 4
+}
 
 /// The length of every key that rustls stores here: a TLS 1.2 session ID and the ID of a TLS 1.3
 /// ticket, both 32 random octets that this server drew.
@@ -127,13 +140,74 @@ const CAPACITY: usize = 4096;
 /// the lock and before a hash.
 const KEY_LENGTH: usize = 32;
 
-/// A key of this store.
+/// A key of this store. It holds its octets in place, so a key costs no allocation of its own.
 type Key = [u8; KEY_LENGTH];
 
 /// The largest session this store keeps, in octets. A session of these listeners holds a server
 /// name of up to 253 octets, a master secret of 48, an ALPN name of eight and a marker of eight,
 /// under 400 in all. rustls stores no client certificate here, because the listeners ask for none.
 const VALUE_MAX: usize = 512;
+
+/// The part of the store an entry is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// Stored by a full handshake, and not resumed since.
+    New,
+    /// Stored by a resumption, or resumed since it was stored.
+    Resumed,
+}
+
+impl Part {
+    fn index(self) -> usize {
+        match self {
+            Self::New => 0,
+            Self::Resumed => 1,
+        }
+    }
+}
+
+/// Why the store pushed out a fresh entry, the `reason` label of `dns_tls_sessions_evicted_total`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    /// The store was full, and a new session went.
+    CapacityNew,
+    /// The store was full with more than three quarters of it resumed, and a resumed session
+    /// went.
+    CapacityResumed,
+}
+
+impl Reason {
+    const ALL: [Self; 2] = [Self::CapacityNew, Self::CapacityResumed];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::CapacityNew => "capacity_new",
+            Self::CapacityResumed => "capacity_resumed",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::CapacityNew => 0,
+            Self::CapacityResumed => 1,
+        }
+    }
+}
+
+/// How many fresh entries one put pushed out, by reason.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Evicted([u64; 2]);
+
+impl Evicted {
+    fn add(&mut self, reason: Reason) {
+        self.0[reason.index()] += 1;
+    }
+
+    #[cfg(test)]
+    fn of(self, reason: Reason) -> u64 {
+        self.0[reason.index()]
+    }
+}
 
 /// The sessions of one TLS configuration.
 ///
@@ -182,18 +256,43 @@ impl Sessions {
             .collect()
     }
 
+    /// Whether each entry is in the resumed part, oldest put first, for a test of a listener.
+    #[cfg(test)]
+    pub(crate) fn resumed(&self) -> Vec<bool> {
+        let store = self.locked();
+        let mut serials: Vec<&u64> = store.entries.keys().collect();
+        serials.sort();
+        serials
+            .into_iter()
+            .map(|serial| store.entries[serial].part == Part::Resumed)
+            .collect()
+    }
+
     /// Store `value` under `key`, in the chain that began at `chain`, or in a new chain where it
     /// is `None`, and count what it evicted.
     fn put(&self, key: Key, value: Vec<u8>, chain: Option<Moment>, marker: u64) -> Stored {
         let (stored, evicted) = {
             let mut store = self.locked();
             let now = Moment::now();
-            let (serial, evicted) = store.put(now, key, value, chain.unwrap_or(now), marker);
+            let put = Put {
+                key,
+                value,
+                chain: chain.unwrap_or(now),
+                marker,
+            };
+            let (serial, evicted) = store.put(now, put);
             (Stored { serial, at: now }, evicted)
         };
-        if evicted > 0 {
-            counter!(telemetry::TLS_SESSIONS_EVICTED, "transport" => self.transport)
-                .increment(evicted);
+        for reason in Reason::ALL {
+            let count = evicted.0[reason.index()];
+            if count > 0 {
+                counter!(
+                    telemetry::TLS_SESSIONS_EVICTED,
+                    "transport" => self.transport,
+                    "reason" => reason.label()
+                )
+                .increment(count);
+            }
         }
         stored
     }
@@ -212,7 +311,7 @@ impl std::fmt::Debug for Sessions {
 /// [`crate::tls::Config::handshake`] makes one per handshake, so what rustls stores and takes in
 /// one handshake reaches the store through one view. It keeps the chain of each ticket the
 /// handshake took and the serial of each entry it stored, so [`Handshake::finish`] can set the
-/// chain that rustls chose.
+/// chain that rustls chose and the part of the store the entry belongs in.
 #[derive(Debug)]
 pub(crate) struct Handshake {
     sessions: Arc<Sessions>,
@@ -221,11 +320,13 @@ pub(crate) struct Handshake {
     seen: Mutex<Seen>,
 }
 
-/// What one handshake took and stored.
+/// What one handshake took, read and stored.
 #[derive(Debug, Default)]
 struct Seen {
     /// The tickets it took, each with its chain and the marker of the handshake that stored it.
     candidates: Vec<Candidate>,
+    /// The serial of the TLS 1.2 session it read, if any. rustls reads one at most.
+    read: Option<u64>,
     /// The entries it stored.
     stored: Vec<Stored>,
 }
@@ -250,7 +351,7 @@ enum Outcome {
     Full,
     /// A TLS 1.3 resumption of the ticket with this marker, where rustls handed one back.
     Resumed(Option<u64>),
-    /// A TLS 1.2 resumption. It stored nothing.
+    /// A TLS 1.2 resumption of the session it read. It stored nothing.
     ResumedTls12,
 }
 
@@ -275,8 +376,9 @@ impl Handshake {
         connection.set_resumption_data(&self.marker.to_be_bytes());
     }
 
-    /// Set the chain of each entry this handshake stored, now that rustls has chosen. A handshake
-    /// that failed never calls this, and its entries keep the earliest chain it took.
+    /// Set the chain and the part of each entry this handshake stored or resumed, now that
+    /// rustls has chosen. A handshake that failed never calls this, and its entries keep the
+    /// earliest chain it took, in the new part.
     pub(crate) fn finish(&self, connection: &rustls::ServerConnection) {
         let outcome = match connection.handshake_kind() {
             None => return,
@@ -296,31 +398,48 @@ impl Handshake {
         self.settle(outcome);
     }
 
-    /// Set the chain of each entry this handshake stored from `outcome`. A full handshake began
-    /// a chain at each put. A resumption continues the chain of the ticket rustls chose. Where no
-    /// ticket carries the marker, the entries keep the earliest chain this handshake took.
+    /// Set the chain and the part of each entry this handshake stored from `outcome`. A full
+    /// handshake began a chain at each put, in the new part. A resumption continues the chain of
+    /// the ticket rustls chose, in the resumed part. Where no ticket carries the marker, the
+    /// entries keep the earliest chain this handshake took. A TLS 1.2 resumption moves the
+    /// session it read into the resumed part.
     fn settle(&self, outcome: Outcome) {
         let seen = std::mem::take(&mut *self.seen());
-        let chain = |stored: &Stored| match outcome {
-            Outcome::Full => Some(stored.at),
-            Outcome::Resumed(marker) => seen
-                .candidates
+        let chosen = |marker: Option<u64>| {
+            seen.candidates
                 .iter()
                 .find(|candidate| Some(candidate.marker) == marker)
-                .map(|candidate| candidate.chain),
-            Outcome::ResumedTls12 => None,
+                .map(|candidate| candidate.chain)
         };
-        let settled: Vec<(u64, Moment)> = seen
-            .stored
-            .iter()
-            .filter_map(|stored| Some((stored.serial, chain(stored)?)))
-            .collect();
-        if settled.is_empty() {
+        let settled: Vec<(u64, Moment, Part)> = match outcome {
+            Outcome::Full => seen
+                .stored
+                .iter()
+                .map(|stored| (stored.serial, stored.at, Part::New))
+                .collect(),
+            Outcome::Resumed(marker) => match chosen(marker) {
+                Some(chain) => seen
+                    .stored
+                    .iter()
+                    .map(|stored| (stored.serial, chain, Part::Resumed))
+                    .collect(),
+                None => Vec::new(),
+            },
+            Outcome::ResumedTls12 => Vec::new(),
+        };
+        let promoted = match outcome {
+            Outcome::ResumedTls12 => seen.read,
+            Outcome::Full | Outcome::Resumed(_) => None,
+        };
+        if settled.is_empty() && promoted.is_none() {
             return;
         }
         let mut store = self.sessions.locked();
-        for (serial, chain) in settled {
-            store.settle(serial, chain);
+        for (serial, chain, part) in settled {
+            store.settle(serial, chain, part);
+        }
+        if let Some(serial) = promoted {
+            store.promote(serial);
         }
     }
 
@@ -350,7 +469,9 @@ impl rustls::server::StoresServerSessions for Handshake {
 
     fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
         let key = Key::try_from(key).ok()?;
-        self.sessions.locked().get(Moment::now(), &key)
+        let (value, serial) = self.sessions.locked().get(Moment::now(), &key)?;
+        self.seen().read = Some(serial);
+        Some(value)
     }
 
     fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
@@ -368,16 +489,26 @@ impl rustls::server::StoresServerSessions for Handshake {
     }
 }
 
-/// The entries, by serial, by key, and by the time their chain began.
+/// What one put stores.
+struct Put {
+    key: Key,
+    value: Vec<u8>,
+    chain: Moment,
+    marker: u64,
+}
+
+/// The entries, by serial, by key, and by the time their chain began in each part.
 ///
-/// `ends` holds the chain and the serial of every entry, so its first is the entry that ends
-/// first. Serials rise with each put, so of two entries of one chain the older goes first.
+/// `ends` holds the chain and the serial of every entry of a part, so its first is the entry of
+/// that part that ends first. Serials rise with each put, so of two entries of one chain the
+/// older goes first. Every change of an entry changes every index under the one lock.
 struct Store {
     entries: HashMap<u64, Entry>,
     keys: HashMap<Key, u64>,
-    ends: BTreeSet<(Instant, u64)>,
+    ends: [BTreeSet<(Instant, u64)>; 2],
     next: u64,
     capacity: usize,
+    protected: usize,
 }
 
 struct Entry {
@@ -386,6 +517,7 @@ struct Entry {
     chain: Moment,
     /// The marker of the handshake that stored it.
     marker: u64,
+    part: Part,
     /// The session, with its master secret, wiped when the entry drops.
     value: Zeroizing<Vec<u8>>,
 }
@@ -394,14 +526,6 @@ impl Entry {
     /// Whether the entry can still be resumed at `now`.
     fn is_fresh(&self, now: Moment) -> bool {
         self.chain.age_at(now) < LIFETIME
-    }
-
-    fn found(&self) -> Found {
-        Found {
-            value: self.value.to_vec(),
-            chain: self.chain,
-            marker: self.marker,
-        }
     }
 }
 
@@ -418,107 +542,139 @@ impl Store {
         Self {
             entries: HashMap::new(),
             keys: HashMap::new(),
-            ends: BTreeSet::new(),
+            ends: [BTreeSet::new(), BTreeSet::new()],
             next: 0,
             capacity,
+            protected: protected_of(capacity),
         }
     }
 
-    /// Store `value` under `key` at `now`, in place of what the key held, in the chain that began
-    /// at `chain`. Returns the serial of the entry, and how many fresh entries it evicted to make
-    /// room.
-    fn put(
-        &mut self,
-        now: Moment,
-        key: Key,
-        value: Vec<u8>,
-        chain: Moment,
-        marker: u64,
-    ) -> (u64, u64) {
+    /// Store `put` at `now` in the new part, in place of what its key held. Returns its serial,
+    /// and what it pushed out to make room, by reason.
+    fn put(&mut self, now: Moment, put: Put) -> (u64, Evicted) {
         self.expire(now);
-        self.remove(&key);
-        let mut evicted = 0;
+        self.remove(&put.key);
+        let mut evicted = Evicted::default();
         while self.entries.len() >= self.capacity {
-            let Some((_, first)) = self.ends.pop_first() else {
+            let resumed = self.ends[Part::Resumed.index()].len();
+            let (part, reason) =
+                if resumed > self.protected || self.ends[Part::New.index()].is_empty() {
+                    (Part::Resumed, Reason::CapacityResumed)
+                } else {
+                    (Part::New, Reason::CapacityNew)
+                };
+            let Some(&(_, serial)) = self.ends[part.index()].first() else {
                 break;
             };
-            if let Some(entry) = self.entries.remove(&first) {
-                self.keys.remove(&entry.key);
-            }
-            evicted += 1;
+            self.drop_serial(serial);
+            evicted.add(reason);
         }
         let serial = self.next;
         self.next += 1;
-        self.keys.insert(key, serial);
-        self.ends.insert((chain.monotonic, serial));
+        self.keys.insert(put.key, serial);
+        self.ends[Part::New.index()].insert((put.chain.monotonic, serial));
         self.entries.insert(
             serial,
             Entry {
-                key,
-                chain,
-                marker,
-                value: Zeroizing::new(value),
+                key: put.key,
+                chain: put.chain,
+                marker: put.marker,
+                part: Part::New,
+                value: Zeroizing::new(put.value),
             },
         );
         (serial, evicted)
     }
 
-    /// The value under `key` where it is fresh at `now`. It stays, as a TLS 1.2 session does.
-    fn get(&mut self, now: Moment, key: &Key) -> Option<Vec<u8>> {
+    /// The value and the serial of the entry under `key`, where it is fresh at `now`. It stays, as
+    /// a TLS 1.2 session does.
+    fn get(&mut self, now: Moment, key: &Key) -> Option<(Vec<u8>, u64)> {
         self.expire(now);
-        let entry = self.entries.get(self.keys.get(key)?)?;
-        entry.is_fresh(now).then(|| entry.value.to_vec())
+        let serial = *self.keys.get(key)?;
+        let entry = self.entries.get(&serial)?;
+        entry.is_fresh(now).then(|| (entry.value.to_vec(), serial))
     }
 
     /// The entry under `key` where it is fresh at `now`. It goes, as a TLS 1.3 ticket does.
     fn take(&mut self, now: Moment, key: &Key) -> Option<Found> {
         self.expire(now);
         let entry = self.remove(key)?;
-        entry.is_fresh(now).then(|| entry.found())
+        entry.is_fresh(now).then(|| Found {
+            value: entry.value.to_vec(),
+            chain: entry.chain,
+            marker: entry.marker,
+        })
     }
 
-    /// Move the entry `serial`, where it is still here, into the chain that began at `chain`.
-    fn settle(&mut self, serial: u64, chain: Moment) {
+    /// Move the entry `serial`, where it is still here, into the chain that began at `chain` and
+    /// into `part`.
+    fn settle(&mut self, serial: u64, chain: Moment, part: Part) {
         let Some(entry) = self.entries.get_mut(&serial) else {
             return;
         };
-        self.ends.remove(&(entry.chain.monotonic, serial));
+        self.ends[entry.part.index()].remove(&(entry.chain.monotonic, serial));
         entry.chain = chain;
-        self.ends.insert((chain.monotonic, serial));
+        entry.part = part;
+        self.ends[part.index()].insert((chain.monotonic, serial));
+    }
+
+    /// Move the entry `serial`, where it is still here, into the resumed part, in its own chain.
+    fn promote(&mut self, serial: u64) {
+        if let Some(chain) = self.entries.get(&serial).map(|entry| entry.chain) {
+            self.settle(serial, chain, Part::Resumed);
+        }
     }
 
     fn remove(&mut self, key: &Key) -> Option<Entry> {
-        let serial = self.keys.remove(key)?;
+        let serial = *self.keys.get(key)?;
+        self.drop_serial(serial)
+    }
+
+    /// Drop the entry `serial` from every index.
+    fn drop_serial(&mut self, serial: u64) -> Option<Entry> {
         let entry = self.entries.remove(&serial)?;
-        self.ends.remove(&(entry.chain.monotonic, serial));
+        self.keys.remove(&entry.key);
+        self.ends[entry.part.index()].remove(&(entry.chain.monotonic, serial));
         Some(entry)
     }
 
-    /// Drop every entry that is no longer fresh at `now`, the one that ends first first.
+    /// Drop every entry that is no longer fresh at `now`, in each part the one that ends first
+    /// first.
     ///
     /// A store that nothing calls keeps its old entries until the next call, but no call returns
     /// one: `get` and `take` check the age of what they return.
     fn expire(&mut self, now: Moment) {
-        while let Some(&(_, serial)) = self.ends.first() {
-            if self
-                .entries
-                .get(&serial)
-                .is_some_and(|entry| entry.is_fresh(now))
-            {
-                break;
-            }
-            self.ends.pop_first();
-            if let Some(entry) = self.entries.remove(&serial) {
-                self.keys.remove(&entry.key);
+        for part in [Part::New, Part::Resumed] {
+            while let Some(&(_, serial)) = self.ends[part.index()].first() {
+                if self
+                    .entries
+                    .get(&serial)
+                    .is_some_and(|entry| entry.is_fresh(now))
+                {
+                    break;
+                }
+                self.drop_serial(serial);
             }
         }
     }
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        debug_assert_eq!(self.entries.len(), self.keys.len());
-        debug_assert_eq!(self.entries.len(), self.ends.len());
+        self.check();
         self.entries.len()
+    }
+
+    /// Every index agrees with the entries, and every bound holds.
+    #[cfg(test)]
+    fn check(&self) {
+        let [new, resumed] = &self.ends;
+        assert_eq!(self.entries.len(), self.keys.len());
+        assert_eq!(self.entries.len(), new.len() + resumed.len());
+        assert!(self.entries.len() <= self.capacity);
+        for (serial, entry) in &self.entries {
+            assert_eq!(self.keys.get(&entry.key), Some(serial));
+            assert!(self.ends[entry.part.index()].contains(&(entry.chain.monotonic, *serial)));
+        }
     }
 }
 

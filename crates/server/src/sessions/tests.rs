@@ -27,7 +27,23 @@ fn view(sessions: &Arc<Sessions>) -> Handshake {
 
 /// Put `value` under `mark` at `at`, as the first session of a chain.
 fn put(store: &mut Store, at: Moment, mark: u8, value: Vec<u8>) {
-    store.put(at, id(mark), value, at, 0);
+    put_in(store, at, mark, value, at);
+}
+
+/// Put `value` under `mark` at `at`, in the chain that began at `chain`.
+fn put_in(store: &mut Store, at: Moment, mark: u8, value: Vec<u8>, chain: Moment) -> u64 {
+    let put = Put {
+        key: id(mark),
+        value,
+        chain,
+        marker: 0,
+    };
+    store.put(at, put).0
+}
+
+/// The value under `mark` at `at`, without a take.
+fn read(store: &mut Store, at: Moment, mark: u8) -> Option<Vec<u8>> {
+    store.get(at, &id(mark)).map(|(value, _)| value)
 }
 
 /// A full store evicts the entry that ends first, keeps the rest, and counts each eviction.
@@ -65,8 +81,8 @@ fn a_second_put_of_a_key_replaces_it_and_makes_it_the_newest() {
     put(&mut store, at, 2, vec![2]);
     put(&mut store, at, 1, vec![11]);
     put(&mut store, at, 3, vec![3]);
-    assert_eq!(store.get(at, &id(1)), Some(vec![11]));
-    assert_eq!(store.get(at, &id(2)), None, "the older key stayed");
+    assert_eq!(read(&mut store, at, 1), Some(vec![11]));
+    assert_eq!(read(&mut store, at, 2), None, "the older key stayed");
     assert_eq!(store.len(), 2);
 }
 
@@ -76,14 +92,14 @@ fn a_get_keeps_the_entry_and_a_take_removes_it() {
     let at = start();
     let mut store = Store::new(4);
     put(&mut store, at, 1, vec![1]);
-    assert_eq!(store.get(at, &id(1)), Some(vec![1]));
-    assert_eq!(store.get(at, &id(1)), Some(vec![1]));
+    assert_eq!(read(&mut store, at, 1), Some(vec![1]));
+    assert_eq!(read(&mut store, at, 1), Some(vec![1]));
     assert_eq!(
         store.take(at, &id(1)).map(|found| found.value),
         Some(vec![1])
     );
     assert_eq!(store.take(at, &id(1)), None);
-    assert_eq!(store.get(at, &id(1)), None);
+    assert_eq!(read(&mut store, at, 1), None);
 }
 
 /// An entry is fresh until the instant its 12 hours end, and stale from it, for a read and a
@@ -95,10 +111,10 @@ fn an_entry_ends_at_12_hours_to_the_instant() {
     put(&mut store, at, 1, vec![1]);
     put(&mut store, at, 2, vec![2]);
     let last = at + LIFETIME - Duration::from_nanos(1);
-    assert_eq!(store.get(last, &id(1)), Some(vec![1]));
+    assert_eq!(read(&mut store, last, 1), Some(vec![1]));
     assert!(store.take(last, &id(2)).is_some());
     put(&mut store, at, 2, vec![2]);
-    assert_eq!(store.get(at + LIFETIME, &id(1)), None);
+    assert_eq!(read(&mut store, at + LIFETIME, 1), None);
     assert_eq!(store.take(at + LIFETIME, &id(2)), None);
     put(&mut store, at, 3, vec![3]);
     put(&mut store, at + LIFETIME, 4, vec![4]);
@@ -112,19 +128,19 @@ fn an_entry_ends_with_its_chain_and_not_with_its_put() {
     let at = start();
     let mut store = Store::new(2);
     let later = at + Duration::from_secs(3600);
-    store.put(later, id(1), vec![1], later, 0);
-    store.put(later, id(2), vec![2], at, 0);
+    put_in(&mut store, later, 1, vec![1], later);
+    put_in(&mut store, later, 2, vec![2], at);
     let last = at + LIFETIME - Duration::from_nanos(1);
-    assert_eq!(store.get(last, &id(2)), Some(vec![2]));
-    assert_eq!(store.get(at + LIFETIME, &id(2)), None);
-    assert_eq!(store.get(at + LIFETIME, &id(1)), Some(vec![1]));
+    assert_eq!(read(&mut store, last, 2), Some(vec![2]));
+    assert_eq!(read(&mut store, at + LIFETIME, 2), None);
+    assert_eq!(read(&mut store, at + LIFETIME, 1), Some(vec![1]));
 
     let mut store = Store::new(2);
-    store.put(at, id(1), vec![1], at, 0);
-    store.put(later, id(2), vec![2], at - Duration::from_secs(1), 0);
+    put_in(&mut store, at, 1, vec![1], at);
+    put_in(&mut store, later, 2, vec![2], at - Duration::from_secs(1));
     put(&mut store, later, 3, vec![3]);
-    assert_eq!(store.get(later, &id(2)), None, "the old chain stayed");
-    assert_eq!(store.get(later, &id(1)), Some(vec![1]));
+    assert_eq!(read(&mut store, later, 2), None, "the old chain stayed");
+    assert_eq!(read(&mut store, later, 1), Some(vec![1]));
 }
 
 /// A chain ends 12 hours after it began by either clock: the wall clock alone, as across a sleep
@@ -274,6 +290,143 @@ async fn an_unfinished_handshake_keeps_the_earliest_chain_and_a_full_one_its_own
         };
         assert_eq!(chain_of(&sessions, 2), Some(expected), "{finished}");
     }
+}
+
+/// Store a session under `key` at `at`, as a full handshake does.
+fn put_from(store: &mut Store, at: Moment, key: Key) -> (u64, Evicted) {
+    let put = Put {
+        key,
+        value: vec![1],
+        chain: at,
+        marker: 0,
+    };
+    store.put(at, put)
+}
+
+/// The key numbered `n`.
+fn numbered(n: u32) -> Key {
+    let mut key = [0xee; KEY_LENGTH];
+    key[..4].copy_from_slice(&n.to_be_bytes());
+    key
+}
+
+/// A store that starts empty holds 4096 new sessions, and the 4097th pushes out the new one that
+/// ends first under `capacity_new`.
+#[test]
+fn a_cold_store_holds_4096_new_sessions() {
+    let at = start();
+    let mut store = Store::new(CAPACITY);
+    for n in 0..4096 {
+        let (_, evicted) = put_from(
+            &mut store,
+            at + Duration::from_secs(u64::from(n)),
+            numbered(n),
+        );
+        assert_eq!(evicted, Evicted::default(), "{n}");
+    }
+    assert_eq!(store.entries.len(), 4096);
+    let (_, evicted) = put_from(&mut store, at + Duration::from_secs(5000), numbered(5000));
+    assert_eq!(evicted.of(Reason::CapacityNew), 1);
+    assert!(
+        store
+            .get(at + Duration::from_secs(5000), &numbered(0))
+            .is_none()
+    );
+    store.check();
+}
+
+/// A flood of 5000 new sessions leaves every one of 3072 resumed sessions and pushes out new ones
+/// alone. The control holds 3073 resumed: the first new session that finds the store full pushes
+/// out the resumed one that ends first, under `capacity_resumed`, and after it new ones.
+#[test]
+fn a_flood_leaves_the_protected_resumed_sessions() {
+    for resumed in [3072, 3073] {
+        let at = start();
+        let mut store = Store::new(CAPACITY);
+        for n in 0..resumed {
+            let (serial, _) = put_from(
+                &mut store,
+                at + Duration::from_secs(u64::from(n)),
+                numbered(n),
+            );
+            store.promote(serial);
+        }
+        let mut counted = [0; 4];
+        for n in 10_000..15_000 {
+            let (_, evicted) = put_from(&mut store, at + Duration::from_secs(9000), numbered(n));
+            for reason in Reason::ALL {
+                counted[reason.index()] += evicted.of(reason);
+            }
+        }
+        let now = at + Duration::from_secs(9000);
+        let first_kept = store.get(now, &numbered(0)).is_some();
+        assert_eq!(first_kept, resumed == 3072, "{resumed}");
+        assert!(
+            (1..resumed).all(|n| store.get(now, &numbered(n)).is_some()),
+            "{resumed}"
+        );
+        assert_eq!(
+            counted[Reason::CapacityResumed.index()],
+            u64::from(resumed == 3073)
+        );
+        assert_eq!(store.ends[Part::Resumed.index()].len(), 3072, "{resumed}");
+        store.check();
+    }
+}
+
+/// The counter of evictions carries the reason. A full store of new sessions counts
+/// `capacity_new`.
+#[test]
+fn an_eviction_counts_its_reason() {
+    let tally = Arc::new(Tally::default());
+    let sessions = Arc::new(Sessions::with_capacity("tls", 4));
+    metrics::with_local_recorder(&*tally, || {
+        for mark in 0..5 {
+            assert!(view(&sessions).put(key(mark), vec![1]));
+        }
+    });
+    assert_eq!(
+        tally.of(telemetry::TLS_SESSIONS_EVICTED, "reason", "capacity_new"),
+        1
+    );
+    assert_eq!(
+        tally.of(telemetry::TLS_SESSIONS_EVICTED, "transport", "tls"),
+        1
+    );
+}
+
+/// Eight threads put, take, read and finish through views of their own on one store, and every
+/// index still agrees with the entries and every bound holds.
+#[test]
+fn views_on_many_threads_keep_the_store_whole() {
+    let sessions = Arc::new(Sessions::with_capacity("tls", 512));
+    let threads: Vec<_> = (0..8_u8)
+        .map(|thread| {
+            let sessions = Arc::clone(&sessions);
+            std::thread::spawn(move || {
+                for turn in 0..2000_u32 {
+                    let view = view(&sessions);
+                    let mut key = vec![thread; KEY_LENGTH];
+                    key[..4].copy_from_slice(&(turn % 700).to_be_bytes());
+                    let mut other = key.clone();
+                    other[..4].copy_from_slice(&((turn + 1) % 700).to_be_bytes());
+                    let _ = view.take(&other);
+                    let _ = view.get(&key);
+                    let _ = view.put(key, vec![thread; 100]);
+                    let outcome = match turn % 3 {
+                        0 => Outcome::Full,
+                        1 => Outcome::Resumed(Some(view.marker - 1)),
+                        _ => Outcome::ResumedTls12,
+                    };
+                    view.settle(outcome);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    sessions.locked().check();
 }
 
 /// A builder of the configuration of a listener.
@@ -570,6 +723,62 @@ async fn a_full_handshake_that_refused_a_ticket_begins_its_own_chain() {
             connect_to(&served, &other, name(true)).0,
             HandshakeKind::Resumed,
             "{refusal}: the new ticket kept the chain it refused"
+        );
+    }
+}
+
+/// A TLS 1.3 ticket of a full handshake is new, and the ticket a resumption stores is resumed, on
+/// DoT and on DoH.
+#[tokio::test]
+async fn a_tls13_resumption_stores_its_ticket_in_the_resumed_part() {
+    for (listener, build, alpn) in listeners() {
+        let (served, client) = pair(build, alpn, &rustls::version::TLS13);
+        let sessions = Arc::clone(served.sessions());
+        let part = || {
+            let store = sessions.locked();
+            let parts: Vec<Part> = store.entries.values().map(|entry| entry.part).collect();
+            parts
+        };
+        assert_eq!(connect(&served, &client), HandshakeKind::Full, "{listener}");
+        assert_eq!(part(), [Part::New], "{listener}");
+        assert_eq!(
+            connect(&served, &client),
+            HandshakeKind::Resumed,
+            "{listener}"
+        );
+        assert_eq!(part(), [Part::Resumed], "{listener}");
+    }
+}
+
+/// A TLS 1.2 session moves to the resumed part once a client resumed it, and not when rustls read
+/// it and refused it. The control offers the session under another server name: rustls reads it,
+/// refuses it for the name, and makes a full handshake, and the session stays new.
+#[tokio::test]
+async fn a_tls12_session_moves_to_the_resumed_part_only_when_it_resumed() {
+    for refused in [false, true] {
+        let (certified, root) = another_certified();
+        let served = crate::tls::server_config(certified).unwrap();
+        let sessions = Arc::clone(served.sessions());
+        let mut client = (*client_of_versions(root, &[b"dot"], &[&rustls::version::TLS12])).clone();
+        client.resumption = Resumption::store(Arc::new(OneName::new()));
+        let client = Arc::new(client);
+        assert_eq!(connect(&served, &client), HandshakeKind::Full);
+        let first = *sessions.locked().entries.keys().next().unwrap();
+        let name = if refused {
+            "other.test"
+        } else {
+            "example.test"
+        };
+        let (kind, _) = connect_to(&served, &client, ServerName::try_from(name).unwrap());
+        let expected = if refused {
+            (HandshakeKind::Full, Part::New)
+        } else {
+            (HandshakeKind::Resumed, Part::Resumed)
+        };
+        assert_eq!(
+            (kind, sessions.locked().entries[&first].part),
+            expected,
+            "{refused}"
         );
     }
 }
@@ -933,10 +1142,10 @@ async fn a_resumed_session_takes_no_early_data() {
     }
 }
 
-/// Over a seeded run of puts, reads, takes, moves of chains and steps of the clock on a store of
-/// 8 with 16 keys: a value comes back only under its own key, as the last one put there and not
-/// taken, and under 12 hours after its chain began; a put is read back at once; the store never
-/// holds more than 8; and its three indexes agree.
+/// Over a seeded run of puts, reads, takes, moves of chains and parts, and steps of the clock, on
+/// a store of 600 with 800 keys: a value comes back only under its own key, as the last one put
+/// there and not taken, and under 12 hours after its chain began; a put is read back at once; and
+/// after every step each index agrees with the entries and the store holds no more than 600.
 #[test]
 fn a_drawn_run_of_the_store_keeps_its_bounds() {
     let mut draw = 0x9e37_79b9_7f4a_7c15_u64;
@@ -948,38 +1157,55 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
     };
     let origin = start();
     let mut now = origin + LIFETIME;
-    let mut store = Store::new(8);
+    let mut store = Store::new(600);
+    let key_of = |mark: u64| {
+        let mut key = [0; KEY_LENGTH];
+        key[..8].copy_from_slice(&mark.to_be_bytes());
+        key
+    };
     // The value last put under each mark, and the chain the test last gave it.
-    let mut last: HashMap<u8, (Vec<u8>, Moment)> = HashMap::new();
-    for step in 0..20_000_u32 {
-        let mark = u8::try_from(below(16)).unwrap();
-        let found = match below(5) {
-            0 => {
+    let mut last: HashMap<u64, (Vec<u8>, Moment)> = HashMap::new();
+    for step in 0..20_000_u64 {
+        let mark = below(800);
+        let found = match below(6) {
+            0 | 1 => {
                 let chain = now - Duration::from_secs(below(LIFETIME.as_secs()));
-                let mut put = vec![mark];
-                put.extend_from_slice(&step.to_be_bytes());
-                let (serial, _) = store.put(now, id(mark), put.clone(), chain, 0);
+                let mut value = mark.to_be_bytes().to_vec();
+                value.extend_from_slice(&step.to_be_bytes());
+                let put = Put {
+                    key: key_of(mark),
+                    value: value.clone(),
+                    chain,
+                    marker: 0,
+                };
+                let serial = store.put(now, put).0;
                 assert_eq!(
-                    store.get(now, &id(mark)).as_ref(),
-                    Some(&put),
+                    store
+                        .get(now, &key_of(mark))
+                        .map(|(value, _)| value)
+                        .as_ref(),
+                    Some(&value),
                     "step {step}"
                 );
-                last.insert(mark, (put, chain));
-                // A settle into a chain no later than the put, as a finish does.
-                if below(2) == 0 {
-                    let moved = now - Duration::from_secs(below(LIFETIME.as_secs()));
-                    store.settle(serial, moved);
-                    last.insert(mark, (last[&mark].0.clone(), moved));
+                last.insert(mark, (value.clone(), chain));
+                // A settle into a chain no later than the put, as a finish does, or a promotion,
+                // as a TLS 1.2 resumption does.
+                match below(3) {
+                    0 => {
+                        let moved = now - Duration::from_secs(below(LIFETIME.as_secs()));
+                        store.settle(serial, moved, Part::Resumed);
+                        last.insert(mark, (value, moved));
+                    }
+                    1 => store.promote(serial),
+                    _ => {}
                 }
                 None
             }
-            1 => store.get(now, &id(mark)).map(|value| Found {
-                value,
-                chain: store.entries[&store.keys[&id(mark)]].chain,
-                marker: 0,
-            }),
-            2 => {
-                let taken = store.take(now, &id(mark));
+            2 => store
+                .get(now, &key_of(mark))
+                .map(|(value, serial)| (value, store.entries[&serial].chain)),
+            3 => {
+                let taken = store.take(now, &key_of(mark));
                 if let Some(taken) = &taken {
                     assert_eq!(
                         last.get(&mark).map(|(value, _)| value),
@@ -995,17 +1221,18 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                 None
             }
         };
-        if let Some(found) = found {
+        if let Some((value, chain)) = found {
             assert_eq!(
-                found.value[0], mark,
-                "step {step}: a value under another key"
+                value[..8],
+                mark.to_be_bytes(),
+                "step {step}: under another key"
             );
-            let (value, chain) = &last[&mark];
-            assert_eq!(value, &found.value, "step {step}: not the last value");
-            assert_eq!(*chain, found.chain, "step {step}: not its chain");
+            let (expected, expected_chain) = &last[&mark];
+            assert_eq!(expected, &value, "step {step}: not the last value");
+            assert_eq!(*expected_chain, chain, "step {step}: not its chain");
             assert!(chain.age_at(now) < LIFETIME, "step {step}: a stale value");
         }
-        assert!(store.len() <= 8, "step {step}");
+        store.check();
     }
 }
 
@@ -1083,10 +1310,16 @@ fn measure_the_store() {
         for turn in 0..u32::try_from(CAPACITY).unwrap() {
             let mut id = [0; KEY_LENGTH];
             id[..4].copy_from_slice(&turn.to_be_bytes());
-            store.put(at, id, vec![0; 200], at, 0);
+            let put = Put {
+                key: id,
+                value: vec![0; 200],
+                chain: at,
+                marker: 0,
+            };
+            store.put(at, put);
         }
         let started = std::time::Instant::now();
-        assert_eq!(store.get(at + LIFETIME, &id(1)), None);
+        assert_eq!(read(&mut store, at + LIFETIME, 1), None);
         expiries.push(started.elapsed());
         assert_eq!(store.len(), 0);
     }
