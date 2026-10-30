@@ -409,6 +409,8 @@ impl Resolution {
         // the move go on from it. They started again from the number of the attempt, which asked
         // the moved-to upstream twice and skipped the next one (R-UF-002).
         let mut cursor = 0usize;
+        // Whether an attempt sent anything, for the error where none could.
+        let mut asked = false;
 
         for attempt in 0..attempts {
             // A retry goes somewhere else. Asking the address that just failed
@@ -455,6 +457,13 @@ impl Resolution {
             let Some(left) = self.remaining(started, until) else {
                 break;
             };
+            // The rests again, before each send. Where every upstream of the route rests by now, a
+            // probe that another resolution sent heard nothing, and no question may go to a route at
+            // rest but its probe. The order was read before that (R-UF-001).
+            if health.every_upstream_rests(upstreams, Instant::now()) {
+                break;
+            }
+            asked = true;
             let deadline = Instant::now() + left.min(self.client.timeout());
             // Whether this attempt may wait its whole timeout. Only such an attempt can say that
             // nothing came back: one the deadline cuts short says nothing of a server that answers
@@ -688,8 +697,11 @@ impl Resolution {
             return Ok(reply);
         }
 
-        // No attempt ran, so the deadline was already spent when we started.
-        // Reporting `NoAddresses` here would name the wrong cause.
+        // No attempt ran, so the deadline was already spent when we started, or the route came to
+        // rest before the first send. Reporting `NoAddresses` here would name the wrong cause.
+        if !asked && self.remaining(started, until).is_some() {
+            return Err(UpstreamError::Resting);
+        }
         Err(unwalked.or(last).unwrap_or(UpstreamError::DeadlineSpent {
             deadline: self.policy.deadline,
         }))
@@ -1425,7 +1437,8 @@ pub(crate) mod tests {
     /// A route whose one upstream rests asks nothing until the rest is over, and fails with
     /// `resting`. At the end of the rest the server's own probe goes first, its answer ends the
     /// rest, and the client's question follows it. Break: let the order give the rotation where
-    /// every upstream rests, and the upstream is asked while it rests.
+    /// every upstream rests, and drop the check before each send that stands behind it, and the
+    /// upstream is asked while it rests.
     #[tokio::test]
     async fn a_route_at_rest_fails_at_once_and_its_probe_ends_the_rest() {
         let only = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
@@ -1638,6 +1651,46 @@ pub(crate) mod tests {
             !health.resting(0, Instant::now()),
             "and its answer ended the rest"
         );
+    }
+
+    /// The rests are read again before each send. An upstream that another resolution's probe put
+    /// to rest after this one read the order gets no retry: the route is at rest, and only its
+    /// probe may go. The control, with nobody resting it, gets its three attempts (R-UF-001).
+    /// Break: drop the check before each send, and the rested upstream is asked three times.
+    #[tokio::test]
+    async fn a_route_that_comes_to_rest_gets_no_retry() {
+        for rest in [true, false] {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let address = socket.local_addr().unwrap();
+            let upstreams = [Upstream::udp([address])];
+            let health = Arc::new(UpstreamHealth::new(&upstreams));
+            let asked = Arc::new(AtomicUsize::new(0));
+            let (resting, counter) = (Arc::clone(&health), Arc::clone(&asked));
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while socket.recv_from(&mut buffer).await.is_ok() {
+                    // The first query is the moment another resolution's probe failed.
+                    if counter.fetch_add(1, Ordering::Relaxed) == 0 && rest {
+                        rest_now(&resting, 0, Instant::now());
+                    }
+                }
+            });
+            let resolution = Resolution::new(
+                UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                RetryPolicy {
+                    deadline: Duration::from_secs(2),
+                    max_retries: 2,
+                    backoff: Duration::from_millis(1),
+                },
+            );
+            let error = resolution
+                .resolve(&Request::new(question()), &upstreams, &health)
+                .await
+                .expect_err("nothing answers");
+            assert_eq!(error.label(), "timeout", "rest {rest}");
+            let want = if rest { 1 } else { 3 };
+            assert_eq!(asked.load(Ordering::Relaxed), want, "rest {rest}");
+        }
     }
 
     /// Attempts stop when the budget is gone, whatever number they reached.
@@ -2574,6 +2627,148 @@ pub(crate) mod tests {
         assert_eq!(answer.answers.len(), 1);
         assert_eq!(a.accepted.load(Ordering::SeqCst), 0);
         assert_eq!(b.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    /// The move to an open connection follows the order of the attempts. A, B and C, with
+    /// connections open to B and C and no socket left for A, and B at rest. The move from A goes to
+    /// C, the next in the order, not to B, the next in the list. The control, with no rest, moves
+    /// to B. Break: search the list from A rather than the order, and B answers.
+    #[tokio::test]
+    async fn no_socket_left_moves_along_the_order() {
+        use crate::dot::tests::answering;
+
+        let (a, to_a) = answering().await;
+        let (b, to_b) = answering().await;
+        let (c, to_c) = answering().await;
+        let mut roots = a.roots.clone();
+        roots.roots.extend(b.roots.roots.iter().cloned());
+        roots.roots.extend(c.roots.roots.iter().cloned());
+        let client = UpstreamClient::new()
+            .with_max_sockets(2)
+            .with_timeout(Duration::from_millis(500))
+            .with_encrypted(crate::Encrypted::new(
+                &crate::TlsClients::new(roots).unwrap(),
+            ));
+        let resolution = Resolution::new(
+            client.clone(),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 2,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let request = Request::new(question());
+        for open in [&to_b, &to_c] {
+            client
+                .resolve(&request, open)
+                .await
+                .expect("it answers and stays open");
+        }
+        let upstreams = [to_a, to_b, to_c];
+
+        let health = UpstreamHealth::new(&upstreams);
+        rest_now(&health, 1, Instant::now());
+        resolution
+            .resolve(&request, &upstreams, &health)
+            .await
+            .expect("C answers on its open connection");
+        assert!(health.smoothed(2).is_some(), "C was asked");
+        assert!(health.smoothed(1).is_none(), "B rests");
+
+        let control = UpstreamHealth::new(&upstreams);
+        resolution
+            .resolve(&request, &upstreams, &control)
+            .await
+            .expect("B answers");
+        assert!(
+            control.smoothed(1).is_some(),
+            "B is next where nothing rests"
+        );
+        assert_eq!(a.accepted.load(Ordering::SeqCst), 0, "A never had a socket");
+    }
+
+    /// The move to an open connection goes on from where it moved. A has no socket, B no
+    /// connection, and C and D open connections. C fails with SERVFAIL and D answers. The move
+    /// from A goes to C, and the next attempt to D: C is asked once. Break: go on from the number
+    /// of the attempt after a move, as the first version did, and C is asked twice (R-UF-002).
+    #[tokio::test]
+    async fn the_attempts_after_a_move_go_on_from_it() {
+        use crate::dot::tests::{Peer, answering, peer, read_frame, write_frame};
+
+        /// A DoT server that answers every query with `rcode`, and counts them.
+        fn failing(peer: &mut Peer, rcode: Rcode) -> Arc<AtomicUsize> {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&asked);
+            let mut streams =
+                std::mem::replace(&mut peer.streams, tokio::sync::mpsc::unbounded_channel().1);
+            tokio::spawn(async move {
+                while let Some(mut stream) = streams.recv().await {
+                    let counter = Arc::clone(&counter);
+                    tokio::spawn(async move {
+                        while let Some(frame) = read_frame(&mut stream).await {
+                            counter.fetch_add(1, Ordering::SeqCst);
+                            let query = Message::parse(&frame).unwrap();
+                            let mut reply = Message::response_to(&query, 1232).into_owned();
+                            reply.set_rcode(rcode);
+                            let mut out = Vec::new();
+                            reply.write(&mut out).unwrap();
+                            write_frame(&mut stream, &out).await;
+                        }
+                    });
+                }
+            });
+            asked
+        }
+
+        let (a, to_a) = answering().await;
+        let (b, to_b) = answering().await;
+        let mut c = peer(crate::dot::tests::NAME).await;
+        let c_asked = failing(&mut c, Rcode::SERVFAIL);
+        let to_c = Upstream::tls(
+            c.address.server_name().cloned().unwrap(),
+            [c.address.socket()],
+        );
+        let (d, to_d) = answering().await;
+        let mut roots = a.roots.clone();
+        for other in [&b, &c, &d] {
+            roots.roots.extend(other.roots.roots.iter().cloned());
+        }
+        let client = UpstreamClient::new()
+            .with_max_sockets(2)
+            .with_timeout(Duration::from_millis(500))
+            .with_encrypted(crate::Encrypted::new(
+                &crate::TlsClients::new(roots).unwrap(),
+            ));
+        let request = Request::new(question());
+        let _ = client.resolve(&request, &to_c).await;
+        client
+            .resolve(&request, &to_d)
+            .await
+            .expect("D answers and stays open");
+        let before = c_asked.load(Ordering::SeqCst);
+        let upstreams = [to_a, to_b, to_c, to_d];
+        let health = UpstreamHealth::new(&upstreams);
+        let resolution = Resolution::new(
+            client,
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 3,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let answer = resolution
+            .resolve(&request, &upstreams, &health)
+            .await
+            .expect("D answers");
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert_eq!(c_asked.load(Ordering::SeqCst) - before, 1, "C once");
+        assert_eq!(
+            (
+                a.accepted.load(Ordering::SeqCst),
+                b.accepted.load(Ordering::SeqCst)
+            ),
+            (0, 0)
+        );
     }
 
     /// The addresses of one encrypted entry are separate upstreams, each with its own samples. A

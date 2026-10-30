@@ -183,6 +183,9 @@ How the order reads it:
   probe that answers by up to `failure_ttl`. A question with stale data behind it gets the stale
   answer, and the failed refresh writes the recheck entry of ADR-038, as any refresh that failed
   does.
+- The rests are read again before each send. Where every upstream of the route rests by then,
+  because another resolution's probe heard nothing after this one read the order, no question goes
+  out but a probe (R-UF-001).
 - The move to an upstream with an open connection, after a socket budget ran out, follows the order
   from where the attempt stands, and the attempts after it go on from where it moved to. The numbers
   of the list took a resting upstream ahead of one that answers, found by the plan pass. Going on
