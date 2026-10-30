@@ -28,12 +28,13 @@ use crate::connections::Outbound;
 use crate::doh::{Doh, aged};
 use crate::doq::Doq;
 use crate::dot::Dot;
+use crate::edns_marks::EdnsMarks;
 use crate::error::UpstreamError;
 use crate::ports::{PortSet, TRIES};
 use crate::request::{Recursion, Request, Sending};
 use crate::telemetry::{
-    CASE_MISMATCHES, EDNS_FALLBACKS, TCP_FALLBACKS, UNRANDOMISED_RETRIES, UPSTREAM_ANSWERS,
-    UPSTREAM_FAILURES, UPSTREAM_MISMATCHES, UPSTREAM_QUERIES,
+    CASE_MISMATCHES, EDNS_FALLBACKS, EDNS_MARKS, TCP_FALLBACKS, UNRANDOMISED_RETRIES,
+    UPSTREAM_ANSWERS, UPSTREAM_FAILURES, UPSTREAM_MISMATCHES, UPSTREAM_QUERIES,
 };
 use crate::tls::TlsClients;
 use crate::upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
@@ -139,6 +140,24 @@ impl Exchange {
         self.used = sends.used();
         self.replied = sends.heard();
         self
+    }
+}
+
+/// What one attempt came back with, and whether the query whose reply it holds carried the OPT
+/// record: the stream after a truncated datagram, or the first query. Read when the query was
+/// built, so a mark another request writes while this one waits changes nothing of it (R-UF2-002).
+struct Attempted {
+    exchange: Exchange,
+    carried: bool,
+}
+
+impl Attempted {
+    /// A failure that sent nothing, so no query carried anything.
+    fn unsent(error: UpstreamError) -> Self {
+        Self {
+            exchange: Exchange::refused(error),
+            carried: false,
+        }
     }
 }
 
@@ -455,6 +474,10 @@ pub struct UpstreamClient {
     /// The encrypted transports, or `None` where this client speaks plain DNS alone. A query to
     /// an encrypted upstream then fails with `no_transport`.
     encrypted: Option<Encrypted>,
+    /// The servers known to refuse the OPT record, by address and transport, or `None` where this
+    /// client keeps no such memory. The pipeline gives the forwarding clients one table for the
+    /// life of its service. The walk's client has none.
+    edns_marks: Option<std::sync::Arc<EdnsMarks>>,
 }
 
 /// What an exchange does when a server's reply comes back with the case of the question changed.
@@ -498,6 +521,39 @@ impl UpstreamClient {
             ports: None,
             sources: std::sync::Arc::from([]),
             encrypted: None,
+            edns_marks: None,
+        }
+    }
+
+    /// Ask a server that refused the OPT record without one for five minutes, over the transport
+    /// it refused it on, reading and writing `marks` (`02-forwarder-and-cache/01-upstream-client.md`).
+    #[must_use]
+    pub fn with_edns_marks(mut self, marks: std::sync::Arc<EdnsMarks>) -> Self {
+        self.edns_marks = Some(marks);
+        self
+    }
+
+    /// `sending` over `protocol` to `target`, without the OPT record where `target` refused it over
+    /// that transport and its mark lives, and the request may go without it.
+    fn marked(
+        &self,
+        sending: Sending,
+        request: &Request<'_>,
+        protocol: UpstreamProtocol,
+        target: SocketAddr,
+    ) -> Sending {
+        let plain = sending.edns
+            && !self.edns_required(request, protocol)
+            && self
+                .edns_marks
+                .as_ref()
+                .is_some_and(|marks| marks.refuses(target, protocol, std::time::Instant::now()));
+        match plain {
+            true => Sending {
+                edns: false,
+                ..sending
+            },
+            false => sending,
         }
     }
 
@@ -847,13 +903,17 @@ impl UpstreamClient {
         on_mismatch: OnMismatch,
         sends: &Sends,
     ) -> Exchange {
+        let target = address.socket();
+        // The sending of the exchange, before any mark. Each leg reads the mark of its own
+        // transport from it in `attempt`, so a server that refused the OPT record over one
+        // transport in the last five minutes is asked without one there at once, and only there
+        // (R-UF-004).
         let sending = Sending {
             payload_size: self.payload_size,
             edns: self.edns,
             dnssec: self.dnssec,
             recursion,
         };
-        let target = address.socket();
         // An encrypted query carries the name in the case the caller wrote. The certificate
         // proved the peer, so the case adds nothing, and a mismatch would lead to plain TCP.
         let randomise = !protocol.is_encrypted()
@@ -861,7 +921,10 @@ impl UpstreamClient {
                 .case
                 .as_ref()
                 .is_some_and(|marks| marks.randomises(target, std::time::Instant::now()));
-        let spent = self
+        let Attempted {
+            exchange: spent,
+            carried,
+        } = self
             .attempt(
                 request,
                 protocol,
@@ -922,7 +985,19 @@ impl UpstreamClient {
         if sending.edns && refuses_edns(&spent.reply) && self.edns_required(request, protocol) {
             return Exchange::new(spent.queries, refused_by(spent.reply, sending, target));
         }
-        if sending.edns && refuses_edns(&spent.reply) {
+        // The transport the refusal came over: the stream where a truncated datagram led to one,
+        // and the transport of the first query otherwise. A leg that a mark already sent without
+        // the record refused nothing of it, so nothing falls back. Whether the leg carried the
+        // record is what `attempt` sent, not the mark read again: another request can write the
+        // mark while this one waits for its reply, and this one then skipped the retry its
+        // refusal needs (R-UF2-002).
+        let refused_over = match protocol {
+            UpstreamProtocol::Udp if sends.used().on(UpstreamProtocol::Tcp) > 0 => {
+                UpstreamProtocol::Tcp
+            }
+            protocol => protocol,
+        };
+        if carried && refuses_edns(&spent.reply) {
             counter!(EDNS_FALLBACKS, "protocol" => protocol.label()).increment(1);
             let plain = Sending {
                 edns: false,
@@ -939,7 +1014,8 @@ impl UpstreamClient {
                     sends,
                     BoundStep::Plain,
                 )
-                .await;
+                .await
+                .exchange;
             // The bound withheld the retry. The refusal is what the server said, and every caller
             // reads it as the upstream failing.
             if retry.queries == 0 {
@@ -960,6 +1036,20 @@ impl UpstreamClient {
                         .await;
                     retry = Exchange::new(retry.queries + rest.queries, rest.reply);
                 }
+            }
+            // The server answered without the record what it refused with it, which is the proof
+            // a mark needs. A plain query that failed too says the server dislikes the question.
+            if let (Some(marks), Ok(reply)) = (&self.edns_marks, &retry.reply)
+                && !crate::is_failure_code(reply.rcode())
+                && marks.mark(target, refused_over, std::time::Instant::now())
+            {
+                counter!(EDNS_MARKS, "protocol" => refused_over.label()).increment(1);
+                tracing::info!(
+                    server = %target,
+                    protocol = refused_over.label(),
+                    "a server refused the OPT record and answered without it, so it is asked \
+                     without one for five minutes"
+                );
             }
             return Exchange::new(spent.queries + retry.queries, retry.reply);
         }
@@ -1007,6 +1097,7 @@ impl UpstreamClient {
                     BoundStep::Case,
                 )
                 .await
+                .exchange
             }
         };
         exchange.counted(sends)
@@ -1067,7 +1158,8 @@ impl UpstreamClient {
                     sends,
                     BoundStep::Case,
                 )
-                .await;
+                .await
+                .exchange;
             // The bound withheld it. The reply in another case is what this server sent, and
             // nothing more is learned, so the server earns no strike.
             if stream_try.queries == 0 {
@@ -1096,7 +1188,8 @@ impl UpstreamClient {
                     sends,
                     BoundStep::Case,
                 )
-                .await;
+                .await
+                .exchange;
             // Withheld by the bound, the reply in another case stands.
             if plain.queries == 0 {
                 return spent.or_spent_bound(plain);
@@ -1111,7 +1204,8 @@ impl UpstreamClient {
     /// One query, and the stream after it where the datagram came back truncated. Each is taken
     /// from `sends` before it leaves, so the count matches [`Exchange::queries`] of what this
     /// returns, and none leaves past the allowance. `step` names the first query, for the count of
-    /// a refusal. A first query the allowance refuses sends nothing and charges nothing.
+    /// a refusal. A first query the allowance refuses sends nothing and charges nothing. Says
+    /// whether the query whose reply it returns carried the OPT record.
     #[allow(clippy::too_many_arguments)]
     async fn attempt(
         &self,
@@ -1123,26 +1217,33 @@ impl UpstreamClient {
         randomise: bool,
         sends: &Sends,
         step: BoundStep,
-    ) -> Exchange {
+    ) -> Attempted {
         let bounded = |replied, ceiling| UpstreamError::Bounded {
             address: address.socket(),
             replied,
             ceiling,
         };
+        let carrying = |exchange, leg: Sending| Attempted {
+            exchange,
+            carried: leg.edns,
+        };
         match protocol {
             UpstreamProtocol::Udp => {
                 let mut permit = match sends.take(protocol, step) {
                     Ok(permit) => permit,
-                    Err(ceiling) => return Exchange::refused(bounded(false, ceiling)),
+                    Err(ceiling) => return Attempted::unsent(bounded(false, ceiling)),
                 };
+                let datagram = self.marked(sending, request, protocol, address.socket());
                 let reply = self
-                    .query_udp(request, address, deadline, sending, randomise, &mut permit)
+                    .query_udp(request, address, deadline, datagram, randomise, &mut permit)
                     .await;
                 permit.done();
                 sends.hear(&reply);
                 match reply {
-                    Err(error) => Exchange::of(Err(error)),
-                    Ok(answer) if !answer.flags.truncated() => Exchange::of(Ok(answer)),
+                    Err(error) => carrying(Exchange::of(Err(error)), datagram),
+                    Ok(answer) if !answer.flags.truncated() => {
+                        carrying(Exchange::of(Ok(answer)), datagram)
+                    }
                     // The answer did not fit a datagram (RFC 1035 section 4.2.1).
                     // RFC 1123 section 6.1.3.2 says to ask again over TCP, and an
                     // answer we cannot read is no answer, so we treat that as a
@@ -1155,29 +1256,39 @@ impl UpstreamClient {
                         let mut permit = match sends.take(UpstreamProtocol::Tcp, BoundStep::Stream)
                         {
                             Ok(permit) => permit,
-                            Err(ceiling) => return Exchange::of(Err(bounded(true, ceiling))),
+                            Err(ceiling) => {
+                                return carrying(
+                                    Exchange::of(Err(bounded(true, ceiling))),
+                                    datagram,
+                                );
+                            }
                         };
                         counter!(TCP_FALLBACKS).increment(1);
+                        // The stream reads the mark of the stream from the sending of the
+                        // exchange, not what the mark of the datagram made of it.
+                        let stream =
+                            self.marked(sending, request, UpstreamProtocol::Tcp, address.socket());
                         let reply = self
-                            .query_tcp(request, address, deadline, sending, randomise, &mut permit)
+                            .query_tcp(request, address, deadline, stream, randomise, &mut permit)
                             .await;
                         permit.done();
                         sends.hear(&reply);
-                        Exchange::new(2, reply)
+                        carrying(Exchange::new(2, reply), stream)
                     }
                 }
             }
             UpstreamProtocol::Tcp => {
                 let mut permit = match sends.take(protocol, step) {
                     Ok(permit) => permit,
-                    Err(ceiling) => return Exchange::refused(bounded(false, ceiling)),
+                    Err(ceiling) => return Attempted::unsent(bounded(false, ceiling)),
                 };
+                let stream = self.marked(sending, request, protocol, address.socket());
                 let reply = self
-                    .query_tcp(request, address, deadline, sending, randomise, &mut permit)
+                    .query_tcp(request, address, deadline, stream, randomise, &mut permit)
                     .await;
                 permit.done();
                 sends.hear(&reply);
-                Exchange::of(reply)
+                carrying(Exchange::of(reply), stream)
             }
             UpstreamProtocol::Tls => match &self.encrypted {
                 Some(encrypted) => {
@@ -1194,9 +1305,9 @@ impl UpstreamClient {
                         )
                         .await;
                     sends.hear(&reply);
-                    Exchange::sent(reply, sends, before)
+                    carrying(Exchange::sent(reply, sends, before), sending)
                 }
-                None => Exchange::refused(UpstreamError::no_transport(protocol)),
+                None => Attempted::unsent(UpstreamError::no_transport(protocol)),
             },
             UpstreamProtocol::Https => match &self.encrypted {
                 Some(encrypted) => {
@@ -1213,9 +1324,9 @@ impl UpstreamClient {
                         )
                         .await;
                     sends.hear(&reply);
-                    Exchange::sent(reply, sends, before)
+                    carrying(Exchange::sent(reply, sends, before), sending)
                 }
-                None => Exchange::refused(UpstreamError::no_transport(protocol)),
+                None => Attempted::unsent(UpstreamError::no_transport(protocol)),
             },
             UpstreamProtocol::Quic => match &self.encrypted {
                 Some(encrypted) => {
@@ -1232,9 +1343,9 @@ impl UpstreamClient {
                         )
                         .await;
                     sends.hear(&reply);
-                    Exchange::sent(reply, sends, before)
+                    carrying(Exchange::sent(reply, sends, before), sending)
                 }
-                None => Exchange::refused(UpstreamError::no_transport(protocol)),
+                None => Attempted::unsent(UpstreamError::no_transport(protocol)),
             },
         }
     }
@@ -2840,6 +2951,389 @@ mod tests {
             [true, false],
             "the control falls back"
         );
+    }
+
+    /// A datagram server that refuses the OPT record with FORMERR and no record of its own. A query
+    /// without the record gets an answer, or `plain_code` where that is not NOERROR. It notes
+    /// whether each query carried the record.
+    async fn refusing_opt(plain_code: Rcode) -> (FakeUpstream, Arc<std::sync::Mutex<Vec<bool>>>) {
+        let upstream = FakeUpstream::bind().await;
+        let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let recorder = Arc::clone(&seen);
+        let socket = Arc::clone(&upstream.socket);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                recorder.lock().unwrap().push(query.edns.is_some());
+                let mut reply = match query.edns.is_some() {
+                    true => {
+                        let mut reply = Message::response_to(&query, 512).into_owned();
+                        reply.set_rcode(Rcode::FORMERR);
+                        reply
+                    }
+                    false => answer_with(&query, REAL),
+                };
+                if query.edns.is_none() && plain_code != Rcode::NOERROR {
+                    reply.answers.clear();
+                    reply.set_rcode(plain_code);
+                }
+                reply.edns = None;
+                let _ = socket.send_to(&encode(&reply), from).await;
+            }
+        });
+        (upstream, seen)
+    }
+
+    /// The second question to a server that refused the OPT record and answered without it goes
+    /// without the record at once: one round trip, not two. The control, a client with no table,
+    /// pays both again. Break: let `marked` return what it was given, and the second question
+    /// carries the record.
+    #[tokio::test]
+    async fn a_server_that_refused_the_opt_record_is_asked_plainly_the_next_time() {
+        let (upstream, seen) = refusing_opt(Rcode::NOERROR).await;
+        let marks = Arc::new(EdnsMarks::default());
+        let client = UpstreamClient::new().with_edns_marks(Arc::clone(&marks));
+        for _ in 0..2 {
+            client
+                .resolve(&Request::new(question()), &upstream.upstream())
+                .await
+                .expect("the plain query answers");
+        }
+        assert_eq!(*seen.lock().unwrap(), [true, false, false]);
+        assert!(marks.refuses(
+            upstream.address,
+            UpstreamProtocol::Udp,
+            std::time::Instant::now()
+        ));
+
+        seen.lock().unwrap().clear();
+        let forgetful = UpstreamClient::new();
+        forgetful
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [true, false],
+            "no table, both round trips"
+        );
+    }
+
+    /// A mark never takes the OPT record from a request that needs it: one with DO, one with a
+    /// client subnet option, or any of a validating client. The control, a plain request, goes
+    /// without it. Break: drop the `edns_required` test from `marked`, and the DO query goes plain.
+    #[tokio::test]
+    async fn a_mark_never_takes_the_record_from_a_request_that_needs_it() {
+        let (upstream, seen) = refusing_opt(Rcode::NOERROR).await;
+        let marks = Arc::new(EdnsMarks::default());
+        marks.mark(
+            upstream.address,
+            UpstreamProtocol::Udp,
+            std::time::Instant::now(),
+        );
+        let client = UpstreamClient::new().with_edns_marks(Arc::clone(&marks));
+        let subnet = dns_proto::ClientSubnet::new("192.0.2.0".parse().unwrap(), 24);
+        let needing = [
+            (
+                Request {
+                    dnssec_ok: true,
+                    ..Request::new(question())
+                },
+                false,
+            ),
+            (
+                Request {
+                    client_subnet: Some(subnet),
+                    ..Request::new(question())
+                },
+                false,
+            ),
+            (Request::new(question()), true),
+        ];
+        for (request, validating) in needing {
+            seen.lock().unwrap().clear();
+            let _ = client
+                .clone()
+                .with_dnssec(validating)
+                .resolve(&request, &upstream.upstream())
+                .await;
+            assert_eq!(*seen.lock().unwrap(), [true], "{request:?} kept its record");
+        }
+        seen.lock().unwrap().clear();
+        client
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), [false], "the control goes plain");
+    }
+
+    /// No mark without its proof: a validating client never falls back, so it marks nothing, and a
+    /// server that refuses the plain query too dislikes the question rather than the record.
+    /// Break: mark whatever the plain query got back, and the second case marks the server.
+    #[tokio::test]
+    async fn a_mark_needs_an_answer_without_the_record() {
+        let (answering, _) = refusing_opt(Rcode::NOERROR).await;
+        let marks = Arc::new(EdnsMarks::default());
+        let validating = UpstreamClient::new()
+            .with_dnssec(true)
+            .with_edns_marks(Arc::clone(&marks));
+        let refused = validating
+            .resolve(&Request::new(question()), &answering.upstream())
+            .await
+            .expect_err("a refusal of EDNS is a failed attempt here");
+        assert_eq!(refused.label(), "edns_refused");
+        let now = std::time::Instant::now;
+        assert!(!marks.refuses(answering.address, UpstreamProtocol::Udp, now()));
+
+        let (failing, seen) = refusing_opt(Rcode::FORMERR).await;
+        let client = UpstreamClient::new().with_edns_marks(Arc::clone(&marks));
+        let _ = client
+            .resolve(&Request::new(question()), &failing.upstream())
+            .await;
+        assert_eq!(*seen.lock().unwrap(), [true, false]);
+        assert!(!marks.refuses(failing.address, UpstreamProtocol::Udp, now()));
+    }
+
+    /// A query that a mark sent without the OPT record refused nothing of it, so its FORMERR gets
+    /// no retry: one query, not two. Break: say the datagram carried what the sending of the
+    /// exchange carried, before the mark, and the plain question goes twice.
+    #[tokio::test]
+    async fn a_refusal_of_a_query_without_the_record_gets_no_retry() {
+        let (failing, seen) = refusing_opt(Rcode::FORMERR).await;
+        let marks = Arc::new(EdnsMarks::default());
+        marks.mark(
+            failing.address,
+            UpstreamProtocol::Udp,
+            std::time::Instant::now(),
+        );
+        let client = UpstreamClient::new().with_edns_marks(Arc::clone(&marks));
+        let refused = client
+            .resolve(&Request::new(question()), &failing.upstream())
+            .await
+            .expect("the refusal is the reply");
+        assert_eq!(refused.rcode(), Rcode::FORMERR);
+        assert_eq!(*seen.lock().unwrap(), [false]);
+    }
+
+    /// Two requests to one server that refuses the OPT record, in a fixed order. The first goes
+    /// with the record, and its refusal waits. The second gets its refusal, answers without the
+    /// record and marks the server, and only then does the refusal of the first come back. The
+    /// first still sends its retry without the record and gets the answer, because its own query
+    /// carried one. Reading the mark again after the reply said it had not (R-UF2-002). Break:
+    /// read whether the leg carried the record from the mark after the reply, as the first version
+    /// did, and the first request ends with FORMERR.
+    #[tokio::test]
+    async fn a_mark_written_while_a_request_waits_leaves_it_its_retry() {
+        let upstream = FakeUpstream::bind().await;
+        let socket = Arc::clone(&upstream.socket);
+        let seen: Arc<std::sync::Mutex<Vec<(String, bool)>>> = Arc::default();
+        let recorder = Arc::clone(&seen);
+        let held = Arc::new(tokio::sync::Notify::new());
+        let holding = Arc::clone(&held);
+        let (release, mut released) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            let mut waiting: Option<(Vec<u8>, SocketAddr)> = None;
+            loop {
+                tokio::select! {
+                    _ = &mut released, if waiting.is_some() => {
+                        let (bytes, from) = waiting.take().unwrap();
+                        let _ = socket.send_to(&bytes, from).await;
+                    }
+                    read = socket.recv_from(&mut buffer) => {
+                        let Ok((len, from)) = read else { return };
+                        let query = Message::parse(&buffer[..len]).unwrap();
+                        let name = query.questions[0].name.to_string();
+                        let carried = query.edns.is_some();
+                        recorder.lock().unwrap().push((name.clone(), carried));
+                        let mut reply = match carried {
+                            true => {
+                                let mut reply = Message::response_to(&query, 512).into_owned();
+                                reply.set_rcode(Rcode::FORMERR);
+                                reply
+                            }
+                            false => answer_with(&query, REAL),
+                        };
+                        reply.edns = None;
+                        let bytes = encode(&reply);
+                        match carried && name.starts_with("first") {
+                            true => {
+                                waiting = Some((bytes, from));
+                                holding.notify_one();
+                            }
+                            false => {
+                                let _ = socket.send_to(&bytes, from).await;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        let marks = Arc::new(EdnsMarks::default());
+        let client = UpstreamClient::new().with_edns_marks(Arc::clone(&marks));
+        let named = |name: &str| {
+            Request::new(Question {
+                name: Name::from_text(name).unwrap(),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            })
+        };
+        let (first, second) = (named("first.example"), named("second.example"));
+        let target = upstream.upstream();
+        let (waited, ()) = tokio::join!(client.resolve(&first, &target), async {
+            held.notified().await;
+            client
+                .resolve(&second, &target)
+                .await
+                .expect("the second answers without the record");
+            assert!(
+                marks.refuses(
+                    upstream.address,
+                    UpstreamProtocol::Udp,
+                    std::time::Instant::now()
+                ),
+                "the second marked the server"
+            );
+            release.send(()).unwrap();
+        });
+        let answer = waited.expect("the first answers");
+        assert_eq!(answer.rcode(), Rcode::NOERROR, "the first sent its retry");
+        let seen = seen.lock().unwrap().clone();
+        let seen: Vec<(&str, bool)> = seen
+            .iter()
+            .map(|(name, carried)| (name.as_str(), *carried))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("first.example.", true),
+                ("second.example.", true),
+                ("second.example.", false),
+                ("first.example.", false),
+            ]
+        );
+    }
+
+    /// A server that refused the record over the stream after a truncated datagram is marked over
+    /// TCP alone. The next datagram still carries the record, and only the stream after it goes
+    /// without. Break: mark the transport of the first query, and the next datagram goes plain.
+    #[tokio::test]
+    async fn a_mark_of_the_stream_leaves_the_datagram_its_record() {
+        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let shared = datagram.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
+        let over_udp: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let over_tcp: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let udp_seen = Arc::clone(&over_udp);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = datagram.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                udp_seen.lock().unwrap().push(query.edns.is_some());
+                let mut reply = Message::response_to(&query, 512).into_owned();
+                reply.flags = reply.flags.with_truncated(true);
+                let _ = datagram.send_to(&encode(&reply), from).await;
+            }
+        });
+        let tcp_seen = Arc::clone(&over_tcp);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen = Arc::clone(&tcp_seen);
+                tokio::spawn(async move {
+                    let mut prefix = [0u8; 2];
+                    if stream.read_exact(&mut prefix).await.is_err() {
+                        return;
+                    }
+                    let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                    stream.read_exact(&mut body).await.unwrap();
+                    let query = Message::parse(&body).unwrap();
+                    seen.lock().unwrap().push(query.edns.is_some());
+                    let mut reply = match query.edns.is_some() {
+                        true => {
+                            let mut reply = Message::response_to(&query, 512).into_owned();
+                            reply.set_rcode(Rcode::FORMERR);
+                            reply
+                        }
+                        false => answer_with(&query, REAL),
+                    };
+                    reply.edns = None;
+                    let bytes = encode(&reply);
+                    let mut framed = u16::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+                    framed.extend_from_slice(&bytes);
+                    let _ = stream.write_all(&framed).await;
+                });
+            }
+        });
+
+        let marks = Arc::new(EdnsMarks::default());
+        let client = UpstreamClient::new().with_edns_marks(Arc::clone(&marks));
+        for _ in 0..2 {
+            client
+                .resolve(&Request::new(question()), &Upstream::udp([shared]))
+                .await
+                .expect("the plain stream answers");
+        }
+        assert_eq!(*over_udp.lock().unwrap(), [true, false, true], "datagrams");
+        assert_eq!(*over_tcp.lock().unwrap(), [true, false, false], "streams");
+        let now = std::time::Instant::now();
+        assert!(marks.refuses(shared, UpstreamProtocol::Tcp, now));
+        assert!(!marks.refuses(shared, UpstreamProtocol::Udp, now));
+    }
+
+    /// A mark of the datagram leaves the stream after it its record: the datagram goes without
+    /// the OPT record, comes back truncated, and the stream carries one. Break: mark the stream
+    /// from what the mark of the datagram made of the sending, as the first version did, and the
+    /// stream goes without it too (R-UF-004).
+    #[tokio::test]
+    async fn a_mark_of_the_datagram_leaves_the_stream_its_record() {
+        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let shared = datagram.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
+        let over_udp: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let over_tcp: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let udp_seen = Arc::clone(&over_udp);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = datagram.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                udp_seen.lock().unwrap().push(query.edns.is_some());
+                let mut reply = Message::response_to(&query, 512).into_owned();
+                reply.flags = reply.flags.with_truncated(true);
+                let _ = datagram.send_to(&encode(&reply), from).await;
+            }
+        });
+        let tcp_seen = Arc::clone(&over_tcp);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen = Arc::clone(&tcp_seen);
+                tokio::spawn(async move {
+                    let mut prefix = [0u8; 2];
+                    if stream.read_exact(&mut prefix).await.is_err() {
+                        return;
+                    }
+                    let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                    stream.read_exact(&mut body).await.unwrap();
+                    let query = Message::parse(&body).unwrap();
+                    seen.lock().unwrap().push(query.edns.is_some());
+                    let bytes = encode(&answer_with(&query, REAL));
+                    let mut framed = u16::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+                    framed.extend_from_slice(&bytes);
+                    let _ = stream.write_all(&framed).await;
+                });
+            }
+        });
+
+        let marks = Arc::new(EdnsMarks::default());
+        marks.mark(shared, UpstreamProtocol::Udp, std::time::Instant::now());
+        UpstreamClient::new()
+            .with_edns_marks(marks)
+            .resolve(&Request::new(question()), &Upstream::udp([shared]))
+            .await
+            .expect("the stream answers");
+        assert_eq!(*over_udp.lock().unwrap(), [false], "the datagram is marked");
+        assert_eq!(*over_tcp.lock().unwrap(), [true], "the stream is not");
     }
 
     /// A validating client never drops the OPT record either, whatever the request says. The
