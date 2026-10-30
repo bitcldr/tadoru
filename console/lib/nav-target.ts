@@ -35,20 +35,6 @@ export function hrefTarget(href: string, base: string): { to: string; search: Se
   }
 }
 
-// The keys of a click that decide whether the console makes the move
-// itself. A mouse event of React has them.
-export type Click = { button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }
-
-// True when the click moves inside the console: button 0, no modifier key,
-// and a link with no target other than _self. A click with Ctrl, Cmd or
-// Shift, or a middle click, opens a tab or a window of the browser. A link
-// of the console has no download attribute.
-export function movesInConsole(click: Click, link: { target?: string | undefined }): boolean {
-  const modified = click.ctrlKey || click.metaKey || click.shiftKey || click.altKey
-  const self = link.target === undefined || link.target === "" || link.target === "_self"
-  return click.button === 0 && !modified && self
-}
-
 // The path with its last "/", for a path typed without it, such as
 // /settings/dns. null when the path keeps its form: it ends in "/", or its
 // last part holds a ".", such as /nothing.txt. The server answers such a path

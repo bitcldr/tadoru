@@ -1,39 +1,63 @@
 "use client"
 
+import { useBlocker } from "@tanstack/react-router"
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
-import { useNav } from "@/hooks/use-nav"
+import { asksBeforeMove, asksBeforeUnload, type Place, samePlace } from "@/lib/leave-guard"
 
 type Unsaved = {
   // A form tells the count of its changes. 0 means no changes.
   report: (count: number) => void
   // Runs go at once with no changes. With changes, it asks first, and runs
-  // go only after "Leave".
+  // go only after "Leave". It is for an action that is no move of the
+  // router, such as "Log out".
   leave: (go: () => void) => void
-  // The onNavigate of a Link to href. With changes, it stops the move and
-  // asks first. onGo runs only when the move goes ahead, at once or after
-  // "Leave", such as the close of the sidebar on a phone.
-  guardLink: (href: string, onGo?: () => void) => (event: { preventDefault: () => void }) => void
 }
 
 const UnsavedContext = createContext<Unsaved | null>(null)
 
 // The leave guard. It knows whether the page holds changes that are not
 // saved. It sits in the dashboard layout, around the sidebar and the page.
-// The links of the shell and "Log out" ask before they leave a page with
-// changes, and the browser asks before a reload or a close. The Back button
-// of the browser does not ask, because the App Router gives no hook for it.
+// With changes, each move of the router to another path asks first: a link,
+// a push of code, and the Back and Forward buttons of the browser. "Log out"
+// asks through leave. The browser asks before a reload or a close. A move
+// that code starts with nothing left to save passes ignoreBlocker
+// (hooks/use-nav.ts).
 export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const { t } = useTranslation()
-  const { push } = useNav()
   const [count, setCount] = useState(0)
-  // The handlers of the links read the count when they run, not when they
-  // were made.
+  // The blocker reads the count when a move starts, not when it was made.
   const countRef = useRef(0)
-  // What runs after "Leave", or null while nothing asks.
+  // What runs after "Leave" for leave, or null while it does not ask.
   const [pending, setPending] = useState<{ go: () => void } | null>(null)
+
+  // The "proceed" of an open question that Back, Forward or a jump in the
+  // history started, or null.
+  const openHistoryMove = useRef<(() => void) | null>(null)
+
+  // Stable, so the router keeps one blocker and does not add it again on
+  // each render.
+  const shouldBlockFn = useCallback(({ current, next, action }: { current: Place; next: Place; action: string }) => {
+    // The question of a Back is open, and the user went Forward to the page
+    // that shows. The address is the page again, so the first move ends with
+    // no move, and the history stays in step with the page.
+    const open = openHistoryMove.current
+    if (open !== null && action !== "PUSH" && action !== "REPLACE" && samePlace(current, next)) {
+      open()
+      return false
+    }
+    return asksBeforeMove(countRef.current, current, next)
+  }, [])
+  const enableBeforeUnload = useCallback(() => asksBeforeUnload(countRef.current), [])
+  const blocker = useBlocker({ shouldBlockFn, enableBeforeUnload, withResolver: true })
+  const blocked = blocker.status === "blocked"
+
+  useEffect(() => {
+    const history = blocker.status === "blocked" && blocker.action !== "PUSH" && blocker.action !== "REPLACE"
+    openHistoryMove.current = history ? blocker.proceed : null
+  }, [blocker])
 
   const report = useCallback((next: number) => {
     countRef.current = next
@@ -45,48 +69,37 @@ export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNo
     else setPending({ go })
   }, [])
 
-  const guardLink = useCallback(
-    (href: string, onGo?: () => void) => (event: { preventDefault: () => void }) => {
-      if (countRef.current === 0) {
-        onGo?.()
-        return
-      }
-      event.preventDefault()
-      setPending({
-        go: () => {
-          onGo?.()
-          push(href)
-        },
-      })
-    },
-    [push],
-  )
+  const value = useMemo(() => ({ report, leave }), [report, leave])
 
-  // The browser shows its own words before a reload or a close. A page
-  // cannot change them.
-  useEffect(() => {
-    if (count === 0) return
-    function onBeforeUnload(event: BeforeUnloadEvent) {
-      event.preventDefault()
-    }
-    window.addEventListener("beforeunload", onBeforeUnload)
-    return () => window.removeEventListener("beforeunload", onBeforeUnload)
-  }, [count])
+  function close() {
+    setPending(null)
+    // Ask closes the question before it runs onConfirm. So "Cancel" waits for
+    // the end of this task: after "Leave", the move already went ahead, and
+    // reset does nothing.
+    if (blocked) queueMicrotask(blocker.reset)
+  }
 
-  const value = useMemo(() => ({ report, leave, guardLink }), [report, leave, guardLink])
+  // "Leave". A log out that asked first wins over a Back that came while
+  // its question was open: the log out runs, and the Back does not move.
+  function confirm() {
+    if (pending !== null) {
+      pending.go()
+      if (blocked) blocker.reset()
+    } else if (blocked) blocker.proceed()
+  }
 
   return (
     <UnsavedContext value={value}>
       {children}
       <Ask
-        open={pending !== null}
+        open={blocked || pending !== null}
         onOpenChange={(open) => {
-          if (!open) setPending(null)
+          if (!open) close()
         }}
         question={t("unsaved.title")}
         description={t("unsaved.description", { count })}
         action={t("unsaved.leave")}
-        onConfirm={() => pending?.go()}
+        onConfirm={confirm}
       />
     </UnsavedContext>
   )
@@ -108,9 +121,9 @@ export function useUnsaved(count: number): void {
   }, [report, count])
 }
 
-// The shell asks with this before it leaves a page: leave for a button such
-// as "Log out", guardLink for the onNavigate of a Link.
-export function useLeaveGuard(): Pick<Unsaved, "leave" | "guardLink"> {
-  const { leave, guardLink } = useUnsavedContext()
-  return { leave, guardLink }
+// "Log out" asks with this before it ends the session, because a log out is
+// no move of the router.
+export function useLeaveGuard(): Pick<Unsaved, "leave"> {
+  const { leave } = useUnsavedContext()
+  return { leave }
 }

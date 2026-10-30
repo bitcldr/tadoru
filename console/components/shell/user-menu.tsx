@@ -23,10 +23,11 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useTheme } from "@/contexts/theme"
 import { useLeaveGuard } from "@/contexts/unsaved"
+import { useNav } from "@/hooks/use-nav"
 import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { logOut } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
-import { ACCOUNT_PATH } from "@/lib/navigation"
+import { ACCOUNT_PATH, isCurrentPage } from "@/lib/navigation"
 import { sessionEnd } from "@/lib/session/end"
 import type { Session } from "@/lib/session/store"
 import { parseTheme } from "@/lib/theme"
@@ -44,15 +45,12 @@ export function UserMenu({ session }: { session: Session }) {
   const { identity, expiresAt } = session
   const { t } = useTranslation()
   const { isMobile, setOpenMobile } = useSidebar()
+  const { pathname } = useNav()
   const { theme, setTheme } = useTheme()
-  const { leave, guardLink } = useLeaveGuard()
+  const { leave } = useLeaveGuard()
   // The time when the menu opened, so the end of the session shows with its
   // date when it falls on another day.
   const [openedAt, setOpenedAt] = useState<number | null>(null)
-
-  function closeOnMobile() {
-    if (isMobile) setOpenMobile(false)
-  }
 
   // On success, the store is empty, and the dashboard layout opens the login
   // page. A refusal keeps the session and shows the problem. A logout that a
@@ -98,11 +96,15 @@ export function UserMenu({ session }: { session: Session }) {
                 <DropdownMenuSeparator />
               </>
             )}
-            {/* On a phone, the sidebar is a sheet over the page. It closes when
-                the move goes ahead, so the account page shows, and "Cancel" in
-                the leave question keeps it open. */}
+            {/* On a phone, the sidebar closes after the move (sidebar.tsx). A
+                tap on the page that shows makes no move, so it closes it here. */}
             <DropdownMenuItem
-              render={<NavLink href={ACCOUNT_PATH} onNavigate={guardLink(ACCOUNT_PATH, closeOnMobile)} />}
+              render={
+                <NavLink
+                  href={ACCOUNT_PATH}
+                  onClick={() => isMobile && isCurrentPage(ACCOUNT_PATH, pathname) && setOpenMobile(false)}
+                />
+              }
             >
               <RiUserLine aria-hidden="true" />
               {t("page.account")}

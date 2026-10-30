@@ -35,6 +35,8 @@ export function Ask({ open, onOpenChange, question, description, action, onConfi
   const { t } = useTranslation()
   const cancelRef = useRef<HTMLButtonElement>(null)
 
+  // onConfirm runs at once, in the same task as the close. The leave guard
+  // relies on this: its "Cancel" waits for a microtask, so it cannot win over "Leave".
   function confirm() {
     onOpenChange(false)
     onConfirm()

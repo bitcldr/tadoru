@@ -53,7 +53,7 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
       saved(t(toast.phrase.key, toast.phrase.values), undefined, description)
     }
     if (notice) notify([notice], t)
-    if (effect.leave) nav.push("/zones/")
+    if (effect.leave) nav.push("/zones/", { ignoreBlocker: true })
     else if (effect.reload) reload()
   }
 

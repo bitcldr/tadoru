@@ -16,7 +16,6 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
-import { useLeaveGuard } from "@/contexts/unsaved"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { useNav } from "@/hooks/use-nav"
@@ -43,7 +42,6 @@ type Place = { list: RuleList; key: string }
 export function Rules() {
   const { t } = useTranslation()
   const nav = useNav()
-  const { leave } = useLeaveGuard()
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
   const edit = useListsEdit(RULE_LISTS, "rule")
@@ -196,7 +194,7 @@ export function Rules() {
               onSave={() =>
                 edit.save((revision) => ({
                   label: t("settings.showInHistory"),
-                  onClick: () => leave(() => nav.push(historyHref(revision))),
+                  onClick: () => nav.push(historyHref(revision)),
                 }))
               }
             />

@@ -15,7 +15,6 @@ import { Button } from "@/components/ui/button"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
-import { useLeaveGuard } from "@/contexts/unsaved"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useSettingsForm } from "@/hooks/use-settings-form"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -47,7 +46,6 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
   const { t } = useTranslation()
   const session = useSession()
   const nav = useNav()
-  const { leave } = useLeaveGuard()
   const form = useSettingsForm(file, scope)
   const { panel, reading, readAgain, header, fields, noRules, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown, check, startCheck, closeCheck } = form
@@ -65,8 +63,9 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
   const onSave = () =>
     save((saved) => ({
       label: t("settings.showInHistory"),
-      // An edit made after the save is not saved, so the leave guard asks.
-      onClick: () => leave(() => nav.push(historyHref(saved))),
+      // An edit made after the save is not saved, so the blocker of the leave
+      // guard asks.
+      onClick: () => nav.push(historyHref(saved)),
     }))
 
   let body: React.ReactNode
