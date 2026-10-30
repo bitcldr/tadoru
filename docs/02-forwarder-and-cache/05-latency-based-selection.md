@@ -109,6 +109,47 @@ The difference between the last two rows is the whole argument below. The retry
 sends a second query only when it has to. Concurrency sends one always,
 including on the large majority of queries where the first upstream was fine.
 
+### An upstream that stops answering
+
+The average alone does not stop a dead upstream from costing. One timeout puts it last, but the
+explore share still sends it first attempts, and each one costs a client a whole timeout before the
+retry. So an upstream that answers nothing, and then fails a probe of the server's own, rests, and
+while it rests it is asked after the others.
+
+- **What counts.** An attempt that heard nothing from the upstream for its whole timeout. A reply
+  of any kind ends the count and ends a rest: an answer, a failure code, a referral, a reply in
+  another case, and a datagram with TC whose stream then failed. The machine is there. A timeout
+  that the deadline cut short says nothing, because a second attempt gets what is left of the
+  deadline, and a server that answers in a second would look silent. A socket error says nothing
+  either: a forged ICMP message can raise one, as the walk's rule says
+  (`05-recursive-resolver/05-ns-selection.md`). Nor does a failed handshake of an encrypted
+  upstream, which proves a peer that speaks. Each still lowers the average, as above.
+- **When it starts.** Three such attempts in a row make the upstream suspect, and nothing more.
+  A client chooses its question, and an upstream is silent on the names of a zone whose servers
+  drop queries while it answers every other name. So the server then asks a question of its own,
+  `. NS`, over the route's transport and with its EDNS, and only the silence of that probe, for its
+  whole timeout, starts a rest of 60 seconds. A client question can never start or lengthen a
+  rest. One lost datagram does not cost a probe either. Review found the first version resting a
+  working upstream on three questions of one client, which took its route down (R-UFA-001). The
+  maintainer chose the probe of the server's own on 2026-10-30.
+- **How it ends.** At the end of the rest, one resolution claims the probe, which is the same
+  `. NS`. The claim keeps the level, and it holds the upstream for the attempt timeout and a second
+  or two. A probe that was sent and heard nothing doubles the rest: 120, then 240, then 300
+  seconds, and 300 after that. A probe that was cancelled, or that sent nothing, settles nothing,
+  and the next resolution claims the upstream once the claim runs out. An attempt that was in
+  flight when the rest began, or that reached the upstream some other way, is not the probe, and
+  its silence changes nothing. A reply of any kind, from the probe or from any other attempt, ends
+  the rest and the suspicion.
+- **The key.** The rest is per configured destination of one route, beside its average, and it is
+  kept and dropped with it on a reload. Two routes that list one address keep two rests. The
+  question is not in the key: with it, a dead upstream keeps its explore share, because each new
+  question explores it again.
+
+These are Tadoru's rules. RFC 9520 section 3.2 asks a resolver to cache resolution failures and
+leaves the key to the implementation. Its own example keys an unresponsive server by its address
+alone. The rest takes its five-minute ceiling and its backoff from that section. The cache entry per
+question that the section requires is `03-negative-caching.md`'s, and it is unchanged.
+
 ## Design
 
 Crate: `resolver`.
