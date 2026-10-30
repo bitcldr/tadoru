@@ -1363,7 +1363,7 @@ impl Policy {
         // A terminal end holds no loop, and the reader bounds the chain, so this ends. The bound is
         // there for a reader that changes.
         for _ in 0..=zone::MAX_CHAIN * 2 {
-            let (next, at) = alias_step(records, &name)?;
+            let (next, at) = alias_step(records, &name, question.qclass)?;
             used.extend(at);
             if self.crosses(&next, question.qtype, dnssec_ok, answering) {
                 return Some(AliasExit { target: next, used });
@@ -2852,10 +2852,18 @@ fn chain_exit_outside(
 /// The next name of a chain of aliases after `name` in `records`, and the places of the records
 /// that make the step: a CNAME at the name, with the DNAME it was made from where there is one, or
 /// a DNAME above the name with no CNAME made from it. A DNAME and its CNAME are one step.
-fn alias_step(records: &[Record<'_>], name: &Name<'_>) -> Option<(Name<'static>, Vec<usize>)> {
+///
+/// Only the records of `qclass` count, or of every class where it is ANY, as `ChainEnd::of` reads
+/// them. Review found a CNAME of another class taking the place of the alias of the question.
+fn alias_step(
+    records: &[Record<'_>],
+    name: &Name<'_>,
+    qclass: Class,
+) -> Option<(Name<'static>, Vec<usize>)> {
+    let in_class = |record: &Record<'_>| qclass == Class::ANY || record.class == qclass;
     let dname_of = |target: &Name<'_>| {
         records.iter().position(|record| match &record.rdata {
-            RData::Dname(to) => {
+            RData::Dname(to) if in_class(record) => {
                 rewritten_by(name, &record.name, to).is_some_and(|made| made == *target)
             }
             _ => false,
@@ -2866,7 +2874,7 @@ fn alias_step(records: &[Record<'_>], name: &Name<'_>) -> Option<(Name<'static>,
             .iter()
             .enumerate()
             .find_map(|(at, record)| match &record.rdata {
-                RData::Cname(target) if record.name == *name => {
+                RData::Cname(target) if record.name == *name && in_class(record) => {
                     Some((at, target.clone().into_owned()))
                 }
                 _ => None,
@@ -2880,7 +2888,9 @@ fn alias_step(records: &[Record<'_>], name: &Name<'_>) -> Option<(Name<'static>,
         .iter()
         .enumerate()
         .find_map(|(at, record)| match &record.rdata {
-            RData::Dname(to) => rewritten_by(name, &record.name, to).map(|made| (made, vec![at])),
+            RData::Dname(to) if in_class(record) => {
+                rewritten_by(name, &record.name, to).map(|made| (made, vec![at]))
+            }
             _ => None,
         })
 }
@@ -3067,12 +3077,13 @@ enum ChainMark {
 fn held_within(
     held: tadoru_core::BadAnswer,
     from: &Name<'_>,
+    qclass: Class,
     mut state: ChaseState,
     crosses: impl Fn(&Name<'_>) -> bool,
 ) -> Option<tadoru_core::BadAnswer> {
     let mut name = from.clone().into_owned();
     let mut used: Vec<usize> = Vec::new();
-    while let Some((next, at)) = alias_step(&held.answers, &name) {
+    while let Some((next, at)) = alias_step(&held.answers, &name, qclass) {
         if !state.step(&next) {
             return None;
         }
@@ -5826,7 +5837,9 @@ impl DnsService {
             held: match follows {
                 true => segment
                     .held
-                    .and_then(|held| held_within(*held, &from, state.clone(), crosses))
+                    .and_then(|held| {
+                        held_within(*held, &from, question.qclass, state.clone(), crosses)
+                    })
                     .map(Box::new),
                 false => segment.held,
             },
@@ -5838,7 +5851,7 @@ impl DnsService {
         // which can be a name of another route. Review found it joined uncut.
         let ends =
             matches!(segment.rcode, Rcode::NOERROR | Rcode::NXDOMAIN) && !segment.failed && follows;
-        while ends && let Some((next, at)) = alias_step(&segment.records, &name) {
+        while ends && let Some((next, at)) = alias_step(&segment.records, &name, question.qclass) {
             if !state.step(&next) {
                 return chain_failure();
             }
@@ -5858,6 +5871,7 @@ impl DnsService {
                     None => Answer {
                         records: kept,
                         held: None,
+                        exit: None,
                         ..segment
                     },
                 };
@@ -6342,6 +6356,13 @@ impl DnsService {
             outside.dnssec_ok = true;
             outside.checking_disabled = true;
         }
+        // The walk from the root tells the servers where the client is, for the target as for a
+        // question of the client for it, so the two read one tailored answer. Review found the
+        // chase sending no option, and its plain answer then read by every network.
+        if matches!(forwarder.walk, Some(RouteWalk::Root(_))) {
+            outside.client_subnet =
+                outbound_subnet(deciding.subnet, deciding.client(), &policy.settings.subnets);
+        }
 
         // The lists, before the query leaves. A blocked name never reaches an upstream, which is
         // the privacy half of blocking (`01-blocklist-engine.md`), and this path went out first
@@ -6670,34 +6691,38 @@ impl DnsService {
             answer,
         );
         // An answer that holds an alias and not its target, whose chain reaches a name of another
-        // route, goes on there, where the route that gave it validates: `Forwarder::forward` judged
-        // it as its aliases by the same rule, with the same bits, and the chase asks the target on
-        // its own route (ADR-179). The walk of a stub follows its own rule in `ask_stub`, and a
-        // walk from the root follows its aliases itself. A route that validates nothing answers as
-        // before (ADR-042).
-        let answering = forwarder.kind();
-        let leaves = forwarder.walk.is_none()
-            && forwarder.validator.is_some()
-            && !answer.failed
-            && policy
-                .exit_of(
-                    &answer.records,
-                    &answer.authorities,
-                    answer.rcode,
-                    &forward.question,
-                    forward.dnssec_ok,
-                    &answering,
-                )
-                .is_some();
-        if !leaves {
-            return answer;
+        // route, goes on there: `Forwarder::forward` judged it as its aliases, kept them alone and
+        // marked where the chain left, and only where the route validates (ADR-179). The chase
+        // follows that mark rather than the rule read again, so a waiter under other zones cannot
+        // send the half as an answer. The walk of a stub follows its own rule in `ask_stub`, and
+        // a walk from the root follows its aliases itself. A route that validates nothing marks
+        // nothing, and answers as before (ADR-042). Review found the rule read twice.
+        if answer.exit.is_none() || answer.failed {
+            return Answer {
+                exit: None,
+                ..answer
+            };
         }
         let name = forward.question.name.clone().into_owned();
         let state = ChaseState::starting_at(&name);
-        self.continue_chain(
-            request, None, answer, name, answering, state, policy, *deciding,
-        )
-        .await
+        let chased = self
+            .continue_chain(
+                request,
+                None,
+                answer,
+                name,
+                forwarder.kind(),
+                state,
+                policy,
+                *deciding,
+            )
+            .await;
+        // A mark that is still there is a half that no route took: the policy in force has no
+        // other route at that name. The half proves nothing about the name, so it is no answer.
+        if chased.exit.is_some() {
+            return unvalidated();
+        }
+        chased
     }
 
     /// Whether blocking is off right now.
@@ -8315,10 +8340,23 @@ impl Forwarder {
                 // The client counts a time to live from when it gets the answer, so the seconds the
                 // chase took come off, as they come off in the cache. Found by review.
                 let spent = u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX);
+                // A chain that leaves the route keeps the half of this route alone, for every
+                // client, one with CD and the failure entry of a Bogus half included: what this
+                // route said past that name is another route's to say, the denial with it. Review
+                // found the whole reply handed to a client with CD.
+                let rcode = match exit {
+                    Some(_) => Rcode::NOERROR,
+                    None => reply.rcode(),
+                };
+                let (records, authorities) = match &exit {
+                    Some(exit) => (kept_before(&reply.answers, &exit.used), Vec::new()),
+                    None => (reply.answers, reply.authorities),
+                };
                 Answer {
                     arrived: Some(arrived),
                     extended: Vec::new(),
-                    rcode: reply.rcode(),
+                    exit: exit.map(|exit| exit.target),
+                    rcode,
                     source: Source::Forwarded,
                     // Which upstream answered is not in the reply. `resolve`
                     // returns a message and the address that gave it is inside the
@@ -8330,8 +8368,8 @@ impl Forwarder {
                     // A Bogus answer is a failed resolution to the failure cache and to
                     // serve-stale (`07-dnssec-validation/01-chain-of-trust.md`).
                     failed: failed || bogus(verdict.as_ref()),
-                    records: aged(reply.answers, spent),
-                    authorities: aged(reply.authorities, spent),
+                    records: aged(records, spent),
+                    authorities: aged(authorities, spent),
                     additionals: Vec::new(),
                     required: 0,
                     // Never. We are repeating somebody else's answer, and AA
@@ -8801,6 +8839,7 @@ impl Forwarder {
                     .and_then(Result::ok)
                     .map_or(0, |option| option.scope());
                 Answer {
+                    exit: None,
                     arrived: walked.arrived,
                     extended: Vec::new(),
                     scope,
@@ -9569,6 +9608,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         _ => Vec::new(),
     };
     Answer {
+        exit: None,
         arrived: None,
         extended,
         rcode: found.rcode,
@@ -10151,6 +10191,11 @@ struct Answer<'a> {
     /// Empty for nearly every answer, so it costs no allocation there. Each code is pushed where
     /// the fact that causes it is known, and `handle` writes the list into the OPT record.
     extended: Vec<ExtendedError<'static>>,
+    /// The name of another route where the chain of this answer left the route that gave it, with
+    /// nothing at its end. The answer then holds the aliases before that name alone, and the chase
+    /// asks the name on its own route (ADR-179). `None` for every other answer, and for one that
+    /// the chase has followed.
+    exit: Option<Name<'static>>,
 }
 
 /// What a blocked answer tells the query log.
@@ -11569,6 +11614,7 @@ impl<'a> Answer<'a> {
 
     fn code(rcode: Rcode) -> Self {
         Self {
+            exit: None,
             arrived: None,
             extended: Vec::new(),
             rcode,
@@ -11762,6 +11808,7 @@ impl<'a> Answer<'a> {
         };
 
         Self {
+            exit: None,
             arrived: None,
             extended: Vec::new(),
             rcode: Rcode::NOERROR,
@@ -11942,6 +11989,7 @@ impl<'a> Answer<'a> {
 
     fn authoritative(records: Vec<Record<'a>>) -> Self {
         Self {
+            exit: None,
             arrived: None,
             extended: Vec::new(),
             rcode: Rcode::NOERROR,
@@ -32127,6 +32175,95 @@ mod tests {
             );
         }
 
+        /// The chase of an alias out of a stub to a name that the walk from the root answers
+        /// sends the client subnet option, as a question of the client for that name does. So the
+        /// target is the tailored answer of the client's network: a client of that network reads it
+        /// when it asks the target itself, and a client of another network walks again. Review
+        /// found the chase sending no option, and its plain answer then read by every network.
+        #[tokio::test]
+        async fn the_chase_of_an_alias_to_the_walk_sends_the_client_subnet() {
+            let root = referring_root().await;
+            let (zone, asked) = tailoring_zone(16).await;
+            // The one server of the stub `corp.example` answers every name with an alias to the
+            // target, and nothing at it.
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let corp = socket.local_addr().unwrap();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let mut reply = Message::response_to(&query, 1232).into_owned();
+                    reply.flags = reply.flags.with_authoritative(true);
+                    reply.answers.push(Record::new(
+                        query.questions[0].name.clone().into_owned(),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::Cname(name("www.example.test")),
+                    ));
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            let server = std::net::Ipv4Addr::new(192, 0, 2, 40);
+            let walk = resolver::Iteration::new(
+                resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
+                Arc::new(resolver::Delegations::default()),
+                resolver::Limits::default(),
+            )
+            .with_hints(vec![std::net::IpAddr::V4(ROOT)])
+            .with_route(std::net::IpAddr::V4(ROOT), root)
+            .with_route(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 53)),
+                zone,
+            )
+            .with_route(std::net::IpAddr::V4(server), corp);
+            let text = format!(
+                "corp.example. 300 IN NS dc1.corp.example.\ndc1.corp.example. 300 IN A {server}\n"
+            );
+            let servers = zone::StubServers::read(&name("corp.example"), &text).expect("a stub");
+            let stub = zone::StubZone::new(
+                zone::ZoneId::new("corp-example").expect("an id"),
+                name("corp.example"),
+                true,
+                zone::StubSource::Static(servers),
+            )
+            .expect("a stub zone");
+            let stubs = zone::Stubs::new(vec![stub], &zone::Zones::default()).expect("stubs");
+            let service = DnsService::new();
+            service.reload(
+                1,
+                Settings {
+                    walk: Some(WalkBase::Root(walk)),
+                    stubs: Arc::new(stubs),
+                    subnets: tadoru_core::SubnetPolicy::new(
+                        Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
+                        false,
+                        Vec::new(),
+                    ),
+                    ..settings()
+                },
+            );
+            let alias = answer_as(&service, &query("www.corp.example"), "93.184.216.34").await;
+            assert_eq!(alias.rcode(), Rcode::NOERROR);
+            assert_eq!(alias.answers.len(), 2, "{:?}", alias.answers);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            let near = answer_as(&service, &query("www.example.test"), "93.184.1.1").await;
+            assert_eq!(near.answers.len(), 1);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                1,
+                "the network's tailored answer"
+            );
+            let far = answer_as(&service, &query("www.example.test"), "94.1.1.1").await;
+            assert_eq!(far.answers.len(), 1);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "another network read the chase"
+            );
+        }
+
         /// The client subnet a forwarded query carries comes from the client a trusted proxy
         /// named, not from the proxy (`08-encrypted-transports/02-doh.md`). Two claimed clients in
         /// two networks get two tailored answers. Were the claim ignored, the proxy's documentation
@@ -41955,6 +42092,177 @@ mod tests {
                     assert!(!answer.flags.authentic_data());
                     assert_eq!(public.heard("pub.example", RecordType::A), 0);
                 }
+
+                /// A Bogus alias whose reply goes on past the name of the forward gives a client
+                /// with CD the alias alone, fresh and from the failure entry: what the ordinary
+                /// route said about the forward's name is the forward's to say. A client without CD
+                /// gets SERVFAIL. Review found the whole reply in the entry.
+                #[tokio::test]
+                async fn a_client_with_cd_gets_only_the_half_of_the_first_route() {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                    delegated(&root, &public, "example", &[&public]);
+                    let mut reply =
+                        vec![record("alias.example", RData::Cname(name("www.corp.test")))];
+                    let mut past = corp.sign(vec![record(
+                        "www.corp.test",
+                        RData::Cname(name("x.example")),
+                    )]);
+                    reply.append(&mut past);
+                    public.put(reply);
+                    let service = forward_over(&root, &public, &dc).await;
+                    let mut unchecked = alias_query();
+                    unchecked[3] |= 0x10;
+                    for round in ["fresh", "from the entry"] {
+                        let answer = answer_from(&service, &unchecked).await;
+                        assert_eq!(answer.rcode(), Rcode::NOERROR, "{round}");
+                        assert_eq!(
+                            data_of(&answer),
+                            [RData::Cname(name("www.corp.test"))],
+                            "{round}"
+                        );
+                    }
+                    assert_eq!(public.heard("alias.example", RecordType::A), 1);
+                    let answer = answer_from(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(dc.heard_under("corp.test"), 0, "the target asked");
+                }
+
+                /// An alias alone, judged under one policy, that a waiter reads under a policy where
+                /// its target is a zone of this server: no route takes the half, so it is SERVFAIL,
+                /// and not the alias with AD. Review found the rule read again under the new zones,
+                /// which sent the half of the ordinary route as the whole answer.
+                #[tokio::test]
+                async fn a_half_that_no_route_takes_is_no_answer() {
+                    let (root, public, dc) = alias_alone();
+                    let service = forward_over(&root, &public, &dc).await;
+                    let (arrived, release) = public.hold("alias.example");
+                    let leader = {
+                        let service = service.clone();
+                        tokio::spawn(async move { answer_from(&service, &alias_query()).await })
+                    };
+                    arrived.notified().await;
+                    let text = "$TTL 300\n\
+                                @ IN SOA ns.corp.test. admin.corp.test. ( 1 3600 600 604800 300 )\n\
+                                @ IN NS  ns.corp.test.\n\
+                                @ IN A   192.0.2.80\n";
+                    let www = zone::Zone::read(
+                        zone::ZoneId::new("www-corp-test").expect("an id"),
+                        name("www.corp.test"),
+                        text,
+                    )
+                    .expect("a zone");
+                    let zones = zone::Zones::new(vec![www], zone::Served::Upstream).expect("zones");
+                    // The zones change and the questions in flight stay, as a publish of the
+                    // zones keeps them where no route above a forward moves.
+                    let running = service.policy.load_full();
+                    service.policy.store(Arc::new(Policy {
+                        revision: running.revision,
+                        settings: Settings {
+                            zones: Arc::new(zones),
+                            ..running.settings.clone()
+                        },
+                        forwarder: running.forwarder.clone(),
+                        by_suffix: running.by_suffix.clone(),
+                        stubs: running.stubs.clone(),
+                        cache_generation: running.cache_generation,
+                        asking: Arc::clone(&running.asking),
+                        names_epoch: Arc::clone(&running.names_epoch),
+                    }));
+                    let waiter = {
+                        let service = service.clone();
+                        tokio::spawn(async move { answer_from(&service, &alias_query()).await })
+                    };
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = release.send(true);
+                    let waited = waiter.await.expect("the waiter");
+                    assert_eq!(waited.rcode(), Rcode::SERVFAIL);
+                    assert!(!waited.flags.authentic_data());
+                    assert_eq!(
+                        public.heard("alias.example", RecordType::A),
+                        1,
+                        "one flight"
+                    );
+                    let led = leader.await.expect("the leader");
+                    assert_eq!(led.rcode(), Rcode::NOERROR, "the policy of the leader");
+                }
+
+                /// The rule reads the chain in the class of the question, as the end of the chain is
+                /// read: a CNAME of another class before the alias of the question is not a step, the
+                /// order of the records does not matter, a DNAME and its CNAME are one step, and a
+                /// question of class ANY reads every class. Review found the rule blind to the class.
+                #[tokio::test]
+                async fn the_rule_of_an_alias_alone_reads_the_class_of_the_question() {
+                    let root = Signed::around_now(".");
+                    let (public, dc, lab) = (Served::at(60), Served::at(61), Served::at(62));
+                    delegated(&root, &public, "corp.test", &[&dc]);
+                    let settings =
+                        signed_settings(&root, &public, &[("lab", &[&lab])], Vec::new(), zoned())
+                            .await;
+                    let at = dc.serve().await;
+                    let forward = tadoru_core::Forward::new(
+                        name("corp.test"),
+                        tadoru_core::Forwarder::Plain(at),
+                        Vec::new(),
+                        tadoru_core::Dnssec::Validate,
+                        true,
+                    );
+                    let service = DnsService::new().built_with(Settings {
+                        forwards: tadoru_core::Forwards::of(vec![forward]),
+                        ..settings
+                    });
+                    let policy = service.policy.load_full();
+                    let in_class = |class: Class, owner: &str, rdata: RData<'static>| {
+                        Record::new(name(owner), class, Ttl::new(300).unwrap(), rdata)
+                    };
+                    let cname = |owner: &str, target: &str| {
+                        in_class(Class::IN, owner, RData::Cname(name(target)))
+                    };
+                    let exit = |records: &[Record<'static>], qclass: Class| {
+                        let question = Question {
+                            name: name("q.example"),
+                            qtype: RecordType::A,
+                            qclass,
+                        };
+                        policy
+                            .exit_of(
+                                records,
+                                &[],
+                                Rcode::NOERROR,
+                                &question,
+                                true,
+                                &RouteKind::Ordinary,
+                            )
+                            .map(|exit| (exit.target.to_string(), exit.used))
+                    };
+                    let chaos =
+                        in_class(Class::CH, "q.example", RData::Cname(name("f1.corp.test")));
+                    let mixed = [chaos.clone(), cname("q.example", "s1.lab")];
+                    assert_eq!(
+                        exit(&mixed, Class::IN),
+                        Some(("s1.lab.".to_owned(), vec![1]))
+                    );
+                    assert_eq!(exit(&[chaos], Class::IN), None, "a step of another class");
+                    let reversed = [
+                        cname("o1.example", "f1.corp.test"),
+                        cname("q.example", "o1.example"),
+                    ];
+                    assert_eq!(
+                        exit(&reversed, Class::IN),
+                        Some(("f1.corp.test.".to_owned(), vec![1, 0]))
+                    );
+                    let dname = in_class(Class::IN, "example", RData::Dname(name("corp.test")));
+                    let made = [dname, cname("q.example", "q.corp.test")];
+                    assert_eq!(
+                        exit(&made, Class::IN),
+                        Some(("q.corp.test.".to_owned(), vec![0, 1]))
+                    );
+                    assert_eq!(
+                        exit(&[cname("q.example", "s1.lab")], Class::ANY),
+                        Some(("s1.lab.".to_owned(), vec![0]))
+                    );
+                }
             }
         }
 
@@ -42216,9 +42524,13 @@ mod tests {
                 "www.old.corp.example",
                 RData::Cname(name("www.example.net")),
             );
-            let step = alias_step(&[dname.clone(), made], &name("www.old.corp.example"));
+            let step = alias_step(
+                &[dname.clone(), made],
+                &name("www.old.corp.example"),
+                Class::IN,
+            );
             assert_eq!(step, Some((name("www.example.net"), vec![0, 1])));
-            let bare = alias_step(&[dname], &name("www.old.corp.example"));
+            let bare = alias_step(&[dname], &name("www.old.corp.example"), Class::IN);
             assert_eq!(bare, Some((name("www.example.net"), vec![0])));
             let mut state = ChaseState::starting_at(&name("q0.example"));
             for at in 1..=zone::MAX_CHAIN {
@@ -43183,14 +43495,15 @@ mod tests {
             let from = name("www.example.net");
             let under_stub = |next: &Name<'_>| next.is_subdomain_of(&name("corp.example"));
             let state = ChaseState::starting_at(&name("www.corp.example"));
-            let cut = held_within(held.clone(), &from, state.clone(), under_stub).expect("a chain");
+            let cut = held_within(held.clone(), &from, Class::IN, state.clone(), under_stub)
+                .expect("a chain");
             let types: Vec<RecordType> = cut.answers.iter().map(Record::record_type).collect();
             assert_eq!(types, [RecordType::CNAME]);
-            let whole =
-                held_within(held.clone(), &from, state, |_: &Name<'_>| false).expect("a chain");
+            let whole = held_within(held.clone(), &from, Class::IN, state, |_: &Name<'_>| false)
+                .expect("a chain");
             assert_eq!(whole.answers.len(), 2);
             let looped = ChaseState::starting_at(&name("back.corp.example"));
-            assert!(held_within(held, &from, looped, |_: &Name<'_>| false).is_none());
+            assert!(held_within(held, &from, Class::IN, looped, |_: &Name<'_>| false).is_none());
         }
 
         /// A chain of a stub that goes through a zone of this server to a name with nobody to ask is
