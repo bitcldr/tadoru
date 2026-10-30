@@ -138,13 +138,41 @@ kind, the size and the running total come from the descriptor for the same reaso
 with them. The kind is read after the open. So a name that became a pipe waits here for a
 writer, while holding the one lock there is. Found by review, which named each of those three.
 
-The last step is what that closes, and not the steps above it. A directory swapped for a link
-between the `read_dir` and the open is still followed. Closing that needs one descriptor per step,
-which is the shape ADR-030's own walk has, and a task below says so.
+The walk holds each directory it reads by a descriptor, which is the shape of ADR-030's own walk
+(`crates/config/src/walk.rs`). It opens the config root once, with `O_NOFOLLOW` on its last part.
+Each directory below opens relative to the one above it, with `O_DIRECTORY` and `O_NOFOLLOW`, and
+each file opens relative to its directory. So no path below the root resolves twice. The walk by
+path that came before had two windows. A directory swapped for a link between the look and the
+listing made the walk list the target of the link. A directory swapped between its listing and
+the open of a file in it made the walk open the file outside. Review found the second, and the
+plan pass found the first.
 
-The window needs a writer inside the config root, which is the operator or this server. So it is
-a smaller thing than the `path` source that walk was written for. That one is a name an operator
-wrote, and this one is a directory this server made.
+After the walk reads a directory, it looks at the name of the directory again. The name must
+still name the directory that the walk holds. A directory that was moved, removed or replaced
+while the walk read it stops the pass, as a link does. Without this look, a held directory renamed
+in the middle gave its files under the old name. The listing above then gave them again under the
+new name, which is a set that never stood on the disk. The walk by path stopped on most of those
+because the next look by path failed, and this keeps that answer. The look also compares the
+modification and change times of the directory with those it had when its listing began, so an
+entry added, removed or renamed in it while the walk read it stops the pass as well. The look
+proves only what it saw at that moment. It does not see a directory moved away and back, nor a
+change within one tick of the clock of the file system.
+
+The walk holds two descriptors for each directory that it lists, the directory and its listing,
+and one more for the file it reads. The config root is at most four levels deep, so a walk holds
+at most nine. A walk that meets `EMFILE` stops its pass with the path, and the next pass tries
+again.
+
+The limits of ADR-030 stay. A link above the root points the whole walk elsewhere. A hard link
+reads its target. A mount under the root redirects the walk. And `O_NONBLOCK` keeps the open of a
+pipe from waiting, but the open of a device node can still wait or act. The walk judges a file by
+its descriptor after the open, so a device swapped in after the look opens before the walk
+refuses it.
+
+The window needs a writer inside the config root, which is the operator or this server. The
+directories are `0750`, so in practice it is the account of the server or root. The race put a
+file that the account of the server can read into a generation, and the secrets of the state root
+are such files. A generation goes to backups and to every account that reads it.
 
 ### The projection is the other half of this
 
@@ -404,10 +432,12 @@ timing, and a failure in one file would reject the other.
       tasks below move each reader onto it, and the first of them that writes brings the writes.
       The plan pass of the first one found the readers and writers beside the walk that open by
       path as well.
-- [ ] One descriptor per step for the directories above the file, which is the shape ADR-030's
-      walk has. `O_NOFOLLOW` holds the last step alone, so a directory swapped for a link
-      between the `read_dir` and the open is still followed. Review found it, and the paragraph
-      above says how small the window is.
+- [x] One descriptor per step for the directories above the file, which is the shape ADR-030's
+      walk has. `O_NOFOLLOW` held the last step alone, so a directory swapped for a link
+      between the `read_dir` and the open was still followed. Review found it. The walk of the
+      config root now holds each directory, and looks at the name of each directory again once it
+      has read it, so a directory moved or replaced in the middle stops the pass. Tests make each
+      swap with a hook between two steps of the walk.
 - [ ] The same for the reads and writes that run under the lock of the applier:
       `hand_edit::owned_or_absent`, `ConfigManager::edits_in_root`, `ConfigManager::project`,
       `thaw::check_bumped` and `ConfigManager::project_bound`. Each looks at the steps with
