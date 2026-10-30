@@ -357,7 +357,9 @@ holds that the answer arrives with no second query behind it.
   sends one ticket per handshake, so a client that keeps resuming holds one entry. A ticket ends
   12 hours after the full handshake that began its chain (ADR-305), so every client makes a full
   handshake at least once in 12 hours. A handshake stores its ticket in the earliest chain of
-  the tickets it took. The store keeps 4096 entries at most and drops the entry that ends first.
+  the tickets it took, and a step after the handshake then moves it into the chain of the ticket
+  that rustls resumed, or into a new chain for a full handshake. The store keeps 4096 entries at
+  most and drops the entry that ends first.
   That counts sessions nobody resumed yet, not clients: every full handshake stores one, so one
   peer that never resumes, such as a probe every 10 seconds, fills the store in 12 hours and
   pushes out every other session. `dns_tls_sessions_evicted_total` counts each fresh entry that a
@@ -511,14 +513,21 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       resumptions of section 4.6.1 with a limit in time, chosen in place of the count that the
       section recommends, and keep early data off. DoQ and DoH3 do not bound the chain yet. The
       client side of feature 04 follows rustls.
-- [ ] Set the chain of a new ticket from the ticket that rustls resumed. rustls can take a ticket
-      and then refuse it, for its server name or its cipher suite, and go on to a full handshake.
-      The ticket of that handshake now keeps the chain of the refused one, which ends it sooner
-      than it needs to. The line of the chain bound said tokio-rustls gives no hook. It has one,
-      `into_stream_with`, but it runs after rustls chose the ticket, so it cannot refuse one. The
-      plan: the callback writes a marker into each stored session, and a step after the
-      handshake reads the marker of the ticket that rustls resumed, or sees a full handshake, and
-      sets the chain of the new ticket (ADR-305).
+- [x] Set the chain of a new ticket from the ticket that rustls resumed. rustls can take a ticket
+      and then refuse it, for its server name or its cipher suite, and go on to a full handshake,
+      and the ticket of that handshake kept the chain of the refused one. The line of the chain
+      bound said tokio-rustls gives no hook. It has one, `into_stream_with`, but it runs after
+      rustls chose the ticket, so it cannot refuse one, and after a HelloRetryRequest it runs
+      before the second ClientHello. So three parts work together (ADR-305): the view, a marker
+      that the callback writes into each stored session through `set_resumption_data`, and a
+      step after the handshake. That step reads the kind of the handshake and
+      `received_resumption_data`, the marker of the ticket rustls resumed, and moves the new
+      ticket into the chain of that ticket, or into a new chain for a full handshake. A
+      handshake that fails keeps the earliest chain. Tests hold a ticket refused by name and by
+      cipher suite that begins a chain of its own, the marker that a resumption hands back, the
+      ticket rustls chose among two, a handshake that never finishes, and on a DoT and a DoH
+      listener a resumption through the callback and the step, whose ticket keeps the chain of
+      the full handshake. The test certificate gains the name `other.test` for the first.
 - [ ] Limit the sessions that one peer, or one rate of full handshakes, can store in the store of
       DoT and DoH. Each full handshake stores one session, so one peer that never resumes, or a
       flood of new clients, pushes out every other session, and each client that returns pays one
@@ -563,8 +572,9 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
 - A TLS 1.2 session resumes a minute before its 12 hours end and not a minute after, on DoT and on
   DoH, with a resumption in between. A TLS 1.3 chain that resumes each hour resumes a second
   before its 12 hours and not at them, and the next connection resumes a new chain. The same
-  holds through a HelloRetryRequest. The very ClientHello that resumed, sent again, gets a full
-  handshake. A client that resumes 20 times holds one entry of the store (`sessions.rs`). Fifty clients that
+  holds through a HelloRetryRequest. A ticket refused for its name or its cipher suite leaves a
+  full handshake that begins a chain of its own. The very ClientHello that resumed, sent again,
+  gets a full handshake. A client that resumes 20 times holds one entry of the store (`sessions.rs`). Fifty clients that
   never resume leave fifty entries, and new clients past 4096 entries push out the session of a
   client that resumes, beside a control one client short.
 - A ClientHello that offers 800 identities, or one of 60000 octets, gets a full handshake and

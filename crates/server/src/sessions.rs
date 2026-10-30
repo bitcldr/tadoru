@@ -13,14 +13,17 @@
 //!
 //! Every entry carries the time of the full handshake that began its chain. A TLS 1.2 session is
 //! its own chain. A TLS 1.3 ticket that a resumption stores carries the chain of the ticket it
-//! took. An entry is resumed for [`LIFETIME`] after that time and never after it. So every client
-//! makes a full handshake at least once in 12 hours, however often it resumes in between.
+//! resumed. An entry is resumed for [`LIFETIME`] after that time and never after it. So every
+//! client makes a full handshake at least once in 12 hours, however often it resumes in between.
 //! RFC 8446 section 4.6.1 asks for a limit on such a chain, and this is a limit in time rather
 //! than in a count of resumptions (ADR-305).
 //!
-//! rustls can take a ticket and then refuse it, for its server name or its cipher suite, and go
-//! on to a full handshake. The view does not know which, so a handshake stores its ticket in the
-//! earliest chain of the tickets it took. That can only end the new ticket sooner.
+//! The chain of a new ticket is known only once the handshake has finished, because rustls can
+//! take a ticket and then refuse it. So a [`Handshake`] stores its ticket in the earliest chain of
+//! the tickets it took, which can only end it sooner, and [`Handshake::finish`] then sets the
+//! chain that rustls chose. Each ticket carries the marker of the handshake that stored it, in the
+//! data that rustls keeps with a session for the server, and `received_resumption_data` hands
+//! back the marker of the ticket that resumed.
 //!
 //! The store wipes a session when it drops it, and drops an old session at its next call rather
 //! than on a timer. No call returns an old session, so a quiet store only holds old secrets in
@@ -29,11 +32,13 @@
 //! See `docs/08-encrypted-transports/01-dot.md`, "TLS settings".
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use metrics::counter;
 use pipeline::telemetry;
+use rustls::{HandshakeKind, ProtocolVersion};
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
@@ -122,12 +127,12 @@ const CAPACITY: usize = 4096;
 /// the lock and before a hash.
 const KEY_LENGTH: usize = 32;
 
-/// A key of this store. It holds its octets in place, so a key costs no allocation of its own.
+/// A key of this store.
 type Key = [u8; KEY_LENGTH];
 
 /// The largest session this store keeps, in octets. A session of these listeners holds a server
-/// name of up to 253 octets, a master secret of 48 and an ALPN name of eight, under 400 in all.
-/// rustls stores no client certificate here, because the listeners ask for none.
+/// name of up to 253 octets, a master secret of 48, an ALPN name of eight and a marker of eight,
+/// under 400 in all. rustls stores no client certificate here, because the listeners ask for none.
 const VALUE_MAX: usize = 512;
 
 /// The sessions of one TLS configuration.
@@ -138,6 +143,8 @@ pub(crate) struct Sessions {
     store: Mutex<Store>,
     /// The `transport` label of an eviction: `tls` or `https`.
     transport: &'static str,
+    /// The marker of the next handshake. It names a handshake inside this store alone.
+    markers: AtomicU64,
 }
 
 impl Sessions {
@@ -150,6 +157,7 @@ impl Sessions {
         Self {
             store: Mutex::new(Store::new(capacity)),
             transport,
+            markers: AtomicU64::new(1),
         }
     }
 
@@ -159,18 +167,35 @@ impl Sessions {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The chain of each entry on its two clocks, oldest put first, for a test of a listener.
+    #[cfg(test)]
+    pub(crate) fn chains(&self) -> Vec<(Instant, SystemTime)> {
+        let store = self.locked();
+        let mut serials: Vec<&u64> = store.entries.keys().collect();
+        serials.sort();
+        serials
+            .into_iter()
+            .map(|serial| {
+                let chain = store.entries[serial].chain;
+                (chain.monotonic, chain.wall)
+            })
+            .collect()
+    }
+
     /// Store `value` under `key`, in the chain that began at `chain`, or in a new chain where it
     /// is `None`, and count what it evicted.
-    fn put(&self, key: Key, value: Vec<u8>, chain: Option<Moment>) {
-        let evicted = {
+    fn put(&self, key: Key, value: Vec<u8>, chain: Option<Moment>, marker: u64) -> Stored {
+        let (stored, evicted) = {
             let mut store = self.locked();
             let now = Moment::now();
-            store.put(now, key, value, chain.unwrap_or(now))
+            let (serial, evicted) = store.put(now, key, value, chain.unwrap_or(now), marker);
+            (Stored { serial, at: now }, evicted)
         };
         if evicted > 0 {
             counter!(telemetry::TLS_SESSIONS_EVICTED, "transport" => self.transport)
                 .increment(evicted);
         }
+        stored
     }
 }
 
@@ -186,31 +211,127 @@ impl std::fmt::Debug for Sessions {
 ///
 /// [`crate::tls::Config::handshake`] makes one per handshake, so what rustls stores and takes in
 /// one handshake reaches the store through one view. It keeps the chain of each ticket the
-/// handshake took.
+/// handshake took and the serial of each entry it stored, so [`Handshake::finish`] can set the
+/// chain that rustls chose.
 #[derive(Debug)]
 pub(crate) struct Handshake {
     sessions: Arc<Sessions>,
-    /// The chain of each ticket this handshake took.
-    taken: Mutex<Vec<Moment>>,
+    /// The marker of this handshake, in every session it stores.
+    marker: u64,
+    seen: Mutex<Seen>,
+}
+
+/// What one handshake took and stored.
+#[derive(Debug, Default)]
+struct Seen {
+    /// The tickets it took, each with its chain and the marker of the handshake that stored it.
+    candidates: Vec<Candidate>,
+    /// The entries it stored.
+    stored: Vec<Stored>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Candidate {
+    chain: Moment,
+    marker: u64,
+}
+
+/// An entry a handshake stored: its serial and the time of the put.
+#[derive(Debug, Clone, Copy)]
+struct Stored {
+    serial: u64,
+    at: Moment,
+}
+
+/// What a finished handshake did, as [`Handshake::settle`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// A full handshake, with or without a HelloRetryRequest.
+    Full,
+    /// A TLS 1.3 resumption of the ticket with this marker, where rustls handed one back.
+    Resumed(Option<u64>),
+    /// A TLS 1.2 resumption. It stored nothing.
+    ResumedTls12,
 }
 
 impl Handshake {
     /// A view of `sessions` for one handshake.
     pub(crate) fn new(sessions: Arc<Sessions>) -> Self {
+        let marker = sessions.markers.fetch_add(1, Ordering::Relaxed);
         Self {
             sessions,
-            taken: Mutex::new(Vec::new()),
+            marker,
+            seen: Mutex::new(Seen::default()),
         }
     }
 
-    fn taken(&self) -> MutexGuard<'_, Vec<Moment>> {
-        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Put the marker of this handshake in every session it stores. Called once the ClientHello
+    /// is read and before the client's Finished, which is when rustls stores a ticket.
+    pub(crate) fn mark(&self, connection: &mut rustls::ServerConnection) {
+        connection.set_resumption_data(&self.marker.to_be_bytes());
+    }
+
+    /// Set the chain of each entry this handshake stored, now that rustls has chosen. A handshake
+    /// that failed never calls this, and its entries keep the earliest chain it took.
+    pub(crate) fn finish(&self, connection: &rustls::ServerConnection) {
+        let outcome = match connection.handshake_kind() {
+            None => return,
+            Some(HandshakeKind::Resumed)
+                if connection.protocol_version() == Some(ProtocolVersion::TLSv1_3) =>
+            {
+                Outcome::Resumed(
+                    connection
+                        .received_resumption_data()
+                        .and_then(|data| <[u8; 8]>::try_from(data).ok())
+                        .map(u64::from_be_bytes),
+                )
+            }
+            Some(HandshakeKind::Resumed) => Outcome::ResumedTls12,
+            Some(HandshakeKind::Full | HandshakeKind::FullWithHelloRetryRequest) => Outcome::Full,
+        };
+        self.settle(outcome);
+    }
+
+    /// Set the chain of each entry this handshake stored from `outcome`. A full handshake began
+    /// a chain at each put. A resumption continues the chain of the ticket rustls chose. Where no
+    /// ticket carries the marker, the entries keep the earliest chain this handshake took.
+    fn settle(&self, outcome: Outcome) {
+        let seen = std::mem::take(&mut *self.seen());
+        let chain = |stored: &Stored| match outcome {
+            Outcome::Full => Some(stored.at),
+            Outcome::Resumed(marker) => seen
+                .candidates
+                .iter()
+                .find(|candidate| Some(candidate.marker) == marker)
+                .map(|candidate| candidate.chain),
+            Outcome::ResumedTls12 => None,
+        };
+        let settled: Vec<(u64, Moment)> = seen
+            .stored
+            .iter()
+            .filter_map(|stored| Some((stored.serial, chain(stored)?)))
+            .collect();
+        if settled.is_empty() {
+            return;
+        }
+        let mut store = self.sessions.locked();
+        for (serial, chain) in settled {
+            store.settle(serial, chain);
+        }
     }
 
     /// The chain that a session stored now continues: the earliest of the tickets taken, or a new
     /// one where none was.
     fn chain(&self) -> Option<Moment> {
-        self.taken().iter().copied().reduce(Moment::earlier)
+        self.seen()
+            .candidates
+            .iter()
+            .map(|candidate| candidate.chain)
+            .reduce(Moment::earlier)
     }
 }
 
@@ -222,7 +343,8 @@ impl rustls::server::StoresServerSessions for Handshake {
         if value.len() > VALUE_MAX {
             return false;
         }
-        self.sessions.put(key, value, self.chain());
+        let stored = self.sessions.put(key, value, self.chain(), self.marker);
+        self.seen().stored.push(stored);
         true
     }
 
@@ -233,9 +355,12 @@ impl rustls::server::StoresServerSessions for Handshake {
 
     fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
         let key = Key::try_from(key).ok()?;
-        let (value, chain) = self.sessions.locked().take(Moment::now(), &key)?;
-        self.taken().push(chain);
-        Some(value)
+        let found = self.sessions.locked().take(Moment::now(), &key)?;
+        self.seen().candidates.push(Candidate {
+            chain: found.chain,
+            marker: found.marker,
+        });
+        Some(found.value)
     }
 
     fn can_cache(&self) -> bool {
@@ -259,6 +384,8 @@ struct Entry {
     key: Key,
     /// The full handshake that began the chain of this entry.
     chain: Moment,
+    /// The marker of the handshake that stored it.
+    marker: u64,
     /// The session, with its master secret, wiped when the entry drops.
     value: Zeroizing<Vec<u8>>,
 }
@@ -268,6 +395,22 @@ impl Entry {
     fn is_fresh(&self, now: Moment) -> bool {
         self.chain.age_at(now) < LIFETIME
     }
+
+    fn found(&self) -> Found {
+        Found {
+            value: self.value.to_vec(),
+            chain: self.chain,
+            marker: self.marker,
+        }
+    }
+}
+
+/// An entry that a take found.
+#[derive(Debug, PartialEq, Eq)]
+struct Found {
+    value: Vec<u8>,
+    chain: Moment,
+    marker: u64,
 }
 
 impl Store {
@@ -282,8 +425,16 @@ impl Store {
     }
 
     /// Store `value` under `key` at `now`, in place of what the key held, in the chain that began
-    /// at `chain`. Returns how many fresh entries it evicted to make room.
-    fn put(&mut self, now: Moment, key: Key, value: Vec<u8>, chain: Moment) -> u64 {
+    /// at `chain`. Returns the serial of the entry, and how many fresh entries it evicted to make
+    /// room.
+    fn put(
+        &mut self,
+        now: Moment,
+        key: Key,
+        value: Vec<u8>,
+        chain: Moment,
+        marker: u64,
+    ) -> (u64, u64) {
         self.expire(now);
         self.remove(&key);
         let mut evicted = 0;
@@ -305,10 +456,11 @@ impl Store {
             Entry {
                 key,
                 chain,
+                marker,
                 value: Zeroizing::new(value),
             },
         );
-        evicted
+        (serial, evicted)
     }
 
     /// The value under `key` where it is fresh at `now`. It stays, as a TLS 1.2 session does.
@@ -318,14 +470,21 @@ impl Store {
         entry.is_fresh(now).then(|| entry.value.to_vec())
     }
 
-    /// The value under `key` and the start of its chain, where it is fresh at `now`. It goes, as
-    /// a TLS 1.3 ticket does.
-    fn take(&mut self, now: Moment, key: &Key) -> Option<(Vec<u8>, Moment)> {
+    /// The entry under `key` where it is fresh at `now`. It goes, as a TLS 1.3 ticket does.
+    fn take(&mut self, now: Moment, key: &Key) -> Option<Found> {
         self.expire(now);
         let entry = self.remove(key)?;
-        entry
-            .is_fresh(now)
-            .then(|| (entry.value.to_vec(), entry.chain))
+        entry.is_fresh(now).then(|| entry.found())
+    }
+
+    /// Move the entry `serial`, where it is still here, into the chain that began at `chain`.
+    fn settle(&mut self, serial: u64, chain: Moment) {
+        let Some(entry) = self.entries.get_mut(&serial) else {
+            return;
+        };
+        self.ends.remove(&(entry.chain.monotonic, serial));
+        entry.chain = chain;
+        self.ends.insert((chain.monotonic, serial));
     }
 
     fn remove(&mut self, key: &Key) -> Option<Entry> {

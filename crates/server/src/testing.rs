@@ -39,11 +39,15 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// A new key and a self-signed certificate for `example.test`.
+    /// A new key and a self-signed certificate for `example.test` and `other.test`. The second name
+    /// lets a test offer a session of one name under the other.
     fn make() -> Self {
         let key = rcgen::KeyPair::generate().expect("a key");
-        let mut params = rcgen::CertificateParams::new(vec![String::from("example.test")])
-            .expect("a name this fixture wrote");
+        let mut params = rcgen::CertificateParams::new(vec![
+            String::from("example.test"),
+            String::from("other.test"),
+        ])
+        .expect("a name this fixture wrote");
         params.distinguished_name = rcgen::DistinguishedName::new();
         let certificate = params.self_signed(&key).expect("a certificate");
         Self {

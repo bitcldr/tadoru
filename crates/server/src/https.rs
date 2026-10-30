@@ -2747,6 +2747,62 @@ mod tests {
         }
     }
 
+    /// A resumption through the DoH listener, which runs the callback and the step after the
+    /// handshake, leaves one entry in the store, and its ticket keeps the chain of the full
+    /// handshake (ADR-305).
+    #[tokio::test]
+    async fn a_resumption_through_the_listener_keeps_the_chain_of_the_full_handshake() {
+        let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
+            server_config(certified()).unwrap(),
+        ));
+        let sessions = Arc::clone(certificate.load_full().unwrap().sessions());
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let http = Arc::new(ArcSwap::from_pointee(
+            Http::new(String::from("/dns-query"), "X-Forwarded-For", Vec::new()).unwrap(),
+        ));
+        tokio::spawn(serve_bound(
+            bound,
+            certificate,
+            crate::tls::Challenges::default(),
+            http,
+            service(),
+            1232,
+        ));
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"http/1.1"]));
+        let mut kinds = Vec::new();
+        let mut first = Vec::new();
+        for _ in 0..2 {
+            let socket = TcpStream::connect(address).await.unwrap();
+            let stream = connector.connect(server_name(), socket).await.unwrap();
+            kinds.push(stream.get_ref().1.handshake_kind());
+            let (mut sender, connection) =
+                hyper::client::conn::http1::handshake(TokioIo::new(stream))
+                    .await
+                    .unwrap();
+            tokio::spawn(connection);
+            let answered = sender.send_request(get()).await.unwrap();
+            assert_eq!(answered.status(), StatusCode::OK);
+            answered.into_body().collect().await.unwrap();
+            if first.is_empty() {
+                first = sessions.chains();
+            }
+        }
+        assert_eq!(
+            kinds,
+            [
+                Some(rustls::HandshakeKind::Full),
+                Some(rustls::HandshakeKind::Resumed)
+            ]
+        );
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            sessions.chains(),
+            first,
+            "the ticket of the resumption left its chain"
+        );
+    }
+
     /// A load balancer on loopback in front of the DoH listener, with a PROXY header in front of
     /// each connection (`08-encrypted-transports/07-proxy-protocol.md`).
     mod behind_a_load_balancer {
