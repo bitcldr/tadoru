@@ -1,0 +1,223 @@
+//! The write of a `SerialMove` (task 8d of `01-serial-witness.md`, ADR-198): the plan, the row of
+//! the ledger, the first journal of a zone that has none, the encode of the group, its append, the
+//! row of the witness, the publish, and the finish of the ledger.
+//!
+//! The group goes into the journal before the row of the witness, and the zone stays stopped from
+//! before the move until its publish. So no answer ever names a serial of the move before a row
+//! covers it. A crash before the row leaves the source ahead of the row, and the next start judges
+//! what the disk holds against the row as it was, and covers it before it serves.
+
+use tadoru_core::{ChangeOrigin, CommandId, CommandState};
+use zone::{MovePlan, MoveReason};
+
+use super::super::super::updates::{Append, Applying, Bound, Head, Writing};
+use super::super::super::{Command, ConfigManager, Payload};
+use super::super::gate::{reason_word, served_row};
+use super::MoveOutcome;
+
+/// A new id of a move: `witness:` and 128 random bits in hex.
+fn move_id() -> CommandId {
+    let random: [u8; 16] = rand::random();
+    let hex: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    CommandId::new(format!("witness:{hex}")).unwrap_or_else(|| {
+        // Forty characters, never empty and under the limit, so this cannot run. It is here
+        // because the workspace lints deny `expect` outside tests.
+        unreachable!("the id of a move is 40 characters")
+    })
+}
+
+impl ConfigManager {
+    /// The write of the move of zone `id` from `candidate` to `to`, for `reason`, against the
+    /// row `row`, at `now` for the ledger and `at` for the row and the frames.
+    pub(super) fn write_move(
+        &self,
+        (applying, live): (&Applying<'_>, &crate::live::Live),
+        id: &zone::ZoneId,
+        (candidate, to, reason): (&zone::Zone, u32, MoveReason),
+        (row, now, at): (Option<&state::WitnessRow>, i64, i64),
+    ) -> MoveOutcome {
+        let from = candidate.soa().serial;
+        let Some(plan) = MovePlan::new(from, to) else {
+            return self.refused(id, "the move names its own candidate");
+        };
+        let published = live.snapshot();
+        let revision = published.revision;
+        let bound = match self.bound(id, revision) {
+            Ok(bound) => bound,
+            Err(failure) => return self.lasting(id, &failure.to_string()),
+        };
+        // The held zones of the checks replay as for any writer: the stop of the wait of the zone
+        // is the move's own (R-W8A-003).
+        let held = match self.held_replays(applying, Writing::SerialMove, id) {
+            Ok(held) => held,
+            Err(failure) => return self.refused(id, &failure.to_string()),
+        };
+        let command = Command {
+            id: move_id(),
+            origin: ChangeOrigin::Witness {
+                zone: id.as_str().to_owned(),
+            },
+            revision: None,
+            payload: Payload::SerialMove { zone: id.clone() },
+        };
+        let summary = super::super::super::summarize(&command.payload);
+        match self.control.record_without_revision(
+            &command.id,
+            &command.origin,
+            &summary,
+            &[id.as_str()],
+            now,
+        ) {
+            Ok(state::Outcome::Recorded(())) => {}
+            Ok(state::Outcome::AlreadyRecorded(_)) => {
+                return self.failed(id, "the id of the move is recorded already");
+            }
+            Err(error) => return self.failed(id, &error.to_string()),
+        }
+        let settle = |reason: &str| {
+            let _ = self
+                .control
+                .set_state(&command.id, CommandState::Failed, Some(reason), now);
+        };
+        // A zone with no journal gets its first one after the row of the ledger (W8-002).
+        let mut journal = match bound {
+            Bound::Journal(journal) => journal,
+            Bound::None => match self.made_journal(id, revision) {
+                Ok(journal) => journal,
+                Err(failure) => {
+                    settle(&failure.to_string());
+                    return self.failed(id, &failure.to_string());
+                }
+            },
+        };
+        let steps = candidate.serial_steps(&plan);
+        let digest = super::super::super::updates::command_digest(&command.id);
+        // Every frame of the group is checked and encoded before anything of it is written
+        // (W8-005).
+        let (transactions, encoded) = match journal.encode_steps(digest, &steps, at) {
+            Ok(group) => group,
+            Err(Append::Refused(reason) | Append::Io { reason, .. }) => {
+                settle(&reason);
+                return self.lasting(id, &format!("the journal does not take the move: {reason}"));
+            }
+        };
+        let moved = match transactions
+            .iter()
+            .try_fold(candidate.clone(), |zone, transaction| {
+                zone.replay(transaction)
+            }) {
+            Ok(moved) => moved,
+            Err(error) => {
+                settle(&error.to_string());
+                return self.refused(id, &error.to_string());
+            }
+        };
+        let zones = match self.set_with(&published, held, moved.clone()) {
+            Ok(zones) => zones,
+            Err(failure) => {
+                settle(&failure.to_string());
+                return self.refused(id, &failure.to_string());
+            }
+        };
+        // The room counts the change from C to N, which the steps make together (R-W8-002).
+        let mut change = zone::Change::default();
+        change.removed = steps
+            .first()
+            .map(|step| step.change.removed.clone())
+            .unwrap_or_default();
+        change.added = steps
+            .last()
+            .map(|step| step.change.added.clone())
+            .unwrap_or_default();
+        let carried = match self.room_after(id, (candidate, &moved), &change, &published) {
+            Ok((carried, None)) => carried,
+            Ok((_, Some(no_room))) => {
+                let reason = match no_room {
+                    super::super::super::room::NoRoom::File(reason)
+                    | super::super::super::room::NoRoom::Set { reason, .. } => reason,
+                };
+                settle(&reason);
+                return self.refused(id, &reason);
+            }
+            Err(failure) => {
+                settle(&failure.to_string());
+                return self.refused(id, &failure.to_string());
+            }
+        };
+        // The source first, then the row of the witness, with the zone stopped through both
+        // (ADR-198).
+        let (places, history) = match journal.append_steps(&transactions, encoded) {
+            Ok(appended) => appended,
+            Err(Append::Io { reason, .. }) => {
+                if let Some(place) = transactions.first().map(|first| state::JournalPlace {
+                    journal: journal.place().journal,
+                    sequence: first.sequence.saturating_sub(1),
+                }) {
+                    self.set_head(id, Head::Unsettled { known: place });
+                }
+                return self.lasting(id, &format!("the append of the move failed: {reason}"));
+            }
+            Err(Append::Refused(reason)) => {
+                settle(&reason);
+                return self.lasting(id, &format!("the journal does not take the move: {reason}"));
+            }
+        };
+        let Some(last) = places.last().copied() else {
+            return self.failed(id, "the move appended no step");
+        };
+        // A row that fails now leaves the source ahead of the row. The zone stops until the
+        // process ends, with its head at the append, and the next start covers it before it
+        // serves (ADR-198). The command stays at `received`, and the recovery of that start takes
+        // it from the journal.
+        let written = served_row(&moved, row, at);
+        if let Err(error) = self.write_row(&written) {
+            self.set_head(id, Head::Unsettled { known: last });
+            return self.lasting(
+                id,
+                &format!(
+                    "the write of the serial witness failed after the append of the move, and the \
+                     next start covers the move before the zone serves: {error}"
+                ),
+            );
+        }
+        self.drop_wait(id);
+        self.serve_append(
+            live,
+            id,
+            zones,
+            (&journal, revision),
+            (last, history),
+            carried,
+        );
+        let finished = || {
+            self.control.finish_in_journals(
+                &command.id,
+                CommandState::Activated,
+                None,
+                now,
+                &places,
+            )
+        };
+        if let Err(error) = finished().or_else(|_| finished()) {
+            // The row stays at `received`, and the recovery of the next start finishes it from the
+            // journal by the id of the command, as for an update.
+            let witness = self.control.record_highest(last);
+            tracing::warn!(zone = %id, %error, ?witness, "a move of a serial is served, and the ledger did not take its outcome");
+        }
+        tracing::warn!(
+            zone = %id,
+            apex = %candidate.apex(),
+            from,
+            to = moved.soa().serial,
+            witness = row.map_or(from, |row| row.serial),
+            reason = reason_word(reason),
+            steps = places.len(),
+            "moved the serial of a zone past the serial it served"
+        );
+        MoveOutcome::Moved {
+            from,
+            to: moved.soa().serial,
+            steps: places.len(),
+        }
+    }
+}
