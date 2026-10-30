@@ -7336,3 +7336,54 @@ review of Codex.
     waiter asks again. The second try can fail as well under a load that keeps budgets short.
   - The walk from the root still follows an alias into the suffix of a forward through the public
     tree. That is an open line.
+
+## ADR-198: A move of a serial writes its journal before its witness row, with its zone stopped throughout (amends ADR-194 for `SerialMove` alone)
+
+Decided 2026-10-30 by the maintainer, with task 8 of `12-zone-replication/01-serial-witness.md`.
+Findings R-W8-001 and R-W8A-001 of the review of that task.
+
+- **Context:**
+  - ADR-194 gives every writer one order: the row of the witness takes the new serial and syncs,
+    then the writer commits its source, then it publishes. A crash between the row and the source
+    leaves a row ahead of the source, and the next start moves the zone once more.
+  - A `SerialMove` writes up to three change transactions, from C through middle steps to N, in
+    one write. With the row at N first, a crash before the append, or one that keeps only a prefix
+    of the frames, leaves the zone at C or at a middle step, judged against the row at N.
+  - Review found two cases where that judgment stops the zone at the bound, whose only way out is
+    `tadoru zone witness reset`, which gives up the history. Two steps where C is 2^31 + 1000 and
+    the row holds F = W = 1000: C on the disk is past the bound from F and not behind N. Three
+    steps, which need N = F + 2^31 - 1, the end of the arc: C = N + 1 and each prefix lie where no
+    move past N has room.
+- **Decision:**
+  1. A `SerialMove` appends its whole group of transactions to the journal and syncs it before it
+     writes the row of the witness. Then it writes the row and syncs, and then it publishes. Every
+     other writer keeps the order of ADR-194.
+  2. The zone stays stopped, with the reason of its wait, from before the move until its publish.
+     No answer, no transfer and no checkpoint reads the zone while its journal is ahead of its row.
+  3. A crash before the row leaves the source ahead of the row. The next start replays what the
+     disk holds, and judges it against the row as it was before the move, before it serves: the
+     serve gate writes the row of a zone ahead of its row before its publish, and moves again a
+     zone that is behind it. A failed write of the row after the append stops the zone until the
+     process ends, with its head unsettled, and the next start does the same.
+- **Why it is safe:**
+  - Nothing serves a serial of the move before a row covers it. During the move the zone is
+    stopped. After a crash, the start judges the replayed zone before its publish, and writes the
+    row first where the zone is ahead.
+  - Against the row before the move, each state that a crash leaves is a move past the row or a
+    serial ahead of it inside the bound, never a stop at the bound. C itself is the candidate that
+    the gate judged `MovePast`. The whole group is N, ahead of W inside the bound. A middle step of
+    two steps, C + 2^31 - 1, is behind N, so it lies behind W, or between W and N. Of three steps,
+    which need W = F, the first middle step N + 2^31 is F - 1, behind W, and the second, N - 1, is
+    ahead of W inside the bound.
+  - A row is written only for a serial that the disk holds, so the row never names a serial that
+    no source holds, and a crash costs no extra serial: one more move at most, from a middle step.
+- **Rejected:**
+  - The order of ADR-194 for a move, with the docs saying that the two cases stop at the bound.
+    The way out is a reset, which costs the history of the apex for a crash.
+  - A durable intent of the move, so the next start resumes the same move. It is a record of its
+    own, with its own crash points, for what the order alone gives.
+- **Consequences:**
+  - The crash table of `01-serial-witness.md` gains the rows of a move, and "How a serial moves"
+    states this order.
+  - A move whose append fails leaves the row as it was. A move whose row fails after its append
+    leaves a source ahead of its row, which the next start covers before it serves.

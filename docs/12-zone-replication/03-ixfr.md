@@ -350,9 +350,9 @@ the command applier after the append of a journal command onto a zone that serve
 | Any publish of an apex inside its whole-zone time                     | `Fresh(WholeZoneTime)`, before every row above but `Move` |
 | A stop, a zone deleted, a zone turned off                             | `with_stopped`, or the zone leaves: no list |
 
-A `SerialMove` is `Fresh(Move)` whatever the zone before. Its middle serials never served, and
-one case lets a middle serial land on a serial that the apex served with other content: W at F plus
-2^31 - 2, and N at W plus 1 (`01-serial-witness.md`). No difference starts at, ends at or crosses a
+A `SerialMove` is `Fresh(Move)` whatever the zone before. Its middle serials never served, and a
+middle serial can land on a serial that the apex served with other content (`01-serial-witness.md`,
+"How a serial moves"). No difference starts at, ends at or crosses a
 middle serial, because the list starts empty at N. A client at the serial of a middle step holds no
 `from` of the list, and gets the whole zone.
 
