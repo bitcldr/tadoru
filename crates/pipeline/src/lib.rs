@@ -3011,6 +3011,17 @@ impl Spend {
         }
     }
 
+    /// Whether an earlier half spent any of the share. A later half that runs out of a share that
+    /// nobody reduced ran out of a whole budget, which is a failure of the name, as for any
+    /// question (ADR-179 point 6). A share that a chase holds now reads as reduced.
+    fn reduced(&self) -> bool {
+        self.left
+            .lock()
+            .ok()
+            .and_then(|left| left.as_ref().map(resolver::Share::is_reduced))
+            .unwrap_or(true)
+    }
+
     /// Note that the chase follows the alias of the first half, so every resolution under this
     /// spend from now on is a later half. Only the chase calls it, as it follows: a refresh of the
     /// first half that runs behind a stale answer is still the first half. Review found a stale
@@ -7628,8 +7639,11 @@ impl DnsService {
         let answer = self
             .resolve_new(forwarder, request, policy, origin, asker, bypass, spend)
             .await;
+        // A later half that ran out of its own question's budget holds no prefix off: the failure
+        // is that question's, not this client's (ADR-179 point 6).
         if let Some(client) = suppressible
             && answer.costly.is_some()
+            && !answer.spent
         {
             self.suppressed
                 .hold(client, &request.question, Instant::now());
@@ -7651,57 +7665,73 @@ impl DnsService {
         spend: Option<&Arc<Spend>>,
     ) -> Answer<'static> {
         let request = request.clone().into_owned();
-        match self.refresh(
-            forwarder,
-            &request,
-            policy,
-            bypass,
-            match origin {
-                Origin::Client { address, .. } => Trigger::Query { client: address },
-                Origin::Server => Trigger::Background,
-            },
-            spend.cloned(),
-        ) {
-            Refresh::Leader(mut answer) => received(heard(&mut answer, origin).await),
-            Refresh::Waiter(mut answer) => {
-                // The cache again, after joining and before waiting. The leader writes the cache
-                // before it sends, so a waiter that joined late reads the answer here at once. A
-                // waiter that finds nothing reads the answer off the flight, which keeps it until
-                // the last waiter has read it, so one that joined after the send still gets it. The
-                // flight saves a query that reads no cache, and an answer the leader did not store.
-                // The network-aware store as well, which the leader can have written instead of
-                // the plain cache. Found by review.
-                if !bypass
-                    && let Some((answer, _)) =
-                        self.tailored(forwarder, &request, policy, asker, None)
-                {
-                    return answer;
-                }
-                // A failure found here reads stale data the way `resolve` does, or a waiter that
-                // subscribed a moment late got SERVFAIL where every other client got the stale
-                // answer.
-                if !bypass && let Some(found) = self.look(&request, policy, forwarder, None) {
-                    if found.negative() != Some("failed") {
+        let mut asked_again = false;
+        loop {
+            match self.refresh(
+                forwarder,
+                &request,
+                policy,
+                bypass,
+                match origin {
+                    Origin::Client { address, .. } => Trigger::Query { client: address },
+                    Origin::Server => Trigger::Background,
+                },
+                spend.cloned(),
+            ) {
+                Refresh::Leader(mut answer) => return received(heard(&mut answer, origin).await),
+                Refresh::Waiter(mut answer) => {
+                    // The cache again, after joining and before waiting. The leader writes the cache
+                    // before it sends, so a waiter that joined late reads the answer here at once. A
+                    // waiter that finds nothing reads the answer off the flight, which keeps it until
+                    // the last waiter has read it, so one that joined after the send still gets it. The
+                    // flight saves a query that reads no cache, and an answer the leader did not store.
+                    // The network-aware store as well, which the leader can have written instead of
+                    // the plain cache. Found by review.
+                    if !bypass
+                        && let Some((answer, _)) =
+                            self.tailored(forwarder, &request, policy, asker, None)
+                    {
+                        return answer;
+                    }
+                    // A failure found here reads stale data the way `resolve` does, or a waiter that
+                    // subscribed a moment late got SERVFAIL where every other client got the stale
+                    // answer.
+                    if !bypass && let Some(found) = self.look(&request, policy, forwarder, None) {
+                        if found.negative() != Some("failed") {
+                            return read_answer(found);
+                        }
+                        if let Some(old) = self.stale(&request, policy, forwarder) {
+                            counter!(cache::telemetry::STALE_SERVED, "reason" => "held")
+                                .increment(1);
+                            return from_cache(old, Source::Stale);
+                        }
                         return read_answer(found);
                     }
-                    if let Some(old) = self.stale(&request, policy, forwarder) {
-                        counter!(cache::telemetry::STALE_SERVED, "reason" => "held").increment(1);
-                        return from_cache(old, Source::Stale);
+                    let waited = received(heard(&mut answer, origin).await);
+                    // The leader was a later half of a chase of another question, and ran out of what
+                    // was left of that question's budget. That failure is not this question's: it
+                    // asks again, once, on its own (ADR-179 point 6). Review found a client able to
+                    // hand its spent budget to every client that waited.
+                    // It waits for that leader to leave first, or it joins the same flight again
+                    // and reads the same answer. Review found it.
+                    if waited.spent && !asked_again {
+                        asked_again = true;
+                        answer.ended().await;
+                        continue;
                     }
-                    return read_answer(found);
+                    return waited;
                 }
-                received(heard(&mut answer, origin).await)
-            }
-            // The server's own lookup asked nothing, because the cap or the table of questions in
-            // flight was full, and no client waits on it: no refusal is counted, and the task tries
-            // again a moment later.
-            Refresh::Refused(Refusal::Capacity | Refusal::Full) if origin == Origin::Server => {
-                Answer {
-                    skipped: true,
-                    ..Answer::code(Rcode::SERVFAIL)
+                // The server's own lookup asked nothing, because the cap or the table of questions in
+                // flight was full, and no client waits on it: no refusal is counted, and the task tries
+                // again a moment later.
+                Refresh::Refused(Refusal::Capacity | Refusal::Full) if origin == Origin::Server => {
+                    return Answer {
+                        skipped: true,
+                        ..Answer::code(Rcode::SERVFAIL)
+                    };
                 }
+                Refresh::Refused(refusal) => return refused(refusal),
             }
-            Refresh::Refused(refusal) => refused(refusal),
         }
     }
 
@@ -7817,7 +7847,10 @@ impl DnsService {
             // with no stale data. A prefetch leader holds none, because no client asked. Found by
             // review.
             Ok(Some(fetched)) => {
-                if fetched.costly.is_some() && !policy.settings.rates.bypasses(client) {
+                if fetched.costly.is_some()
+                    && !fetched.spent
+                    && !policy.settings.rates.bypasses(client)
+                {
                     self.suppressed
                         .hold(client, &request.question, Instant::now());
                 }
@@ -7993,8 +8026,11 @@ impl DnsService {
                     // cache is written before it. A query from that prefix arriving between the
                     // two otherwise walked again. Found by review. Each waiter holds its own
                     // prefix when its answer comes back.
+                    // A spent later half holds no prefix off: its failure is its question's alone
+                    // (ADR-179 point 6).
                     if let Some(client) = suppressible
                         && fetched.costly.is_some()
+                        && !fetched.spent
                     {
                         service
                             .suppressed
@@ -8675,6 +8711,8 @@ impl Forwarder {
         let until = spend
             .filter(|spend| spend.later())
             .map(|spend| spend.deadline);
+        // Whether this later half got less than a whole budget, which only then fails alone.
+        let inherited = until.is_some() && spend.is_some_and(Spend::reduced);
         if let Some(walk) = &self.walk {
             return self
                 .recurse(walk, request, policy, seen, spend, until)
@@ -8733,7 +8771,15 @@ impl Forwarder {
                             .chase(validator, chase, request, policy, seen, deadline, spend)
                             .await
                         {
+                            // A later half whose chase ran out of the budget of its question
+                            // failed for that question alone: a crypto budget that ends Bogus
+                            // here was not full when it began. Review found its Bogus failure
+                            // held for every client.
+                            Ok(verdict) if inherited && on_budget(&verdict) => {
+                                return spent();
+                            }
                             Ok(verdict) => Some(verdict),
+                            Err(Unjudged::Unknown) if inherited => return spent(),
                             Err(why) => return why.answer(),
                         }
                     }
@@ -8775,6 +8821,7 @@ impl Forwarder {
                     arrived: Some(arrived),
                     extended: Vec::new(),
                     exit: exit.map(|exit| exit.target),
+                    spent: false,
                     rcode,
                     source: Source::Forwarded,
                     // Which upstream answered is not in the reply. `resolve`
@@ -8835,6 +8882,7 @@ impl Forwarder {
                     );
                 answer.failed = !ours;
                 answer.costly = ours.then_some(Cost::Machine);
+                answer.spent = cut;
                 answer
             }
         }
@@ -9231,6 +9279,8 @@ impl Forwarder {
     ) -> Answer<'static> {
         let own = tokio::time::Instant::now() + self.resolution.deadline();
         let deadline = until.map_or(own, |until| until.min(own));
+        // Whether this later half got less than a whole budget, which only then fails alone.
+        let inherited = until.is_some() && spend.is_some_and(Spend::reduced);
         let walked = match walk {
             RouteWalk::Root(walk) => walk.resolve(request, deadline).await,
             RouteWalk::Stub(walk) => walk.resolve(request, deadline).await,
@@ -9268,7 +9318,15 @@ impl Forwarder {
                             .chase(validator, chase, request, policy, seen, deadline, spend)
                             .await
                         {
+                            // A later half whose chase ran out of the budget of its question
+                            // failed for that question alone: a crypto budget that ends Bogus
+                            // here was not full when it began. Review found its Bogus failure
+                            // held for every client.
+                            Ok(verdict) if inherited && on_budget(&verdict) => {
+                                return spent();
+                            }
                             Ok(verdict) => Some(verdict),
+                            Err(Unjudged::Unknown) if inherited => return spent(),
                             Err(why) => return why.answer(),
                         }
                     }
@@ -9298,6 +9356,7 @@ impl Forwarder {
                     .map_or(0, |option| option.scope());
                 Answer {
                     exit: None,
+                    spent: false,
                     arrived: walked.arrived,
                     extended: Vec::new(),
                     scope,
@@ -9551,6 +9610,14 @@ fn wall_seconds() -> u32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
     since as u32
+}
+
+/// Whether a verdict is Bogus because a crypto budget ran out, which says nothing about the zone.
+fn on_budget(verdict: &resolver::Verdict) -> bool {
+    matches!(
+        verdict.validation,
+        tadoru_core::Validation::Bogus(tadoru_core::Fault::Budget(_))
+    )
 }
 
 /// Whether a verdict says the answer failed validation.
@@ -10044,6 +10111,17 @@ fn unvalidated() -> Answer<'static> {
     answer
 }
 
+/// The failure of a later half of a chase across routes that ran out of what was left of its
+/// question: its deadline, its chain questions or its crypto budget (ADR-179 point 6). The name did
+/// not fail, so nothing remembers it, and a client that waited on it asks again.
+fn spent() -> Answer<'static> {
+    Answer {
+        costly: Some(Cost::Machine),
+        spent: true,
+        ..Answer::code(Rcode::SERVFAIL)
+    }
+}
+
 /// The answer a client gets from what the cache holds.
 ///
 /// The records carry what is left of their time to live, not what arrived (RFC 2181 section 8),
@@ -10068,6 +10146,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
     };
     Answer {
         exit: None,
+        spent: false,
         arrived: None,
         extended,
         rcode: found.rcode,
@@ -10657,6 +10736,11 @@ struct Answer<'a> {
     /// asks the name on its own route (ADR-179). `None` for every other answer, and for one that
     /// the chase has followed.
     exit: Option<Name<'static>>,
+    /// Whether this failure is a later half of a chase across routes that ran out of what was left
+    /// of the deadline or the budget of its question (ADR-179 point 6). It is that question's alone:
+    /// no failure entry, no hold and no hold-off of the prefix, and a client that waited on it asks
+    /// again on its own.
+    spent: bool,
 }
 
 /// What a blocked answer tells the query log.
@@ -12076,6 +12160,7 @@ impl<'a> Answer<'a> {
     fn code(rcode: Rcode) -> Self {
         Self {
             exit: None,
+            spent: false,
             arrived: None,
             extended: Vec::new(),
             rcode,
@@ -12270,6 +12355,7 @@ impl<'a> Answer<'a> {
 
         Self {
             exit: None,
+            spent: false,
             arrived: None,
             extended: Vec::new(),
             rcode: Rcode::NOERROR,
@@ -12451,6 +12537,7 @@ impl<'a> Answer<'a> {
     fn authoritative(records: Vec<Record<'a>>) -> Self {
         Self {
             exit: None,
+            spent: false,
             arrived: None,
             extended: Vec::new(),
             rcode: Rcode::NOERROR,
@@ -43508,11 +43595,262 @@ mod tests {
                     };
                     let first = fetch(request("www.corp.test")).await;
                     assert!(first.failed, "the first half failed the name");
-                    assert_eq!(first.costly, None);
+                    assert_eq!((first.costly, first.spent), (None, false));
                     spend.follow();
                     let later = fetch(request("ftp.corp.test")).await;
                     assert!(!later.failed);
-                    assert_eq!(later.costly, Some(Cost::Machine));
+                    assert_eq!((later.costly, later.spent), (Some(Cost::Machine), true));
+                }
+
+                /// The set at `owner` holding `rdata`, signed by `zone`, behind `bad` signatures of
+                /// the same owner and type that do not hold for it. Each bad one costs a crypto call
+                /// that fails.
+                fn signed_behind(
+                    zone: &Signed,
+                    owner: &str,
+                    rdata: RData<'static>,
+                    bad: usize,
+                    other: impl Fn(usize) -> RData<'static>,
+                ) -> Vec<Record<'static>> {
+                    let mut good = zone.sign(vec![record(owner, rdata)]);
+                    let set = good.remove(0);
+                    let mut records = vec![set];
+                    for at in 0..bad {
+                        records.extend(
+                            zone.sign(vec![record(owner, other(at))])
+                                .into_iter()
+                                .filter(|record| record.record_type() == RecordType::RRSIG),
+                        );
+                    }
+                    records.extend(good);
+                    records
+                }
+
+                /// The crypto budget of a question is shared, so a target whose check would pass on
+                /// a fresh budget can end Bogus on what the alias left of it. That is the
+                /// question's failure alone: SERVFAIL, no hold of the alias, and no failure entry
+                /// of the target, whose own question then asks again and answers with AD. Review
+                /// found the target's Bogus failure held for every client.
+                #[tokio::test]
+                async fn a_target_that_the_shared_crypto_budget_ends_is_not_held() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    let bad_alias = |at: usize| RData::Cname(name(&format!("bad{at}.example")));
+                    let mut chain = signed_behind(
+                        &example,
+                        "alias.example",
+                        RData::Cname(name("two.example")),
+                        6,
+                        bad_alias,
+                    );
+                    chain.extend(signed_behind(
+                        &example,
+                        "two.example",
+                        RData::Cname(name("www.corp.test")),
+                        6,
+                        bad_alias,
+                    ));
+                    public.put(chain);
+                    let bad_host =
+                        |at: usize| RData::A(std::net::Ipv4Addr::new(198, 51, 100, at as u8));
+                    dc.put(signed_behind(
+                        &corp,
+                        "www.corp.test",
+                        RData::A(GOOD),
+                        4,
+                        bad_host,
+                    ));
+                    let service = forward_over(&root, &public, &dc).await;
+                    for round in 1..=2 {
+                        let answer = answer_from(&service, &alias_query()).await;
+                        assert_eq!(answer.rcode(), Rcode::SERVFAIL, "round {round}");
+                        assert_eq!(public.heard("alias.example", RecordType::A), round);
+                    }
+                    let asked = dc.heard("www.corp.test", RecordType::A);
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    let direct = answer_from(&service, &www).await;
+                    assert_eq!(direct.rcode(), Rcode::NOERROR);
+                    assert!(direct.flags.authentic_data());
+                    assert_eq!(dc.heard("www.corp.test", RecordType::A), asked + 1);
+                }
+
+                /// A later half that leads the flight of its target with almost no chain questions
+                /// left fails for its own question alone. A client that asks the target itself at
+                /// that moment joins the flight, asks again on its own, and gets the answer with
+                /// AD. Neither client's prefix is held off the target for it. Review found one
+                /// client able to hand its spent budget to every client that waited.
+                #[tokio::test]
+                async fn a_spent_leader_fails_its_own_question_alone() {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                    // Ten zones below `example` take 23 of the 24 chain questions of the alias, so
+                    // the target has one left and needs two.
+                    let mut zone = delegated(&root, &public, "example", &[&public]);
+                    for depth in 1..=10 {
+                        let apex = format!("z{depth}.{}", zone.apex);
+                        let apex = apex.trim_end_matches('.').to_owned();
+                        zone = delegated(&zone, &public, &apex, &[&public]);
+                    }
+                    let alias = format!("alias.{}", zone.apex);
+                    let alias = alias.trim_end_matches('.').to_owned();
+                    public
+                        .put(zone.sign(vec![record(&alias, RData::Cname(name("www.corp.test")))]));
+                    dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+                    let service = forward_over(&root, &public, &dc).await;
+                    let (arrived, release) = dc.hold("www.corp.test");
+                    let mut wire = Vec::new();
+                    name(&alias).write(&mut wire);
+                    let chased = {
+                        let service = service.clone();
+                        let query = query_with_dnssec_ok(&wire, RecordType::A);
+                        tokio::spawn(async move { answer_as(&service, &query, "192.0.2.10").await })
+                    };
+                    arrived.notified().await;
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    let direct = {
+                        let service = service.clone();
+                        let www = www.clone();
+                        tokio::spawn(
+                            async move { answer_as(&service, &www, "198.51.100.10").await },
+                        )
+                    };
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = release.send(true);
+                    let chased = chased.await.expect("the chase");
+                    assert_eq!(chased.rcode(), Rcode::SERVFAIL, "the budget of the alias");
+                    let direct = direct.await.expect("the direct question");
+                    assert_eq!(direct.rcode(), Rcode::NOERROR);
+                    assert!(direct.flags.authentic_data());
+                    assert!(dc.heard("www.corp.test", RecordType::A) >= 2, "asked again");
+                    let target = Question {
+                        name: name("www.corp.test"),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    };
+                    for client in ["192.0.2.10", "198.51.100.10"] {
+                        let client = client.parse().expect("an address");
+                        assert!(
+                            !service.suppressed.holds(client, &target, Instant::now()),
+                            "{client} held off"
+                        );
+                    }
+                }
+
+                /// The ten zones of `a_spent_leader_fails_its_own_question_alone`: an alias whose
+                /// chain of trust takes 23 of the 24 chain questions, to `www.corp.test`, which
+                /// needs two. Gives the two servers, the service and the question of the alias.
+                async fn deep_alias() -> (Served, Served, DnsService, Vec<u8>) {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                    let mut zone = delegated(&root, &public, "example", &[&public]);
+                    for depth in 1..=10 {
+                        let apex = format!("z{depth}.{}", zone.apex);
+                        let apex = apex.trim_end_matches('.').to_owned();
+                        zone = delegated(&zone, &public, &apex, &[&public]);
+                    }
+                    let alias = format!("alias.{}", zone.apex);
+                    let alias = alias.trim_end_matches('.').to_owned();
+                    public
+                        .put(zone.sign(vec![record(&alias, RData::Cname(name("www.corp.test")))]));
+                    dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+                    let service = forward_over(&root, &public, &dc).await;
+                    let mut wire = Vec::new();
+                    name(&alias).write(&mut wire);
+                    (
+                        public,
+                        dc,
+                        service,
+                        query_with_dnssec_ok(&wire, RecordType::A),
+                    )
+                }
+
+                /// A waiter that read the answer of a spent leader waits for that leader to leave
+                /// before it asks again, so it leads a flight of its own. The hook of the flights
+                /// holds the leader after its send. Review found the waiter joining the same flight
+                /// again and reading the same answer.
+                #[cfg(debug_assertions)]
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_waiter_on_a_spent_leader_waits_for_it_to_leave() {
+                    let (_public, dc, service, alias) = deep_alias().await;
+                    let (arrived, release) = dc.hold("www.corp.test");
+                    let chased = {
+                        let service = service.clone();
+                        tokio::spawn(async move { answer_as(&service, &alias, "192.0.2.10").await })
+                    };
+                    arrived.notified().await;
+                    let flights = Arc::clone(&service.policy.load().asking);
+                    flights.after_send(|| {
+                        tokio::task::block_in_place(|| {
+                            std::thread::sleep(Duration::from_millis(300));
+                        });
+                    });
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    let direct = {
+                        let service = service.clone();
+                        tokio::spawn(
+                            async move { answer_as(&service, &www, "198.51.100.10").await },
+                        )
+                    };
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = release.send(true);
+                    let chased = chased.await.expect("the chase");
+                    assert_eq!(chased.rcode(), Rcode::SERVFAIL, "the budget of the alias");
+                    let direct = direct.await.expect("the direct question");
+                    assert_eq!(
+                        direct.rcode(),
+                        Rcode::NOERROR,
+                        "read the spent answer again"
+                    );
+                    assert!(direct.flags.authentic_data());
+                }
+
+                /// A later half whose question waited on the first half of another client spends a
+                /// whole budget, so a target that runs it out fails the name, as any question that
+                /// runs out a whole budget does: its failure entry holds the next question. Nine
+                /// bad signatures before the good one run out the calls of one set. Review found
+                /// every later half's failure taken as the question's own.
+                #[tokio::test]
+                async fn a_later_half_on_a_whole_budget_fails_the_name() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    let bad_host =
+                        |at: usize| RData::A(std::net::Ipv4Addr::new(198, 51, 100, at as u8));
+                    dc.put(signed_behind(
+                        &corp,
+                        "www.corp.test",
+                        RData::A(GOOD),
+                        9,
+                        bad_host,
+                    ));
+                    public.put(alias_into_corp(&example));
+                    let service = forward_over(&root, &public, &dc).await;
+                    let (arrived, release) = public.hold("alias.example");
+                    let ask = |client: &'static str| {
+                        let service = service.clone();
+                        tokio::spawn(
+                            async move { answer_as(&service, &alias_query(), client).await },
+                        )
+                    };
+                    let leader = ask("192.0.2.10");
+                    arrived.notified().await;
+                    let waiter = ask("198.51.100.10");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = release.send(true);
+                    assert_eq!(leader.await.expect("the leader").rcode(), Rcode::SERVFAIL);
+                    assert_eq!(waiter.await.expect("the waiter").rcode(), Rcode::SERVFAIL);
+                    assert_eq!(
+                        public.heard("alias.example", RecordType::A),
+                        1,
+                        "one flight"
+                    );
+                    let asked = dc.heard("www.corp.test", RecordType::A);
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(
+                        dc.heard("www.corp.test", RecordType::A),
+                        asked,
+                        "no failure entry of the target"
+                    );
                 }
 
                 /// The rule of an alias alone over every chain of up to three links from a name of
