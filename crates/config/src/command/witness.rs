@@ -24,6 +24,10 @@ use zone::Origin;
 
 use super::{CommandError, ConfigManager};
 
+mod gate;
+
+use gate::Wait;
+
 /// The reason of a stop for a row past the bound.
 pub const STOP_BOUND: &str = "witness-bound";
 /// The reason of a stop for a fenced row.
@@ -51,6 +55,9 @@ pub(super) struct Held {
     /// Whether a publish of this process carried a stop of [`STOP_WAITS`], which the replay of the
     /// start must publish away.
     waits_published: bool,
+    /// Each zone that the serve gate holds stopped until its serial moves past its row, by its id
+    /// (`gate.rs`).
+    waits: BTreeMap<zone::ZoneId, Wait>,
     /// Stop the seed before the mark, as a crash there leaves it.
     #[cfg(test)]
     crash_before_mark: bool,
@@ -276,6 +283,7 @@ impl ConfigManager {
             at: now,
             seed_owed,
             waits_published: false,
+            waits: BTreeMap::new(),
             #[cfg(test)]
             crash_before_mark: false,
         };
