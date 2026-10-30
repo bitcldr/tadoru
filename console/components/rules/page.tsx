@@ -1,6 +1,5 @@
 "use client"
 
-import { useRouter } from "next/navigation"
 import { Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -20,6 +19,7 @@ import { useSession } from "@/contexts/session"
 import { useLeaveGuard } from "@/contexts/unsaved"
 import { useAddressTab } from "@/hooks/use-address-tab"
 import { useListsEdit } from "@/hooks/use-lists-edit"
+import { useNav } from "@/hooks/use-nav"
 import { openTab } from "@/lib/address-tab"
 import { formatCount } from "@/lib/format"
 import { entryText, filterRows, type RuleList } from "@/lib/rules/entries"
@@ -43,7 +43,7 @@ type Place = { list: RuleList; key: string }
 // row and the save bar (ADR-007). The design is in docs/03-filter/04-rules.md.
 export function Rules() {
   const { t } = useTranslation()
-  const router = useRouter()
+  const nav = useNav()
   const { leave } = useLeaveGuard()
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
@@ -199,7 +199,7 @@ export function Rules() {
               onSave={() =>
                 edit.save((revision) => ({
                   label: t("settings.showInHistory"),
-                  onClick: () => leave(() => router.push(historyHref(revision))),
+                  onClick: () => leave(() => nav.push(historyHref(revision))),
                 }))
               }
             />

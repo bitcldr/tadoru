@@ -1,11 +1,11 @@
 "use client"
 
-import Link from "next/link"
-import { useRouter } from "next/navigation"
 import { useTranslation } from "react-i18next"
 
 import { Loading } from "@/components/feedback/states"
+import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/components/session/form"
+import { useNav } from "@/hooks/use-nav"
 import { useSetupView } from "@/hooks/use-setup-view"
 import { setUp } from "@/lib/api/session"
 import { saved } from "@/lib/feedback/toast"
@@ -47,16 +47,16 @@ export default function SetupPage() {
         </p>
       ) : null}
       {view === "needed" || view === "new-token" || view === "unknown" ? <SetupForm /> : null}
-      <Link href={LOGIN_PATH} className="text-sm underline underline-offset-4">
+      <NavLink href={LOGIN_PATH} className="text-sm underline underline-offset-4">
         {t("setup.loginLink")}
-      </Link>
+      </NavLink>
     </main>
   )
 }
 
 function SetupForm() {
   const { t } = useTranslation()
-  const router = useRouter()
+  const nav = useNav()
   return (
     <SessionForm
       fields={FIELDS}
@@ -64,7 +64,7 @@ function SetupForm() {
       send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
       onDone={() => {
         saved(t("setup.done"))
-        router.replace(LOGIN_PATH)
+        nav.replace(LOGIN_PATH)
       }}
     />
   )

@@ -1,7 +1,5 @@
 "use client"
 
-import Link from "next/link"
-import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -10,11 +8,13 @@ import { RemoveQuestion, SourceMenu } from "@/components/blocklists/edit-parts"
 import { SourceDialog } from "@/components/blocklists/source-dialog"
 import { BlocklistTable } from "@/components/blocklists/table"
 import { Empty, Failure, Loading, ProblemLines } from "@/components/feedback/states"
+import { NavLink } from "@/components/nav/link"
 import { ListsReview } from "@/components/settings/list-parts"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
 import { useLeaveGuard } from "@/contexts/unsaved"
 import { useSession } from "@/contexts/session"
+import { useNav } from "@/hooks/use-nav"
 import { useRead } from "@/hooks/use-read"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { type PassAnswer, readBlocklists, type SourceReport } from "@/lib/api/blocklists"
@@ -39,7 +39,7 @@ const SOURCES = [SOURCE]
 // list", the menu of a row and the save bar (ADR-007, ADR-040).
 export function Blocklists() {
   const { t } = useTranslation()
-  const router = useRouter()
+  const nav = useNav()
   const { leave } = useLeaveGuard()
   const session = useSession()
   // A failed read keeps the sources that the page had, with its problem.
@@ -213,9 +213,9 @@ export function Blocklists() {
         <div className="flex flex-col gap-1">
           <ProblemLines problem={state.refusal.problem} />
           {aboutDevices(state.refusal) ? (
-            <Link href="/devices/" className="text-sm font-medium underline underline-offset-4">
+            <NavLink href="/devices/" className="text-sm font-medium underline underline-offset-4">
               {t("blocklists.toDevices")}
-            </Link>
+            </NavLink>
           ) : null}
         </div>
       ) : null}
@@ -260,7 +260,7 @@ export function Blocklists() {
                 onSave={() =>
                   edit.save((revision) => ({
                     label: t("settings.showInHistory"),
-                    onClick: () => leave(() => router.push(historyHref(revision))),
+                    onClick: () => leave(() => nav.push(historyHref(revision))),
                   }))
                 }
               />

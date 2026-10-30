@@ -1,9 +1,9 @@
 "use client"
 
-import { useRouter } from "next/navigation"
 import { useCallback, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { useNav } from "@/hooks/use-nav"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { changeRecords, type RecordLine } from "@/lib/api/zones"
 import { info, notify, saved } from "@/lib/feedback/toast"
@@ -37,7 +37,7 @@ type Options = {
 // their state and runs their effects.
 export function useRecordsSave({ id, name, etag, reload }: Options) {
   const { t } = useTranslation()
-  const router = useRouter()
+  const nav = useNav()
   const alive = useUnmountSignal()
   const [state, setState] = useState(initialRecords)
   const [saving, setSaving] = useState(false)
@@ -53,7 +53,7 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
       saved(t(toast.phrase.key, toast.phrase.values), undefined, description)
     }
     if (notice) notify([notice], t)
-    if (effect.leave) router.push("/zones/")
+    if (effect.leave) nav.push("/zones/")
     else if (effect.reload) reload()
   }
 

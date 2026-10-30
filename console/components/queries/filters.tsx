@@ -1,6 +1,5 @@
 "use client"
 
-import { useRouter } from "next/navigation"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -11,6 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useApi } from "@/contexts/api"
+import { useNav } from "@/hooks/use-nav"
 import { probeView } from "@/lib/api/capabilities"
 import { readTop } from "@/lib/api/stats"
 import { topRows } from "@/lib/overview/top"
@@ -81,14 +81,14 @@ export function Filters({ filters, invalid, pollPlace }: FiltersProps) {
 function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: string | null }) {
   const invalid = errorId !== null
   const { t } = useTranslation()
-  const router = useRouter()
+  const nav = useNav()
   const id = useId()
   const offered = useOfferedDevices(filters.range)
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const text = String(new FormData(event.currentTarget).get("device") ?? "").trim()
-    router.push(logHref({ range: filters.range, device: text === "" ? null : text }))
+    nav.push(logHref({ range: filters.range, device: text === "" ? null : text }))
   }
 
   return (

@@ -1,6 +1,5 @@
 "use client"
 
-import { useSearchParams } from "next/navigation"
 import { Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
@@ -11,6 +10,7 @@ import { ClearLog } from "@/components/queries/clear-log"
 import { Filters } from "@/components/queries/filters"
 import { QueryTable, ROW_HEIGHT } from "@/components/queries/table"
 import { Button } from "@/components/ui/button"
+import { useNavSearch } from "@/hooks/use-nav"
 import { usePolling } from "@/hooks/use-polling"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { type QueryFilter, readQueries } from "@/lib/api/queries"
@@ -51,7 +51,7 @@ export function QueryLog() {
 // through a portal. So a new poll does not mount the device field again, and
 // the text in the field stays.
 function FilteredLog({ clears }: { clears: number }) {
-  const filters = parseFilters(useSearchParams())
+  const filters = parseFilters(useNavSearch())
   const valid = filters.device === null || isAddress(filters.device)
   const [pollPlace, setPollPlace] = useState<HTMLDivElement | null>(null)
   return (

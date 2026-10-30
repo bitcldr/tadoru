@@ -2,10 +2,10 @@
 
 import { RiMoreLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import Link from "next/link"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { NavLink } from "@/components/nav/link"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -97,9 +97,9 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
           const account = row.original
           if (account.mine) {
             return (
-              <Link href={ACCOUNT_PATH} className={buttonVariants({ variant: "link", size: "sm" })}>
+              <NavLink href={ACCOUNT_PATH} className={buttonVariants({ variant: "link", size: "sm" })}>
                 {t("accounts.yourAccount")}
-              </Link>
+              </NavLink>
             )
           }
           return <RowMenu id={account.id} name={account.name} actions={actions} />

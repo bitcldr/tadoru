@@ -1,6 +1,5 @@
 "use client"
 
-import { useSearchParams } from "next/navigation"
 import { Suspense, useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -14,6 +13,7 @@ import { WaitingPanel } from "@/components/overview/waiting-panel"
 import { PollBar } from "@/components/polling/poll-bar"
 import { RangeControl } from "@/components/polling/range-control"
 import { useApi } from "@/contexts/api"
+import { useNavSearch } from "@/hooks/use-nav"
 import { usePolling } from "@/hooks/use-polling"
 import { readBlocklists } from "@/lib/api/blocklists"
 import { probeView } from "@/lib/api/capabilities"
@@ -53,13 +53,13 @@ export function Overview() {
 // control goes to the panels, so it shares one row with the poll bar.
 function RangedOverview() {
   const { t } = useTranslation()
-  const range = parseRange(useSearchParams().get("range"))
+  const range = parseRange(useNavSearch().get("range"))
   const control = (
     <RangeControl
       label={t("overview.range.label")}
       ranges={OVERVIEW_RANGES}
       current={range}
-      href={(each) => ({ pathname: "/", query: { range: each } })}
+      href={(each) => `/?range=${each}`}
       text={(each) => t(`overview.range.${each}`)}
     />
   )

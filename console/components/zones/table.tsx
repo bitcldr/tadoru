@@ -1,10 +1,10 @@
 "use client"
 
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import Link from "next/link"
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { NavLink } from "@/components/nav/link"
 import { ZoneRowMenu } from "@/components/zones/row-menu"
 import { STATE_CLASS } from "@/components/zones/state-class"
 import { textOf } from "@/lib/phrase"
@@ -62,12 +62,12 @@ export function ZoneTable({
           id: "name" satisfies ColumnId,
           header: t("zones.name"),
           cell: ({ row }) => (
-            <Link
+            <NavLink
               href={zoneHref(row.original.id)}
               className="focus-visible:ring-ring rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2"
             >
               {row.original.name}
-            </Link>
+            </NavLink>
           ),
         }),
         helper.display({

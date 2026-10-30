@@ -1,13 +1,12 @@
 "use client"
 
 import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
-import Link from "next/link"
-import { useSearchParams } from "next/navigation"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Failure, Loading, StaleProblem } from "@/components/feedback/states"
+import { NavLink } from "@/components/nav/link"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { AnameTable } from "@/components/zones/aname-table"
@@ -21,6 +20,7 @@ import { ThawDialog } from "@/components/zones/thaw-dialog"
 import { ZoneMenu } from "@/components/zones/zone-menu"
 import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
+import { useNavSearch } from "@/hooks/use-nav"
 import { useRead } from "@/hooks/use-read"
 import { useRecordsSave } from "@/hooks/use-records-save"
 import { useZoneChange } from "@/hooks/use-zone-change"
@@ -67,7 +67,7 @@ import {
 // reads on open and on "Read again". The design is a draft in
 // docs/06-serve/01-zones.md.
 export function ZonePage() {
-  const id = zoneIdOf(useSearchParams().get("id"))
+  const id = zoneIdOf(useNavSearch().get("id"))
   // A new id gives a new body, so no state of the old zone stays.
   return id === null ? <NoId /> : <ZoneBody key={id} id={id} />
 }
@@ -338,9 +338,9 @@ function Gone({ text }: { text: string }) {
     <Shell>
       <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-6">
         <p className="font-medium break-all">{text}</p>
-        <Link href="/zones/" className={buttonVariants({ variant: "outline" })}>
+        <NavLink href="/zones/" className={buttonVariants({ variant: "outline" })}>
           {t("zones.backToZones")}
-        </Link>
+        </NavLink>
       </div>
     </Shell>
   )
