@@ -222,7 +222,9 @@ These lines say that a part of the server is not working, while the rest goes on
 | `TADORU_LOG_FORMAT is set, so log_format = "..." in node.toml changes nothing` | The variable wins over the file. The line also appears where the file repeats the value of the variable. Otherwise take the variable out of the environment of the server, and restart it |
 | `the query log could not be opened, so nothing is recorded`                              | Look at the free space and the owner of the state root. After an upgrade, the `error` can name the free space that the copy of the log needs, or an object that depends on its table. [When something is refused](troubleshooting.md) has "The query log is off after an upgrade" |
 | `could not read the free space of the state root, so the upgrade of the query log runs without the check` | Nothing to do. The copy runs, and a disk that fills during it undoes it. [When something is refused](troubleshooting.md) has "The query log is off after an upgrade" |
-| `the query log was still opening at the stop. Its upgrade does not commit and runs again at the next start, and the rows of this start are counted as lost` | Nothing to do. The next start runs the upgrade again. Let it finish before you stop the server again. [When something is refused](troubleshooting.md) has "The query log answers query-log-starting" |
+| `the query log was still opening at the stop. A step of its upgrade that had not committed runs again at the next start, a give-back of free space that had not ended goes on at the next start, and the rows of this start are counted as lost` | Nothing to do. The next start runs that step again, or goes on with the give-back. Let it finish before you stop the server again. [When something is refused](troubleshooting.md) has "The query log answers query-log-starting" |
+| `could not give back free space of the query log, so part of it stays in the file until the next prune` | Look at the `error`, and at the disk of the state root. The log opens anyway. The prune, once a minute, tries again while much of the file is free |
+| `could not fold the query log's write-ahead log into its file, so part of its free space stays in the file until the next prune` | Look at the disk of the state root. The log opens anyway. The prune, once a minute, tries again while much of the file is free. `stays_bytes` says how much stays |
 | `the blocklist refresh task stopped, and no source will be fetched again`               | Restart the server. The lists it holds keep serving until then |
 | `a blocklist source could not be reached, so it keeps the content it had`               | Look at the source URL from this machine. [Blocking](blocking.md) says what to alert on |
 | `no root server answered the priming query`                                              | Look at the outbound network of the machine on port 53        |
@@ -231,6 +233,18 @@ These lines say that a part of the server is not working, while the rest goes on
 | `an ACME order failed`                                                                  | [Encrypted DNS](encrypted-dns.md) has the steps of an order   |
 | `the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail` | Set the clock, or start the time client. [DNSSEC](dnssec.md) explains the grace names |
 | `cannot watch the configuration directory; falling back to the timer`                   | A change to a file takes effect at the next pass, at most 30 seconds later |
+
+The first start after an upgrade copies the query log once, and then gives the space of the old
+copy back to the disk, before the log is ready. While much of the file is still free space after
+that, the prune gives the rest back, once a minute, and so does a later start. One of these `INFO`
+lines says how it ended:
+
+| Line                                                                                   | What it means                                                 |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `gave back free space of the query log`                                                 | Done. `bytes` says how much went back to the disk             |
+| `a reader holds the query log's write-ahead log, so part of its free space stays in the file until the next prune` | A backup or a long read of the log held it. `stays_bytes` stays in the file. The prune gives it back once the reader ends, while much of the file is free, and new rows reuse it otherwise |
+| `the stop came while the query log gave back free space. Its upgrade is done, and the next start goes on with the rest` | Nothing to do. `stays_bytes` stays in the file until the next start |
+| `the query log was made without incremental vacuum, so its free space comes back at the first prune, which rewrites it` | The file was not made by the server. The first prune rewrites it, and needs free space of its size for that |
 
 ## The metrics endpoint
 

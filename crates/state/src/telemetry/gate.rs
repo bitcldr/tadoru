@@ -24,7 +24,8 @@ use std::time::Duration;
 
 use crate::error::StoreError;
 
-/// The variable of a gate across processes: `before-open:<file>` or `in-step:<file>`.
+/// The variable of a gate across processes: the label of a [`Point`], a colon and a file, such as
+/// `in-step:<file>`.
 pub const VARIABLE: &str = "TADORU_TEST_QUERY_LOG_GATE";
 
 /// The variable that names the state root whose query log the gate of [`VARIABLE`] holds. A gate
@@ -49,6 +50,9 @@ pub enum Point {
     /// Inside the commit of a step of the query log: under the lock of its stage, after the check
     /// of a stop that gave up and before the `COMMIT`. A stop and a reader wait here.
     Commit,
+    /// In the give-back of the free pages after the copy, after each chunk and before its
+    /// checkpoint. The chunk has committed.
+    GiveBack,
 }
 
 impl Point {
@@ -57,6 +61,7 @@ impl Point {
             Self::BeforeOpen => "before-open",
             Self::InStep => "in-step",
             Self::Commit => "commit",
+            Self::GiveBack => "give-back",
         }
     }
 
@@ -66,6 +71,7 @@ impl Point {
             "before-open" => Some(Self::BeforeOpen),
             "in-step" => Some(Self::InStep),
             "commit" => Some(Self::Commit),
+            "give-back" => Some(Self::GiveBack),
             _ => None,
         }
     }
