@@ -264,6 +264,22 @@ calls `Live::install` on each endpoint, in the same function that stores the DoT
 quinn 0.11 source. A connection that is open keeps what it has. A handshake that starts after the
 rebuild returns gets the new certificate. `server` reads no file.
 
+The tickets of DoQ and DoH3 come from `server::tickets::Tickets` (ADR-305), not from the ring
+ticketer of rustls alone. The ring ticketer changed its key only when a ticket was sealed or
+opened, one step at a time, so after a quiet stretch its old key still opened a ticket of any age.
+`Tickets` keeps generations of keys, each one ring ticketer, so the sealing stays with rustls. A
+generation seals new tickets for 6 hours after it was made and opens them until 12 hours after it
+was made, by the later of the wall clock and the monotonic clock: the wall clock goes on while the
+machine sleeps, and the monotonic clock does not go back when somebody sets the wall clock. Each
+call drops the generations that ended before it seals or opens. At most two generations live, so
+up to four AEAD keys, because each ring ticketer keeps its current key and, once it changed on its
+own clock, the one before. A new generation is made outside the lock, and the lock is taken again
+to check that no other call made one first. DoQ and DoH3 of one certificate share one `Tickets`,
+`server::quic::TicketKeys`, so the two hold two generations in all, and a ticket of one opens in
+the other. A ticketer starts with no key, and the first ticket it seals makes the first, so a key
+that ring cannot draw costs the tickets of that moment and not the configuration of the
+certificate.
+
 Rejected: a `tokio::sync::watch` channel to a task in `quic.rs`. A send wakes the receiver and
 does not wait for it (`tokio` 1.53.1, `sync/watch.rs`). A slow receiver then keeps the old
 certificate on QUIC after DoT and DoH changed. The rebuild also gets no signal of the install.
@@ -285,7 +301,8 @@ one round trip on a resumed connection, and a phone holds its connection for 30 
 Rejected: 0-RTT for QUERY alone, which section 4.5 allows. It saves the round trip, and it breaks
 the premise of ADR-060. Session resumption stays on: a resumed handshake without early data still
 skips the certificate, and it proves the address. Tickets close 0-RTT a second time, because
-rustls never lets a ticket carry early data. Only its session store can.
+rustls never lets a ticket carry early data. Only its session store can. The ticketer of
+ADR-305 keeps this: it is a ticketer, so rustls refuses early data on its tickets.
 
 ### The accept loop
 
@@ -594,10 +611,34 @@ The RFC index carries the status alone. This part says what each `partial` holds
       landed, and so does RFC 9204, which HTTP/3 uses. "The status of the RFCs" above says what each
       `partial` holds. Two sentences of the Design pointed to the index for the deviations. They
       point to that part now, because the index carries the status alone.
-- [ ] The ring ticketer of DoQ and DoH3 changes its key only when a ticket is used. So after a
-      quiet stretch an old key still opens a TLS 1.3 ticket of any age, against the rule of
-      RFC 9325 section 3.4 that old ticket keys are destroyed. Bound it while the tickets keep 0-RTT
-      off a second time, as "0-RTT" above says. Found by the plan pass of ADR-175.
+- [x] The ring ticketer of DoQ and DoH3 changed its key only when a ticket was used. So after a
+      quiet stretch an old key still opened a TLS 1.3 ticket of any age, against the rule of
+      RFC 9325 section 3.4 that old ticket keys are destroyed. Found by the plan pass of ADR-175.
+      Built as ADR-305: `server::tickets::Tickets`, generations of ring ticketers that each seal
+      for 6 hours and open for 12 after they were made, by the later of the wall clock and the
+      monotonic clock, two at most. DoQ and DoH3 of one certificate share them through
+      `server::quic::TicketKeys`, so the two hold two generations in all. A ticketer starts with
+      no key, so a key that ring cannot draw costs tickets and not the configuration. The
+      tickets still keep 0-RTT off a second time, because `enabled` is true. Tests hold the end
+      at 12 hours by each clock alone, a wall clock set back, a quiet stretch of three days
+      beside a return after 11 hours, the 6 hours of sealing, the cap of two after a jump of the
+      wall clock, a ticket of another ticketer, eight threads at the boundary, a seeded run of
+      20000 steps, the keys that DoQ and DoH3 share beside a control of keys of their own, in
+      the ticketer and through `Configurations::of` of the binary, where a DoQ ticket resumes on
+      DoH3, a first key that cannot be made, a DoQ resumption through quinn at 11 hours and not
+      at 12, and early data refused on DoQ and DoH3 beside a control without tickets. The tests
+      through quinn read a resumption from the certificate checks of the client, because the
+      server opens a ticket before rustls can still refuse it, which a control holds. A failed
+      handshake checks no certificate either, so the resumed connection must also answer a
+      query, and a control holds a second handshake that fails.
+- [ ] Drop an ended ticket key of DoQ and DoH3 on a timer, and count a key that cannot be made.
+      A quiet endpoint still keeps an ended key in memory until its next handshake, and a key
+      that ring cannot draw stops every new ticket with no sign (ADR-305).
+- [ ] Bound the whole life of a chain of TLS 1.3 resumptions of DoQ and DoH3, as ADR-305 does
+      for DoT and DoH. A ticket of a resumption opens 12 hours after its own key was made, so a
+      client that resumes inside every 6 hours never makes a full handshake. A ticketer sees no
+      handshake, so the bound needs a configuration per connection, which
+      `quinn::Incoming::accept_with` can give, at the cost of a `QuicServerConfig` each.
 - [ ] The live check: `kdig +quic` and an HTTP/3 client get answers from outside the LAN. The
       query log shows `quic` and `https` (needs a public host name and its certificate).
 

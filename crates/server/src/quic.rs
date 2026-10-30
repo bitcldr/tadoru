@@ -133,6 +133,34 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// The ticket keys of the QUIC endpoints of one certificate. DoQ and DoH3 share them, so one
+/// certificate holds two generations of keys in all, and a new certificate makes new ones
+/// (ADR-305).
+#[derive(Clone, Debug)]
+pub struct TicketKeys(Arc<crate::tickets::Tickets>);
+
+impl TicketKeys {
+    /// Keys with no generation yet. The first ticket that either endpoint seals makes the first.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(crate::tickets::Tickets::new())
+    }
+}
+
+impl TicketKeys {
+    /// The ticketer, for a test that moves its clocks or counts its generations.
+    #[cfg(test)]
+    pub(crate) fn tickets(&self) -> &Arc<crate::tickets::Tickets> {
+        &self.0
+    }
+}
+
+impl Default for TicketKeys {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The TLS configuration of a QUIC endpoint. It differs from the one of DoT in three values:
 ///
 /// - TLS 1.3 alone, by RFC 9001 section 4.2.
@@ -143,29 +171,50 @@ impl std::error::Error for ConfigError {}
 ///   that `encrypted_allow_recursion` relies on the handshake to prevent.
 ///
 /// Tickets stay, so a resumed handshake still skips the certificate. It still proves the address.
-pub fn tls_config(
+/// Each ticket key of `keys` opens tickets for 12 hours after it was made, by either clock
+/// (ADR-305).
+pub fn tls_config_with(
     certified: CertifiedKey,
     protocol: Protocol,
+    keys: &TicketKeys,
 ) -> Result<rustls::ServerConfig, rustls::Error> {
     let config = crate::tls::config_of_versions(
         certified,
         vec![protocol.alpn().to_vec()],
         &[&rustls::version::TLS13],
+        Arc::clone(&keys.0) as Arc<dyn rustls::server::ProducesTickets>,
     )?;
     debug_assert_eq!(config.max_early_data_size, 0, "early data stays off");
     Ok(config)
 }
 
-/// The TLS configuration of [`tls_config`] in the form quinn takes. The conversion checks that
-/// the provider has the cipher suite of the QUIC initial packets.
+/// [`tls_config_with`] keys of its own, for an endpoint that shares them with none.
+pub fn tls_config(
+    certified: CertifiedKey,
+    protocol: Protocol,
+) -> Result<rustls::ServerConfig, rustls::Error> {
+    tls_config_with(certified, protocol, &TicketKeys::new())
+}
+
+/// The TLS configuration of [`tls_config_with`] in the form quinn takes. The conversion checks
+/// that the provider has the cipher suite of the QUIC initial packets.
+pub fn crypto_with(
+    certified: CertifiedKey,
+    protocol: Protocol,
+    keys: &TicketKeys,
+) -> Result<Arc<QuicServerConfig>, ConfigError> {
+    let tls = tls_config_with(certified, protocol, keys).map_err(ConfigError::Tls)?;
+    QuicServerConfig::try_from(Arc::new(tls))
+        .map(Arc::new)
+        .map_err(ConfigError::NoInitialSuite)
+}
+
+/// [`crypto_with`] keys of its own, for an endpoint that shares them with none.
 pub fn crypto(
     certified: CertifiedKey,
     protocol: Protocol,
 ) -> Result<Arc<QuicServerConfig>, ConfigError> {
-    let tls = tls_config(certified, protocol).map_err(ConfigError::Tls)?;
-    QuicServerConfig::try_from(Arc::new(tls))
-        .map(Arc::new)
-        .map_err(ConfigError::NoInitialSuite)
+    crypto_with(certified, protocol, &TicketKeys::new())
 }
 
 /// The quinn configuration of an endpoint: the TLS of `crypto`, and the limits of `tuning` and of

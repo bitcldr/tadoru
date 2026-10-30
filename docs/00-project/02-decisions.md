@@ -7489,7 +7489,7 @@ that follow ADR-199. Findings DI-01 to DI-09 of the plan pass.
   - A request with no key whose answer was lost, sent again after its revision moved, has a new
     name, as before. A key makes that exact, and a later task gives `tadoru config rollback` one.
 
-## ADR-305: A TLS session of DoT and DoH ends 12 hours after the full handshake that began its chain, and a flood of full handshakes cannot push out a resumed one (amends ADR-175 points 3, 4 and 5)
+## ADR-305: A TLS session of DoT and DoH ends 12 hours after the full handshake that began its chain, a flood of full handshakes cannot push out a resumed one, and a ticket key of DoQ and DoH3 opens for 12 hours (amends ADR-175 points 3, 4, 5 and 7)
 
 Decided 2026-10-30, with the tasks of `08-encrypted-transports/01-dot.md` that bound a chain of
 TLS 1.3 resumptions. The maintainer chose a bound in time of 12 hours. The lane folded in the plan
@@ -7549,8 +7549,25 @@ pass of Codex (TS-001 to TS-010).
      of the rate limits of `pipeline::rate`, so an operator learns one rule. Both limits choose
      what goes before anything goes, and an entry of the address that goes makes room in the
      prefix too. A list of an address or a prefix gives its room back as it empties.
+  9. DoQ and DoH3 keep tickets that hold their own secret, so rustls still refuses early data on
+     them, but their keys come from `server::tickets::Tickets`. It keeps generations, each one
+     ring ticketer of rustls, so rustls still seals and opens. A generation seals for 6 hours
+     after it was made and opens until 12 hours after it was made, by the later of the wall
+     clock and the monotonic clock, and each call drops the generations that ended. DoQ and DoH3
+     of one certificate share one ticketer, so at most two generations live for both, so up to
+     four AEAD keys, and a jump of the wall clock that would leave three drops the oldest. A
+     ticketer starts with no key, and its first seal makes one, so a key that ring cannot draw
+     costs the tickets of that moment and not the configuration of the certificate. The ticket
+     says 12 hours, as the ring ticketer said.
 - **Why not a time inside the session data:** the store would have to read the private format
   of rustls to find it, as ADR-175 says of a ticketer of our own.
+- **Why not a ticketer of our own for DoQ and DoH3 (ADR-175):** both reasons of ADR-175 hold
+  for DoT and DoH alone. DoQ and DoH3 speak TLS 1.3 alone, and `Tickets` writes no encryption;
+  it only decides which ring ticketer seals and which ones open.
+- **Why not a time inside each ticket:** it bounds the ticket and not the key, which stays in
+  memory, and it needs a format of our own inside the seal.
+- **Why not a session store for DoQ and DoH3:** rustls takes early data from a store, so the
+  second guard against 0-RTT would go.
 - **Why not a fixed part for new sessions:** after a start, a new certificate or a quiet night,
   no session is resumed, and a fixed part of 1024 would leave three quarters of the store empty
   while new clients push each other out.
@@ -7576,3 +7593,7 @@ pass of Codex (TS-001 to TS-010).
     together. This amends the bound of ADR-175, which estimated about 3 MB per configuration at
     worst: the maintainer accepted the measured figure. The lists of an address and a prefix give
     their room back as they empty, or the same worst case held 14 MB a store.
+  - A quiet DoQ or DoH3 endpoint keeps an ended key in memory until its next handshake. A task of
+    `03-doq.md` drops it on a timer. ring does not promise to wipe a key it drops.
+  - A chain of TLS 1.3 resumptions of DoQ and DoH3 still has no bound as a whole. A task of
+    `03-doq.md` takes it.
