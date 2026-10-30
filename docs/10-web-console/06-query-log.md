@@ -137,7 +137,7 @@ opens the file again.
 there leaves the file at the version it was, with nothing written, and the open answers that
 refusal. The query log is `Failed` for this run of the server, its routes answer 503 `unavailable`,
 and each row counts as `log_off`. The server answers DNS all the same, and the next start checks
-again. The query log prepares the step of migration 10, in `telemetry/room.rs`:
+again. The query log prepares the step of migration 10, in `telemetry/room.rs`, in this order:
 
 1. **What depends on `queries`.** The copy drops the old table. So the step is refused where
    `sqlite_master` holds a trigger or an index on `queries` other than its three indexes, a view or
@@ -145,12 +145,41 @@ again. The query log prepares the step of migration 10, in `telemetry/room.rs`:
    makes any of them, so each is a hand edit. The refusal is `MigrationFailed` for version 10, and
    it names the object. The match on the text is broad on purpose: a refusal that names the object
    costs less than a copy that breaks it.
+2. **A table with no row** goes on at once. It copies in milliseconds.
+3. **The write-ahead log.** A checkpoint in `TRUNCATE` mode, with the busy wait at 0 for it and set
+   back after it. While migrations run, the wait is 10 minutes, and a checkpoint waits that long for
+   a reader. A log that a reader holds stays, and its bytes count as no free space: the copy can
+   append to it.
+4. **The free space.** `f_bavail * f_frsize` of `statvfs` on the directory of the file, after the
+   checkpoint. Where the call fails, the copy runs with a warning, and a disk that fills during it
+   rolls it back.
+5. **The size.** The live pages of the whole file first, which reads no row. Where that does not
+   fit, or a pragma gives numbers that cannot be a file, the exact size of `queries` and its
+   indexes from `dbstat`, because the statistics tables can be larger than the log. A pragma that
+   cannot be read refuses the copy.
+6. **The rule.** The copy needs twice that size and 8 MiB. Its new pages go to the write-ahead log
+   first, and the checkpoint after it grows the file by them while the log still holds them. Short
+   of that, the open answers `NoRoom`, with the bytes needed and the bytes free.
 
 Before any refusal, the prepare reads the version again. It runs before the lock of the step, so
 another opener can have made version 10 meanwhile. Then it answers `Ok`, and the step finds the
 work done under its lock.
 
+Free pages already in the file are not counted as room, though the copy fills them before it grows
+the file. So the check can refuse a log that would fit. That fails safe: the operator frees space
+or moves the log away, and the next start copies.
+
 The names in the check of the objects compare without case, as SQLite compares names.
+
+The check does not count the temporary files of the sort of an index. Past the page cache of the
+step, 128 MiB, SQLite writes them in `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp` or `/tmp`.
+That can be another file system, and a full one makes the copy fail and roll back. The manual says
+so, and how to point `SQLITE_TMPDIR` at a disk.
+
+`tadoru restore` opens a query log in the archive, so a log of an older build is copied there,
+on the staged copy in the temporary directory of the restore (`TMPDIR`). So the room it measures is
+the room of that directory. A `NoRoom` there names the directory, and says that the restored server
+upgrades the log at its start, rather than that the file cannot be read.
 
 `stats_watermark.folded_rowid` keeps its name and now reads `id`. Every statement that reads `rowid`
 of `queries` reads `id`.
@@ -508,7 +537,7 @@ what it adds too.
       watermark, and a watermark past every row is repaired. The folding reads `id`.
 - [x] The prepare of migration 10: a hook in `open.rs` before each step, and an object that depends
       on `queries` stops the step. The log is off for the run.
-- [ ] The room check of migration 10: free space below twice the table and its indexes and a margin
+- [x] The room check of migration 10: free space below twice the table and its indexes and a margin
       stops the step, with `NoRoom`. The sort's temporary files are not checked, and the manual says
       where SQLite puts them.
 - [ ] The give-back of the free pages after the copy, in chunks, before the log is ready. A reader

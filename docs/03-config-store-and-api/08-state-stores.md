@@ -111,7 +111,10 @@ A store can prepare each step before its transaction begins. A refusal there lea
 the version it was, with nothing of the step written, and the open answers that refusal. The query
 log is the one store that uses it, for migration 10, which copies `queries` whole
 (`10-web-console/06-query-log.md`). It refuses where an object other than the indexes of every
-build depends on the table.
+build depends on the table, and where the file system has less free space than twice the table and
+its indexes and 8 MiB. Before the measure, it folds the write-ahead log in without waiting for a
+reader, and a log that stays counts as no free space. The check does not cover the temporary files
+of the sort of an index, which SQLite writes outside the state root.
 
 ### No universal storage trait
 

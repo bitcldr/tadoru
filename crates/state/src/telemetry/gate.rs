@@ -211,6 +211,68 @@ pub fn reached_marker(file: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// What a test says the file system of the query log has free, in place of `statvfs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reported {
+    /// This many bytes are free.
+    Free(u64),
+    /// The call fails.
+    Failed,
+}
+
+/// The free space that a test gives one query log, found by the canonical path of its database.
+#[derive(Debug)]
+struct Reporting {
+    file: PathBuf,
+    reported: Reported,
+}
+
+/// The free space that tests give, one entry per held [`Room`].
+static ROOMS: Mutex<Vec<Arc<Reporting>>> = Mutex::new(Vec::new());
+
+fn rooms() -> std::sync::MutexGuard<'static, Vec<Arc<Reporting>>> {
+    ROOMS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Free space given by a test to the query log under a state root, until this is dropped. The free
+/// space is a dependency of its own, like the clock, so a test gives it rather than filling a disk
+/// (`06-rust-style.md`).
+#[derive(Debug)]
+pub struct Room {
+    reporting: Arc<Reporting>,
+}
+
+impl Room {
+    /// Report `reported` for the query log under `state_root`. The state root has to exist.
+    pub fn report(state_root: &Path, reported: Reported) -> Result<Self, StoreError> {
+        let file = crate::open::resolved(&state_root.join(super::FILE))?;
+        let reporting = Arc::new(Reporting { file, reported });
+        rooms().push(Arc::clone(&reporting));
+        Ok(Self { reporting })
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        rooms().retain(|other| !Arc::ptr_eq(other, &self.reporting));
+    }
+}
+
+/// The free space that a test gives the database at `path`, or `None` where no test gives one.
+/// The newest [`Room`] wins.
+pub(crate) fn reported(path: &Path) -> Option<std::io::Result<u64>> {
+    let file = crate::open::resolved(path).ok()?;
+    let reported = rooms()
+        .iter()
+        .rev()
+        .find(|reporting| reporting.file == file)
+        .map(|reporting| reporting.reported)?;
+    Some(match reported {
+        Reported::Free(bytes) => Ok(bytes),
+        Reported::Failed => Err(std::io::Error::other("a test says the call fails")),
+    })
+}
+
 /// The version of the query log under `state_root`, as its committed rows say.
 ///
 /// For a test that shows a step held by a gate did not commit. It reads through a read-only

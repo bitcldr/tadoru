@@ -12,7 +12,9 @@ you asked for.
 
 The server opens the query log beside its start, and answers DNS before the log is open. On most
 starts that takes a moment. After an upgrade, the server brings the database up to date first,
-and for a large log that can take minutes. Until it ends, the routes of the log answer 503
+and for a large log that can take minutes. The upgrade to this build copies the log once, and
+needs free space of about twice its size on the disk of the state root, and room for a temporary
+sort that the server does not check. Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
 the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query
