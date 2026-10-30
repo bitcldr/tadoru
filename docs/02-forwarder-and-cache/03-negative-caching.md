@@ -282,6 +282,16 @@ So there are two entries with two jobs:
 - **Per question**, written only when the whole resolution failed, and served as
   SERVFAIL. This is what stops a client retrying in a loop.
 
+What was built for the first is not keyed by the question. It is the rest of an upstream in
+`05-latency-based-selection.md`: per configured destination of one route. Three attempts in a
+row that heard nothing make the upstream suspect, and the silence of a probe of the server's own,
+`. NS`, starts the rest, so no client question can rest an upstream. With the question in the key,
+a dead upstream keeps its
+explore share, because each new question explores it again. An upstream at rest is asked after the
+others rather than skipped, and a route whose every upstream rests sends one probe and fails its
+other questions at once. The paragraphs below give the reasoning as it was argued before the plan
+pass of 2026-10-30.
+
 The first is closer to the health state in `05-latency-based-selection.md` than
 to a cached answer, and both are read when choosing an upstream. They stay
 separate because they answer different questions: one is "is this upstream
@@ -296,7 +306,9 @@ would defeat the bound the phase exists to prove.
 
 **Repeated failure backs off.** An upstream that fails again while its entry is
 live gets a longer entry: 60 seconds, then 120, then 240, capped at the 5
-minutes RFC 9520 allows. One success clears it. Without the backoff, a long
+minutes RFC 9520 allows. One success clears it. As built, the rest keeps the
+upstream from the first attempts, so it cannot fail again while its rest is
+live: the rest grows when the probe at its end hears nothing. Without the backoff, a long
 outage is a query every 60 seconds per name, forever.
 
 ## Tasks
@@ -352,7 +364,9 @@ outage is a query every 60 seconds per name, forever.
 - [x] Fail the resolution only when every upstream is tried or the deadline is
       spent. A fast SERVFAIL must not beat a slower real answer, and it cannot:
       the failure is written after the resolution gives up, not after an
-      attempt does.
+      attempt does. Since 2026-10-30 it is every upstream that does not rest,
+      and the ones at rest after them. A route whose every upstream rests fails
+      at once (`05-latency-based-selection.md`).
 - [x] Failure entries live in the same sharded structure and byte budget as
       cached answers, through the same function, so a flood of names nobody can
       resolve is bounded exactly as a flood of names nobody wants is.
