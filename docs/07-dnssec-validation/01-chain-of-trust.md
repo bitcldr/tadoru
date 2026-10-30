@@ -721,6 +721,8 @@ held as a failure entry like any other Bogus answer.
   deadline of the question at the latest, through `Resolution::resolve_before`. A half that
   joins the flight of another question spends nothing, and waits until the deadline at most. A
   chase out of a zone or a stub has no such budget, and each of its routes resolves as before.
+  The walk from the root spends the same share where it answers a later half. Root priming does
+  not: one priming serves every question, so it keeps its own budget.
 - A chase past its budget is `Unresolvable`. The driver marks the answer `Cost::Question`, which is
   the rule of `06-advanced-cache/01-serve-stale.md` for a walk that spent its budget. It is not a
   Bogus state, because nothing was proved broken. In the walk it is
@@ -1751,9 +1753,17 @@ The order is the build order. Each line is one commit.
       off; a waiter on a spent leader that the hook of the flights holds after its send waits for it
       to leave and then gets the answer; and a later half on a whole budget, whose question waited
       on the first half of another client, leaves the failure entry of its target.
-- [ ] The walk from the root spends the count of chain questions and the crypto budget of the
+- [x] The walk from the root spends the count of chain questions and the crypto budget of the
       question where it answers a later half, and gives back the rest. It keeps its own bound of 64
-      queries.
+      queries. What was built: `Iteration::resolve_sharing` starts its judging from a
+      `resolver::Share`, and each chase of the walk counts on from it. `Forwarder::recurse` lends it
+      the share of the question and takes back the rest, and a later half whose walk ran out of what
+      an earlier half left of it, `Spent(Bound::Chain)`, its deadline or `Fault::Budget`, fails for
+      its question alone. Root priming is the exception: one priming serves every question at once,
+      from one flight, so it keeps its own crypto budget and its own chain questions, and a cold
+      root can spend past the share once per priming. A unit test holds it: a walk counts on from
+      the share it got, and one with no question left stops at the bound of the chain. The pipeline
+      has no signed walk from the root to test it end to end.
 - [ ] A cached chain of the ordinary route that stops at a name of another route starts the chase
       from the cache, so an alias alone is not asked again on each client question. The other
       choice is to cut every chain of the ordinary route at the first name of a forward or a stub,
