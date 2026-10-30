@@ -2,9 +2,9 @@
 //! `queries` copied into a table with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with each row under
 //! its old rowid and its name in lower case, the sequence above the watermark, and the repair of a
 //! watermark past every row, and the prepare of the step: the objects that depend on `queries`,
-//! and the free space of the copy. Then the give-back of the free pages after the copy. Each test
-//! builds a file at version 9 through the migrations of that version, and writes its rows by SQL,
-//! with the rowids it names.
+//! and the free space of the copy. Then the give-back of the free pages after the copy, and a
+//! crash inside the copy. Each test builds a file at version 9 through the migrations of that
+//! version, and writes its rows by SQL, with the rowids it names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -1373,4 +1373,132 @@ fn a_checkpoint_that_fails_is_not_blamed_on_a_reader() {
         pragma_number(&connection, "freelist_count"),
         free - room::GIVE_BACK_PAGES
     );
+}
+
+/// Where the parent test of [`a_crash_inside_the_copy_leaves_version_9_and_a_retry_upgrades`]
+/// says, in a child process: the open of the query log under the state root of the gate. Ignored,
+/// so it runs only when the parent asks for it.
+#[test]
+#[cfg(debug_assertions)]
+#[ignore = "the child of a_crash_inside_the_copy_leaves_version_9_and_a_retry_upgrades"]
+fn child_opens_the_log() {
+    if let Some(root) = std::env::var_os(gate::ROOT) {
+        let _ = TelemetryStore::open(Path::new(&root), Retention::default());
+    }
+}
+
+/// A process killed inside the transaction of the copy leaves the file at version 9, with the
+/// columns, the rows and the watermark of version 9 and no `queries_new`. A later open copies
+/// again. The test binary runs itself as the child, held by the gate across processes inside the
+/// step, and kills it there. Break: the gate after the `COMMIT` of the step, and the version reads
+/// 10 after the kill.
+#[test]
+#[cfg(debug_assertions)]
+fn a_crash_inside_the_copy_leaves_version_9_and_a_retry_upgrades() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 500);
+    set_watermark(&at_nine(dir.path()), 300);
+    let place = tempfile::tempdir().unwrap();
+    let file = place.path().join("gate");
+    std::fs::write(&file, "").unwrap();
+
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "telemetry::migration_tests::child_opens_the_log",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env(gate::VARIABLE, format!("in-step:{}", file.display()))
+        .env(gate::ROOT, dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let marker = gate::reached_marker(&file);
+    let began = Instant::now();
+    while !marker.exists() && began.elapsed() < OUTER {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reached = marker.exists();
+    let running = child.try_wait().unwrap().is_none();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(reached, "the child never reached the step");
+    assert!(running, "the child ended inside the step");
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 9);
+    let connection = raw(dir.path());
+    let names: Vec<String> = columns(&connection, "queries")
+        .into_iter()
+        .map(|column| column.0)
+        .collect();
+    assert_eq!(names, COLUMNS_AT_9);
+    assert!(!has_table(&connection, "queries_new"));
+    let (count, last): (i64, String) = connection
+        .query_row("SELECT COUNT(*), MAX(name) FROM queries", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(count, 500);
+    assert_eq!(last, "host-000500.a-fairly-long-zone-name.example.");
+    assert_eq!(watermark(&connection), Some(300));
+    drop(connection);
+
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    let connection = raw(dir.path());
+    assert_eq!(ids(&connection), (1..=500).collect::<Vec<i64>>());
+    assert_eq!(watermark(&connection), Some(300));
+}
+
+/// A disk that fills during the copy rolls it back: the open answers the full disk of SQLite for
+/// version 10, the file stays at version 9 with its rows, and its write-ahead log goes once the
+/// connection closes. A later open with room upgrades. It needs a small file system of its own,
+/// named by `TADORU_SMALL_DISK`, so it runs by hand (the plan of migration 10, section 7).
+#[test]
+#[ignore = "needs a small file system, named by TADORU_SMALL_DISK"]
+fn a_full_disk_rolls_the_copy_back() {
+    let place = std::env::var_os("TADORU_SMALL_DISK").expect("TADORU_SMALL_DISK names a place");
+    let dir = tempfile::tempdir_in(place).unwrap();
+    at_nine_with_mebibytes(dir.path());
+    let path = dir.path().join(FILE);
+    // Fill the disk, then free 2 MiB: less than the copy needs, more than the rest of the open. With
+    // 1 MiB on APFS, the open itself failed with a disk I/O error, before the copy.
+    // The free space that `statvfs` reports is not all a file can take, so the filler is written
+    // until the disk refuses it.
+    let filler = dir.path().join("filler");
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::File::create(&filler).unwrap();
+        let block = vec![0_u8; 1 << 20];
+        while file
+            .write_all(&block)
+            .and_then(|()| file.sync_all())
+            .is_ok()
+        {}
+        let written = file.metadata().unwrap().len();
+        file.set_len(written.saturating_sub(2 << 20)).unwrap();
+        file.sync_all().unwrap();
+    }
+    let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
+
+    match TelemetryStore::open(dir.path(), Retention::default()).map(|_| ()) {
+        Err(StoreError::MigrationFailed {
+            version: 10,
+            problem,
+            ..
+        }) => assert!(problem.contains("full"), "{problem}"),
+        other => panic!("not a full disk: {other:?}"),
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 9);
+    let count: i64 = raw(dir.path())
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 30_000);
+    assert_eq!(wal_bytes(&path), 0);
+
+    std::fs::remove_file(&filler).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
 }
