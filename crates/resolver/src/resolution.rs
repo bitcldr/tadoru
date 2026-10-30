@@ -467,7 +467,7 @@ impl Resolution {
 
             // What the attempt says about whether the upstream is there, for its rest.
             if let Some(heard) = heard_from(&outcome, full) {
-                health.heard(chosen, heard, Instant::now());
+                health.heard(chosen, target, protocol.label(), heard, Instant::now());
             }
 
             match outcome.reply {

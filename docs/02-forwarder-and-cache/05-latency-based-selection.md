@@ -144,6 +144,12 @@ while it rests it is asked after the others.
   kept and dropped with it on a reload. Two routes that list one address keep two rests. The
   question is not in the key: with it, a dead upstream keeps its explore share, because each new
   question explores it again.
+- **What an operator sees.** A suspicion logs an info line. A rest that starts, and each probe at
+  the end of a rest that gets no answer, log a warning, and the reply that ends a rest logs an info
+  line. Each line names the route, `ordinary` or the suffix of a `[[forward]]`, the address and the
+  transport, since two routes can list one router. `dns_upstream_suspects_total` counts the
+  suspicions and `dns_upstream_rests_total` every failed probe, the ones at the longest rest
+  included, by the same three labels, a set the configuration bounds.
 
 These are Tadoru's rules. RFC 9520 section 3.2 asks a resolver to cache resolution failures and
 leaves the key to the implementation. Its own example keys an unresponsive server by its address
@@ -304,9 +310,12 @@ cost us a socket and a task. It is already paid for, which is a different thing.
       upstream (R-UFA-001). A reply of any kind ends it. One word per upstream in
       `UpstreamHealth`, written with a compare-and-swap (`resolver::rest`). Recorded here. The
       probe and the order are the lines below.
+- [x] A suspicion logs an info line, each failed probe a warning, and the reply that ends a rest
+      an info line. Each names the route (`ordinary` or the suffix of a `[[forward]]`), the
+      address and the transport. `dns_upstream_suspects_total` and `dns_upstream_rests_total` count
+      them by the same three labels, every failed probe at the cap as well (R-UFA-003).
 - [ ] The order reads the rest: the upstreams at rest go after the others. A route whose every
-      upstream rests sends one probe, and its other questions fail at once. The log line names the
-      route.
+      upstream rests sends one probe, and its other questions fail at once.
 - [ ] `/api/health` names the upstreams at rest and when each rest ends. It needs `crates/api`.
 
 - [x] `UpstreamHealth` in `resolver`, one rolling average per address and

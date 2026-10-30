@@ -411,6 +411,8 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_upstream_edns_fallbacks_total`      | counter   | `protocol`             | Questions asked again without EDNS, because the upstream did not take it |
 | `dns_upstream_duration_seconds`          | summary   | `upstream`, `protocol`, `quantile` | How long each upstream took to answer                    |
 | `dns_upstream_chosen_total`              | counter   | `upstream`, `protocol` | Questions sent to each upstream                          |
+| `dns_upstream_rests_total`               | counter   | `route`, `upstream`, `protocol` | Rests of an upstream, started or made longer each time a probe of the server's own got no answer |
+| `dns_upstream_suspects_total`            | counter   | `route`, `upstream`, `protocol` | Upstreams that answered nothing three times in a row, so the server asked a question of its own |
 | `dns_upstream_handshakes_total`          | counter   | `protocol`, `resumed`  | Handshakes with an encrypted upstream, and whether each resumed an earlier session |
 | `dns_upstream_connections_open`          | gauge     | `protocol`             | Connections to encrypted upstreams open now              |
 | `dns_address_bound_total`                | counter   | `step`                 | Queries a server address did not receive, because it had all three of one question over that transport. `step` says which: `initial`, `stream` (after a truncated reply), `plain` (without EDNS), `case`, `resend` or `subnet` |
