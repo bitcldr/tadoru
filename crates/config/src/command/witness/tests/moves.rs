@@ -3,7 +3,7 @@
 // The tests of the seams build with debug assertions alone, and their helpers with them.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-use super::waits::{add_lab, lab_transactions, waiting};
+use super::waits::{add_lab, edit_lab, example_waiting, lab, lab_transactions, waiting};
 use super::*;
 
 /// The wall clock of the moves of a test of three steps.
@@ -100,4 +100,279 @@ fn a_move_of_three_steps_serves_its_target_alone() {
     drop(manager);
     assert_eq!(rows_of(&dir), before);
     assert_eq!(lab_transactions(&dir).len(), 3);
+}
+
+/// The address of `ns.lab.test` as `live` serves it.
+fn lab_host(live: &Live) -> Option<String> {
+    let name = dns_proto::Name::from_text("ns.lab.test").unwrap();
+    live.load()
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "lab-test")
+        .and_then(|zone| {
+            zone.holds()
+                .find(|record| {
+                    record.name == name && record.record_type() == dns_proto::RecordType::A
+                })
+                .map(|record| format!("{:?}", record.rdata))
+        })
+}
+
+/// A failed write of the row of the witness after the append, through the seam, stops the zone
+/// until the process ends: the journal holds the move, the row does not, and nothing serves the
+/// serial of the move (ADR-198). The next start judges the zone at the serial of the move against
+/// the row before it, writes the row, and serves, with no serial more. The control: the queue does
+/// not try the zone again in the process.
+#[cfg(debug_assertions)]
+#[test]
+fn a_failed_write_of_the_row_after_the_append_stops_the_zone_until_a_start() {
+    let (dir, manager, live) = waiting();
+    manager
+        .witness_lock()
+        .as_ref()
+        .unwrap()
+        .store
+        .fail_next_write();
+    let moved = manager.run_serial_moves(NOW + 150);
+    assert!(
+        matches!(&moved[0].1, MoveOutcome::Stopped(reason) if reason.contains("after the append")),
+        "{moved:?}"
+    );
+    assert_eq!(lab_transactions(&dir), [(1, 2)]);
+    assert!(stop_in(&live, "lab-test").unwrap().is_some());
+    assert_eq!(manager.run_serial_moves(NOW + 160), [], "no loop");
+    drop(manager);
+    assert_eq!(
+        row(&rows_of(&dir), "lab.test").map(|row| row.serial),
+        Some(1)
+    );
+
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
+    replayed.unwrap();
+    assert_eq!(manager.run_serial_moves(NOW + 250), []);
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    assert_eq!(served(&live, "lab-test").0, 2);
+    drop(manager);
+    assert_eq!(
+        row(&rows_of(&dir), "lab.test").map(|row| row.serial),
+        Some(2)
+    );
+    assert_eq!(lab_transactions(&dir), [(1, 2)]);
+}
+
+/// `lab.test` at serial 0, behind its row at F = W = 2^31 - 1, moves in two steps to 2^31: the
+/// last step changes one ten-digit serial for another, but the move as a whole changes `0` into a
+/// ten-digit serial. The room counts that change of nine octets (R-W8-002).
+#[cfg(debug_assertions)]
+fn wide_move() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, _live) = serving();
+    add_lab(&manager, 0, "increment", 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
+    held.first = 2_147_483_647;
+    held.serial = 2_147_483_647;
+    store.write_row_as_is(&held).unwrap();
+    drop(store);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    (dir, manager, live)
+}
+
+/// The bound of the text of `lab.test` as its wait holds it.
+#[cfg(debug_assertions)]
+fn lab_bound(manager: &ConfigManager) -> u64 {
+    let held = manager.witness_lock();
+    let wait = held.as_ref().unwrap().waits.get(&lab()).unwrap();
+    wait.candidate(&lab()).unwrap().text_bound()
+}
+
+/// A room of one octet past the zone refuses the move, which needs nine more, and the zone stays
+/// stopped with the reason of the room. The control: a room of a whole configuration moves it in
+/// two steps, and the zone serves 2^31.
+#[cfg(debug_assertions)]
+#[test]
+fn a_move_whose_serial_grows_is_held_to_the_room_of_its_change() {
+    for tight in [true, false] {
+        let (dir, manager, live) = wide_move();
+        let bound = lab_bound(&manager);
+        let file = if tight { bound + 1 } else { u64::MAX / 4 };
+        manager.set_room_for_tests(file, u64::MAX / 4);
+        let moved = manager.run_serial_moves(NOW + 150);
+        match tight {
+            true => {
+                assert!(
+                    matches!(&moved[0].1, MoveOutcome::Refused(reason) if reason.contains("octets")),
+                    "{moved:?}"
+                );
+                assert!(stop_in(&live, "lab-test").unwrap().is_some());
+                assert_eq!(lab_transactions(&dir), []);
+            }
+            false => {
+                assert_eq!(
+                    moved[0].1,
+                    MoveOutcome::Moved {
+                        from: 0,
+                        to: 2_147_483_648,
+                        steps: 2
+                    }
+                );
+                assert_eq!(served(&live, "lab-test").0, 2_147_483_648);
+            }
+        }
+    }
+}
+
+/// A move refused for room before any write of its source waits `Refused`: the queue does not take
+/// it again until a change of the configuration, and the next run after one moves it, with no
+/// restart (R-W8-004). The control: with the room made and no generation, the queue takes nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn a_refused_move_moves_after_a_change_of_the_configuration() {
+    let (_dir, manager, live) = wide_move();
+    let bound = lab_bound(&manager);
+    manager.set_room_for_tests(bound + 1, u64::MAX / 4);
+    assert!(matches!(
+        manager.run_serial_moves(NOW + 150)[0].1,
+        MoveOutcome::Refused(_)
+    ));
+    manager.set_room_for_tests(u64::MAX / 4, u64::MAX / 4);
+    assert_eq!(manager.run_serial_moves(NOW + 160), []);
+    super::waits::add_zone_for_tests(&manager, "other", 4, NOW + 170);
+    let moved = manager.run_serial_moves(NOW + 180);
+    assert!(
+        matches!(moved[0].1, MoveOutcome::Moved { steps: 2, .. }),
+        "{moved:?}"
+    );
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+}
+
+/// The checks of a move read each held zone with its replay, as any writer does: the stop of the
+/// wait of the moving zone is the move's own (R-W8A-003). `example.test` has a journal and is
+/// held stopped. The control: a writer that is no move meets the stop of the wait of `lab.test`
+/// and reads no held zone.
+#[test]
+fn the_checks_of_a_move_replay_each_held_zone() {
+    let (_dir, manager, _live) = waiting();
+    manager
+        .submit_update(
+            crate::command::updates::tests::command(
+                "u2",
+                crate::command::updates::tests::add("b", 2),
+            ),
+            NOW + 110,
+        )
+        .unwrap();
+    manager.stop_zone(&super::waits::example(), "a test holds the zone");
+    let applying = manager.hold_applying().unwrap();
+    let move_held = manager
+        .held_replays(
+            &applying,
+            crate::command::updates::Writing::SerialMove,
+            &lab(),
+        )
+        .unwrap();
+    assert_eq!(move_held.counts_for_tests(), (1, 0));
+    let other = manager
+        .held_replays(
+            &applying,
+            crate::command::updates::Writing::RecordChange,
+            &lab(),
+        )
+        .unwrap();
+    assert_eq!(other.counts_for_tests(), (0, 0));
+}
+
+/// A generation while a zone waits gives the wait its own candidate: the move moves the records of
+/// the generation (R-W8A-010). The control: with no generation, the move moves the records that
+/// the start judged.
+#[test]
+fn a_move_after_a_generation_moves_the_records_of_the_generation() {
+    for between in [true, false] {
+        let (_dir, manager, live) = waiting();
+        if between {
+            edit_lab(&manager, 1, 11, NOW + 120);
+            assert!(stop_in(&live, "lab-test").unwrap().is_some());
+        }
+        let moved = manager.run_serial_moves(NOW + 150);
+        assert_eq!(
+            moved[0].1,
+            MoveOutcome::Moved {
+                from: 1,
+                to: 2,
+                steps: 1
+            },
+            "{between}"
+        );
+        let host = if between { "192.0.2.11" } else { "192.0.2.9" };
+        assert!(
+            lab_host(&live).is_some_and(|rdata| rdata.contains(host)),
+            "{between}: {:?}",
+            lab_host(&live)
+        );
+    }
+}
+
+/// A generation while a zone with a journal waits leaves the head of the wait behind the head of
+/// the zone, so the move reads the zone again from its files and its journal, and moves it
+/// (R-W8A-010, Q8). The control: with no generation, the move takes the candidate of its wait.
+#[test]
+fn a_move_after_a_generation_reads_its_zone_again() {
+    for between in [true, false] {
+        let (_dir, manager, live) = example_waiting(false);
+        if between {
+            super::waits::add_zone_for_tests(&manager, "other", 4, NOW + 120);
+        }
+        let kept = {
+            let held = manager.witness_lock();
+            let wait = held
+                .as_ref()
+                .unwrap()
+                .waits
+                .get(&super::waits::example())
+                .unwrap();
+            manager.head(&super::waits::example()) == wait.head
+        };
+        assert_eq!(kept, !between);
+        let moved = manager.run_serial_moves(NOW + 150);
+        assert!(
+            matches!(moved[0].1, MoveOutcome::Moved { steps: 1, .. }),
+            "{moved:?}"
+        );
+        assert_eq!(stop_in(&live, "example-test"), Some(None));
+    }
+}
+
+/// A frozen zone behind its row moves once a thaw lands: the queue takes it at its next run, and
+/// the zone serves past its row (R-W8A-007). The control: before the thaw the queue takes nothing.
+#[test]
+fn a_thawed_zone_moves_past_its_row() {
+    let (dir, manager, live) = example_waiting(true);
+    assert_eq!(manager.run_serial_moves(NOW + 110), []);
+    let ahead = {
+        let rows = manager.witness_lock();
+        rows.as_ref()
+            .unwrap()
+            .rows
+            .get(&wire("example.test"))
+            .unwrap()
+            .serial
+    };
+    manager
+        .thaw(
+            &super::waits::example(),
+            crate::command::tests::id("thaw-1"),
+            crate::command::tests::by_hand(),
+            NOW + 120,
+            crate::command::ThawSerial::AsWritten,
+        )
+        .unwrap();
+    let moved = manager.run_serial_moves(NOW + 150);
+    assert!(matches!(moved[0].1, MoveOutcome::Moved { .. }), "{moved:?}");
+    assert_eq!(stop_in(&live, "example-test"), Some(None));
+    assert_eq!(served(&live, "example-test").0, ahead + 1);
+    drop((manager, dir));
 }
