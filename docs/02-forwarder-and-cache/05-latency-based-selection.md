@@ -298,9 +298,12 @@ cost us a socket and a task. It is already paid for, which is a different thing.
       upstream keeps its explore share, because every new question explores it again. The
       destinations of a route are fixed by its configuration, so one atomic each bounds the state.
       Split into four lines on 2026-10-30, after the plan pass.
-- [ ] The rest of an upstream: three attempts in a row that heard nothing for a whole timeout
-      start a rest of 60 seconds. A probe claimed with a token, and only a probe that was sent and
-      not answered, doubles it, to 300 seconds at most. A reply of any kind ends it.
+- [x] The rest of an upstream: three attempts in a row that heard nothing for a whole timeout
+      make it suspect. Only the silence of the server's own probe, claimed with a token, starts a
+      rest of 60 seconds or doubles one, to 300 seconds at most, so no client question can rest an
+      upstream (R-UFA-001). A reply of any kind ends it. One word per upstream in
+      `UpstreamHealth`, written with a compare-and-swap (`resolver::rest`). Recorded here. The
+      probe and the order are the lines below.
 - [ ] The order reads the rest: the upstreams at rest go after the others. A route whose every
       upstream rests sends one probe, and its other questions fail at once. The log line names the
       route.
