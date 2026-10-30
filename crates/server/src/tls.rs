@@ -26,7 +26,7 @@ use tokio_rustls::LazyConfigAcceptor;
 use tokio_rustls::server::TlsStream;
 use tracing::debug;
 
-use crate::sessions::Sessions;
+use crate::sessions::{Handshake, Sessions};
 use crate::tcp::{Admission, Bound, Profile};
 
 /// How long one handshake has, from the accept to the finished handshake.
@@ -57,7 +57,48 @@ const ALPN: &[u8] = b"dot";
 /// first order has not finished. A listener has to run then, because the TLS-ALPN-01 challenge
 /// needs it. A ClientHello that arrives while it holds nothing gets no handshake
 /// (`08-encrypted-transports/06-acme.md`).
-pub type Live = Arc<ArcSwapOption<ServerConfig>>;
+pub type Live = Arc<ArcSwapOption<Config>>;
+
+/// The TLS configuration of a DoT or DoH listener, with its store of sessions.
+///
+/// rustls calls a store with a key and a value alone, so the store cannot tell one handshake
+/// from another. So no handshake runs on this configuration as it is: [`Config::handshake`]
+/// gives each one a copy whose store is a view of [`Sessions`] for that handshake alone
+/// (ADR-175). The copy shares the certificate, the provider and every other choice.
+#[derive(Debug)]
+pub struct Config {
+    /// Every choice of the listener, with a store that keeps nothing, so a handshake that ran on
+    /// it by mistake would resume nothing rather than skip the view.
+    template: ServerConfig,
+    sessions: Arc<Sessions>,
+}
+
+impl Config {
+    /// The configuration of one handshake: this one, with a view of the store of its own.
+    pub(crate) fn handshake(&self) -> Arc<ServerConfig> {
+        let mut config = self.template.clone();
+        config.session_storage = Arc::new(Handshake::new(Arc::clone(&self.sessions)));
+        Arc::new(config)
+    }
+
+    /// The application protocols the listener offers, in its order.
+    #[must_use]
+    pub fn alpn_protocols(&self) -> &[Vec<u8>] {
+        &self.template.alpn_protocols
+    }
+
+    /// The template, for a test that changes one choice of it.
+    #[cfg(test)]
+    pub(crate) fn template_mut(&mut self) -> &mut ServerConfig {
+        &mut self.template
+    }
+
+    /// The store of sessions, for a test that reads it.
+    #[cfg(test)]
+    pub(crate) fn sessions(&self) -> &Arc<Sessions> {
+        &self.sessions
+    }
+}
 
 /// The application protocol of the TLS-ALPN-01 challenge (RFC 8737 section 6.2).
 pub const ACME_TLS_ALPN: &[u8] = b"acme-tls/1";
@@ -117,7 +158,7 @@ pub fn challenge_config(
 /// The certificate arrives as a [`CertifiedKey`], which the caller already built and judged.
 /// `with_single_cert` would parse the key a second time and fail a second time for the same
 /// reason. It builds the same resolver this does.
-pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
+pub fn server_config(certified: CertifiedKey) -> Result<Config, rustls::Error> {
     config_offering(certified, vec![ALPN.to_vec()], "tls")
 }
 
@@ -129,17 +170,21 @@ pub(crate) fn config_offering(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
     transport: &'static str,
-) -> Result<ServerConfig, rustls::Error> {
+) -> Result<Config, rustls::Error> {
     let mut config = base_config(certified, alpn, rustls::DEFAULT_VERSIONS)?;
     // The builder leaves the ticketer that issues no ticket, so rustls keeps every session in the
-    // store, TLS 1.3 tickets included.
-    config.session_storage = Arc::new(Sessions::new(transport));
+    // store, TLS 1.3 tickets included. The store of the template keeps nothing: each handshake
+    // gets a view of the real one (`Config::handshake`).
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     config.send_tls13_tickets = 1;
     debug_assert!(!config.ticketer.enabled(), "no ticket holds its own secret");
     // With tickets in the store, rustls would take early data on a resumed session where this
     // allowed it. It stays 0.
     debug_assert_eq!(config.max_early_data_size, 0, "early data stays off");
-    Ok(config)
+    Ok(Config {
+        template: config,
+        sessions: Arc::new(Sessions::new(transport)),
+    })
 }
 
 /// The TLS configuration of a QUIC endpoint, limited to `versions`, with tickets from the ring
@@ -389,7 +434,10 @@ where
     //
     // An empty slot closes the connection after the ClientHello, with no handshake.
     let configuration = match challenge_for(&started.client_hello(), challenges) {
-        Challenge::Not => certificate.load_full().ok_or(Failure::NoCertificate)?,
+        Challenge::Not => certificate
+            .load_full()
+            .ok_or(Failure::NoCertificate)?
+            .handshake(),
         Challenge::Answer(configuration) => configuration,
         Challenge::Refused => return Err(Failure::Protocol),
     };

@@ -2,7 +2,9 @@ use super::*;
 use std::sync::Arc;
 
 use rustls::server::StoresServerSessions;
-use rustls::{ClientConfig, ClientConnection, HandshakeKind, ServerConfig, ServerConnection};
+use rustls::{ClientConfig, ClientConnection, HandshakeKind, ServerConnection};
+
+use crate::tls::Config;
 
 use crate::testing::{Tally, another_certified, client_of_versions, server_name};
 
@@ -106,7 +108,7 @@ fn a_key_of_another_length_and_a_large_value_are_refused() {
 }
 
 /// A builder of the configuration of a listener.
-type Build = fn(rustls::sign::CertifiedKey) -> ServerConfig;
+type Build = fn(rustls::sign::CertifiedKey) -> Config;
 
 /// The two builders of a store of sessions, with the ALPN a client of each offers.
 fn listeners() -> [(&'static str, Build, &'static [u8]); 2] {
@@ -125,10 +127,10 @@ fn pair(
     build: Build,
     alpn: &[u8],
     version: &'static rustls::SupportedProtocolVersion,
-) -> (Arc<ServerConfig>, Arc<ClientConfig>) {
+) -> (Config, Arc<ClientConfig>) {
     let (certified, root) = another_certified();
     (
-        Arc::new(build(certified)),
+        build(certified),
         client_of_versions(root, &[alpn], &[version]),
     )
 }
@@ -153,8 +155,8 @@ fn carry<A, B>(
 /// One connection, in memory and on this thread, so the store reads the clock of the test. It
 /// runs until neither side has more to send, so a TLS 1.3 ticket reaches the client. What kind
 /// of handshake the server made.
-fn connect(served: &Arc<ServerConfig>, client: &Arc<ClientConfig>) -> HandshakeKind {
-    let mut server = ServerConnection::new(Arc::clone(served)).unwrap();
+fn connect(served: &Config, client: &Arc<ClientConfig>) -> HandshakeKind {
+    let mut server = ServerConnection::new(served.handshake()).unwrap();
     let mut client = ClientConnection::new(Arc::clone(client), server_name()).unwrap();
     while carry(&mut client, &mut server) | carry(&mut server, &mut client) {}
     assert!(!server.is_handshaking() && !client.is_handshaking());
@@ -172,8 +174,8 @@ fn hello(client: &Arc<ClientConfig>) -> Vec<u8> {
 }
 
 /// The handshake a new server connection starts for the flight `hello`.
-fn answer(served: &Arc<ServerConfig>, hello: &[u8]) -> HandshakeKind {
-    let mut server = ServerConnection::new(Arc::clone(served)).unwrap();
+fn answer(served: &Config, hello: &[u8]) -> HandshakeKind {
+    let mut server = ServerConnection::new(served.handshake()).unwrap();
     let mut rest = hello;
     while !rest.is_empty() {
         server.read_tls(&mut rest).unwrap();
@@ -272,10 +274,8 @@ async fn one_ticket_resumes_one_handshake() {
 async fn a_client_that_keeps_resuming_holds_one_entry() {
     for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
         let (certified, root) = another_certified();
-        let sessions = Arc::new(Sessions::new("tls"));
-        let mut config = crate::tls::server_config(certified).unwrap();
-        config.session_storage = Arc::clone(&sessions) as Arc<dyn StoresServerSessions>;
-        let served = Arc::new(config);
+        let served = crate::tls::server_config(certified).unwrap();
+        let sessions = Arc::clone(served.sessions());
         let client = client_of_versions(root, &[b"dot"], &[version]);
         assert_eq!(connect(&served, &client), HandshakeKind::Full);
         for _ in 0..20 {
@@ -298,10 +298,8 @@ async fn a_client_that_keeps_resuming_holds_one_entry() {
 async fn new_clients_past_the_capacity_push_out_a_resuming_client() {
     for over in [false, true] {
         let (certified, root) = another_certified();
-        let sessions = Arc::new(Sessions::new("tls"));
-        let mut config = crate::tls::server_config(certified).unwrap();
-        config.session_storage = Arc::clone(&sessions) as Arc<dyn StoresServerSessions>;
-        let served = Arc::new(config);
+        let served = crate::tls::server_config(certified).unwrap();
+        let sessions = Arc::clone(served.sessions());
         let new_client = || client_of_versions(root.clone(), &[b"dot"], &[&rustls::version::TLS13]);
         let resuming = new_client();
         assert_eq!(connect(&served, &resuming), HandshakeKind::Full);
@@ -412,7 +410,7 @@ async fn a_hello_with_many_or_long_identities_gets_a_full_handshake() {
             flood.len() > 50000,
             "{offer}: the hello is not the size the test means"
         );
-        let mut server = ServerConnection::new(Arc::clone(&served)).unwrap();
+        let mut server = ServerConnection::new(served.handshake()).unwrap();
         let mut rest = &flood[..];
         while !rest.is_empty() {
             server.read_tls(&mut rest).unwrap();
@@ -477,16 +475,16 @@ async fn a_resumed_session_takes_no_early_data() {
             let mut config = build(certified);
             // The listener's own value stays as the builder made it; the control raises it.
             if allowed > 0 {
-                config.max_early_data_size = allowed;
+                config.template_mut().max_early_data_size = allowed;
             }
-            let served = Arc::new(config);
+            let served = config;
             let mut client =
                 (*client_of_versions(root, &[alpn], &[&rustls::version::TLS13])).clone();
             client.enable_early_data = true;
             let client = Arc::new(client);
             assert_eq!(connect(&served, &client), HandshakeKind::Full);
 
-            let mut server = ServerConnection::new(Arc::clone(&served)).unwrap();
+            let mut server = ServerConnection::new(served.handshake()).unwrap();
             let mut resuming = ClientConnection::new(Arc::clone(&client), server_name()).unwrap();
             let wrote = resuming
                 .early_data()
@@ -598,10 +596,8 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
 #[ignore = "a measurement, not a check"]
 fn measure_the_store() {
     let (certified, root) = another_certified();
-    let sessions = Arc::new(Sessions::new("tls"));
-    let mut config = crate::tls::server_config(certified).unwrap();
-    config.session_storage = Arc::clone(&sessions) as Arc<dyn StoresServerSessions>;
-    let served = Arc::new(config);
+    let served = crate::tls::server_config(certified).unwrap();
+    let sessions = Arc::clone(served.sessions());
     let client = || client_of_versions(root.clone(), &[b"dot"], &[&rustls::version::TLS13]);
     let started = std::time::Instant::now();
     for _ in 0..CAPACITY {

@@ -30,7 +30,6 @@ use hyper_util::server::conn::auto;
 use metrics::counter;
 use pipeline::telemetry;
 use pipeline::{DnsService, QueryContext, Transport};
-use rustls::ServerConfig;
 use rustls::sign::CertifiedKey;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
@@ -142,7 +141,7 @@ pub type LiveHttp = Arc<ArcSwap<Http>>;
 
 /// Build the TLS configuration of a DoH listener: the choices of DoT, with `h2` and `http/1.1`
 /// as the application protocols.
-pub fn server_config(certified: CertifiedKey) -> Result<ServerConfig, rustls::Error> {
+pub fn server_config(certified: CertifiedKey) -> Result<crate::tls::Config, rustls::Error> {
     crate::tls::config_offering(
         certified,
         ALPN.iter().map(|name| name.to_vec()).collect(),
