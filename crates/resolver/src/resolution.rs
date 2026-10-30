@@ -20,9 +20,9 @@ use metrics::counter;
 use tokio::time::Instant;
 
 use crate::allowance::{Allowance, BoundStep, Budget, Ceiling};
-use crate::client::{Sends, UpstreamClient};
+use crate::client::{Exchange, Sends, UpstreamClient};
 use crate::error::UpstreamError;
-use crate::health::UpstreamHealth;
+use crate::health::{Heard, UpstreamHealth};
 use crate::request::Request;
 use crate::telemetry::{UPSTREAM_REJECTIONS, UPSTREAM_RETRIES};
 use crate::upstream::Upstream;
@@ -84,6 +84,23 @@ pub fn is_failure_code(rcode: Rcode) -> bool {
 /// (RFC 9520 section 3.1).
 fn refuses_edns(rcode: Rcode) -> bool {
     matches!(rcode, Rcode::NOTIMP | Rcode::FORMERR)
+}
+
+/// What one attempt says about whether its upstream is there, for the rest of
+/// `05-latency-based-selection.md`, or `None` where it says nothing.
+///
+/// A reply of the server of any kind is a reply: an answer, a failure code, a referral, a reply in
+/// another case, and a datagram with TC whose stream then failed. Silence is an attempt that heard
+/// nothing and timed out after its whole timeout (`full`). Everything else says nothing: a timeout
+/// the deadline cut short, a socket error, which a forged ICMP message can raise, a failure of an
+/// encrypted transport, which proves a peer that speaks, and a shortage of this machine's own.
+fn heard_from(outcome: &Exchange, full: bool) -> Option<Heard> {
+    match &outcome.reply {
+        _ if outcome.replied => Some(Heard::Reply),
+        Ok(_) => Some(Heard::Reply),
+        Err(UpstreamError::TimedOut { .. }) if full => Some(Heard::Silence(None)),
+        Err(_) => None,
+    }
 }
 
 /// Resolves a question by asking upstreams until one answers.
@@ -303,6 +320,10 @@ impl Resolution {
                 break;
             };
             let deadline = Instant::now() + left.min(self.client.timeout());
+            // Whether this attempt may wait its whole timeout. Only such an attempt can say that
+            // nothing came back: one the deadline cuts short says nothing of a server that answers
+            // in a second, reached as a second attempt with 900 milliseconds left.
+            let full = left >= self.client.timeout();
 
             // Counted here rather than before the wait, so a backoff that
             // consumed the budget does not record a retry that never happened.
@@ -442,6 +463,11 @@ impl Resolution {
                     ),
                 // Everything else says nothing about how fast this upstream is.
                 Err(_) => {}
+            }
+
+            // What the attempt says about whether the upstream is there, for its rest.
+            if let Some(heard) = heard_from(&outcome, full) {
+                health.heard(chosen, heard, Instant::now());
             }
 
             match outcome.reply {
@@ -1066,6 +1092,104 @@ pub(crate) mod tests {
             .expect_err("no socket");
         assert_eq!(error.label(), "socket", "got {error}");
         assert_eq!(health.smoothed(0), None, "this machine's own failure");
+    }
+
+    /// What an attempt says about whether its upstream is there, read from the exchange: a reply
+    /// of any kind is a reply, a whole timeout with nothing heard is silence, and a timeout the
+    /// deadline cut short, a socket error and a failed handshake say nothing.
+    ///
+    /// Break: drop the `full` guard, and the cut timeout reads as silence.
+    #[test]
+    fn an_attempt_is_silent_only_where_it_heard_nothing_for_a_whole_timeout() {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
+        let exchange = |reply, replied| Exchange {
+            queries: 1,
+            used: crate::allowance::Used::one(crate::UpstreamProtocol::Udp),
+            reply,
+            replied,
+        };
+        let timed_out = || Err(UpstreamError::TimedOut { address });
+        let silence = Some(Heard::Silence(None));
+
+        assert_eq!(heard_from(&exchange(timed_out(), false), true), silence);
+        assert_eq!(
+            heard_from(&exchange(timed_out(), false), false),
+            None,
+            "cut short"
+        );
+        assert_eq!(
+            heard_from(&exchange(timed_out(), true), true),
+            Some(Heard::Reply),
+            "a datagram with TC came first"
+        );
+        let sending = crate::request::Sending {
+            payload_size: 1232,
+            edns: true,
+            dnssec: false,
+            recursion: crate::request::Recursion::Desired,
+        };
+        let mut servfail =
+            Message::response_to(&Request::new(question()).to_query(1, sending), 512).into_owned();
+        servfail.set_rcode(Rcode::SERVFAIL);
+        assert_eq!(
+            heard_from(&exchange(Ok(servfail), true), true),
+            Some(Heard::Reply)
+        );
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        let socket = Err(UpstreamError::Socket {
+            address,
+            source: refused,
+        });
+        assert_eq!(
+            heard_from(&exchange(socket, false), true),
+            None,
+            "maybe forged"
+        );
+    }
+
+    /// Three attempts in a row that heard nothing for a whole timeout make the upstream suspect; two
+    /// do not. Attempts the deadline cut short never do, however many. And no client question rests
+    /// it: only the server's own probe can.
+    ///
+    /// Break: count a timeout as silence whether or not the attempt had its whole timeout, and the
+    /// cut upstream is suspect.
+    #[tokio::test]
+    async fn three_whole_silences_make_a_suspect_and_cut_ones_never_do() {
+        let silent = Counting::bind(Reply::Silence).await;
+        let upstreams = [silent.upstream()];
+        let once = |deadline| {
+            Resolution::new(
+                UpstreamClient::new().with_timeout(Duration::from_millis(40)),
+                RetryPolicy {
+                    deadline,
+                    max_retries: 0,
+                    backoff: Duration::from_millis(1),
+                },
+            )
+        };
+
+        let whole = once(Duration::from_millis(200));
+        let health = UpstreamHealth::new(&upstreams);
+        for round in 0..3 {
+            assert!(!health.suspect(0), "suspect after {round}");
+            let _ = whole
+                .resolve(&Request::new(question()), &upstreams, &health)
+                .await;
+        }
+        assert!(health.suspect(0), "three whole silences");
+        assert!(
+            !health.resting(0, Instant::now()),
+            "a client question rests nothing"
+        );
+
+        let cut = once(Duration::from_millis(20));
+        let health = UpstreamHealth::new(&upstreams);
+        for _ in 0..5 {
+            let _ = cut
+                .resolve(&Request::new(question()), &upstreams, &health)
+                .await;
+        }
+        assert!(!health.suspect(0), "cut timeouts say nothing");
     }
 
     /// Attempts stop when the budget is gone, whatever number they reached.
