@@ -124,6 +124,51 @@ impl MovePlan {
     }
 }
 
+/// One step of a journal move: the serial before it, the serial after it, and its change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveStep {
+    pub before: u32,
+    pub after: u32,
+    pub change: crate::Change,
+}
+
+impl crate::Zone {
+    /// The change of each step of `plan` from the serial of this zone, in order: the SOA at the
+    /// apex removed at the serial before the step and added at the serial after it, with its
+    /// lifetime and every other field kept. Nothing else of the zone changes, so a replay of the
+    /// steps moves the serial alone.
+    pub fn serial_steps(&self, plan: &MovePlan) -> Vec<MoveStep> {
+        let soa_at = |serial: u32| {
+            dns_proto::Record::new(
+                self.apex.clone(),
+                dns_proto::Class::IN,
+                self.soa_ttl,
+                dns_proto::RData::Soa(dns_proto::Soa {
+                    serial,
+                    ..self.soa.clone()
+                }),
+            )
+        };
+        let mut before = self.soa.serial;
+        plan.steps()
+            .iter()
+            .map(|&after| {
+                let step = MoveStep {
+                    before,
+                    after,
+                    change: crate::Change {
+                        removed: vec![soa_at(before)],
+                        added: vec![soa_at(after)],
+                        ..crate::Change::default()
+                    },
+                };
+                before = after;
+                step
+            })
+            .collect()
+    }
+}
+
 /// The longest step of a journal move: the largest distance that RFC 1982 reads as ahead.
 const LONGEST_STEP: u64 = (1 << 31) - 1;
 
@@ -642,6 +687,62 @@ mod tests {
         );
         assert_eq!(judged(&row, 4_294_967_294), Judgment::Ahead);
         assert_eq!(judged(&row, 4_294_967_295), Judgment::Ahead);
+    }
+
+    /// The zone of `home.arpa` at `serial`, with a lifetime of the SOA of its own.
+    fn home(serial: u32) -> crate::Zone {
+        crate::Zone::read(
+            crate::ZoneId::new("home-arpa").unwrap(),
+            dns_proto::Name::from_text("home.arpa").unwrap(),
+            &format!(
+                "$TTL 300\n@ 900 IN SOA ns admin {serial} 3600 600 604800 300\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\nwww 60 IN A 192.0.2.80\n"
+            ),
+        )
+        .unwrap()
+    }
+
+    /// The steps of a move of three steps, from 1 to 0, each a change of the SOA alone, and their
+    /// replay gives the zone that its file gives at 0, with the same digest: only the serial
+    /// moved, the lifetime of the SOA and every other record kept. The control: the replay of the
+    /// first step alone gives another digest, that of the file at 2^31.
+    #[test]
+    fn the_steps_of_a_move_change_the_serial_of_the_zone_alone() {
+        let zone = home(1);
+        let plan = MovePlan::new(1, 0).unwrap();
+        let steps = zone.serial_steps(&plan);
+        let serials: Vec<(u32, u32)> = steps.iter().map(|step| (step.before, step.after)).collect();
+        assert_eq!(
+            serials,
+            [
+                (1, 2_147_483_648),
+                (2_147_483_648, 4_294_967_295),
+                (4_294_967_295, 0)
+            ]
+        );
+        let replay = |steps: &[MoveStep]| {
+            steps
+                .iter()
+                .enumerate()
+                .try_fold(zone.clone(), |zone, (at, step)| {
+                    let transaction = crate::journal::Transaction::change(
+                        u64::try_from(at).unwrap() + 1,
+                        (step.before, step.after),
+                        1_791_374_400,
+                        [7; 16],
+                        &step.change,
+                    )
+                    .unwrap();
+                    zone.replay(&transaction)
+                })
+                .unwrap()
+        };
+        let moved = replay(&steps);
+        assert_eq!(moved.soa().serial, 0);
+        assert_eq!(moved.digest(), home(0).digest());
+        let first = replay(&steps[..1]);
+        assert_eq!(first.digest(), home(2_147_483_648).digest());
+        assert_ne!(first.digest(), moved.digest());
     }
 
     /// Over seeded pairs of C and N, the edges of the circle included: every plan replays, takes one
