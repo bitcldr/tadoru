@@ -1,7 +1,7 @@
 //! The merge of the largest EXPIRE and of the quarantine rows (task 6a, ADR-195, ADR-177).
 
 use super::*;
-use crate::witness::{QuarantineRow, UNKNOWN_EXPIRE};
+use crate::witness::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 
 /// `row` with the EXPIRE `max_expire`.
 fn expiring(row: WitnessRow, max_expire: Option<u32>) -> WitnessRow {
@@ -33,6 +33,20 @@ fn put_deadlines(dir: &tempfile::TempDir, rows: &[QuarantineRow]) {
             .unwrap();
     }
     transaction.commit().unwrap();
+}
+
+/// Fill the quarantine of the file of `dir` by hand with `rows` rows of the apexes `z000001.` on,
+/// each with the deadline `until`.
+fn fill_deadlines(dir: &tempfile::TempDir, rows: usize, until: i64) {
+    by_hand(dir)
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO quarantine (apex, name, until, max_expire, command)
+             SELECT CAST(x'07' || CAST(printf('z%06d', i) AS BLOB) || x'00' AS BLOB),
+               printf('z%06d.', i), ?2, NULL, zeroblob(16) FROM n",
+            params![i64::try_from(rows).unwrap(), until],
+        )
+        .unwrap();
 }
 
 /// The quarantine rows of `store`.
@@ -278,6 +292,235 @@ fn an_apex_with_a_quarantine_row_and_no_witness_row_on_one_side() {
         ]
     );
     assert_eq!(deadline_of(&local, "w.test"), None);
+}
+
+/// A union of the quarantine rows past their own limit fails before any change, and names the
+/// union and the limit (ADR-177). An apex on both sides counts once. The control: once one row of
+/// this node has passed its deadline, the same merge lands, because a passed row counts on neither
+/// side: the passed row of this node goes, and the passed row of the copy stays out.
+#[test]
+fn a_union_of_the_quarantine_past_its_limit_fails_before_any_change() {
+    let (dir, local) = store();
+    let (copy_dir, copy) = copy_of(&local);
+    fill_deadlines(&dir, MAX_QUARANTINE_ROWS, NOW + 1_000);
+    hold(&copy, &[served("w.test", 1, 1)]);
+    put_deadlines(
+        &copy_dir,
+        &[
+            deadline("z000001", NOW + 2_000, Some(9), 2),
+            deadline("new.test", NOW + 100, Some(9), 2),
+            deadline("old.test", NOW, Some(9), 2),
+        ],
+    );
+    let before = deadlines(&local);
+    match merge(&local, &copy) {
+        Err(
+            error @ StoreError::QuarantineUnionFull {
+                rows,
+                limit,
+                earliest,
+            },
+        ) => {
+            assert_eq!(
+                (rows, limit, earliest),
+                (MAX_QUARANTINE_ROWS + 1, MAX_QUARANTINE_ROWS, NOW + 100)
+            );
+            assert_eq!(
+                error.to_string(),
+                "a restore would leave 100001 apexes in the quarantine of the serial witness, \
+                 past its limit of 100000, and merges nothing. A quarantine row goes once its \
+                 deadline passes, and the first one goes at 1793188900 seconds since 1970: \
+                 restore again after it, or restore another archive"
+            );
+        }
+        other => panic!("not full: {other:?}"),
+    }
+    assert_eq!(deadlines(&local), before);
+    assert_eq!(rows(&local), []);
+    assert!(matches!(
+        preview(&local, &copy),
+        Err(StoreError::QuarantineUnionFull { .. })
+    ));
+
+    by_hand(&dir)
+        .execute(
+            "UPDATE quarantine SET until = ?1 WHERE apex = ?2",
+            params![NOW, apex("z000002")],
+        )
+        .unwrap();
+    merge(&local, &copy).unwrap();
+    let after = deadlines(&local);
+    assert_eq!(after.len(), MAX_QUARANTINE_ROWS);
+    assert_eq!(deadline_of(&local, "z000002"), None);
+    assert_eq!(deadline_of(&local, "old.test"), None);
+    assert_eq!(
+        deadline_of(&local, "new.test"),
+        Some(deadline("new.test", NOW + 100, Some(9), 2))
+    );
+    assert_eq!(
+        deadline_of(&local, "z000001"),
+        Some(deadline("z000001", NOW + 2_000, Some(9), 2))
+    );
+    assert_eq!(rows(&local), [served("w.test", 1, 1)]);
+}
+
+/// The union of the quarantine rows lies in the transaction of the merge: the preview gives the
+/// answer of the merge and leaves every quarantine row as it was, the passed one included, and a
+/// merge that fails later, through the seam or through an id with two fingerprints, writes none.
+/// The control: the next merge writes them.
+#[test]
+fn a_preview_or_a_failed_merge_leaves_the_quarantine_as_it_was() {
+    let (dir, local) = store();
+    let (copy_dir, copy) = copy_of(&local);
+    hold(&copy, &[served("a.test", 1, 1)]);
+    put_deadlines(
+        &dir,
+        &[
+            deadline("a.test", NOW + 50, Some(10), 1),
+            deadline("b.test", NOW, Some(10), 1),
+        ],
+    );
+    put_deadlines(
+        &copy_dir,
+        &[
+            deadline("a.test", NOW + 100, Some(20), 2),
+            deadline("c.test", NOW + 100, Some(20), 2),
+        ],
+    );
+    let before = deadlines(&local);
+    let preview = preview(&local, &copy).unwrap();
+    assert_eq!(deadlines(&local), before);
+
+    local.fail_next_write();
+    let failed = merge(&local, &copy);
+    assert!(
+        matches!(&failed, Err(StoreError::Failed { problem, .. }) if problem.contains("seam")),
+        "{failed:?}"
+    );
+    assert_eq!(deadlines(&local), before);
+
+    entry(
+        &dir,
+        0x77,
+        plain(1),
+        NOW - DAY,
+        ("applied", Some(NOW - DAY)),
+    );
+    entry(
+        &copy_dir,
+        0x77,
+        plain(2),
+        NOW - DAY,
+        ("applied", Some(NOW - DAY)),
+    );
+    assert!(matches!(
+        merge(&local, &copy),
+        Err(StoreError::WitnessCommandConflict { .. })
+    ));
+    assert_eq!(deadlines(&local), before);
+
+    by_hand(&copy_dir)
+        .execute("DELETE FROM applied", [])
+        .unwrap();
+    assert_eq!(merge(&local, &copy).unwrap(), preview);
+    assert_eq!(
+        deadlines(&local),
+        [
+            deadline("a.test", NOW + 100, Some(20), 2),
+            deadline("c.test", NOW + 100, Some(20), 2),
+        ]
+    );
+}
+
+/// The deadlines of the property test, around the time of the merge and far from it.
+const UNTILS: [i64; 7] = [
+    NOW - 1_000,
+    NOW - 1,
+    NOW,
+    NOW + 1,
+    NOW + 1_000,
+    NOW + 1_000_000,
+    NOW + u32::MAX as i64,
+];
+
+/// The EXPIRE values of the property test, the edges of the field included.
+const EXPIRES: [Option<u32>; 5] = [None, Some(0), Some(1), Some(604_800), Some(u32::MAX)];
+
+/// Over seeded apexes with a quarantine row on one side, on both or on neither, each before its
+/// deadline or past it, the union keeps no passed row and no row that no side holds before its
+/// deadline. A row that stays holds the latest deadline and the largest EXPIRE of the rows before
+/// their deadline, and the id of the command of a row with that deadline, the one of this node
+/// where both hold it. The loop counts the apexes with a row on both sides that each side wins,
+/// and those that a passed row leaves with none, so the sample reaches each case.
+#[test]
+fn every_union_keeps_the_later_deadline_and_the_larger_expire() {
+    let mut seeded = Seeded(0x7ad0_2026_1029_006a);
+    let (dir, local) = store();
+    let (copy_dir, copy) = copy_of(&local);
+    let mut cases = Vec::new();
+    let (mut locals, mut archived) = (Vec::new(), Vec::new());
+    for at in 0..4_000 {
+        let name = format!("q{at}.test");
+        let mut side = |command: u8| {
+            (!seeded.next().is_multiple_of(4))
+                .then(|| deadline(&name, seeded.pick(&UNTILS), seeded.pick(&EXPIRES), command))
+        };
+        let (here, there) = (side(1), side(2));
+        locals.extend(here.clone());
+        archived.extend(there.clone());
+        cases.push((name, here, there));
+    }
+    put_deadlines(&dir, &locals);
+    put_deadlines(&copy_dir, &archived);
+    merge(&local, &copy).unwrap();
+
+    let mut met = [0_usize; 3];
+    for (name, here, there) in cases {
+        let found = deadline_of(&local, &name);
+        let case = format!("{here:?} {there:?} -> {found:?}");
+        let standing: Vec<&QuarantineRow> = [here.as_ref(), there.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|row| row.until > NOW)
+            .collect();
+        let Some(found) = found else {
+            assert_eq!(standing, Vec::<&QuarantineRow>::new(), "{case}");
+            if here.is_some() || there.is_some() {
+                met[2] += 1;
+            }
+            continue;
+        };
+        assert!(found.until > NOW, "{case}");
+        assert!(
+            standing.iter().all(|row| row.until <= found.until),
+            "{case}"
+        );
+        assert!(
+            standing
+                .iter()
+                .all(|row| row.max_expire <= found.max_expire),
+            "{case}"
+        );
+        assert!(
+            standing.iter().any(|row| row.until == found.until),
+            "{case}"
+        );
+        assert!(
+            standing
+                .iter()
+                .any(|row| row.max_expire == found.max_expire),
+            "{case}"
+        );
+        let winner = standing
+            .iter()
+            .find(|row| row.until == found.until)
+            .unwrap();
+        assert_eq!(found.command, winner.command, "{case}");
+        if standing.len() == 2 {
+            met[usize::from(found.command[0] - 1)] += 1;
+        }
+    }
+    assert!(met.iter().all(|&count| count > 100), "{met:?}");
 }
 
 /// Write `writes` as one audited command at `now` into `store`, with the intent that the store
