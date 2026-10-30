@@ -28,6 +28,7 @@ pub mod tcp;
 pub mod telemetry;
 #[cfg(test)]
 mod testing;
+mod tickets;
 pub mod tls;
 pub mod udp;
 

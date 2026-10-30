@@ -526,8 +526,8 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       count, still ends it, and a wall clock set back does not keep it alive. A test holds the
       end by each clock alone. RFC 8446 gains a row at `partial`. DoT and DoH bound the chain of
       resumptions of section 4.6.1 with a limit in time, chosen in place of the count that the
-      section recommends, and keep early data off. DoQ and DoH3 do not bound the chain yet. The
-      client side of feature 04 follows rustls.
+      section recommends, and keep early data off. DoQ and DoH3 do not bound the chain yet, an open
+      line of `03-doq.md`. The client side of feature 04 follows rustls.
 - [x] Set the chain of a new ticket from the ticket that rustls resumed. rustls can take a ticket
       and then refuse it, for its server name or its cipher suite, and go on to a full handshake,
       and the ticket of that handshake kept the chain of the refused one. The line of the chain

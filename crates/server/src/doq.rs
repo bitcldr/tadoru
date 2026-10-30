@@ -841,23 +841,131 @@ mod tests {
         });
     }
 
-    /// A client that keeps its session tickets and asks for early data, trusting `root`.
-    fn resuming_client(root: rustls::pki_types::CertificateDer<'static>) -> quinn::Endpoint {
-        let mut tls = (*testing::client_trusting(root, &[b"doq"])).clone();
+    /// A client that keeps its session tickets and asks for early data, trusting `root`, with the
+    /// count of the certificates it checked. A resumed handshake sends no certificate, so the count
+    /// tells a resumption from a full handshake, as the server decided it.
+    fn resuming_client(
+        root: rustls::pki_types::CertificateDer<'static>,
+    ) -> (quinn::Endpoint, Arc<Checking>) {
+        let store = Arc::new(rustls::client::ClientSessionMemoryCache::new(256));
+        let checking = checking(root);
+        let (client, _) = resuming_client_of(None, store, &checking, None);
+        (client, checking)
+    }
+
+    /// A verifier that trusts `root` and counts the certificates it checks.
+    fn checking(root: rustls::pki_types::CertificateDer<'static>) -> Arc<Checking> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(root).unwrap();
+        let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()
+        .unwrap();
+        Arc::new(Checking {
+            inner,
+            checked: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// [`resuming_client`] with `suites` alone, in their order, where given, its sessions in
+    /// `store`, the verifier `checking` and the client certificates of `creds`, so two clients can
+    /// share one ticket: rustls offers a ticket only to a client of the verifier and the client
+    /// certificates that stored it.
+    fn resuming_client_of(
+        suites: Option<Vec<rustls::SupportedCipherSuite>>,
+        store: Arc<dyn rustls::client::ClientSessionStore>,
+        checking: &Arc<Checking>,
+        creds: Option<&Arc<dyn rustls::client::ResolvesClientCert>>,
+    ) -> (quinn::Endpoint, Arc<dyn rustls::client::ResolvesClientCert>) {
+        let mut provider = rustls::crypto::ring::default_provider();
+        if let Some(suites) = suites {
+            provider.cipher_suites = suites;
+        }
+        let provider = Arc::new(provider);
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::clone(checking) as _)
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"doq".to_vec()];
+        if let Some(creds) = creds {
+            tls.client_auth_cert_resolver = Arc::clone(creds);
+        }
+        let creds = Arc::clone(&tls.client_auth_cert_resolver);
+        tls.resumption = rustls::client::Resumption::store(store);
         tls.enable_early_data = true;
         let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
         let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
         client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
-        client
+        (client, creds)
     }
 
-    /// Connect once, ask one query, close, and connect again with the same client. Answer whether
-    /// the second attempt can send 0-RTT data. `ticketed` answers when the client has its ticket.
-    async fn tries_early_data(
+    /// The verifier of the client, with a count of the certificates it checked.
+    #[derive(Debug)]
+    struct Checking {
+        inner: Arc<rustls::client::WebPkiServerVerifier>,
+        checked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Checking {
+        fn checked(&self) -> usize {
+            self.checked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl rustls::client::danger::ServerCertVerifier for Checking {
+        fn verify_server_cert(
+            &self,
+            end_entity: &rustls::pki_types::CertificateDer<'_>,
+            intermediates: &[rustls::pki_types::CertificateDer<'_>],
+            server_name: &rustls::pki_types::ServerName<'_>,
+            ocsp_response: &[u8],
+            now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            self.checked
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls13_signature(message, cert, dss)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.inner.supported_verify_schemes()
+        }
+    }
+
+    /// Connect once, ask one query, and close, so the client holds a ticket. `ticketed` answers
+    /// when the client has it.
+    async fn hold_ticket(
         client: &quinn::Endpoint,
         address: SocketAddr,
         ticketed: impl Fn() -> bool,
-    ) -> bool {
+    ) {
         let first = client
             .connect(address, "example.test")
             .unwrap()
@@ -881,19 +989,37 @@ mod tests {
         // The ticket leaves the server before the client stores it, so give it one round trip.
         tokio::time::sleep(Duration::from_millis(50)).await;
         first.close(quinn::VarInt::from_u32(0), b"");
+    }
+
+    /// Connect again with the ticket of [`hold_ticket`]. Answer whether the client could send
+    /// 0-RTT data, with the connection once its handshake finished, or the error of a handshake
+    /// that failed. A failed handshake checks no certificate either, so the count of
+    /// [`Checking`] tells a resumption only beside a connection that works.
+    async fn connect_again(
+        client: &quinn::Endpoint,
+        address: SocketAddr,
+    ) -> Result<(bool, quinn::Connection), quinn::ConnectionError> {
         let connecting = client.connect(address, "example.test").unwrap();
-        match connecting.into_0rtt() {
+        let (early, connection) = match connecting.into_0rtt() {
             Ok((connection, accepted)) => {
-                // Finish the handshake before the close, as the other branch does.
-                let _ = tokio::time::timeout(Duration::from_secs(5), accepted).await;
-                connection.close(quinn::VarInt::from_u32(0), b"");
-                true
+                // The handshake goes on behind the 0-RTT data. It has finished once the server
+                // said whether it took the data.
+                tokio::time::timeout(Duration::from_secs(5), accepted)
+                    .await
+                    .map_err(|_| quinn::ConnectionError::TimedOut)?;
+                (true, connection)
             }
-            Err(connecting) => {
-                // Finish the handshake, which is where the server reads the ticket.
-                let _ = tokio::time::timeout(Duration::from_secs(5), connecting).await;
-                false
-            }
+            // The handshake, which is where the server reads the ticket.
+            Err(connecting) => (
+                false,
+                tokio::time::timeout(Duration::from_secs(5), connecting)
+                    .await
+                    .map_err(|_| quinn::ConnectionError::TimedOut)??,
+            ),
+        };
+        match connection.close_reason() {
+            Some(error) => Err(error),
+            None => Ok((early, connection)),
         }
     }
 
@@ -956,15 +1082,108 @@ mod tests {
         }
     }
 
+    /// Connect `client` to `address`, ask one query, wait for the ticket, and close.
+    async fn ask_once(client: &quinn::Endpoint, address: SocketAddr, counting: &Counting) {
+        let connection = client
+            .connect(address, "example.test")
+            .unwrap()
+            .await
+            .unwrap();
+        ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
+        for _ in 0..100 {
+            if counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // The ticket leaves the server before the client stores it, so give it a round trip.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        connection.close(quinn::VarInt::from_u32(0), b"");
+    }
+
+    /// A DoQ endpoint whose tickets come from `keys`, counted, on loopback.
+    fn ticketed_endpoint(
+        certified: rustls::sign::CertifiedKey,
+        keys: &quic::TicketKeys,
+    ) -> (SocketAddr, Arc<Counting>) {
+        let mut tls = quic::tls_config_with(certified, Protocol::Doq, keys).unwrap();
+        let counting = Arc::new(Counting {
+            inner: Arc::clone(&tls.ticketer),
+            issued: std::sync::atomic::AtomicUsize::new(0),
+            resumed: std::sync::atomic::AtomicUsize::new(0),
+        });
+        tls.ticketer = counting.clone();
+        let tuning = quic::Tuning {
+            idle_timeout: Duration::from_secs(30),
+            max_streams: 100,
+            backlog: 256,
+        };
+        let crypto =
+            Arc::new(quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(tls)).unwrap());
+        let address = serving_on(
+            quic::server_config(crypto, tuning, Protocol::Doq),
+            service(),
+            READ_TIMEOUT,
+        );
+        (address, counting)
+    }
+
+    /// A DoQ client resumes its ticket 11 hours after the key that sealed it was made, and makes
+    /// a full handshake at 12, through quinn (ADR-305). The client counts the certificates it
+    /// checks, and a resumed handshake sends none, so the count shows what the server decided.
+    #[tokio::test]
+    async fn a_doq_ticket_resumes_inside_12_hours_of_its_key_and_not_after() {
+        for (hours, resumes) in [(11, true), (12, false)] {
+            let (certified, root) = testing::another_certified();
+            let keys = quic::TicketKeys::new();
+            let (address, counting) = ticketed_endpoint(certified, &keys);
+            let (client, checking) = resuming_client(root);
+            ask_once(&client, address, &counting).await;
+            assert_eq!(checking.checked(), 1, "the first handshake was not full");
+            keys.tickets().advance(Duration::from_secs(hours * 3600));
+            ask_once(&client, address, &counting).await;
+            assert_eq!(checking.checked() == 1, resumes, "{hours}");
+        }
+    }
+
+    /// A ticket that the server opens is not a resumption. The second client offers the ticket of
+    /// the first with ChaCha20 first, so rustls opens it, refuses it for its cipher suite, and
+    /// makes a full handshake: the count of opened tickets rises, and the client checks the
+    /// certificate again. So the tests read the certificate checks, and not that count.
+    #[tokio::test]
+    async fn an_opened_ticket_that_rustls_refuses_is_a_full_handshake() {
+        let (certified, root) = testing::another_certified();
+        let keys = quic::TicketKeys::new();
+        let (address, counting) = ticketed_endpoint(certified, &keys);
+        let store: Arc<dyn rustls::client::ClientSessionStore> =
+            Arc::new(rustls::client::ClientSessionMemoryCache::new(256));
+        let aes = rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
+        let chacha = rustls::crypto::ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256;
+        let checking = checking(root);
+        let (first, creds) =
+            resuming_client_of(Some(vec![aes]), Arc::clone(&store), &checking, None);
+        ask_once(&first, address, &counting).await;
+        assert_eq!(checking.checked(), 1);
+        let (second, _) =
+            resuming_client_of(Some(vec![chacha, aes]), store, &checking, Some(&creds));
+        ask_once(&second, address, &counting).await;
+        assert!(
+            counting.resumed.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "the server opened no ticket, so the test proves nothing"
+        );
+        assert_eq!(checking.checked(), 2, "the refused ticket resumed");
+    }
+
     /// A resumed session gets no 0-RTT: a DoQ endpoint allows no early data, so the client sends
     /// its query after the handshake, and it is answered. Two settings close it: early data is
     /// off, and the session comes back in a ticket, which rustls never lets carry early data.
     /// 0-RTT data comes from an address that nothing proved, which is the reflection the
     /// encrypted access list relies on the handshake to stop (`03-doq.md`).
     ///
-    /// The ticketer of the endpoint counts the tickets it reads back, so the test knows the second
-    /// connection resumed. The control is an endpoint with early data on and tickets off. A client
-    /// set up the same way sends 0-RTT there, so the refusal comes from the server.
+    /// The client counts the certificates it checks, and a resumed handshake sends none, so the
+    /// test knows the second connection resumed as the server decided it. The control is an
+    /// endpoint with early data on and tickets off. A client set up the same way sends 0-RTT
+    /// there, so the refusal comes from the server.
     #[tokio::test]
     async fn a_resumed_session_gets_no_early_data() {
         let (certified, root) = testing::another_certified();
@@ -987,21 +1206,18 @@ mod tests {
             service(),
             READ_TIMEOUT,
         );
-        let client = resuming_client(root);
+        let (client, checking) = resuming_client(root);
         let issued = || counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0;
-        assert!(
-            !tries_early_data(&client, address, issued).await,
-            "the endpoint took early data"
-        );
-        assert!(
-            counting.resumed.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        hold_ticket(&client, address, issued).await;
+        let (early, connection) = connect_again(&client, address)
+            .await
+            .expect("the second handshake failed, so the test proves nothing");
+        assert!(!early, "the endpoint took early data");
+        assert_eq!(
+            checking.checked(),
+            1,
             "the second connection did not resume, so the test proves nothing"
         );
-        let connection = client
-            .connect(address, "example.test")
-            .unwrap()
-            .await
-            .unwrap();
         let answer = ask(&connection, &frame(&query(0)).unwrap()).await.unwrap();
         assert!(unframe(&answer).is_ok());
 
@@ -1034,12 +1250,71 @@ mod tests {
             }
         });
         // The session store has no hook to count, so the control waits a moment for its session.
-        let client = resuming_client(root);
+        let (client, _) = resuming_client(root);
         let stored = std::sync::atomic::AtomicBool::new(false);
         let waited = || stored.swap(true, std::sync::atomic::Ordering::SeqCst);
+        let address = open.local_addr().unwrap();
+        hold_ticket(&client, address, waited).await;
+        let (early, _connection) = connect_again(&client, address)
+            .await
+            .expect("the second handshake of the control failed");
         assert!(
-            tries_early_data(&client, open.local_addr().unwrap(), waited).await,
+            early,
             "the control took no early data, so the client cannot try it"
+        );
+    }
+
+    /// A second handshake that fails checks no certificate either, so the count of certificate
+    /// checks alone reads it as a resumption, and [`connect_again`] answers its error instead of
+    /// a connection. The endpoint issues the ticket and then offers another ALPN token alone, so
+    /// the handshake that offers the ticket fails.
+    #[tokio::test]
+    async fn a_second_handshake_that_fails_is_no_resumption() {
+        let (certified, root) = testing::another_certified();
+        let mut tls = quic::tls_config(certified.clone(), Protocol::Doq).unwrap();
+        let counting = Arc::new(Counting {
+            inner: Arc::clone(&tls.ticketer),
+            issued: std::sync::atomic::AtomicUsize::new(0),
+            resumed: std::sync::atomic::AtomicUsize::new(0),
+        });
+        tls.ticketer = counting.clone();
+        let mut refusing = quic::tls_config(certified, Protocol::Doq).unwrap();
+        refusing.alpn_protocols = vec![b"other".to_vec()];
+        let tuning = quic::Tuning {
+            idle_timeout: Duration::from_secs(30),
+            max_streams: 100,
+            backlog: 256,
+        };
+        let config = |tls: rustls::ServerConfig| {
+            let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(Arc::new(tls)).unwrap();
+            quic::server_config(Arc::new(crypto), tuning, Protocol::Doq)
+        };
+        let endpoint =
+            quinn::Endpoint::server(config(tls), "127.0.0.1:0".parse().unwrap()).unwrap();
+        let accepting = endpoint.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accepting.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(connection) = incoming.await {
+                        connection.closed().await;
+                    }
+                });
+            }
+        });
+        let address = endpoint.local_addr().unwrap();
+        let (client, checking) = resuming_client(root);
+        let issued = || counting.issued.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        hold_ticket(&client, address, issued).await;
+        assert_eq!(checking.checked(), 1);
+        endpoint.set_server_config(Some(config(refusing)));
+        assert!(
+            connect_again(&client, address).await.is_err(),
+            "the handshake that offered the ticket finished"
+        );
+        assert_eq!(
+            checking.checked(),
+            1,
+            "the failed handshake checked a certificate, so the count would tell it apart"
         );
     }
 

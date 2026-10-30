@@ -201,11 +201,12 @@ impl Quic {
 
 impl Configurations {
     /// Every configuration from one key. The key passed the checks of `certificates.rs`, so what
-    /// fails here is rustls itself, such as a ticketer it cannot make.
+    /// fails here is rustls itself. DoQ and DoH3 share one set of ticket keys (ADR-305).
     fn of(key: rustls::sign::CertifiedKey) -> Result<Self, String> {
         let failed = |error: rustls::Error| format!("cannot build the TLS configuration: {error}");
+        let keys = server::quic::TicketKeys::new();
         let quic = |protocol| {
-            server::quic::crypto(key.clone(), protocol)
+            server::quic::crypto_with(key.clone(), protocol, &keys)
                 .map_err(|error| format!("cannot build the QUIC TLS configuration: {error}"))
         };
         Ok(Self {
@@ -2908,6 +2909,233 @@ pub(crate) mod tests {
         listeners.commit(&other, &service);
         assert_eq!(leaf_over_quic(address).await, Some(made(1).leaf.clone()));
         endpoint.close(quinn::VarInt::from_u32(0), b"");
+    }
+
+    /// DoQ and DoH3 of one certificate share their ticket keys as `Configurations::of` builds
+    /// them (ADR-305): a ticket that the DoQ endpoint issued resumes on the DoH3 endpoint. The
+    /// client counts the certificates it checks, and a resumed handshake sends none. The control
+    /// serves DoH3 from a second build of the same key, whose keys are its own, so the same
+    /// ticket, offered there, ends in a full handshake.
+    #[tokio::test]
+    async fn doq_and_doh3_of_one_certificate_share_their_ticket_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let snapshot = serving_tls(1, free_address(), &[free_address()], &chain, &key);
+        for shared in [true, false] {
+            let built = Configurations::of(loaded(&snapshot).unwrap().key).unwrap();
+            let apart = Configurations::of(loaded(&snapshot).unwrap().key).unwrap();
+            let doh3 = if shared { &built } else { &apart };
+            let doq = quic_on(built.quic.of(server::quic::Protocol::Doq));
+            let http3 = quic_on(doh3.quic.of(server::quic::Protocol::Http3));
+
+            let store = Arc::new(Tickets::default());
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(made(0).leaf.clone()).unwrap();
+            let checking = Arc::new(Checking {
+                inner: rustls::client::WebPkiServerVerifier::builder_with_provider(
+                    Arc::new(roots),
+                    Arc::new(rustls::crypto::ring::default_provider()),
+                )
+                .build()
+                .unwrap(),
+                checked: std::sync::atomic::AtomicUsize::new(0),
+            });
+            // rustls offers a ticket only to a client of the verifier and the client certificates
+            // that stored it, so the two clients share both.
+            let mut resolver = None;
+            let mut client_of = |alpn: &[u8]| {
+                let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::clone(&checking) as _)
+                .with_no_client_auth();
+                tls.client_auth_cert_resolver = Arc::clone(
+                    resolver.get_or_insert_with(|| Arc::clone(&tls.client_auth_cert_resolver)),
+                );
+                tls.alpn_protocols = vec![alpn.to_vec()];
+                tls.resumption = rustls::client::Resumption::store(Arc::clone(&store) as _);
+                let quic = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+                let mut client = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+                client.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+                client
+            };
+            let doq_client = client_of(b"doq");
+            let http3_client = client_of(b"h3");
+
+            let first = doq_client
+                .connect(doq.local_addr().unwrap(), "dns.example.test")
+                .unwrap()
+                .await
+                .unwrap();
+            for _ in 0..200 {
+                if store.inserted.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            first.close(quinn::VarInt::from_u32(0), b"");
+            assert_eq!(checking.checked(), 1);
+            let second = http3_client
+                .connect(http3.local_addr().unwrap(), "dns.example.test")
+                .unwrap()
+                .await
+                .expect("the DoH3 handshake failed");
+            assert_eq!(
+                store.offered.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "the client offered no ticket, so the test proves nothing"
+            );
+            assert_eq!(checking.checked() == 1, shared, "shared {shared}");
+            second.close(quinn::VarInt::from_u32(0), b"");
+            for endpoint in [doq, http3] {
+                endpoint.close(quinn::VarInt::from_u32(0), b"");
+            }
+        }
+    }
+
+    /// A QUIC endpoint on loopback that serves `crypto` and holds each connection until its
+    /// client closes it.
+    fn quic_on(crypto: Arc<quinn::crypto::rustls::QuicServerConfig>) -> quinn::Endpoint {
+        let config = quinn::ServerConfig::with_crypto(crypto);
+        let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let accepting = endpoint.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = accepting.accept().await {
+                tokio::spawn(async move {
+                    if let Ok(connection) = incoming.await {
+                        connection.closed().await;
+                    }
+                });
+            }
+        });
+        endpoint
+    }
+
+    /// A verifier of the client that counts the certificates it checks.
+    #[derive(Debug)]
+    struct Checking {
+        inner: Arc<rustls::client::WebPkiServerVerifier>,
+        checked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Checking {
+        fn checked(&self) -> usize {
+            self.checked.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl rustls::client::danger::ServerCertVerifier for Checking {
+        fn verify_server_cert(
+            &self,
+            end_entity: &rustls::pki_types::CertificateDer<'_>,
+            intermediates: &[rustls::pki_types::CertificateDer<'_>],
+            server_name: &rustls::pki_types::ServerName<'_>,
+            ocsp_response: &[u8],
+            now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            self.checked
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.verify_server_cert(
+                end_entity,
+                intermediates,
+                server_name,
+                ocsp_response,
+                now,
+            )
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls12_signature(message, cert, dss)
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            self.inner.verify_tls13_signature(message, cert, dss)
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.inner.supported_verify_schemes()
+        }
+    }
+
+    /// The session store of a client, with a count of the tickets it stored and of the ones it
+    /// gave to a handshake to offer.
+    #[derive(Debug)]
+    struct Tickets {
+        inner: rustls::client::ClientSessionMemoryCache,
+        inserted: std::sync::atomic::AtomicUsize,
+        offered: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Default for Tickets {
+        fn default() -> Self {
+            Self {
+                inner: rustls::client::ClientSessionMemoryCache::new(16),
+                inserted: std::sync::atomic::AtomicUsize::new(0),
+                offered: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl rustls::client::ClientSessionStore for Tickets {
+        fn set_kx_hint(
+            &self,
+            name: rustls::pki_types::ServerName<'static>,
+            group: rustls::NamedGroup,
+        ) {
+            self.inner.set_kx_hint(name, group);
+        }
+        fn kx_hint(&self, name: &rustls::pki_types::ServerName<'_>) -> Option<rustls::NamedGroup> {
+            self.inner.kx_hint(name)
+        }
+        fn set_tls12_session(
+            &self,
+            name: rustls::pki_types::ServerName<'static>,
+            value: rustls::client::Tls12ClientSessionValue,
+        ) {
+            self.inner.set_tls12_session(name, value);
+        }
+        fn tls12_session(
+            &self,
+            name: &rustls::pki_types::ServerName<'_>,
+        ) -> Option<rustls::client::Tls12ClientSessionValue> {
+            self.inner.tls12_session(name)
+        }
+        fn remove_tls12_session(&self, name: &rustls::pki_types::ServerName<'static>) {
+            self.inner.remove_tls12_session(name);
+        }
+        fn insert_tls13_ticket(
+            &self,
+            name: rustls::pki_types::ServerName<'static>,
+            value: rustls::client::Tls13ClientSessionValue,
+        ) {
+            self.inserted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.insert_tls13_ticket(name, value);
+        }
+        fn take_tls13_ticket(
+            &self,
+            name: &rustls::pki_types::ServerName<'static>,
+        ) -> Option<rustls::client::Tls13ClientSessionValue> {
+            let ticket = self.inner.take_tls13_ticket(name);
+            if ticket.is_some() {
+                self.offered
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            ticket
+        }
     }
 
     /// The leaf a DoQ endpoint at this address presents, to a client that trusts both

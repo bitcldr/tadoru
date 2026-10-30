@@ -206,17 +206,19 @@ pub(crate) fn config_offering(
     })
 }
 
-/// The TLS configuration of a QUIC endpoint, limited to `versions`, with tickets from the ring
-/// ticketer, which changes its key every six hours (`08-encrypted-transports/03-doq.md`). rustls
-/// takes early data only from its store of sessions, so these tickets keep 0-RTT off a second
-/// time.
+/// The TLS configuration of a QUIC endpoint, limited to `versions`, with tickets from `ticketer`,
+/// whose keys each seal for 6 hours and open for 12 after they were made, by either clock
+/// (`crate::tickets`, ADR-305). rustls takes early data only from its store of sessions, so these
+/// tickets keep 0-RTT off a second time (`08-encrypted-transports/03-doq.md`).
 pub(crate) fn config_of_versions(
     certified: CertifiedKey,
     alpn: Vec<Vec<u8>>,
     versions: &[&'static rustls::SupportedProtocolVersion],
+    ticketer: Arc<dyn rustls::server::ProducesTickets>,
 ) -> Result<ServerConfig, rustls::Error> {
     let mut config = base_config(certified, alpn, versions)?;
-    config.ticketer = rustls::crypto::ring::Ticketer::new()?;
+    config.ticketer = ticketer;
+    debug_assert!(config.ticketer.enabled(), "a ticket holds its own secret");
     Ok(config)
 }
 
