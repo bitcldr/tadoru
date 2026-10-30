@@ -61,12 +61,38 @@ pub enum Heard {
 pub struct Probe {
     pub(crate) upstream: usize,
     claim: u16,
+    /// The end of the rest, or of the last lease, before the claim, which a release puts back.
+    was: u32,
+    /// The lease of the route this probe took, where every upstream of the route rests.
+    pub(crate) route: Option<Lease>,
 }
 
 impl Probe {
-    pub(crate) const fn new(upstream: usize, claim: u16) -> Self {
-        Self { upstream, claim }
+    pub(crate) const fn new(upstream: usize, claim: u16, was: u32) -> Self {
+        Self {
+            upstream,
+            claim,
+            was,
+            route: None,
+        }
     }
+
+    /// The same, holding `route`, the lease of the one probe of a route whose every upstream rests.
+    #[must_use]
+    pub(crate) const fn with_route(self, route: Lease) -> Self {
+        Self {
+            route: Some(route),
+            ..self
+        }
+    }
+}
+
+/// The lease of the one probe of a route whose every upstream rests, in seconds after the start of
+/// the health: the end of the lease before it was taken, and the end it wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Lease {
+    pub(crate) was: u32,
+    pub(crate) until: u32,
 }
 
 /// The rest of one upstream.
@@ -104,6 +130,18 @@ impl Rest {
             | ((u64::from(self.level) & layout::LEVEL_MASK) << layout::LEVEL_SHIFT)
             | (u64::from(self.suspect) << layout::SUSPECT_SHIFT)
             | (u64::from(self.claim) << layout::CLAIM_SHIFT)
+    }
+
+    /// A rest of `level` that ended at second 0, which a probe is due. For a test.
+    #[cfg(test)]
+    pub(crate) const fn over(level: u8) -> Self {
+        Self {
+            until: 0,
+            quiet: 0,
+            level,
+            suspect: false,
+            claim: 0,
+        }
     }
 
     /// Whether the upstream rests at `now`, a probe's lease included. A suspect upstream does not.
@@ -186,6 +224,20 @@ impl Rest {
         }
     }
 
+    /// The rest with the claim of `probe` given back, where the upstream still holds it: the end it
+    /// had before the claim, so the probe is due again at once. The number of the claim stays, so
+    /// the claim given back is never live again. `None` where the claim moved on, or a reply ended
+    /// the rest. A probe that was cancelled, or that could not be sent, gives its claim back
+    /// (R-UF2-001).
+    #[must_use]
+    pub(crate) fn released(self, probe: Probe) -> Option<Self> {
+        let held = self.claim != 0 && self.claim == probe.claim && (self.suspect || self.level > 0);
+        held.then_some(Self {
+            until: probe.was,
+            ..self
+        })
+    }
+
     /// The claim of the probe at `now`, holding the upstream for `lease` seconds, where it is due.
     /// The level and the suspicion stay: a claim says nothing about the upstream.
     #[must_use]
@@ -221,7 +273,7 @@ mod tests {
     }
 
     fn probe_of(rest: Rest) -> Heard {
-        Heard::Silence(Some(Probe::new(0, rest.claim)))
+        Heard::Silence(Some(Probe::new(0, rest.claim, 0)))
     }
 
     /// The probe of `rest` at `now`, claimed, and silent.
@@ -309,6 +361,47 @@ mod tests {
             again.after(probe_of(second), 66),
             again,
             "a claim before the reply"
+        );
+    }
+
+    /// A claim given back frees the upstream at once, at the same level and suspicion, and with
+    /// the end it had before the claim. Its number stays, so the next claim has a new one. Only the
+    /// probe that holds the claim gives it back: an old probe, or one after a reply, gives nothing
+    /// back. Break: give a claim back whatever its number, and the old probe frees the new claim.
+    #[test]
+    fn only_the_probe_that_holds_a_claim_gives_it_back() {
+        let due = failed_probe(silent(3, Rest::default(), 0), 0);
+        let first = due.claimed(60, 3).expect("due");
+        let probe = Probe::new(0, first.claim, due.until);
+        let back = first.released(probe).expect("it holds the claim");
+        assert_eq!(
+            back,
+            Rest {
+                claim: first.claim,
+                ..due
+            },
+            "as before the claim"
+        );
+        assert!(back.due(60) && !back.resting(60), "free at once");
+        let second = back.claimed(60, 3).expect("claimed again");
+        assert_ne!(second.claim, first.claim);
+        assert_eq!(second.released(probe), None, "an old probe");
+        assert_eq!(
+            second.after(Heard::Reply, 61).released(probe),
+            None,
+            "after a reply"
+        );
+
+        let suspect = silent(3, Rest::default(), 7);
+        let claimed = suspect.claimed(7, 3).expect("a suspect is due");
+        let back = claimed.released(Probe::new(0, claimed.claim, suspect.until));
+        assert_eq!(
+            back,
+            Some(Rest {
+                claim: claimed.claim,
+                ..suspect
+            }),
+            "a suspect too"
         );
     }
 

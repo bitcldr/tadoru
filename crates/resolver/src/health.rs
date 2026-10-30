@@ -18,8 +18,8 @@ use std::time::Duration;
 use metrics::{counter, histogram};
 use tokio::time::Instant;
 
-use crate::rest::Rest;
 pub use crate::rest::{Heard, Probe};
+use crate::rest::{Lease, Rest};
 use crate::telemetry;
 use crate::upstream::Upstream;
 
@@ -133,6 +133,15 @@ impl UpstreamHealth {
     /// The route the log lines and the counter of a rest name.
     pub fn route(&self) -> &str {
         &self.route
+    }
+
+    /// Put `rest` in the word of `upstream`, so a test starts from a rest that is over without
+    /// moving the clock.
+    #[cfg(test)]
+    pub(crate) fn put(&self, upstream: usize, rest: Rest) {
+        if let Some(cell) = self.rests.get(upstream) {
+            cell.store(rest.bits(), Ordering::Relaxed);
+        }
     }
 
     /// How far one measurement moves an average, in hundredths.
@@ -293,7 +302,7 @@ impl UpstreamHealth {
             {
                 return Some(Order {
                     upstreams: Vec::new(),
-                    probe: Some(probe),
+                    probe: Some(probe.with_route(held)),
                 });
             }
             // Nothing was left to claim: the rests moved since they were read. The lease of the
@@ -306,7 +315,7 @@ impl UpstreamHealth {
 
     /// Take the one probe of a route whose every upstream rests, for `lease` from `now`. Answers
     /// the lease taken, or `None` where another probe of the route is out.
-    fn lease_route(&self, now: Instant, lease: Duration) -> Option<(u32, u32)> {
+    fn lease_route(&self, now: Instant, lease: Duration) -> Option<Lease> {
         let at = self.seconds(now);
         let until = at.saturating_add(lease_seconds(lease));
         self.probe_lease
@@ -314,14 +323,41 @@ impl UpstreamHealth {
                 (held <= at).then_some(until)
             })
             .ok()
-            .map(|was| (was, until))
+            .map(|was| Lease { was, until })
     }
 
     /// Give back the lease `held`, which [`Self::lease_route`] took, where nobody took another.
-    fn release_route(&self, (was, until): (u32, u32)) {
-        let _ = self
-            .probe_lease
-            .compare_exchange(until, was, Ordering::Relaxed, Ordering::Relaxed);
+    fn release_route(&self, held: Lease) {
+        let _ = self.probe_lease.compare_exchange(
+            held.until,
+            held.was,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Give back the claims of `probe`, a probe that was cancelled or could not be sent, so the
+    /// next resolution sends it at once: the claim of its upstream, where the upstream still holds
+    /// it, and then the lease of the route, where the probe took one. The level and the suspicion
+    /// stay. Without this, a probe that the budget, the sockets or the deadline of one resolution
+    /// kept from leaving held the route for a whole lease, and every other question of the route
+    /// failed `resting` meanwhile (R-UF2-001).
+    ///
+    /// Where the upstream no longer holds the claim, nothing goes back. Two leases of the route
+    /// taken in one second are the same two numbers, so a probe whose claim moved on would give
+    /// back the lease of the probe after it.
+    pub(crate) fn release(&self, probe: Probe) {
+        let Some(cell) = self.rests.get(probe.upstream) else {
+            return;
+        };
+        let freed = cell
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                Rest::from_bits(bits).released(probe).map(Rest::bits)
+            })
+            .is_ok();
+        if let (true, Some(held)) = (freed, probe.route) {
+            self.release_route(held);
+        }
     }
 
     /// Record how long an answer took.
@@ -512,12 +548,12 @@ impl UpstreamHealth {
         let Some(cell) = self.rests.get(upstream) else {
             return Ok(None);
         };
-        let Some(claimed) = Rest::from_bits(seen).claimed(self.seconds(now), lease_seconds(lease))
-        else {
+        let before = Rest::from_bits(seen);
+        let Some(claimed) = before.claimed(self.seconds(now), lease_seconds(lease)) else {
             return Ok(None);
         };
         cell.compare_exchange(seen, claimed.bits(), Ordering::Relaxed, Ordering::Relaxed)
-            .map(|_| Some(Probe::new(upstream, claimed.claim_number())))
+            .map(|_| Some(Probe::new(upstream, claimed.claim_number(), before.until())))
     }
 
     /// The rest of `upstream`, or a healthy one where it is out of range.
@@ -1143,6 +1179,45 @@ mod tests {
         assert!(
             health.order(&list, at(&health, 65), LEASE).is_some(),
             "the lease ran out"
+        );
+    }
+
+    /// A probe given back frees its upstream and the lease of its route, so the next order of a
+    /// route at rest claims the probe again. A second give-back of the same probe, after another
+    /// resolution claimed it again, frees nothing, the lease of the route included (R-UF2-001).
+    /// Break: skip the lease of the route in `release`, and the next order finds the probe out.
+    /// Break: give the lease of the route back whether or not the claim went back, and the stale
+    /// give-back frees the lease of the new probe.
+    #[test]
+    fn a_probe_given_back_frees_its_upstream_and_its_route() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        rested(&health, 0, 0);
+        rested(&health, 1, 0);
+        let now = at(&health, 61);
+        let first = health
+            .order(&list, now, LEASE)
+            .and_then(|order| order.probe)
+            .expect("the probe");
+        assert_eq!(health.order(&list, now, LEASE), None, "it is out");
+        health.release(first);
+        let second = health
+            .order(&list, now, LEASE)
+            .and_then(|order| order.probe)
+            .expect("given back, it goes again");
+        assert_eq!(
+            second.upstream, first.upstream,
+            "the one that waited longest"
+        );
+        health.release(first);
+        assert!(
+            health.resting(second.upstream, now),
+            "the stale give-back left the new claim"
+        );
+        assert_eq!(
+            health.order(&list, now, LEASE),
+            None,
+            "and the route's lease"
         );
     }
 
