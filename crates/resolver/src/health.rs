@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use metrics::{counter, histogram};
+use tokio::time::Instant;
 
+use crate::rest::Rest;
+pub use crate::rest::{Heard, Probe};
 use crate::telemetry;
 use crate::upstream::Upstream;
 
@@ -67,6 +70,14 @@ pub struct UpstreamHealth {
     /// How far one measurement moves an average, in hundredths. Fixed at
     /// construction, so the read path does not synchronize on it.
     alpha: u64,
+    /// The rest of each upstream, one word each, in the order the upstreams were given
+    /// ([`crate::rest`]). Per upstream rather than per address: every configured upstream holds one
+    /// address, and the rest is about the destination an operator wrote. Written with a
+    /// compare-and-swap that retries until it wins, because a lost update here loses a rest or the
+    /// answer that ended one.
+    rests: Vec<AtomicU64>,
+    /// The instant the rests count their seconds from.
+    base: Instant,
 }
 
 impl UpstreamHealth {
@@ -86,6 +97,8 @@ impl UpstreamHealth {
             choices: AtomicU64::new(0),
             explores: AtomicU64::new(0),
             alpha: DEFAULT_ALPHA_PERCENT,
+            rests: (0..upstreams.len()).map(|_| AtomicU64::new(0)).collect(),
+            base: Instant::now(),
         }
     }
 
@@ -229,6 +242,82 @@ impl UpstreamHealth {
             "protocol" => protocol,
         )
         .increment(1);
+    }
+
+    /// Record what one attempt against `upstream` heard, for its rest, at `now`. Answers the rest
+    /// before and after, which is what a log line of a change reads.
+    ///
+    /// A reply of any kind ends the rest. Three silent attempts in a row make the upstream suspect,
+    /// and only the server's own probe that holds the claim starts a rest or lengthens one. A probe of another upstream is no probe here.
+    pub fn heard(&self, upstream: usize, heard: Heard, now: Instant) -> (Rest, Rest) {
+        let Some(cell) = self.rests.get(upstream) else {
+            return (Rest::default(), Rest::default());
+        };
+        let heard = match heard {
+            Heard::Silence(Some(probe)) if probe.upstream != upstream => Heard::Silence(None),
+            heard => heard,
+        };
+        let at = self.seconds(now);
+        let before = cell
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                Some(Rest::from_bits(bits).after(heard, at).bits())
+            })
+            .unwrap_or_else(|bits| bits);
+        let before = Rest::from_bits(before);
+        (before, before.after(heard, at))
+    }
+
+    /// Whether `upstream` rests at `now`, the lease of a probe included.
+    pub fn resting(&self, upstream: usize, now: Instant) -> bool {
+        self.rest(upstream).resting(self.seconds(now))
+    }
+
+    /// Claim the probe of `upstream` at `now`, where it is suspect or its rest is over, and nobody
+    /// probes it, for `lease`: the time its attempt may take. Its level stays, so a probe that is
+    /// cancelled, or that sends nothing, settles nothing, and the next one claims it when the
+    /// lease runs out.
+    pub fn claim(&self, upstream: usize, now: Instant, lease: Duration) -> Option<Probe> {
+        let mut seen = self.rests.get(upstream)?.load(Ordering::Relaxed);
+        loop {
+            match self.claim_step(upstream, seen, now, lease) {
+                Ok(probe) => return probe,
+                Err(current) => seen = current,
+            }
+        }
+    }
+
+    /// One compare-and-swap of a claim, from the word `seen`. `Err` carries the word another
+    /// writer left, to try again from. Split from [`Self::claim`] so a test can run two claims in
+    /// a fixed interleaving.
+    fn claim_step(
+        &self,
+        upstream: usize,
+        seen: u64,
+        now: Instant,
+        lease: Duration,
+    ) -> Result<Option<Probe>, u64> {
+        let Some(cell) = self.rests.get(upstream) else {
+            return Ok(None);
+        };
+        // Whole seconds, rounded up, and one more, so a lease never ends while its attempt waits.
+        let lease = u32::try_from(lease.as_secs().saturating_add(2)).unwrap_or(u32::MAX);
+        let Some(claimed) = Rest::from_bits(seen).claimed(self.seconds(now), lease) else {
+            return Ok(None);
+        };
+        cell.compare_exchange(seen, claimed.bits(), Ordering::Relaxed, Ordering::Relaxed)
+            .map(|_| Some(Probe::new(upstream, claimed.claim_number())))
+    }
+
+    /// The rest of `upstream`, or a healthy one where it is out of range.
+    fn rest(&self, upstream: usize) -> Rest {
+        self.rests.get(upstream).map_or_else(Rest::default, |cell| {
+            Rest::from_bits(cell.load(Ordering::Relaxed))
+        })
+    }
+
+    /// Whole seconds from the start of this health to `now`.
+    fn seconds(&self, now: Instant) -> u32 {
+        u32::try_from(now.saturating_duration_since(self.base).as_secs()).unwrap_or(u32::MAX)
     }
 
     /// The smoothed round-trip time of an upstream, or `None` when none of its
