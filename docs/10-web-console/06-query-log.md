@@ -131,6 +131,27 @@ gives up on the open rolls the copy back, and the next start copies again from t
 leaves the frames of the copy in the write-ahead log with no commit, and SQLite skips them when it
 opens the file again.
 
+#### Before the copy
+
+`open.rs` lets a store prepare each step of a migration before its transaction begins. A refusal
+there leaves the file at the version it was, with nothing written, and the open answers that
+refusal. The query log is `Failed` for this run of the server, its routes answer 503 `unavailable`,
+and each row counts as `log_off`. The server answers DNS all the same, and the next start checks
+again. The query log prepares the step of migration 10, in `telemetry/room.rs`:
+
+1. **What depends on `queries`.** The copy drops the old table. So the step is refused where
+   `sqlite_master` holds a trigger or an index on `queries` other than its three indexes, a view or
+   a trigger whose text names `queries`, a foreign key to it, or a table `queries_new`. No build
+   makes any of them, so each is a hand edit. The refusal is `MigrationFailed` for version 10, and
+   it names the object. The match on the text is broad on purpose: a refusal that names the object
+   costs less than a copy that breaks it.
+
+Before any refusal, the prepare reads the version again. It runs before the lock of the step, so
+another opener can have made version 10 meanwhile. Then it answers `Ok`, and the step finds the
+work done under its lock.
+
+The names in the check of the objects compare without case, as SQLite compares names.
+
 `stats_watermark.folded_rowid` keeps its name and now reads `id`. Every statement that reads `rowid`
 of `queries` reads `id`.
 
@@ -485,7 +506,7 @@ what it adds too.
 - [x] Migration 10: `queries` rebuilt with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with the
       identifiers kept and `lower(name)`. The sequence is set to the larger of `MAX(id)` and the
       watermark, and a watermark past every row is repaired. The folding reads `id`.
-- [ ] The prepare of migration 10: a hook in `open.rs` before each step, and an object that depends
+- [x] The prepare of migration 10: a hook in `open.rs` before each step, and an object that depends
       on `queries` stops the step. The log is off for the run.
 - [ ] The room check of migration 10: free space below twice the table and its indexes and a margin
       stops the step, with `NoRoom`. The sort's temporary files are not checked, and the manual says

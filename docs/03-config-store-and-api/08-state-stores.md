@@ -107,6 +107,12 @@ first and then find the work done. So a second opener can wait up to 10 minutes 
 connection migrates. The runner logs `migrating` before each step and `migrated`
 after it.
 
+A store can prepare each step before its transaction begins. A refusal there leaves the database at
+the version it was, with nothing of the step written, and the open answers that refusal. The query
+log is the one store that uses it, for migration 10, which copies `queries` whole
+(`10-web-console/06-query-log.md`). It refuses where an object other than the indexes of every
+build depends on the table.
+
 ### No universal storage trait
 
 Three concrete types: `ControlStore`, `AuthStore` and `TelemetryStore`, with

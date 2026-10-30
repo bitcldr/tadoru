@@ -121,7 +121,15 @@ pub(crate) fn open_versioned(
     durability: Durability,
     migrations: &[Migration],
 ) -> Result<(Connection, u32), StoreError> {
-    open_with(path, durability, migrations, &|commit| commit())
+    open_with(
+        path,
+        durability,
+        migrations,
+        &Steps {
+            prepare: &|_, _| Ok(()),
+            commit: &|commit| commit(),
+        },
+    )
 }
 
 /// How a step of a migration commits: `commit_step` is given the `COMMIT` of the step, and runs
@@ -130,17 +138,31 @@ pub(crate) fn open_versioned(
 pub(crate) type CommitStep<'a> =
     &'a dyn Fn(&dyn Fn() -> rusqlite::Result<()>) -> rusqlite::Result<()>;
 
-/// [`open`], with the `COMMIT` of each step of a migration run through `commit_step`. For the
-/// query log, whose stop can give up on an open that still runs: it commits a step under the lock
-/// that the stop takes to give up, so each step commits before the give-up or not at all
-/// (`10-web-console/06-query-log.md`).
+/// What a store does before a step of a migration begins, given the version that the step makes.
+/// It runs before the `BEGIN` of the step, so it can fold the write-ahead log in. An error stops
+/// the open there, with nothing of the step written, and the open answers that error as it is.
+pub(crate) type PrepareStep<'a> = &'a dyn Fn(&Connection, u32) -> Result<(), StoreError>;
+
+/// The hooks of the steps of an open. [`open`] and [`open_versioned`] give a prepare that does
+/// nothing and a commit that commits, so `control.sqlite`, `auth.sqlite` and the serial witness
+/// migrate as they always did.
+pub(crate) struct Steps<'a> {
+    pub prepare: PrepareStep<'a>,
+    pub commit: CommitStep<'a>,
+}
+
+/// [`open`], with each step of a migration prepared by `steps.prepare` and its `COMMIT` run
+/// through `steps.commit`. For the query log. Its prepare checks what a step that copies a table
+/// needs before the copy begins. Its stop can give up on an open that still runs, so it commits a
+/// step under the lock that the stop takes to give up, and each step commits before the give-up or
+/// not at all (`10-web-console/06-query-log.md`).
 pub(crate) fn open_committing_with(
     path: &Path,
     durability: Durability,
     migrations: &[Migration],
-    commit_step: CommitStep<'_>,
+    steps: &Steps<'_>,
 ) -> Result<Connection, StoreError> {
-    open_with(path, durability, migrations, commit_step).map(|(connection, _)| connection)
+    open_with(path, durability, migrations, steps).map(|(connection, _)| connection)
 }
 
 /// The open behind [`open_versioned`] and [`open_committing_with`]: the connection, and the schema
@@ -149,7 +171,7 @@ fn open_with(
     path: &Path,
     durability: Durability,
     migrations: &[Migration],
-    commit_step: CommitStep<'_>,
+    steps: &Steps<'_>,
 ) -> Result<(Connection, u32), StoreError> {
     let opened = resolved(path)?;
     let connection = Connection::open_with_flags(&opened, flags())
@@ -201,7 +223,7 @@ fn open_with(
         .busy_timeout(BUSY_TIMEOUT)
         .map_err(|error| StoreError::unopenable(path, &error))?;
 
-    let before = migrate(&connection, path, migrations, commit_step)?;
+    let before = migrate(&connection, path, migrations, steps)?;
     Ok((connection, before))
 }
 
@@ -215,7 +237,7 @@ fn migrate(
     connection: &Connection,
     path: &Path,
     migrations: &[Migration],
-    commit_step: CommitStep<'_>,
+    hooks: &Steps<'_>,
 ) -> Result<u32, StoreError> {
     connection
         .execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
@@ -267,7 +289,7 @@ fn migrate(
         .pragma_update(None, "cache_size", MIGRATION_CACHE_KIB)
         .and_then(|()| connection.busy_timeout(MIGRATION_WAIT))
         .map_err(|error| StoreError::unopenable(path, &error))?;
-    let stepped = apply_steps(connection, path, &steps, known, commit_step);
+    let stepped = apply_steps(connection, path, &steps, known, hooks);
     let restored = connection
         .pragma_update(None, "cache_size", cache)
         .and_then(|()| connection.busy_timeout(std::time::Duration::from_millis(wait)));
@@ -292,7 +314,7 @@ fn apply_steps(
     path: &Path,
     steps: &[&Migration],
     known: u32,
-    commit_step: CommitStep<'_>,
+    hooks: &Steps<'_>,
 ) -> Result<Option<u32>, StoreError> {
     let mut before = None;
     for migration in steps {
@@ -346,9 +368,13 @@ fn apply_steps(
             // A test can hold the query log here, inside the step, to show what a stop while it
             // opens leaves behind. Nothing outside a test holds it (`telemetry::gate`).
             crate::telemetry::gate::reach(crate::telemetry::gate::Point::InStep, path);
-            commit_step(&|| connection.execute_batch("COMMIT"))?;
+            (hooks.commit)(&|| connection.execute_batch("COMMIT"))?;
             Ok(applied)
         };
+        // Before the transaction, so a store can fold its write-ahead log in and measure what the
+        // step needs. A refusal writes nothing of the step, and the database stays at the version
+        // before it.
+        (hooks.prepare)(connection, migration.version)?;
         // A step can read every row of a table, so a first start after an upgrade can take a
         // while on a large database, and this line says what it waits for.
         tracing::info!(
@@ -479,6 +505,54 @@ mod tests {
                 row.get(0)
             })
             .unwrap()
+    }
+
+    /// A step that its prepare refuses writes nothing: the open answers the error of the prepare as
+    /// it is, and the database stays at the step before, without the table of the refused step.
+    /// Break: call the prepare after the step has run and committed, and the version reads 2.
+    #[test]
+    fn a_step_that_its_prepare_refuses_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sqlite");
+        let steps: &[Migration] = &[
+            Migration {
+                version: 1,
+                statements: "CREATE TABLE thing (a INTEGER)",
+            },
+            Migration {
+                version: 2,
+                statements: "CREATE TABLE other (b INTEGER)",
+            },
+        ];
+        let refused = open_with(
+            &path,
+            Durability::Flush,
+            steps,
+            &Steps {
+                prepare: &|_, version| match version {
+                    2 => Err(StoreError::Refused {
+                        problem: String::from("not step 2"),
+                    }),
+                    _ => Ok(()),
+                },
+                commit: &|commit| commit(),
+            },
+        );
+        assert!(
+            matches!(&refused, Err(StoreError::Refused { problem }) if problem == "not step 2"),
+            "{refused:?}"
+        );
+
+        let connection = Connection::open(&path).unwrap();
+        assert_eq!(version(&connection), 1);
+        let other: bool = connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'other')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!other);
     }
 
     #[test]
@@ -705,8 +779,16 @@ mod tests {
 
         let connection = Connection::open(&path).unwrap();
         let had = settings(&connection);
-        let error = migrate(&connection, &path, FAILS, &|commit| commit())
-            .expect_err("thing exists already");
+        let error = migrate(
+            &connection,
+            &path,
+            FAILS,
+            &Steps {
+                prepare: &|_, _| Ok(()),
+                commit: &|commit| commit(),
+            },
+        )
+        .expect_err("thing exists already");
         assert!(matches!(
             error,
             StoreError::MigrationFailed { version: 3, .. }
