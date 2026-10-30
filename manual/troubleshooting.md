@@ -107,6 +107,11 @@ Anything in the config root that is not a plain file or a directory refuses the 
 comparison, not one file: a symbolic link, a socket, a pipe. The message names the path. Take
 it out of the root, or move it somewhere else, and the next pass reads the rest.
 
+A directory that is moved, removed or swapped for a link while a pass reads it stops that pass
+too. So does a file or a directory added, removed or renamed in it while the pass reads it. The
+message names the directory and says `changed while it was read`, or `is a symbolic link`.
+Nothing changes, and the next pass reads the directory again.
+
 A refused hand edit leaves the last good configuration serving. The watcher repeats the
 refusal every half minute until the file is fixed. `tadoru config validate blocking.toml`
 gives the same answer before the server sees it.
