@@ -48,8 +48,13 @@ impl Default for Generation {
 /// The route of a stub is part of the key (`09-authoritative-zones/07-zone-types.md`). A private
 /// `corp.example` behind a stub and a public one are different zones, so the answer of one is no
 /// answer of the other, and a lookup under one route never reads an entry of the other. The route
-/// of a validating `[[forward]]` is part of it too, so its trust epoch keeps what an old chain
-/// store proved unread, and the rest of the cache stays.
+/// of every `[[forward]]` is part of it too. A router behind a forward and the ordinary route give
+/// their own answers for one name, so neither reads what the other said, a negative answer
+/// included, and the trust epoch of a validating forward keeps what an old chain store proved
+/// unread, and the rest of the cache stays. The first version gave a forward that does not validate
+/// the shared part, so the answer of a router for a public name answered every client, and a
+/// validating ordinary route served it unchecked
+/// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`). Found by review.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     pub name: Name<'static>,
@@ -65,13 +70,12 @@ pub struct CacheKey {
 /// Which route's part of the cache an entry is in (`09-authoritative-zones/07-zone-types.md`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum PartRoute {
-    /// The part of the ordinary route, of every forward that does not validate, and of the zones
-    /// of this server.
+    /// The part of the ordinary route, of the walk from the root, and of the zones of this server.
     #[default]
     Shared,
     /// The part of the stub zone at this apex.
     Stub(Name<'static>),
-    /// The part of the validating `[[forward]]` of this suffix.
+    /// The part of the `[[forward]]` of this suffix, validating or not.
     Forward(Name<'static>),
 }
 
@@ -103,7 +107,12 @@ impl PartRoute {
 }
 
 impl CacheKey {
-    /// The key of `name` on every route but a stub's.
+    /// The key of `name` in the shared part: the ordinary route, the walk from the root and the
+    /// zones of this server. A key of a stub or of a `[[forward]]` comes from [`CacheKey::within`]
+    /// and the [`Partition`] of the route, or from [`CacheKey::in_stub`]. Under this key a name of
+    /// a forward is the ordinary route's view of it, which the forward never reads, so this is not
+    /// the key of a forward that does not validate. Its first doc said every route but a stub's.
+    /// Found by review.
     pub fn new(name: Name<'static>, class: Class, generation: Generation) -> Self {
         Self {
             name,
@@ -150,7 +159,7 @@ impl CacheKey {
 }
 
 /// The part of the cache that an entry is kept in: the configuration that produced it, and the
-/// route of the stub or the validating forward that answered it, where one did. A write names it,
+/// route of the stub or the forward that answered it, where one did. A write names it,
 /// and each key of the write is made from it ([`CacheKey::within`]). A generation alone is the
 /// shared part.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -172,7 +181,8 @@ impl Partition {
         }
     }
 
-    /// The part of the validating forward of `suffix`, under `generation`, at epoch 0.
+    /// The part of the forward of `suffix`, under `generation`, at epoch 0, which is the epoch of a
+    /// forward that does not validate.
     pub fn in_forward(generation: Generation, suffix: Name<'static>) -> Self {
         Self {
             generation,

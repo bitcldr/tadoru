@@ -3253,7 +3253,10 @@ that learns its servers, where such a forward sits inside it and the refresh bri
 The second is ordinary too. The server trusts other root keys than it did at the
 write, so it does not use the answers that the old keys proved. The third covers every file this
 build cannot read. A disk that damaged the file is one cause, and a file another version wrote is
-another. The fourth is a machine with no real-time clock that starts at a saved or zero time. Set
+another. A file of the build before is one too: the cache of this build keeps the answers of each
+`[[forward]]` apart from the rest, and a file that mixed them is refused at each start until this
+build writes its own, so stop the server only after its first snapshot write if a cold start costs
+you. The fourth is a machine with no real-time clock that starts at a saved or zero time. Set
 the clock, or let the time service set it before the server starts. The fifth is a file from a
 machine with a larger cache.
 

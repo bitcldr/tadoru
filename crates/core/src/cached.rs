@@ -141,7 +141,7 @@ pub struct Entry {
     /// part. A query of this type for the name reads that part: at the apex of a stub, a DS
     /// question goes to the route above it (`09-authoritative-zones/07-zone-types.md`).
     pub stub: Option<Name<'static>>,
-    /// The suffix of the validating `[[forward]]` whose part of the cache holds this entry, and
+    /// The suffix of the `[[forward]]` whose part of the cache holds this entry, and
     /// `None` for every other part.
     pub forward: Option<Name<'static>>,
 }
@@ -159,13 +159,13 @@ pub struct NameDenied {
 /// How much the answer cache holds, whole.
 ///
 /// The names count each owner once, over the shared part and the part of each stub and of each
-/// validating forward at its trust epoch, as the browse lists them. The bytes count the whole
+/// forward at its trust epoch, as the browse lists them. The bytes count the whole
 /// cache, because the memory bound holds the whole cache, and each shard measures its tables
 /// rather than tracking them per part (`09-authoritative-zones/07-zone-types.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AnswerTotals {
     /// Owner names that the shared part of the current generation, or the part of a stub or of a
-    /// validating forward at its trust epoch, holds, each once.
+    /// forward at its trust epoch, holds, each once.
     pub names: usize,
     /// Owner names that another part holds, each once: an older generation, or an older trust
     /// epoch of a stub or a forward. No query reaches them, and they stay until eviction or their
@@ -364,7 +364,7 @@ pub struct Survey {
     /// The apex of the stub whose part of the cache the name is read in, where a stub routes the
     /// name, and `None` for the shared part (`09-authoritative-zones/07-zone-types.md`).
     pub stub: Option<Name<'static>>,
-    /// The suffix of the validating `[[forward]]` whose part of the cache the name is read in,
+    /// The suffix of the `[[forward]]` whose part of the cache the name is read in,
     /// where one routes the name, and `None` for every other part.
     pub forward: Option<Name<'static>>,
     pub entries: Vec<Entry>,

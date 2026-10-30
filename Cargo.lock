@@ -1677,6 +1677,7 @@ name = "pipeline"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
+ "blake3",
  "blocklist",
  "cache",
  "dns-proto",
