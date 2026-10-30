@@ -872,6 +872,17 @@ again, twice at most, before it asks on its own. And a zone whose parent another
 holds hangs under that link, with `Above::Held`. A private zone under a signed public name is the
 case: the forward's store holds the zone, and the ordinary store holds its parent.
 
+**An alias that leaves the route.** An upstream resolver can answer an alias and stop, where the
+target is a name that another route answers: a `[[forward]]`, a stub, or the ordinary route seen
+from a forward. Such a reply proves nothing at the target, and the target is not its to answer.
+So where the route validates, `Policy::exit_of` finds the first name of the chain that another
+route answers, and `Forwarder::forward` judges the aliases before it alone, with `Chase::aliases`.
+Nothing of the reply goes in the cache. `DnsService::ask_elsewhere` reads the same rule with the
+same bits and gives the answer to `continue_chain`, which asks the target on its own route and
+joins the two halves (ADR-179). A zone of this server does not count as another route here, as in
+`continue_chain`. A question of type CNAME, ANY or RRSIG never starts it. With validation off the
+answer is the alias alone, as before.
+
 The transport is not part of any of this. `Chase` reads a parsed reply, and the upstream client
 parses every reply the same way, over UDP, TCP, DNS over TLS, HTTPS and QUIC. A reply that arrives
 over any of them reaches the same `Chase`. `dnssec_transports` in `resolution.rs` holds the
@@ -1605,16 +1616,72 @@ The order is the build order. Each line is one commit.
       it checks routing and the query log, not the DNSSEC outcome.
 - [ ] The differential run against Unbound (see Testing), and the numbers in
       `docs/99-reference/benchmarks.md` with the commit hash.
-- [ ] An answer of the ordinary route that holds a signed alias and not its target is SERVFAIL
-      under validation, where the target sits under a validating `[[forward]]`. The pipeline asks
-      the ordinary route once, proves the alias and the DS set of the suffix, and asks the forward
-      for its keys, but never for the target, and answers SERVFAIL. An upstream resolver mostly
-      sends the whole chain, so the case is rare, but one that stops at the alias makes the name
-      fail. A test shows it: a signed root and a signed `example` on the ordinary route,
-      `alias.example. CNAME www.corp.test.` alone, and a validating forward for `corp.test` that
-      keeps the check of rebinding, answer SERVFAIL for `alias.example` A. Decide whether the
-      chase then asks the target on its own route. Found while the test of a shared alias into a
-      forward of the trust epoch was written.
+- [x] An alias that comes alone into another route is chased there under validation (ADR-179). An
+      upstream resolver can stop at an alias whose target sits under a validating `[[forward]]`. The
+      chase then judged a denial of the target and asked the forward for its SOA, got none, and
+      answered SERVFAIL. Nobody asked the forward for the target. What was built: where the route
+      that gave the answer validates, and the answer is NOERROR with no SOA and nothing at the end
+      of its chain, `Policy::exit_of` finds the first name of the chain that another route answers.
+      A forward, a stub or the ordinary route counts, and a zone of this server does not.
+      `Forwarder::forward` then judges the aliases before that name alone, and caches nothing of
+      them. `DnsService::ask_elsewhere` hands the answer to `continue_chain`, which asks the
+      target on its own route. The answer is the target, with AD where both halves are Secure. The
+      test of the line holds it, with the exact questions each server heard. The half that leaves
+      is not cached, so a second question asks the ordinary route again, and reads the target from
+      the forward's part. With validation off, and from a forward with `dnssec = "insecure"`, the
+      answer is the alias alone, as before (ADR-042).
+- [ ] An answer whose chain leaves its route keeps only the half of that route (ADR-179 point 2).
+      The aliases before the name of the other route go out, with NOERROR and no authority
+      section, to every client, a client with CD and a failure entry included. The answer carries
+      that name, and `ask_elsewhere` follows the mark rather than reading the rule again. Where the
+      policy in force cannot chase it, the answer is SERVFAIL, costly. The rule reads the chain in
+      the class of the question. A chase whose target is the walk from the root sends the client
+      subnet option, as a question for the target does.
+- [ ] Each half of the chase of an alias alone keeps its own state: a Bogus alias is not chased, a
+      Bogus target answers SERVFAIL with its code, a client with CD gets the data of the half that
+      failed, the check of rebinding stops the chase before the target is asked, an alias out of a
+      forward to a public name is chased on the ordinary route, and a loop across the routes is
+      SERVFAIL. A test of every chain of up to three links over the four kinds of route holds the
+      rule.
+- [ ] A denial of the ordinary route whose chain reaches a name of a forward or a stub starts the
+      same chase (ADR-179 point 1). A public resolver that cannot see the private zone answers
+      NXDOMAIN or NODATA there, with a signed proof, and the client got that denial with AD. Both
+      forms are tested. The test `the_ordinary_routes_alias_answers_no_question_of_a_forward` runs
+      with validation off, so its counts stay. Its twin on a validating server asks the ordinary
+      route again on the second question, because the half that leaves is not cached.
+- [ ] The final failure of a chase across routes is held for the client's own question for
+      `failure_ttl` (ADR-179 point 4): a target that failed, a loop, a chain past the bound, with
+      the joined data for a client with CD. The hold records the trust epoch of every route and the
+      count of flushes, so a move of an epoch or a flush drops it. A chase out of a stub that
+      validates holds its failure too. A second question sends nothing upstream. RFC 9520 section
+      3.2 asks for it.
+- [ ] A full table of holds first drops every hold that no longer stands, and a hold is keyed by the
+      client subnet option that a walk from the root sends for the client (ADR-179 point 4).
+- [ ] One client question on a validating route spends one deadline and one work budget across all
+      its crossings (ADR-179 point 5): 24 chain questions and one crypto budget, carried into the
+      half that leads a flight. The deadline bounds the resolution of each later half as an upper
+      bound of its own clock, so a timeout keeps its failure entry and its health sample. A test
+      with eight crossings stays inside the one budget. A chase on a route that validates nothing
+      has no such budget.
+- [ ] The first half, and the chases that ADR-179 does not start, keep their own clocks: a slow
+      chase out of a stub with validation off answers as before, and a refresh behind a stale answer
+      keeps its failure entry (ADR-179 points 5 and 7).
+- [ ] A later half that fails because of what is left of the budget fails for its question alone
+      (ADR-179 point 6): SERVFAIL, costly, no failure entry, no hold and no hold-off of the prefix,
+      a crypto budget that ends Bogus included. A client that waited on such a half asks again on
+      its own budget, once.
+- [ ] The walk from the root spends the count of chain questions and the crypto budget of the
+      question where it answers a later half, and gives back the rest. It keeps its own bound of 64
+      queries.
+- [ ] A cached chain of the ordinary route that stops at a name of another route starts the chase
+      from the cache, so an alias alone is not asked again on each client question. The other
+      choice is to cut every chain of the ordinary route at the first name of a forward or a stub,
+      answered or not, as the chase out of a zone of this server does. That needs the same read,
+      and it changes the answer that ADR-178 kept for a whole chain. It needs a decision of the
+      maintainer.
+- [ ] The walk from the root follows an alias into the suffix of a `[[forward]]` through the public
+      tree, because a walk serves no `[[forward]]`. It could stop there, as the walk of a stub
+      stops at its edge, and the pipeline would chase the rest.
 
 ## Testing
 

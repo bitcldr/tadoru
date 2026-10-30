@@ -353,6 +353,12 @@ where a zone this build serves holds that target. The chase then goes to the des
 target's own suffix names, rather than to the ordinary list. The first draft asked
 `Zones::covering` there and sent such a target into an empty served zone.
 
+An answer of the ordinary list that holds an alias into the suffix and not its target goes on the
+same way, where the ordinary route validates (ADR-179). An upstream resolver cannot see the zone
+behind the router, so it stops at the alias. The server judges the alias, asks the forward for the
+target, and joins the two. The check of rebinding reads the alias first, so an alias into a forward
+with `rebind_protection = false` is still refused, and the forward is not asked.
+
 `Forwarder` gains two names. `suffix` is what a log line says. A router that stops answering makes
 every name under its suffix SERVFAIL, and a line without the suffix sends an operator to the wrong
 upstream. `exempt` is the subtree an answer from this destination is read
