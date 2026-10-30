@@ -426,6 +426,9 @@ mod escapes;
 pub mod export;
 mod freeze;
 pub(crate) mod hand_edit;
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod held_walk;
 mod journal_prune;
 mod ledger_prune;
 mod prune_rounds;
@@ -2742,9 +2745,12 @@ pub(crate) fn walk_set(
     let mut total = 0u64;
     let mut sizes: Vec<(PathBuf, u64)> = Vec::new();
     let mut count = 0usize;
+    let root = crate::walk::Directory::root(directory)
+        .map_err(|refused| refused.into_config("configuration"))?;
     collect_into(
         directory,
-        directory,
+        &root,
+        std::path::Path::new(""),
         0,
         (&mut total, &mut count),
         &mut |path, contents, scope| {
@@ -2752,6 +2758,10 @@ pub(crate) fn walk_set(
             visit(path, contents, scope)
         },
     )?;
+    // The root has no parent to look it up in, so its times alone say whether an entry of it
+    // changed while the walk read it.
+    root.still_listed()
+        .map_err(|refused| refused.into_config("configuration"))?;
     // The bounds again, over the set that came back, because the walk answers from a directory
     // entry and this answers from the bytes it read. A file that grows between the two is the
     // race that makes the walk's own numbers a guess, and the walk counted the entry's length
@@ -2767,75 +2777,92 @@ pub(crate) fn walk_set(
 /// What [`collect_into`] hands each file to: its relative path, its bytes and its scope.
 type Visit<'v> = dyn FnMut(PathBuf, Vec<u8>, Scope) -> Result<(), ConfigError> + 'v;
 
+/// One directory of a walk, held open, and everything below it.
+///
+/// Every step opens relative to the directory above it, with `O_NOFOLLOW` (ADR-030). A by-path
+/// walk resolved each path again at each step, so a directory swapped for a link between the look
+/// and the listing, or between the listing and the open of a file in it, was followed out of the
+/// root, and the walk read what the link led to. Review found the second window, and the plan pass
+/// the first. `within` is the path of `directory` under `root`.
 fn collect_into(
     root: &std::path::Path,
-    directory: &std::path::Path,
+    directory: &crate::walk::Directory,
+    within: &std::path::Path,
     depth: usize,
     (total, count): (&mut u64, &mut usize),
     visit: &mut Visit<'_>,
 ) -> Result<(), ConfigError> {
+    use crate::walk::Kind;
+
     if depth >= MAX_DEPTH {
         return Err(ConfigError::invalid(
-            directory,
+            &root.join(within),
             "configuration",
             format!("is more than {MAX_DEPTH} directories deep"),
         ));
     }
+    let refused = |refused: crate::walk::Refused| refused.into_config("configuration");
 
-    let entries =
-        std::fs::read_dir(directory).map_err(|error| ConfigError::unreadable(directory, &error))?;
-
-    for entry in entries {
-        let entry = entry.map_err(|error| ConfigError::unreadable(directory, &error))?;
-        let path = entry.path();
-        // `symlink_metadata`, so a link is not followed. What it leads to is
-        // outside what this server manages, and a generation refuses one anyway
-        // (`03-generations.md`).
-        let metadata = std::fs::symlink_metadata(&path)
-            .map_err(|error| ConfigError::unreadable(&path, &error))?;
-        let kind = metadata.file_type();
+    for name in directory.names().map_err(refused)? {
+        let name = name.map_err(refused)?;
+        let relative = within.join(&name);
+        let path = root.join(&relative);
 
         // An editor's leavings are skipped before anything else looks at
         // them. Emacs writes its lock as a **symbolic link** called `.#name`,
         // and refusing symbolic links without checking this first stopped every
         // pass over the configuration for as long as a file was open in an
         // editor. Found by review.
-        if let Ok(relative) = path.strip_prefix(root)
-            && crate::watcher::skipped(relative).is_some()
-        {
+        if crate::watcher::skipped(&relative).is_some() {
             continue;
         }
 
-        if kind.is_symlink() {
+        // The kind without following a link. What a link leads to is outside what this server
+        // manages, and a generation refuses one anyway (`03-generations.md`).
+        let len = match directory.kind(&name).map_err(refused)? {
             // Refused rather than skipped. Skipping it quietly dropped a file
             // out of the next generation, which is a change nobody asked for.
-            return Err(ConfigError::invalid(
-                &path,
-                "configuration",
-                "is a symbolic link. A configuration file is one this server \
-                 wrote or a person edited in place, not a pointer somewhere else",
-            ));
-        }
-        if kind.is_dir() {
-            // Where a directory can be, which only the walk can judge: an empty one carries no
-            // file, so the rule over a file set never saw it. Without this an empty
-            // `zones/home-arpa/junk/` committed and the next start refused to read the config
-            // root. Found by review.
-            if let Ok(relative) = path.strip_prefix(root) {
-                crate::zones::directory_allowed(relative)?;
+            Kind::Link => {
+                return Err(ConfigError::invalid(
+                    &path,
+                    "configuration",
+                    crate::walk::LINK,
+                ));
             }
-            collect_into(root, &path, depth + 1, (&mut *total, &mut *count), visit)?;
-            continue;
-        }
-        if !kind.is_file() {
+            Kind::Directory => {
+                // Where a directory can be, which only the walk can judge: an empty one carries no
+                // file, so the rule over a file set never saw it. Without this an empty
+                // `zones/home-arpa/junk/` committed and the next start refused to read the config
+                // root. Found by review.
+                crate::zones::directory_allowed(&relative)?;
+                let below = directory.open(&name).map_err(refused)?;
+                collect_into(
+                    root,
+                    &below,
+                    &relative,
+                    depth + 1,
+                    (&mut *total, &mut *count),
+                    visit,
+                )?;
+                // The name still names the directory that was read, and its times are those of the
+                // moment its listing began. A directory moved, removed or replaced while it was
+                // read gave files under a name they no longer have, and the same files again under
+                // the new one: a set that never stood on the disk. An entry added, removed or
+                // renamed in it while it was read is the same set that never stood.
+                below.still_named(directory, &name).map_err(refused)?;
+                continue;
+            }
             // A socket or a pipe. Reading one can block for as long as nobody
             // writes to it, and this runs holding the one lock there is.
-            return Err(ConfigError::invalid(
-                &path,
-                "configuration",
-                "is not a regular file",
-            ));
-        }
+            Kind::Other => {
+                return Err(ConfigError::invalid(
+                    &path,
+                    "configuration",
+                    "is not a regular file",
+                ));
+            }
+            Kind::File(len) => len,
+        };
 
         if *count >= MAX_FILES {
             return Err(ConfigError::invalid(
@@ -2844,39 +2871,26 @@ fn collect_into(
                 format!("holds more than {MAX_FILES} files"),
             ));
         }
-        let Ok(relative) = path.strip_prefix(root) else {
-            continue;
-        };
         // Before the read below, from the size the directory entry already knows. One file
         // past the bound was read into memory whole and refused afterwards.
-        let limit = max_bytes_of(relative);
-        if metadata.len() > limit {
+        let limit = max_bytes_of(&relative);
+        if len > limit {
             return Err(ConfigError::invalid(
                 &path,
                 "configuration",
                 format!(
-                    "is {} bytes, and {} holds {limit}",
-                    metadata.len(),
-                    kind_of_file(relative)
+                    "is {len} bytes, and {} holds {limit}",
+                    kind_of_file(&relative)
                 ),
             ));
         }
-        // Opened without following a link, and judged by the descriptor rather than by the
-        // name. A stat and then an open by path are two looks at a name that can change
-        // between them: a regular file at the first look and a symbolic link at the second is
-        // a read of a file outside this root, and a pipe is a read that never ends. ADR-030
-        // built the same guarantee for a `path` source, and review asked for it here.
-        let opened = open_without_following(&path)?;
+        // Opened relative to the held directory without following a link, and judged by the
+        // descriptor rather than by the name: a regular file at the look and a link or a pipe at
+        // the open is refused, and a pipe does not make the open wait.
+        let opened = directory.open_file(&name).map_err(refused)?;
         let held = opened
             .metadata()
             .map_err(|error| ConfigError::unreadable(&path, &error))?;
-        if !held.is_file() {
-            return Err(ConfigError::invalid(
-                &path,
-                "configuration",
-                "is not a regular file",
-            ));
-        }
         if held.len() > limit {
             return Err(ConfigError::invalid(
                 &path,
@@ -2884,7 +2898,7 @@ fn collect_into(
                 format!(
                     "is {} bytes, and {} holds {limit}",
                     held.len(),
-                    kind_of_file(relative)
+                    kind_of_file(&relative)
                 ),
             ));
         }
@@ -2910,18 +2924,16 @@ fn collect_into(
             return Err(past());
         }
         *count += 1;
-        visit(relative.to_path_buf(), contents, scope_of(relative))?;
+        visit(relative.clone(), contents, scope_of(&relative))?;
     }
     Ok(())
 }
 
-/// One file inside the config root, opened without following a link at the last step.
+/// One file, opened without following a link at the last step.
 ///
-/// `O_NOFOLLOW` refuses the swap a walk cannot otherwise see: the entry said regular file, and
-/// the open would follow whatever the name points at now. The directories above it are ones this
-/// server made, and a swap of one of those between the `read_dir` and this open is the narrower
-/// race ADR-030's own walk closes with one descriptor per step. This walk holds the state root's
-/// lock while it runs, so the writer it would be racing is a second one nobody should have.
+/// `O_NOFOLLOW` refuses a link at the name itself, and not one at a directory above it. The walk of
+/// the config root holds each directory instead ([`collect_into`]). The readers that still come
+/// here by a path move onto that walk one by one (`05-file-watcher.md`).
 #[cfg(unix)]
 fn open_without_following(path: &std::path::Path) -> Result<std::fs::File, ConfigError> {
     use rustix::fs::{Mode, OFlags};
@@ -8655,9 +8667,8 @@ mod tests {
     /// between the two was read from wherever it pointed. `O_NOFOLLOW` closes that, which is
     /// ADR-030's guarantee for a `path` source brought here. Found by review.
     ///
-    /// The race itself cannot be written as a test without a second writer inside the lock, so
-    /// this proves the flag rather than the window: a link the walk reaches is refused whichever
-    /// check gets to it, and a file beside it still reads.
+    /// This holds the flag for the readers that open by a path. The window of the walk itself is
+    /// tested with a hook in `held_walk`.
     #[cfg(unix)]
     #[test]
     fn a_file_is_opened_without_following_a_link() {

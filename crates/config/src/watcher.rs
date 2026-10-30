@@ -1210,6 +1210,60 @@ mod tests {
         );
     }
 
+    /// A pass whose walk meets a directory swapped for a link makes no revision and reads nothing
+    /// outside the config root. Once the directory is back, the next pass imports the edit. The
+    /// hook swaps `notes` right before the open of the file in it, which a walk by path followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_with_a_swapped_directory_makes_no_revision() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        let before = manager.generations().current().unwrap();
+
+        let notes = config(&dir).join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("example.md"), "# a note somebody added\n").unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("example.md"), "outside\n").unwrap();
+        let moved = dir.path().join("moved");
+
+        let swapped = {
+            let (notes, outside, moved) = (notes.clone(), outside.clone(), moved.clone());
+            let mut once = true;
+            crate::walk::hook(move |path, point| {
+                if once && point == crate::walk::Point::File && path == notes.join("example.md") {
+                    once = false;
+                    std::fs::rename(&notes, &moved).unwrap();
+                    std::os::unix::fs::symlink(&outside, &notes).unwrap();
+                }
+            })
+        };
+        let error = reconciler
+            .reconcile(200)
+            .expect_err("the link was followed");
+        assert!(error.to_string().contains("symbolic link"), "{error}");
+        assert_eq!(manager.generations().current().unwrap(), before);
+        drop(swapped);
+
+        // The directory back where it was, and the pass reads it.
+        std::fs::remove_file(&notes).unwrap();
+        std::fs::rename(&moved, &notes).unwrap();
+        let done = reconciler.reconcile(300).unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        let revision = manager.generations().current().unwrap().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(
+                manager
+                    .generations()
+                    .directory(revision)
+                    .join("notes/example.md")
+            )
+            .unwrap(),
+            "# a note somebody added\n"
+        );
+    }
+
     /// A zone somebody adds by hand becomes one revision, and deleting it becomes one more.
     ///
     /// Two commands cannot do it. A zone is `zone.toml` with `records.zone`, so the first
