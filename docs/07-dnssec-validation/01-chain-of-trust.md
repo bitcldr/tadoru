@@ -1697,6 +1697,15 @@ The order is the build order. Each line is one commit.
       the client, so a failure held for one network is not read by another. Two tests hold it: a
       full table drops the holds whose epoch or generation moved, and a hold of one network is not
       read by another.
+- [x] The resolver gives a resolution an upper bound of the caller's, and lets the chases of one
+      question share a count of chain questions (ADR-179 point 5). `Resolution::resolve_before`
+      ends a resolution at that bound where it comes before its own deadline: an attempt it cuts
+      short ends as any attempt that its deadline cuts short does, with its error and its sample.
+      `resolver::Share` holds the count and the crypto budget, `Share::is_reduced` says whether an
+      earlier chase spent any of it, and `Chase::with_asked` and `Chase::asked` move the count from
+      one chase to the next. Two unit tests hold them: the bound ends a silent resolution there,
+      with its error and its sample, a bound past the deadline leaves the deadline in charge, and
+      a chase counts on from the count it got.
 - [ ] One client question on a validating route spends one deadline and one work budget across all
       its crossings (ADR-179 point 5): 24 chain questions and one crypto budget, carried into the
       half that leads a flight. The deadline bounds the resolution of each later half as an upper

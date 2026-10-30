@@ -60,7 +60,7 @@ pub use chain::{Above, Chain, Heard, Link, Proved};
 #[cfg(any(test, feature = "test-signing"))]
 pub use chase::testing;
 pub use chase::{
-    Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Speaker, Trust, Validator, Verdict,
+    Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker, Trust, Validator, Verdict,
 };
 pub use client::{Encrypted, Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};

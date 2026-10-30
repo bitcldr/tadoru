@@ -206,6 +206,23 @@ pub struct DenialSets {
     pub wall: u32,
 }
 
+/// The chain questions spent and the crypto budget that the chases of one client question share,
+/// where its aliases cross routes (ADR-179). A driver lends it to each chase in turn, with
+/// [`Chase::with_asked`] and [`Chase::with_budget`], and takes it back after.
+#[derive(Debug, Default)]
+pub struct Share {
+    /// The chain questions spent, of [`MOST_QUESTIONS`].
+    pub asked: usize,
+    pub budget: CryptoBudget,
+}
+
+impl Share {
+    /// Whether an earlier chase spent any of it.
+    pub fn is_reduced(&self) -> bool {
+        self.asked > 0 || !self.budget.is_untouched()
+    }
+}
+
 /// One answer under judgement.
 #[derive(Debug)]
 pub struct Chase {
@@ -395,6 +412,22 @@ impl Chase {
     /// The crypto budget, for the resolution that goes on after this chase.
     pub fn into_budget(self) -> CryptoBudget {
         self.budget
+    }
+
+    /// The same chase, with `asked` chain questions of [`MOST_QUESTIONS`] already spent by the
+    /// resolution it is part of. A client question whose aliases cross routes judges one answer
+    /// on each route, and all of them share one count (ADR-179).
+    #[must_use]
+    pub fn with_asked(self, asked: usize) -> Self {
+        Self {
+            asked: asked.min(MOST_QUESTIONS),
+            ..self
+        }
+    }
+
+    /// The chain questions spent so far, by this chase and by the ones it took the count from.
+    pub fn asked(&self) -> usize {
+        self.asked
     }
 
     /// What the machine needs next: a question, or the verdict.
@@ -3426,6 +3459,49 @@ mod tests {
             "asked again, the same question"
         );
         assert_eq!(chase.asked, 1);
+    }
+
+    /// A chase that takes the count of an earlier one asks only what is left of the one budget, and
+    /// gives back the count it reached (ADR-179).
+    #[test]
+    fn a_chase_spends_what_is_left_of_the_count() {
+        let mut world = World::new();
+        world.fallback = Some(message(".", RecordType::DS, Rcode::NOERROR, vec![], vec![]));
+        let deep: Vec<String> = (0..30).map(|n| format!("l{n}")).collect();
+        let zone = format!("{}.example", deep.join("."));
+        let owner = format!("www.{zone}");
+        let unsigned = message(
+            &owner,
+            RecordType::A,
+            Rcode::NOERROR,
+            vec![a(&owner)],
+            vec![],
+        );
+        let mut chase = Chase::new(
+            &unsigned,
+            &unsigned.questions[0],
+            Speaker::Zone(name(&zone)),
+        )
+        .with_asked(MOST_QUESTIONS - 3);
+        let (end, asked) = world.run(&mut chase, None);
+        assert_eq!(end, Chased::Unresolvable);
+        assert_eq!(asked.len(), 3);
+        assert_eq!(chase.asked(), MOST_QUESTIONS);
+        let spent = Chase::new(&unsigned, &unsigned.questions[0], Speaker::Resolver)
+            .with_asked(MOST_QUESTIONS + 5);
+        assert_eq!(spent.asked(), MOST_QUESTIONS);
+        // A share that a chase spent from reads as reduced, by its count or by its budget.
+        assert!(!Share::default().is_reduced());
+        let counted = Share {
+            asked: 1,
+            ..Share::default()
+        };
+        assert!(counted.is_reduced());
+        let budgeted = Share {
+            budget: CryptoBudget::spent(),
+            ..Share::default()
+        };
+        assert!(budgeted.is_reduced());
     }
 
     /// DS evidence on the walk's cut that fails its check is dropped from the store, and the

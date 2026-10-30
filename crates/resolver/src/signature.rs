@@ -84,6 +84,13 @@ impl CryptoBudget {
         }
     }
 
+    /// Whether nothing was spent of this budget yet: no call, no failure, no hash, no bound
+    /// reached. A chase across routes reads it to tell a share that an earlier half reduced from a
+    /// fresh one (ADR-179).
+    pub fn is_untouched(&self) -> bool {
+        self.calls == 0 && self.failures == 0 && self.hashes == 0 && self.stopped.is_none()
+    }
+
     /// A budget that allows no call, for a resolution that lost its own at the deadline
     /// (`Chase::next_blocking`). Nothing counts it, because no bound was reached, and the
     /// resolution ends on its deadline before it reads the reason.
