@@ -152,6 +152,14 @@ impl Resolution {
         &self.client
     }
 
+    /// The same, asking a server that refused the OPT record without one for five minutes,
+    /// reading and writing `marks` ([`UpstreamClient::with_edns_marks`]).
+    #[must_use]
+    pub fn with_edns_marks(mut self, marks: std::sync::Arc<crate::EdnsMarks>) -> Self {
+        self.client = self.client.with_edns_marks(marks);
+        self
+    }
+
     /// The same, setting DO and CD on every query where `on` says this server validates
     /// ([`UpstreamClient::with_dnssec`]).
     #[must_use]

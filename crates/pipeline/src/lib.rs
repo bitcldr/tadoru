@@ -334,6 +334,11 @@ pub struct DnsService {
     /// ([`DnsService::stubs_in_force`]), for the zone routes of the API. A builder gets one of its
     /// own, as it gets a policy of its own.
     in_force: Arc<ArcSwap<zone::StubsInForce>>,
+    /// The servers known to refuse the OPT record, by address and transport, for the life of this
+    /// service. Every policy it builds puts the table in the client of its forwarders, so a reload
+    /// of any setting keeps what was learned, and a change of the latency settings, which starts
+    /// the health of a route again, keeps it too (`02-forwarder-and-cache/01-upstream-client.md`).
+    edns_marks: Arc<resolver::EdnsMarks>,
 }
 
 /// The servers that each stub zone that learns them learned at its last refresh, by the id of its
@@ -3913,7 +3918,18 @@ impl DnsService {
             updates: None,
             learned: Arc::default(),
             in_force: Arc::default(),
+            edns_marks: Arc::default(),
         }
+    }
+
+    /// `settings`, with the client of its forwarders reading and writing the table of servers that
+    /// refuse the OPT record that this service keeps.
+    fn marking(&self, mut settings: Settings) -> Settings {
+        settings.forwarding.resolution = settings
+            .forwarding
+            .resolution
+            .with_edns_marks(Arc::clone(&self.edns_marks));
+        settings
     }
 
     /// This service, with the stub zones that learn their servers reading them from `learned`,
@@ -4931,6 +4947,7 @@ impl DnsService {
     /// [`DnsService::built_with`], where `apart` builds the policy under a generation that the
     /// cache gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
     fn built_as(mut self, settings: Settings, apart: bool) -> Self {
+        let settings = self.marking(settings);
         let running = self.policy.load();
         // The cache and the names it may keep are shared with the clone, and a fetch under the
         // policy replaced here can still store an answer asked with `store_names` off. So a builder
@@ -5021,6 +5038,7 @@ impl DnsService {
     /// [`DnsService::reload`], where `apart` builds the policy under a generation that the cache
     /// gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
     fn reload_as(&self, revision: u64, settings: Settings, apart: bool) {
+        let settings = self.marking(settings);
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let running = self.policy.load_full();
         let names_epoch = Arc::new(());
@@ -33893,6 +33911,75 @@ mod tests {
                 Rcode::SERVFAIL,
                 "its failure entry"
             );
+        }
+
+        /// The table of servers that refuse the OPT record lives as long as the service. A reload
+        /// that changes the latency settings starts the health of the route again, and the second
+        /// question still goes without the record at once. Break: give each policy a table of its
+        /// own in `marking`, and the second question pays both round trips again.
+        #[tokio::test]
+        async fn a_reload_keeps_the_servers_that_refuse_the_opt_record() {
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let local = socket.local_addr().unwrap();
+            let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+            let recorder = Arc::clone(&seen);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    recorder.lock().unwrap().push(query.edns.is_some());
+                    let mut reply = Message::response_to(&query, 512).into_owned();
+                    match query.edns.is_some() {
+                        true => reply.set_rcode(Rcode::FORMERR),
+                        false => reply.answers.push(Record {
+                            name: query.questions[0].name.clone().into_owned(),
+                            class: Class::IN,
+                            ttl: Ttl::new(1).unwrap(),
+                            rdata: RData::A([192, 0, 2, 7].into()),
+                        }),
+                    }
+                    reply.edns = None;
+                    let mut out = Vec::new();
+                    reply.write(&mut out).unwrap();
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            let service = serving_stale(Upstream::udp([local]), false);
+            let ask_for = |wire: &'static [u8]| {
+                let service = &service;
+                async move {
+                    let mut out = Vec::new();
+                    service
+                        .handle(
+                            &query_for(wire, RecordType::A),
+                            context(Transport::Udp),
+                            &mut out,
+                        )
+                        .await;
+                    Message::parse(&out).unwrap().into_owned()
+                }
+            };
+            assert_eq!(
+                ask_for(b"\x02n1\x07example\x03com\x00").await.rcode(),
+                Rcode::NOERROR
+            );
+            let running = settings_of(&service);
+            let alpha = running.forwarding.latency_alpha + 1;
+            service.reload(
+                2,
+                Settings {
+                    forwarding: Forwarding {
+                        latency_alpha: alpha,
+                        ..running.forwarding.clone()
+                    },
+                    ..running
+                },
+            );
+            assert_eq!(
+                ask_for(b"\x02n2\x07example\x03com\x00").await.rcode(),
+                Rcode::NOERROR
+            );
+            assert_eq!(*seen.lock().unwrap(), [true, false, false]);
         }
 
         /// With serve-stale off, an outage is SERVFAIL, as it was.

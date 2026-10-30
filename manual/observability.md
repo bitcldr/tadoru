@@ -409,6 +409,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_upstream_mismatched_replies_total`  | counter   |                        | Replies that did not match the query sent, which can be a spoofing attempt |
 | `dns_upstream_tcp_fallbacks_total`       | counter   |                        | Answers truncated over UDP and asked again over TCP      |
 | `dns_upstream_edns_fallbacks_total`      | counter   | `protocol`             | Questions asked again without EDNS, because the upstream did not take it |
+| `dns_upstream_edns_marks_total`          | counter   | `protocol`             | Servers that refused EDNS and answered without it, so they are asked without it for five minutes |
 | `dns_upstream_duration_seconds`          | summary   | `upstream`, `protocol`, `quantile` | How long each upstream took to answer                    |
 | `dns_upstream_chosen_total`              | counter   | `upstream`, `protocol` | Questions sent to each upstream                          |
 | `dns_upstream_rests_total`               | counter   | `route`, `upstream`, `protocol` | Rests of an upstream, started or made longer each time a probe of the server's own got no answer |
