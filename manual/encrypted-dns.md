@@ -631,6 +631,12 @@ client to its new address would let a packet from a forged address take over the
 `encrypted_allow_recursion` decides who gets answers. Every setting has its row in "DNS over QUIC"
 in [Configuration](configuration.md).
 
+A DoQ or DoH3 client that connects again resumes its session from a ticket, which skips the
+certificate. The server seals each ticket with a key that seals for 6 hours and opens tickets for 12
+hours after the server made it, by the clock on the wall and by the time the machine has run. So a
+ticket resumes for 6 to 12 hours, and after that the client makes one full handshake. A restart
+and a new certificate make new keys, so each client makes one full handshake then too.
+
 ### The settings
 
 Add one or both lists to the four of DoT. The same address and port can be in `tls_listen` and
