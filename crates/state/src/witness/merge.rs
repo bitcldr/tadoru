@@ -12,7 +12,9 @@
 //!
 //! The same transaction takes the union of the table `applied` by id, and settles for good each
 //! open entry of the copy, so no entry waits for an audit row of a ledger that the restore
-//! replaced (SWG-002). Each row keeps the larger EXPIRE of the two (ADR-195).
+//! replaced (SWG-002). It takes the union of the quarantine rows by apex too, and each row keeps
+//! the larger EXPIRE of the two, so a deadline after a new history never comes in shorter than
+//! either side holds it (ADR-195).
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
@@ -21,7 +23,7 @@ use super::audit::{AuditState, SettledCommand, WitnessAudit};
 use super::{
     MAX_WITNESS_ROWS, SerialWitness, WitnessContent, WitnessFile, WitnessRow, WitnessState,
     WitnessWrite, apex_text, apply, content, hex, inside_bound, is_ahead, is_inside_bound,
-    read_file, stored,
+    quarantine, read_file, stored,
 };
 use crate::ControlStore;
 use crate::error::StoreError;
@@ -99,6 +101,10 @@ impl SerialWitness {
     /// row stays, it keeps the larger `max_expire` of the two, which changes no rule of a row and
     /// fences nothing (R5AA-007).
     ///
+    /// The union of the quarantine rows by apex, after the count of the witness rows: the later
+    /// `until` and the larger `max_expire` stay. The passed local rows go first, a passed row of
+    /// the copy stays out, and the union holds at most [`super::MAX_QUARANTINE_ROWS`] (ADR-177).
+    ///
     /// The union of `applied` by id: each entry of this witness stays, and each entry of the copy
     /// comes in. Then the prune, and the settle of each open entry of the copy for good: the
     /// state of its audit row in `ledger` where that row settled and names the same command,
@@ -111,7 +117,8 @@ impl SerialWitness {
     ///
     /// # Errors
     ///
-    /// [`StoreError::WitnessFull`] for a union past the limit, [`StoreError::WitnessCopyPastBound`]
+    /// [`StoreError::WitnessFull`] for a union past the limit, [`StoreError::QuarantineUnionFull`]
+    /// for a union of the quarantine rows past theirs, [`StoreError::WitnessCopyPastBound`]
     /// for a row of the copy at or past the bound, and [`StoreError::WitnessPastBound`] for a row
     /// of this witness past the bound that a row of the copy meets.
     /// [`StoreError::WitnessCommandOpen`] for an open entry of this witness, and for an audit row
@@ -200,6 +207,9 @@ impl SerialWitness {
                 limit: MAX_WITNESS_ROWS,
             });
         }
+        // The union of the quarantine rows, held to their own limit, where a passed row counts
+        // nowhere (ADR-195, ADR-177).
+        quarantine::union(&transaction, &archive.quarantine, now)?;
 
         // A copy with a lost history carries its mark, before the rows, so the rules of a lost
         // history hold for each of them (ADR-197).

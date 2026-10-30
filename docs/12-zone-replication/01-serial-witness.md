@@ -531,7 +531,7 @@ CREATE TABLE quarantine (
     name       TEXT NOT NULL,     -- the apex as text, for a person
     until      INTEGER NOT NULL,  -- seconds since 1970: no difference before this time
     max_expire INTEGER,           -- the EXPIRE that the deadline counts, in seconds
-    command    BLOB NOT NULL      -- the id of the audited command that wrote it
+    command    BLOB NOT NULL      -- the id of the audited command that set `until`
 );
 ```
 
@@ -569,6 +569,10 @@ CREATE TABLE quarantine (
   fingerprint, so its settle reads it as before.
 - **The merge of a restore** takes the union of the quarantine rows by apex. For an apex in both,
   the later `until` and the larger `max_expire` stay.
+- **The command of a row** is the audited command that set its `until`, so it tells where the
+  deadline came from (R6A-002). A later command that leaves `until` as it was leaves the id too,
+  and so does a merge where the local row keeps its `until`. The migration of task 5a calls it
+  the command that wrote the row last, and a migration that has shipped is never edited.
 - **The prune.** The start and the hourly tick delete a quarantine row whose `until` is at or
   before the time, beside the prune of `applied`. Each audited command, and the read of its
   intent, prunes first, so a passed row counts against no limit (R5AA-001).
@@ -591,7 +595,7 @@ they are. The other way is a shared witness (`14-clustering/00-phase.md`).
 
 | Path              | Holds                                 | Same on every node | If it goes                                    | Secret |
 | ----------------- | ------------------------------------- | ------------------ | --------------------------------------------- | ------ |
-| `serials.sqlite`  | The serial witness: per apex, the first and the last serial served, the digest of its records and the largest SOA EXPIRE served. The mark of a lost history. The quarantine row of each apex after a new history, with the deadline before IXFR sends differences (ADR-195) | No | The history is lost. Every zone of the operator stops until `tadoru zone witness accept` or `raise` names it, with the server stopped. A restore merges the copy of its archive, and leaves this file otherwise as it is. The witness holds for the commands of the server alone: a copy, an edit or a rollback of this file by hand is outside it | No |
+| `serials.sqlite`  | The serial witness: per apex, the first and the last serial served, the digest of its records and the largest SOA EXPIRE served. The mark of a lost history. The quarantine row of each apex after a new history, with the deadline before IXFR sends differences and the id of the command that set it (ADR-195) | No | The history is lost. Every zone of the operator stops until `tadoru zone witness accept` or `raise` names it, with the server stopped. A restore merges the copy of its archive, and leaves this file otherwise as it is. The witness holds for the commands of the server alone: a copy, an edit or a rollback of this file by hand is outside it | No |
 
 ### What the guarantee covers (SWG-001)
 
@@ -1501,13 +1505,24 @@ sees. Its line says so with "(ADR-194)".
         row in a store with `history_lost` comes in `Fenced`, from a `Served` row. An id with two
         fingerprints fails the merge before any change. A local entry with no audit row settles
         `unknown`. A union past 99,000 fails before the transaction commits.
-- [ ] 6a. `state`: the merge of the quarantine rows and of `max_expire` (ADR-195). It follows task
+- [x] 6a. `state`: the merge of the quarantine rows and of `max_expire` (ADR-195). It follows task
       6, and changes no rule of task 6 for the witness rows.
       - Where the merge keeps the local row, because its W is ahead or equal, the larger
         `max_expire` of the archive still comes in (R5AA-007). Task 5a left the merge keeping the
         local row whole, so a larger EXPIRE of the archive is lost there. The union holds the
         quarantine to its own limit (ADR-177), and a row whose deadline passed counts against it
         nowhere.
+      - What it built, beyond the line. A larger `max_expire` alone is no change of what a row
+        says, so it fences no row, in a store with `history_lost` or from a copy of another lineage
+        too. The union runs right after the count of the witness rows. It deletes the passed local
+        rows first, as the prune does, and leaves out each passed row of the copy. A union past
+        100,000 rows fails before any change with `StoreError::QuarantineUnionFull`, which gives the
+        count, the limit and the earliest deadline of the union, when a place frees. For an apex on
+        both sides, the row keeps the id of the command whose `until` stays, the local one where
+        the two are equal, and a command that does not move `until` keeps the id too (R6A-002). The
+        union takes the rows of a copy of another lineage or with a lost history as well, because a
+        later deadline only sends the whole zone longer. The merge writes no quarantine row of its
+        own, and none for an apex whose row would not change.
       - The union of the quarantine rows by apex, the later `until` and the larger `max_expire`, in
         the transaction of the merge. A witness row keeps the larger `max_expire` of the two.
       - Tests: each with its control, and an apex with a quarantine row and no witness row on one

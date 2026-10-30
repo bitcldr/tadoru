@@ -56,7 +56,9 @@ pub struct QuarantineRow {
     /// The EXPIRE that the deadline counts, in seconds, or `None` where no row and no statement
     /// gave one, and the deadline counted [`UNKNOWN_EXPIRE`]. A later command never lowers it.
     pub max_expire: Option<u32>,
-    /// The id of the audited command that wrote it last.
+    /// The id of the audited command that set `until`, so it tells where the deadline came from.
+    /// A later command that leaves `until` as it was leaves the id too. After the merge of a
+    /// restore, it is the id of the row whose `until` stayed, of this node or of the archive.
     pub command: [u8; 16],
 }
 
@@ -141,7 +143,9 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, S
 /// witness row and the stated one in `counted`. A row that stands adds its own EXPIRE, so a reset
 /// counts what an earlier statement gave before the fallback (R5AA-002). `until` becomes `now`
 /// plus the larger, or plus [`UNKNOWN_EXPIRE`] where none holds one. A row that stands keeps the
-/// later `until` and the larger EXPIRE. The caller checked the apex, and pruned the passed rows.
+/// later `until` and the larger EXPIRE, and `command` takes its place only where it moves `until`
+/// ahead, so the id names the command of the deadline. The caller checked the apex, and pruned the
+/// passed rows.
 ///
 /// # Errors
 ///
@@ -157,8 +161,9 @@ pub(super) fn write(
     let old = stored(transaction, apex)?;
     let counted = counted.max(old.as_ref().and_then(|old| old.max_expire));
     let until = now.saturating_add(i64::from(counted.unwrap_or(UNKNOWN_EXPIRE)));
-    let until = match &old {
-        Some(old) => old.until.max(until),
+    let (until, command) = match &old {
+        Some(old) if old.until >= until => (old.until, old.command),
+        Some(_) => (until, command),
         None => {
             let rows: i64 = transaction
                 .query_row("SELECT COUNT(*) FROM quarantine", [], |row| row.get(0))
@@ -169,7 +174,7 @@ pub(super) fn write(
                     limit: MAX_QUARANTINE_ROWS,
                 });
             }
-            until
+            (until, command)
         }
     };
     let max_expire = counted;
@@ -189,6 +194,88 @@ pub(super) fn write(
         )
         .map(|_| ())
         .map_err(|error| StoreError::failed("writing a row of the quarantine", &error))
+}
+
+/// Take the quarantine rows `archived` of the copy of an archive into `transaction`, at `now`, by
+/// the union of their apexes (ADR-195). For an apex on both sides, the later `until` and the larger
+/// EXPIRE stay, with the id of the command of the row whose `until` stays, the local one where the
+/// two are equal. A row whose `until` is at or before `now` counts nowhere: the passed local rows
+/// go first, as the prune deletes them, and a passed row of the copy stays out (ADR-177).
+///
+/// # Errors
+///
+/// [`StoreError::QuarantineUnionFull`] where the union passes [`MAX_QUARANTINE_ROWS`], before the
+/// first row of the union, with the earliest deadline of the union, when a place frees.
+pub(super) fn union(
+    transaction: &Transaction<'_>,
+    archived: &[QuarantineRow],
+    now: i64,
+) -> Result<(), StoreError> {
+    prune(transaction, now)?;
+    let incoming: Vec<(&QuarantineRow, Option<QuarantineRow>)> = archived
+        .iter()
+        .filter(|row| row.until > now)
+        .map(|row| Ok((row, stored(transaction, &row.apex)?)))
+        .collect::<Result<_, StoreError>>()?;
+    let held: i64 = transaction
+        .query_row("SELECT COUNT(*) FROM quarantine", [], |row| row.get(0))
+        .map_err(|error| StoreError::failed("counting the quarantine", &error))?;
+    let rows = usize::try_from(held)
+        .unwrap_or(usize::MAX)
+        .saturating_add(incoming.iter().filter(|(_, old)| old.is_none()).count());
+    if rows > MAX_QUARANTINE_ROWS {
+        let held: Option<i64> = transaction
+            .query_row("SELECT MIN(until) FROM quarantine", [], |row| row.get(0))
+            .map_err(|error| StoreError::failed("reading the quarantine", &error))?;
+        let earliest = incoming
+            .iter()
+            .map(|(row, _)| row.until)
+            .chain(held)
+            .min()
+            .unwrap_or(now);
+        return Err(StoreError::QuarantineUnionFull {
+            rows,
+            limit: MAX_QUARANTINE_ROWS,
+            earliest,
+        });
+    }
+    for (archive, old) in incoming {
+        let merged = match old {
+            None => archive.clone(),
+            Some(old) => {
+                let merged = QuarantineRow {
+                    apex: old.apex.clone(),
+                    until: old.until.max(archive.until),
+                    max_expire: old.max_expire.max(archive.max_expire),
+                    command: if archive.until > old.until {
+                        archive.command
+                    } else {
+                        old.command
+                    },
+                };
+                if merged == old {
+                    continue;
+                }
+                merged
+            }
+        };
+        transaction
+            .execute(
+                "INSERT INTO quarantine (apex, name, until, max_expire, command)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (apex) DO UPDATE SET name = ?2, until = ?3, max_expire = ?4,
+                   command = ?5",
+                params![
+                    merged.apex,
+                    apex_text(&merged.apex).unwrap_or_default(),
+                    merged.until,
+                    merged.max_expire,
+                    merged.command.as_slice(),
+                ],
+            )
+            .map_err(|error| StoreError::failed("merging a row of the quarantine", &error))?;
+    }
+    Ok(())
 }
 
 /// Delete each quarantine row whose `until` is at or before `now`, and give how many went.
