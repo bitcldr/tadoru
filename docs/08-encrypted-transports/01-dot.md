@@ -233,8 +233,9 @@ Four metrics:
   and `eof`.
 - `dns_tls_sessions_evicted_total`, a counter, with a `transport` label, `tls` or `https`, and a
   `reason` label: the sessions that the store dropped before their 12 hours (ADR-175).
-  `capacity_new` is a new session that a full store dropped, and `capacity_resumed` a resumed one
-  (ADR-305).
+  `capacity_new` is a new session that a full store dropped, `capacity_resumed` a resumed one,
+  `address` a new session of an address that held its 32, and `address_resumed` a resumed one of
+  an address that held 32 resumed ones (ADR-305).
 - `dns_tcp_connections_open` gains a `transport` label, `tcp` or `tls`. The name stays, because a
   dashboard reads it.
 
@@ -366,7 +367,13 @@ holds that the answer arrives with no second query behind it.
   its first resumption. A full store drops a new session, the one that ends first, while 3072 or
   fewer are resumed, and the resumed one that ends first while more are. So a flood of full
   handshakes pushes out new sessions alone, and an empty store, after a start, holds 4096 new
-  ones. `dns_tls_sessions_evicted_total` counts each fresh entry that the store drops, by reason,
+  ones. One address holds 32 sessions at most: the client a PROXY header named, or the peer of
+  the socket. A new session of an address that holds 32 pushes out the new one of that address
+  that ends first, and where the address holds 32 resumed ones alone, its resumed one that ends
+  first. A probe that never resumes then pushes out its own sessions alone, and the phones
+  behind one NAT compete among themselves. A TLS 1.2 session that a client resumes from another
+  address moves to that address. A list of an address gives its room back as it empties.
+  `dns_tls_sessions_evicted_total` counts each fresh entry that the store drops, by reason,
   and nothing else: a restart and a new certificate drop sessions without a count, and an entry
   it counts may be one its client had left. The store wipes a session when it
   drops it, and drops an old one at its next call rather than on a timer. It refuses a key that is not 32 octets before its lock,
@@ -545,10 +552,20 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       the resumed part of a resumption through a DoT and a DoH listener, the reason of a count,
       eight threads on one store, and a seeded run of 20000 steps. The comment of the counter
       in `pipeline::telemetry` names the reasons.
-- [ ] Limit the sessions that one address can store in the store of DoT and DoH, 32 at most
-      (ADR-305). One peer that never resumes, such as a probe every 10 seconds, still pushes out
-      the new sessions of others. A new session pushes out a new one of its own address, and an
-      address of resumed sessions alone refuses it. A PROXY header names the address.
+- [x] Limit the sessions that one address can store in the store of DoT and DoH, 32 at most
+      (ADR-305). One peer that never resumes, such as a probe every 10 seconds, still pushed out
+      the new sessions of others. A new session pushes out the new one of its own address that
+      ends first, and where the address holds 32 resumed sessions alone, its resumed one that
+      ends first, so a newcomer behind a busy NAT still gets a ticket and no other address pays.
+      A TLS 1.2 session resumed from another address moves there under the same rule, in one
+      step under the lock. A list of an address gives its room back once it holds a quarter of
+      it. The view of each handshake carries the address: the client a PROXY header named on
+      DoT, the sender of the header on DoH, or the peer of the socket. The counter gains the
+      reasons `address` and `address_resumed`. Tests hold the 33rd session of an address beside
+      its control of 32, a resumed session of the address and a session of another one that
+      stay, a newcomer of an address of 32 resumed sessions beside a control of 31, a TLS 1.2
+      session resumed from another address and from a crowded one, a list that gives its room
+      back, the count, and the address of a relayed client on a DoT and a DoH listener.
 - [ ] Limit the sessions that one prefix, a `/24` or a `/56`, can store, 256 at most, by the same
       rule (ADR-305).
 - [ ] Count the stored sessions by part in a gauge, and measure the memory and the lock of the

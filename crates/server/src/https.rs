@@ -200,9 +200,17 @@ pub async fn serve_bound(
                         Some(relay)
                     }
                 };
-                let Some(stream) =
-                    crate::tls::accept_tls(stream, &certificate, &challenges, client, deadline)
-                        .await
+                // The sessions count against the sender the header gave, as on DoT (ADR-305).
+                let holder = relay.as_ref().map_or(client.ip(), |relay| relay.sender);
+                let Some(stream) = crate::tls::accept_tls(
+                    stream,
+                    &certificate,
+                    &challenges,
+                    client,
+                    holder,
+                    deadline,
+                )
+                .await
                 else {
                     return;
                 };
@@ -1079,11 +1087,20 @@ mod tests {
 
     /// The same, with the listener settings and the service, so a test can revise both.
     fn listening_live(service: DnsService, trust: &[&str]) -> (SocketAddr, LiveHttp, DnsService) {
-        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let address = bound.address();
         let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
             server_config(certified()).unwrap(),
         ));
+        listening_serving(service, trust, certificate)
+    }
+
+    /// The same, serving `certificate`, so a test can read its store of sessions.
+    fn listening_serving(
+        service: DnsService,
+        trust: &[&str],
+        certificate: Live,
+    ) -> (SocketAddr, LiveHttp, DnsService) {
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
         let trust: Vec<dns_proto::IpNet> = trust
             .iter()
             .map(|text| dns_proto::IpNet::parse(text).unwrap())
@@ -2925,6 +2942,23 @@ mod tests {
                     .all(|client| *client == Some("198.51.100.7".parse().unwrap())),
                 "a row named another client: {clients:?}"
             );
+        }
+
+        /// The session of a DoH connection behind a load balancer counts against the source its
+        /// PROXY header names, not against the load balancer (ADR-305).
+        #[tokio::test]
+        async fn a_relayed_connection_stores_its_session_under_the_named_source() {
+            let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
+                server_config(certified()).unwrap(),
+            ));
+            let sessions = Arc::clone(certificate.load_full().unwrap().sessions());
+            let (address, _, _) = listening_serving(listed(service()), &[], certificate);
+            let (status, _) = ask(address, &naming("198.51.100.7"), None)
+                .await
+                .expect("the server closed");
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(sessions.held_by("198.51.100.7".parse().unwrap()), 1);
+            assert_eq!(sessions.held_by("127.0.0.1".parse().unwrap()), 0);
         }
 
         /// The PROXY header names a reverse proxy in `http_trust`, so `relay` admits the connection

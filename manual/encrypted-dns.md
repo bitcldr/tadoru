@@ -433,7 +433,16 @@ resumes from it once, and resumed after that. A client that keeps resuming holds
 session, and every full handshake stores one new session. A full store drops the new session that
 ends first, unless more than 3072 sessions are resumed: then it drops the resumed one that ends
 first. So a flood of new connections pushes out new sessions alone, and the clients that come
-back keep theirs. A restart and a new certificate drop them all, so each client makes one full
+back keep theirs.
+
+One address holds 32 sessions at most. A new session of an address that holds 32 pushes out the
+new session of that address that ends first. Where all 32 are resumed, as behind a NAT of many
+phones, it pushes out the resumed one that ends first. So the clients behind one address compete
+among themselves, and no other address loses a session. A household behind one address holds one
+session for each phone that resumes. A phone that resumes a TLS 1.2 session from a new address
+moves the session to that address. Behind a load balancer, the address is the client
+that the PROXY header names, so send the header: without it, every client counts as the address
+of the load balancer and shares its 32 sessions. A restart and a new certificate drop them all, so each client makes one full
 handshake then.
 
 `dns_tls_sessions_evicted_total` counts each session that the store dropped before its 12 hours,
@@ -444,6 +453,10 @@ The count stays at 0 on a home network whose few clients resume as they normally
   never resumes, such as a monitoring probe every 10 seconds, or a flood of new connections.
 - `capacity_resumed`: a full store with more than 3072 resumed sessions dropped one. There are
   more clients that come back than one store holds.
+- `address`: an address that held 32 sessions dropped its own new one. A steady rise is one peer
+  that never resumes, or many clients behind one address.
+- `address_resumed`: an address that held 32 resumed sessions dropped its own resumed one for a
+  newcomer. More phones that come back sit behind that address than it holds.
 
 A session that went costs its client one full handshake when it comes back, and nothing breaks.
 
