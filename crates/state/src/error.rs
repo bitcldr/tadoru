@@ -194,6 +194,23 @@ pub enum StoreError {
         earliest: i64,
     },
 
+    /// A quarantine row of the copy of the serial witness in an archive holds a deadline past the
+    /// latest one that a write of this server can hold by now: a command at the time of the restore
+    /// plus 2^32 - 1 seconds. The copy is damaged, and a restore merges nothing of it, because the
+    /// row would hold a place of the quarantine that no command frees.
+    #[error(
+        "the copy of the serial witness in the archive holds a quarantine row of {apex} with the \
+         deadline {until}, past {bound}, the latest that a write of this server makes by now, in \
+         seconds since 1970. The copy is damaged, and the restore merges nothing of it. Restore \
+         another archive"
+    )]
+    QuarantineCopyPastBound {
+        /// The apex as text.
+        apex: String,
+        until: i64,
+        bound: i64,
+    },
+
     /// An audited command names a lineage of the serial witness that the store does not have:
     /// the file was made again since the command wrote its audit row. The command writes nothing,
     /// and its audit row settles `unknown`.
