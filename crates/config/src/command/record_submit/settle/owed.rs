@@ -79,7 +79,7 @@ thread_local! {
     /// How many times a try of this thread called the ledger to settle.
     pub(super) static LEDGER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many of the next calls of a try of this thread to the ledger fail.
-    pub(super) static LEDGER_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::command) static LEDGER_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many of the next reads of the places of a command, by a try of this thread, fail.
     pub(super) static PLACES_FAILS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many warnings that a result stays owed the tries of this thread logged.

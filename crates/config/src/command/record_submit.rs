@@ -17,6 +17,8 @@ mod crashes;
 mod settle;
 
 pub(in crate::command) use settle::Barrier;
+#[cfg(test)]
+pub(in crate::command) use settle::LEDGER_FAILS;
 
 pub(in crate::command) use settle::OwedResult;
 pub(in crate::command) use settle::settled_words;

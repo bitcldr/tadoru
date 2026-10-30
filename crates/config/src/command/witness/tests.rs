@@ -911,6 +911,7 @@ fn a_remake_that_fails_names_what_it_moved() {
     assert!(ended.history_lost);
 }
 
+mod crashes;
 mod gate;
 mod moves;
 mod waits;

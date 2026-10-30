@@ -1602,7 +1602,7 @@ sees. Its line says so with "(ADR-194)".
         lowers a row. A deleted file stops every zone. A crash after step 1 of an `accept`, then a
         loss of the file, settles `unknown` with its log line. Its control, with the same file,
         settles `failed`.
-- [ ] 8. `config`: the serve gate and `Payload::SerialMove` (ADR-194). The plan pass of Codex
+- [x] 8. `config`: the serve gate and `Payload::SerialMove` (ADR-194). The plan pass of Codex
       (W8-001 to W8-010) split it into 8a to 8d, about 400 lines each, and the review of the code
       (R-W8-001 to R-W8-006, R-W8A-001 to R-W8A-011) split the writer into 8c and 8d.
       - Two tests of task 7 hold what the serve gate does not do yet, and this task turns them
@@ -1702,13 +1702,23 @@ sees. Its line says so with "(ADR-194)".
         journal. A failed row of the witness after the append stops the zone until the process
         ends, with its head unsettled at the append, and the next start writes the row of the zone
         that its journal holds before it serves.
-- [ ] 8e. `config`: the crashes and the interactions of a move.
+- [x] 8e. `config`: the crashes and the interactions of a move.
       - Tests: each crash point of a move, and a cut at every byte of its group, for two steps
         with C = 2^31 + 1000 and for three steps: each restart reaches a zone that serves with no
         reset of the witness, at one extra serial at most (ADR-198). An owed result holds the move
         until it settles, also with a generation between, and the settle then moves the zone with
         no unjudged answer (R-W8-003). A stop of every zone holds it. A cut and a remake before the
         start each lead to one move.
+      - What it built, beyond the line. A test stops a move after the row of the ledger, after the
+        append, after the row of the witness and after the publish. The test of the cut reads the
+        journal at every octet of the group, and each reads as its whole frames and a short tail,
+        so the start meets one state for each count of whole frames, with a tail or none. It
+        restarts once for each state. With a crash, the three steps end at N, or at N - 1 where two
+        frames are whole, which serves as it is: ahead of the row before the move, and no serial
+        past N. The owed result of the test is a refused append that the ledger did not take, the
+        kind that a try of this process settles. The cut and the remake come after a damaged tail
+        that stops the zone, because a journal command takes a zone with an anchor only where the
+        start stops it for its journal.
 - [ ] 9. `config`: the generation path (ADR-194).
       - Each zone whose content changed is judged in the staging. A move goes in the staged text
         through `serial_moved`, the rows are written before the flip in one batch, and the record of
@@ -1720,6 +1730,17 @@ sees. Its line says so with "(ADR-194)".
         moved serial. A zone made again under another id counts past its old row. A crash between
         the flip and the projection, and a crash between the rows and the flip, each end with one
         move. An import over a kept frozen journal past the bound is refused, with its control.
+      - An owed result that settles after a generation wakes its move, but the generation left the
+        head unsettled (ADR-095 Decision 6), so the move stops the zone until the next start.
+        Reconcile the head before the wake queues the move, so the move rebuilds and judges again
+        in the same process. The test `crashes.rs` asserts the stop today, and it then asserts the
+        move. The short check of task 8 found it (R-W82-001). It fails safe: the zone answers
+        SERVFAIL and serves nothing unjudged.
+      - The wake of an owed move takes the owed part out of the stored wait, but the published stop
+        keeps the old text. The test for the wait's own stop compares that text, so it misses. Then
+        a missing journal is not made again, and the replays of other held zones are not counted.
+        Publish the new reason after the witness lock is let go, and test an owed wake with another
+        held zone (R-W82-002).
 - [ ] 10. `config`: the rollback and the thaw (ADR-194).
       - The rollback counts from the row, case B closes, and its four cases that kept a serial
         become stops.

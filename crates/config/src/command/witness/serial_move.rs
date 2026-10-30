@@ -23,6 +23,9 @@ use super::{STOP_WAITS, WaitKind, apex_of};
 
 mod write;
 
+#[cfg(test)]
+pub(in crate::command) use write::{CRASH, MoveCrash};
+
 /// What one move of a serial came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MoveOutcome {
