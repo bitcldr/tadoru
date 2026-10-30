@@ -1,0 +1,628 @@
+//! Migration 10 of the query log (`10-web-console/06-query-log.md`, "The identifier of a row"):
+//! `queries` copied into a table with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with each row under
+//! its old rowid and its name in lower case, the sequence above the watermark, and the repair of a
+//! watermark past every row. Each test builds a file at version 9 through the migrations of that
+//! version, and writes its rows by SQL, with the rowids it names.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::gate::{self, Gate, Point};
+use super::*;
+
+/// How long a test waits for a signal. Only a hung test meets it.
+const OUTER: Duration = Duration::from_secs(60);
+
+/// The wait of a stop that gives up, short so a test does not wait the 5 s of a server.
+const SHORT: Duration = Duration::from_millis(300);
+
+/// The start of an hour, in milliseconds since the Unix epoch.
+const HOUR: i64 = 400 * 24 * HOUR_MS;
+
+/// The columns of `queries` at version 9, in their order, written out by hand from migrations 1
+/// to 9. The copy of migration 10 names each of them, and a test holds the two lists together.
+const COLUMNS_AT_9: [&str; 21] = [
+    "at",
+    "client",
+    "name",
+    "qtype",
+    "rcode",
+    "answers",
+    "elapsed_us",
+    "source",
+    "upstream",
+    "dnssec",
+    "block_group",
+    "block_list",
+    "block_rule",
+    "block_name",
+    "chain",
+    "policy",
+    "client_name",
+    "block_origin",
+    "extended_errors",
+    "via",
+    "kind",
+];
+
+/// A file at version 9 under `state_root`, with no row.
+fn at_nine(state_root: &Path) -> Connection {
+    open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..9],
+    )
+    .unwrap()
+}
+
+/// A row of version 9 at `rowid`, with `name` and every other column at a plain value.
+fn add(connection: &Connection, rowid: i64, at: i64, name: Option<&str>) {
+    connection
+        .execute(
+            "INSERT INTO queries (rowid, at, name, qtype, rcode, answers, elapsed_us, source)
+             VALUES (?1, ?2, ?3, 1, 0, 1, 10, 'forwarded')",
+            params![rowid, at, name],
+        )
+        .unwrap();
+}
+
+fn set_watermark(connection: &Connection, folded: i64) {
+    connection
+        .execute(
+            "INSERT INTO stats_watermark (id, folded_rowid) VALUES (1, ?1)",
+            [folded],
+        )
+        .unwrap();
+}
+
+/// Open the file at the newest version, so migration 10 runs, and stop the writer at once.
+fn upgrade(state_root: &Path) {
+    let telemetry = TelemetryStore::open(state_root, Retention::default()).unwrap();
+    drop(telemetry);
+}
+
+/// A connection of the test's own, after the writer is gone.
+fn raw(state_root: &Path) -> Connection {
+    Connection::open(state_root.join(FILE)).unwrap()
+}
+
+fn ids(connection: &Connection) -> Vec<i64> {
+    let mut statement = connection
+        .prepare("SELECT id FROM queries ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn watermark(connection: &Connection) -> Option<i64> {
+    connection
+        .query_row("SELECT folded_rowid FROM stats_watermark", [], |row| {
+            row.get(0)
+        })
+        .optional()
+        .unwrap()
+}
+
+/// A row by SQL with no `id`, and the identifier it got.
+fn insert_one(connection: &Connection, at: i64) -> i64 {
+    connection
+        .execute(
+            "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source)
+             VALUES (?1, 1, 0, 1, 10, 'forwarded')",
+            [at],
+        )
+        .unwrap();
+    connection.last_insert_rowid()
+}
+
+/// A log that may write everything, the way a running server's first commit leaves it.
+fn opened(state_root: &Path) -> Telemetry {
+    let telemetry = TelemetryStore::open(state_root, Retention::default()).unwrap();
+    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+}
+
+/// The columns of a table: name, type, not null, default and place in the primary key.
+type ColumnInfo = (String, String, bool, Option<String>, i64);
+
+fn columns(connection: &Connection, table: &str) -> Vec<ColumnInfo> {
+    let mut statement = connection
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            Ok((
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn indexed(connection: &Connection, index: &str) -> Vec<String> {
+    let mut statement = connection
+        .prepare(&format!("PRAGMA index_info({index})"))
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(2))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn has_table(connection: &Connection, name: &str) -> bool {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [name],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// An upgraded file and a new one have the same table: `id` first as the primary key, with
+/// `AUTOINCREMENT`, then the columns of version 9, and the three indexes on their columns. Break:
+/// leave `queries_by_client` out of the migration, and its columns read empty.
+#[test]
+fn an_upgraded_log_has_the_schema_of_a_new_one() {
+    let old = tempfile::tempdir().unwrap();
+    {
+        let connection = at_nine(old.path());
+        add(&connection, 1, 1000, Some("a.example."));
+    }
+    upgrade(old.path());
+    let new = tempfile::tempdir().unwrap();
+    upgrade(new.path());
+
+    let (old, new) = (raw(old.path()), raw(new.path()));
+    let upgraded = columns(&old, "queries");
+    assert_eq!(upgraded, columns(&new, "queries"));
+    assert_eq!(
+        upgraded[0],
+        (String::from("id"), String::from("INTEGER"), false, None, 1)
+    );
+    let names: Vec<&str> = upgraded[1..]
+        .iter()
+        .map(|column| column.0.as_str())
+        .collect();
+    assert_eq!(names, COLUMNS_AT_9);
+    for connection in [&old, &new] {
+        let sql: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'queries'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(sql.contains("AUTOINCREMENT"), "{sql}");
+        assert_eq!(indexed(connection, "queries_by_time"), ["at"]);
+        assert_eq!(indexed(connection, "queries_by_client"), ["client", "at"]);
+        assert_eq!(indexed(connection, "queries_by_name"), ["name", "at"]);
+        assert!(!has_table(connection, "queries_new"));
+    }
+}
+
+/// Every column of version 9 comes through the copy under its own name, with its value, and each
+/// row keeps its rowid as its `id`, through a `VACUUM` too. The list of the columns is written out
+/// here and held to the file at 9, so it does not come from the migration under test. Break: swap
+/// `block_list` and `block_rule` in the `SELECT` of the copy, and two values move. A second break:
+/// copy without `id`, and the rows are 1, 2 and 3.
+#[test]
+fn the_upgrade_keeps_every_column_of_version_9_by_name() {
+    // One value per column, each different from the others, so a value in the wrong column shows.
+    let values: [(&str, rusqlite::types::Value); 21] = {
+        use rusqlite::types::Value::{Integer, Text};
+        let text = |value: &str| Text(value.to_string());
+        [
+            ("at", Integer(1000)),
+            ("client", text("192.0.2.1")),
+            ("name", text("Mixed.Example.")),
+            ("qtype", Integer(28)),
+            ("rcode", Integer(2)),
+            ("answers", Integer(3)),
+            ("elapsed_us", Integer(4567)),
+            ("source", text("forwarded")),
+            ("upstream", text("192.0.2.53:53")),
+            ("dnssec", text("secure")),
+            ("block_group", text("kids")),
+            ("block_list", text("ads")),
+            ("block_rule", text("rule.example.")),
+            ("block_name", text("Block.Example.")),
+            ("chain", text("a.example. b.example.")),
+            ("policy", text("bypassed")),
+            ("client_name", text("tablet")),
+            ("block_origin", text("list")),
+            ("extended_errors", text("15,18")),
+            ("via", text("192.0.2.9")),
+            ("kind", text("update")),
+        ]
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // Each column of version 9 without its place in the primary key: name, type, not null and
+    // default.
+    let shape = |found: &[ColumnInfo]| -> Vec<(String, String, bool, Option<String>)> {
+        found
+            .iter()
+            .map(|(name, kind, not_null, default, _)| {
+                (name.clone(), kind.clone(), *not_null, default.clone())
+            })
+            .collect()
+    };
+    let before = {
+        let connection = at_nine(dir.path());
+        let found = columns(&connection, "queries");
+        let at_9: Vec<&str> = found.iter().map(|column| column.0.as_str()).collect();
+        assert_eq!(at_9, COLUMNS_AT_9, "the fixture is the schema of version 9");
+        let names = COLUMNS_AT_9.join(", ");
+        let places = (2..=22)
+            .map(|place| format!("?{place}"))
+            .collect::<Vec<_>>();
+        let sql = format!(
+            "INSERT INTO queries (rowid, {names}) VALUES (?1, {})",
+            places.join(", ")
+        );
+        for rowid in 1..=7_i64 {
+            let mut bound: Vec<rusqlite::types::Value> = vec![rowid.into()];
+            bound.extend(values.iter().map(|(_, value)| value.clone()));
+            connection
+                .execute(&sql, rusqlite::params_from_iter(bound))
+                .unwrap();
+        }
+        connection
+            .execute("DELETE FROM queries WHERE rowid IN (1, 4, 5, 6)", [])
+            .unwrap();
+        found
+    };
+    upgrade(dir.path());
+
+    let connection = raw(dir.path());
+    let after = columns(&connection, "queries");
+    assert_eq!(
+        shape(&after[1..]),
+        shape(&before),
+        "each column of version 9 keeps its type, its rule of not null and its default"
+    );
+    assert_eq!(ids(&connection), [2, 3, 7]);
+    for (column, value) in &values {
+        let expected = match *column {
+            "name" => rusqlite::types::Value::Text(String::from("mixed.example.")),
+            _ => value.clone(),
+        };
+        let mut statement = connection
+            .prepare(&format!("SELECT {column} FROM queries ORDER BY id"))
+            .unwrap();
+        let found: Vec<rusqlite::types::Value> = statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(found, vec![expected; 3], "{column}");
+    }
+
+    connection.execute_batch("VACUUM").unwrap();
+    assert_eq!(ids(&connection), [2, 3, 7], "after VACUUM");
+}
+
+/// The copy writes each name in lower case, leaves a missing name missing, and keeps the case of
+/// every other column that holds a name. Break: copy `name` rather than `lower(name)`.
+#[test]
+fn the_upgrade_writes_names_in_lower_case() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = at_nine(dir.path());
+        add(&connection, 1, 1000, Some("WWW.Example.COM."));
+        add(&connection, 2, 1001, None);
+        connection
+            .execute(
+                "UPDATE queries SET block_name = 'Ads.Example.' WHERE rowid = 1",
+                [],
+            )
+            .unwrap();
+    }
+    upgrade(dir.path());
+
+    let connection = raw(dir.path());
+    let mut statement = connection
+        .prepare("SELECT name, block_name FROM queries ORDER BY id")
+        .unwrap();
+    let rows: Vec<(Option<String>, Option<String>)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                Some(String::from("www.example.com.")),
+                Some(String::from("Ads.Example."))
+            ),
+            (None, None),
+        ]
+    );
+}
+
+/// The sequence of the new table stands at the larger of its largest identifier and the
+/// watermark, in one row named `queries`, on the SQLite that the binary ships. A new row takes the
+/// next one, and a row that a delete removed is not given again. A file with no watermark row
+/// gets the largest identifier. Break: leave out the `DELETE` from `sqlite_sequence`, and the
+/// rename carries the row of `queries_new` over as a second row named `queries`.
+#[test]
+fn the_sequence_follows_the_copy_and_the_rename() {
+    /// The rows by rowid, the watermark before, the sequence after and the watermark after.
+    type SequenceCase = (&'static [i64], Option<i64>, i64, Option<i64>);
+
+    // The rows by rowid and the watermark before, then the sequence and the watermark that the
+    // upgrade leaves. A watermark past every row of a table with rows is repaired to 0.
+    let cases: [SequenceCase; 5] = [
+        (&[], Some(1000), 1000, Some(1000)),
+        (&[1, 2, 5], Some(1000), 1000, Some(0)),
+        (&[1, 2, 5], Some(3), 5, Some(3)),
+        (&[1, 2, 5], Some(5), 5, Some(5)),
+        (&[1, 2, 5], None, 5, None),
+    ];
+    for (rowids, folded, sequence, kept) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let connection = at_nine(dir.path());
+            for &rowid in rowids {
+                add(&connection, rowid, 1000 + rowid, Some("a.example."));
+            }
+            if let Some(folded) = folded {
+                set_watermark(&connection, folded);
+            }
+        }
+        upgrade(dir.path());
+
+        let connection = raw(dir.path());
+        assert_eq!(watermark(&connection), kept, "{rowids:?} {folded:?}");
+        let mut statement = connection
+            .prepare("SELECT name, seq FROM sqlite_sequence ORDER BY name")
+            .unwrap();
+        let rows: Vec<(String, i64)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            rows,
+            [(String::from("queries"), sequence)],
+            "{rowids:?} {folded:?}"
+        );
+        let next = insert_one(&connection, 5000);
+        assert_eq!(next, sequence + 1, "{rowids:?} {folded:?}");
+        connection
+            .execute("DELETE FROM queries WHERE id = ?1", [next])
+            .unwrap();
+        assert_eq!(
+            insert_one(&connection, 5001),
+            sequence + 2,
+            "{rowids:?} {folded:?}"
+        );
+    }
+}
+
+/// An empty table past its watermark gives the next row an identifier past it, and the folding
+/// reads that row. Control: at version 9, the same table gives rowid 1, which a watermark of 1000
+/// hides from the folding. Break: leave out the `INSERT` into `sqlite_sequence`, and the row gets 1
+/// and no bucket.
+#[test]
+fn an_empty_log_past_its_watermark_gives_identifiers_past_it() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = at_nine(dir.path());
+        set_watermark(&connection, 1000);
+        connection
+            .execute(
+                "INSERT INTO queries (at, qtype, rcode, answers, elapsed_us, source)
+                 VALUES (1000, 1, 0, 1, 10, 'forwarded')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(connection.last_insert_rowid(), 1, "the defect at version 9");
+        connection.execute("DELETE FROM queries", []).unwrap();
+    }
+    upgrade(dir.path());
+    assert_eq!(
+        watermark(&raw(dir.path())),
+        Some(1000),
+        "no repair of an empty table"
+    );
+
+    let telemetry = opened(dir.path());
+    telemetry.log.record(QueryRow {
+        name: Some(String::from("www.example.com.")),
+        ..QueryRow::new(HOUR + 10, 1, 0, Source::Forwarded)
+    });
+    let reader = telemetry.store.reader().unwrap();
+    let began = Instant::now();
+    while reader.count().unwrap() < 1 && began.elapsed() < OUTER {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(ids(&raw(dir.path())), [1001]);
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    let hours = reader.hourly(0, i64::MAX).unwrap();
+    assert_eq!(
+        hours
+            .iter()
+            .map(|bucket| (bucket.hour, bucket.queries))
+            .collect::<Vec<_>>(),
+        [(HOUR, 1)]
+    );
+}
+
+/// A watermark past every row of a table that has rows goes back to 0, and the folding then
+/// builds the hour of those rows. Break: leave out the repair, and the hour has no bucket.
+#[test]
+fn a_watermark_past_every_row_is_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = at_nine(dir.path());
+        for rowid in 1..=5 {
+            add(&connection, rowid, HOUR + rowid, Some("a.example."));
+        }
+        set_watermark(&connection, 1000);
+    }
+    upgrade(dir.path());
+    assert_eq!(watermark(&raw(dir.path())), Some(0));
+
+    let telemetry = opened(dir.path());
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    let hours = telemetry
+        .store
+        .reader()
+        .unwrap()
+        .hourly(0, i64::MAX)
+        .unwrap();
+    assert_eq!(
+        hours
+            .iter()
+            .map(|bucket| (bucket.hour, bucket.queries))
+            .collect::<Vec<_>>(),
+        [(HOUR, 5)]
+    );
+}
+
+/// A watermark inside the rows stays where it is, and the next row takes the next identifier.
+/// Break: the repair without its test of the watermark, and the watermark reads 0.
+#[test]
+fn a_watermark_inside_the_rows_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = at_nine(dir.path());
+        for rowid in 1..=5 {
+            add(&connection, rowid, HOUR + rowid, Some("a.example."));
+        }
+        set_watermark(&connection, 3);
+    }
+    upgrade(dir.path());
+
+    let connection = raw(dir.path());
+    assert_eq!(watermark(&connection), Some(3));
+    assert_eq!(insert_one(&connection, HOUR + 6), 6);
+}
+
+/// A prune by age that removes the row with the largest identifier, while older identifiers stay,
+/// does not let the next row take it again. Break: `INTEGER PRIMARY KEY` without `AUTOINCREMENT`,
+/// and with it the writes to `sqlite_sequence` that need it, and the next row gets 3 again.
+#[test]
+fn a_prune_by_age_gives_no_identifier_again() {
+    let dir = tempfile::tempdir().unwrap();
+    upgrade(dir.path());
+    let connection = raw(dir.path());
+    let now = now_millis();
+    assert_eq!(insert_one(&connection, now), 1);
+    assert_eq!(insert_one(&connection, now), 2);
+    let oldest = insert_one(&connection, now - 2 * 24 * HOUR_MS);
+    assert_eq!(oldest, 3);
+
+    let retention = Retention {
+        max_age: Duration::from_secs(24 * 60 * 60),
+        max_bytes: u64::MAX,
+    };
+    prune(&connection, retention, &dir.path().join(FILE));
+    assert_eq!(
+        ids(&connection),
+        [1, 2],
+        "the prune took the largest identifier"
+    );
+    assert_eq!(insert_one(&connection, now), 4);
+}
+
+/// A stop that gives up while the copy waits for its commit leaves the file at version 9, with its
+/// rows and their names as they were, and a later start upgrades it. Break: commit the step without
+/// `commit_unless_given_up`, and the version reads 10 after the stop.
+#[test]
+fn a_stop_during_the_copy_leaves_the_old_log() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = at_nine(dir.path());
+        add(&connection, 1, 1000, Some("WWW.Example.COM."));
+        add(&connection, 2, 1001, Some("b.example."));
+    }
+    let gate = Gate::hold(dir.path(), Point::InStep).unwrap();
+    let Telemetry {
+        store, mut writer, ..
+    } = TelemetryStore::start(dir.path(), Retention::default());
+    assert!(gate.reached(OUTER));
+    writer.stop_within(SHORT);
+    gate.release();
+    assert_eq!(store.stage.wait_while_opening(OUTER), Lifecycle::Failed);
+    // The thread holds the stage until it ends, and it ends after its rollback. The handle of the
+    // writer holds it too, so it goes first: its stop has run already.
+    drop(writer);
+    let began = Instant::now();
+    while Arc::strong_count(&store.stage) > 1 && began.elapsed() < OUTER {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 9);
+    let connection = raw(dir.path());
+    assert!(!has_table(&connection, "queries_new"));
+    let mut statement = connection
+        .prepare("SELECT rowid, name FROM queries ORDER BY rowid")
+        .unwrap();
+    let rows: Vec<(i64, String)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (1, String::from("WWW.Example.COM.")),
+            (2, String::from("b.example."))
+        ]
+    );
+    drop(statement);
+    drop(connection);
+
+    let later = TelemetryStore::start(dir.path(), Retention::default());
+    assert_eq!(
+        later.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready
+    );
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(ids(&raw(dir.path())), [1, 2]);
+}
+
+/// A prune by size that removes the row with the largest identifier, because its time is the
+/// oldest, as after the clock stepped back, does not let the next row take it again. Rows 1 to
+/// 3000 have times that grow, and row 3001 has the oldest. A limit of one byte under the live
+/// size removes the oldest rows, 3001 first, and leaves the newest. Break: `INTEGER PRIMARY KEY`
+/// without `AUTOINCREMENT`, and with it the writes to `sqlite_sequence` that need it, and the next
+/// row gets 3001 again.
+#[test]
+fn a_prune_by_size_gives_no_identifier_again() {
+    let dir = tempfile::tempdir().unwrap();
+    upgrade(dir.path());
+    let path = dir.path().join(FILE);
+    let connection = raw(dir.path());
+    let now = now_millis();
+    connection.execute_batch("BEGIN").unwrap();
+    for row in 1..=3000 {
+        assert_eq!(insert_one(&connection, now + row), row);
+    }
+    assert_eq!(insert_one(&connection, now - HOUR_MS), 3001);
+    connection.execute_batch("COMMIT").unwrap();
+
+    let retention = Retention {
+        max_age: Duration::from_secs(365 * 24 * 60 * 60),
+        max_bytes: live_bytes(&connection, &path) - 1,
+    };
+    prune(&connection, retention, &path);
+    let left = ids(&connection);
+    assert!(
+        !left.contains(&3001),
+        "the prune took the largest identifier"
+    );
+    assert_eq!(left.last(), Some(&3000), "the newest rows stay");
+    assert_eq!(insert_one(&connection, now), 3002);
+}

@@ -61,6 +61,14 @@ answers finished. A row's time is when its query arrived. So a slow query is wri
 after rows with a later time, and a watermark on the time skipped that row for ever.
 Found by review.
 
+The watermark names the `id` of a row of `queries`, though its column keeps the name
+`folded_rowid`. Before migration 10, it named a rowid, and SQLite gave a rowid again after a prune
+that removed the largest one: the next rows took rowids at or below the watermark, and no pass read
+them. Migration 10 gave the table `id INTEGER PRIMARY KEY AUTOINCREMENT`, which never gives an
+identifier twice, and set its sequence above the watermark. Where the watermark was past every row
+of a table that had rows, the migration set it to 0, so the next passes rebuild every hour
+(`10-web-console/06-query-log.md`).
+
 A pass reads the rows past the watermark in the order they were written, and the hours of those
 rows, up to 24 hours. The 25th hour ends the pass just before its first row, so the watermark never
 passes a row whose hour the pass did not rebuild. A pass that took its 24 hours by time could move

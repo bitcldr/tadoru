@@ -125,14 +125,11 @@ The repair of step 5 rebuilds the oldest hour that still has rows. That hour los
 pruning, so its bucket can count fewer queries than before. The repair runs only on a store that the
 defect hit, and an hour of lost buckets is worse than one hour that counts low.
 
-The copy runs once, in the transaction of the migration, in the writer thread. In WAL mode the new
-pages go to the write-ahead log and then to the file. The old pages stay on the free list until
-`incremental_vacuum` gives them back. So the copy needs free space of about twice the table and its
-indexes. Before it starts, the writer reads the free space of the file system of the state root
-(`rustix::fs::statvfs`, ADR-030). Where the space is short, it does not start the copy. It logs the
-space needed, and the log stays off for this run of the server. The next start tries again. A copy
-that fails part way rolls back with its transaction. After the copy, a checkpoint and
-`incremental_vacuum` give the old pages back.
+The copy runs once, in the one transaction of the migration, in the writer thread. So the file is at
+version 9 with the old table, or at version 10 with the new one, and never between. A stop that
+gives up on the open rolls the copy back, and the next start copies again from the start. A crash
+leaves the frames of the copy in the write-ahead log with no commit, and SQLite skips them when it
+opens the file again.
 
 `stats_watermark.folded_rowid` keeps its name and now reads `id`. Every statement that reads `rowid`
 of `queries` reads `id`.
@@ -465,8 +462,9 @@ sentence that says it is always absent, and says that it follows `store_names`.
 
 ## Tasks
 
-Tasks 4 to 16 are what an exit criterion of the phase needs: "Each request of features 02 to 07 is a
-route or a field of the OpenAPI document". Tasks 1 to 3 are under all of them. Each task that adds
+The tasks from the cursor in `api` to the console are what an exit criterion of the phase needs:
+"Each request of features 02 to 07 is a route or a field of the OpenAPI document". The tasks before
+them are under all of them, and the health report comes after. Each task that adds
 a parameter or a field writes `manual/api.md` again, in the same commit:
 `TADORU_WRITE_API_REFERENCE=1 cargo test -p api reference`. It changes `manual/query-log.md` for
 what it adds too.
@@ -484,10 +482,16 @@ what it adds too.
       /api/server`. Tests of each route while the log opens and after an open that failed.
 - [x] The binary starts the log with `start`. Tests of the server answering while the log opens,
       and of a stop while it opens leaving the log at a whole step.
-- [ ] Migration 10: `queries` rebuilt with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with the
+- [x] Migration 10: `queries` rebuilt with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with the
       identifiers kept and `lower(name)`. The sequence is set to the larger of `MAX(id)` and the
-      watermark, and a watermark past every row is repaired. The check of free space. The folding
-      reads `id`.
+      watermark, and a watermark past every row is repaired. The folding reads `id`.
+- [ ] The prepare of migration 10: a hook in `open.rs` before each step, and an object that depends
+      on `queries` stops the step. The log is off for the run.
+- [ ] The room check of migration 10: free space below twice the table and its indexes and a margin
+      stops the step, with `NoRoom`. The sort's temporary files are not checked, and the manual says
+      where SQLite puts them.
+- [ ] The give-back of the free pages after the copy, in chunks, before the log is ready. A reader
+      that holds the write-ahead log, and a stop, leave the rest to the next start.
 - [ ] `write_batch` folds `name` for every row, and the note of the upgrade in
       `manual/query-log.md`.
 - [ ] The cursor in `state`: `Reader::page` with `before`, `after` and `ceiling`, and its property
