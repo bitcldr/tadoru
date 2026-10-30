@@ -416,19 +416,19 @@ sessions that the server dropped early, below.
 ### Resumed sessions
 
 A phone that connects again resumes its TLS session, which skips most of the handshake. The server
-keeps each session in memory for 12 hours from the handshake that stored it.
+keeps each session in memory, and a session ends 12 hours after the full handshake that began it,
+however often the phone resumed in between. The 12 hours count by the clock on the wall and by the
+time the machine has run, whichever says 12 hours first, so a night that the machine sleeps
+counts too. Then the phone makes one full handshake, and resumes from it for the next 12 hours.
 
-- A phone that speaks TLS 1.2 alone, such as Android 9, resumes by session ID. Its session ends 12
-  hours after its full handshake, however often it resumed in between. Then the phone makes one
-  full handshake.
-- A TLS 1.3 phone gets one new ticket at each connection, and each ticket ends 12 hours after the
-  connection that gave it. So a TLS 1.3 phone that connects again inside each 12 hours keeps
-  resuming, and only a restart or a new certificate makes it start again. The ticket says 24
+- A phone that speaks TLS 1.2 alone, such as Android 9, resumes by session ID.
+- A TLS 1.3 phone gets one new ticket at each connection. The new ticket ends when the session
+  of the full handshake ends, not 12 hours after the connection that gave it. The ticket says 24
   hours, and the server refuses it after 12.
 - A client that resumes TLS 1.2 by ticket alone, with no session ID, makes a full handshake every
   time.
 
-DNS over TLS and DNS over HTTPS keep 4096 sessions each, and drop the oldest first. That counts
+DNS over TLS and DNS over HTTPS keep 4096 sessions each, and drop the one that ends first. That counts
 sessions, not clients: a client that keeps resuming holds one, and every full handshake stores one
 more. A restart and a new certificate drop them all, so each client makes one full handshake then.
 

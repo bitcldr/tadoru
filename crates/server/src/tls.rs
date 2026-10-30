@@ -144,9 +144,10 @@ pub fn challenge_config(
 /// - The cipher suites of the `ring` provider, which are AEAD suites with forward secrecy, and
 ///   no compression.
 /// - `dot` as the one application protocol.
-/// - Resumption from a store of its own, [`Sessions`], which keeps each session for 12 hours
-///   after the handshake that stored it (RFC 7858 section 3.4 asks for resumption, RFC 9325
-///   section 3.4 for a bound, ADR-175). No ticket holds its own secret, so a TLS 1.2 client
+/// - Resumption from a store of its own, [`Sessions`], which keeps each session until 12 hours
+///   after the full handshake that began its chain, by the wall clock or the monotonic clock,
+///   whichever says 12 hours first (RFC 7858 section 3.4 asks for resumption, RFC 9325 section
+///   3.4 for a bound, ADR-175, ADR-305). No ticket holds its own secret, so a TLS 1.2 client
 ///   resumes by session ID, and a TLS 1.3 ticket is an ID in the store that serves once. One
 ///   ticket per handshake, so a TLS 1.3 client that resumes takes one and gets one, and holds one
 ///   entry of the store. The sessions live in memory alone, so a restart costs every client one
