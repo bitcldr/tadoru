@@ -1,7 +1,7 @@
 // The sidebar of the console, as data. It follows the table of the sidebar in
 // docs/00-project/05-page-map.md, and a test holds the two together. Labels
 // are i18next keys, not English text. Each path ends in "/", because the
-// export uses trailingSlash.
+// router uses trailingSlash.
 
 import type { Role } from "./session/store.ts"
 
@@ -17,9 +17,10 @@ export type NavigationItem<Path extends string = string> = {
   path: Path
   // The roles that see the item. An item without roles is for every role.
   roles?: readonly Role[]
-  // The paths of pages that belong to this item and are not in the sidebar,
-  // such as the page of one zone. findPage and isCurrentItem treat them as
-  // the item.
+  // The patterns of pages that belong to this item and are not in the
+  // sidebar, such as /zones/$id/ for the page of one zone. A part that
+  // starts with "$" matches any one part of a path. findPage and
+  // isCurrentItem treat them as the item.
   children?: readonly string[]
 }
 
@@ -47,7 +48,7 @@ export const navigation = [
   },
   {
     label: "nav.serve",
-    items: [{ label: "nav.zones", path: "/zones/", children: ["/zones/zone/"] }],
+    items: [{ label: "nav.zones", path: "/zones/", children: ["/zones/$id/"] }],
   },
   {
     label: "nav.settings",
@@ -102,9 +103,31 @@ export function isCurrentPage(itemPath: string, pathname: string): boolean {
   return page === itemPath
 }
 
+// Tells whether the path matches the pattern of a page, such as
+// /zones/$id/. A part of the pattern that starts with "$" matches any part
+// that is not empty. The path can come without its last slash.
+export function matchesPattern(pattern: string, pathname: string): boolean {
+  const parts = (pathname.endsWith("/") ? pathname : `${pathname}/`).split("/")
+  const wanted = pattern.split("/")
+  return (
+    parts.length === wanted.length &&
+    wanted.every((part, i) => (part.startsWith("$") ? parts[i] !== "" : part === parts[i]))
+  )
+}
+
 // Tells whether the path is the page of the item or one of its children.
 export function isCurrentItem(item: NavigationItem, pathname: string): boolean {
-  return isCurrentPage(item.path, pathname) || (item.children?.some((child) => isCurrentPage(child, pathname)) ?? false)
+  return (
+    isCurrentPage(item.path, pathname) || (item.children?.some((child) => matchesPattern(child, pathname)) ?? false)
+  )
+}
+
+// The id of the zone of an old address of a zone, /zones/zone/?id=<id>, or
+// null. The page of a zone was there before it took the id from its path
+// (ADR-047). The route of a zone then opens /zones/<id>/ in its place. A
+// zone whose id is "zone" has no ?id= at /zones/zone/, so it opens there.
+export function oldZoneAddress(params: { id: string }, search: { id?: string }): string | null {
+  return params.id === "zone" && search.id !== undefined && search.id !== "" ? search.id : null
 }
 
 // Finds the group and item of the page at the path, for the breadcrumb of

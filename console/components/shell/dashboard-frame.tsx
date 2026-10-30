@@ -1,5 +1,6 @@
 "use client"
 
+import { useNavigate } from "@tanstack/react-router"
 import { useEffect } from "react"
 
 import { Loading } from "@/components/feedback/states"
@@ -11,7 +12,6 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { BlockingProvider } from "@/contexts/blocking"
 import { useSessionState } from "@/contexts/session"
 import { UnsavedProvider } from "@/contexts/unsaved"
-import { useNav } from "@/hooks/use-nav"
 import { loginAddress } from "@/lib/session/login-address"
 import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
@@ -29,7 +29,7 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 // the sidebar, and the static HTML never holds it.
 export function DashboardFrame({ children }: Readonly<{ children: React.ReactNode }>) {
   const state = useSessionState()
-  const { replace } = useNav()
+  const navigate = useNavigate()
 
   useEffect(() => {
     if (state.kind !== "none") return
@@ -37,8 +37,8 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
     // when the effect runs. The router can hold the next path before the
     // window shows it, and the two would then not match.
     const { pathname, search } = window.location
-    replace(loginAddress(`${pathname}${search}`, state.reason), { ignoreBlocker: true })
-  }, [state, replace])
+    void navigate({ href: loginAddress(`${pathname}${search}`, state.reason), replace: true, ignoreBlocker: true })
+  }, [state, navigate])
 
   if (state.kind === "unreachable") return <SessionUnreachable problem={state.problem} />
   if (state.kind === "reading") {

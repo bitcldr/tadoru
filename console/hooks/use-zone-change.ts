@@ -1,9 +1,9 @@
 "use client"
 
+import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { useNav } from "@/hooks/use-nav"
 import { useSavedToast } from "@/hooks/use-remove-zone"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
@@ -42,7 +42,7 @@ const NO_REPLACE: ReplaceShown = { problem: null, line: null, count: 0 }
 // known outcome, so the same action of the same zone sends it again.
 export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
   const { t } = useTranslation()
-  const nav = useNav()
+  const navigate = useNavigate()
   const alive = useUnmountSignal()
   const savedToast = useSavedToast(reload)
   const [asked, setAsked] = useState<Question | null>(null)
@@ -107,7 +107,7 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
         break
       case "toast":
         notify([step.notice], t)
-        if (step.leave) nav.push("/zones/", { ignoreBlocker: true })
+        if (step.leave) void navigate({ to: "/zones/", ignoreBlocker: true })
         else if (step.reload) reload()
         break
       case "failed":
@@ -136,10 +136,10 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
       const { revision } = outcome.answer
       saved(t("zones.removed", { name }), {
         label: t("settings.showInHistory"),
-        onClick: () => nav.push(historyHref(revision)),
+        onClick: () => void navigate(historyHref(revision)),
       })
       // The zone is gone, so the page goes back to the list and reads nothing.
-      nav.push("/zones/", { ignoreBlocker: true })
+      void navigate({ to: "/zones/", ignoreBlocker: true })
       return
     }
     show(pageStep("remove", outcome, name))

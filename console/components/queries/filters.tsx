@@ -1,5 +1,6 @@
 "use client"
 
+import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -10,7 +11,6 @@ import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useApi } from "@/contexts/api"
-import { useNav } from "@/hooks/use-nav"
 import { probeView } from "@/lib/api/capabilities"
 import { readTop } from "@/lib/api/stats"
 import { topRows } from "@/lib/overview/top"
@@ -51,7 +51,7 @@ export function Filters({ filters, invalid, pollPlace }: FiltersProps) {
         label={t("queries.range.label")}
         ranges={LOG_RANGES}
         current={filters.range}
-        href={(range) => logHref({ range, device: filters.device })}
+        target={(range) => logHref({ range, device: filters.device })}
         text={(range) => t(`queries.range.${range}`)}
       />
       <div className="flex flex-col gap-2">
@@ -81,14 +81,14 @@ export function Filters({ filters, invalid, pollPlace }: FiltersProps) {
 function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: string | null }) {
   const invalid = errorId !== null
   const { t } = useTranslation()
-  const nav = useNav()
+  const navigate = useNavigate()
   const id = useId()
   const offered = useOfferedDevices(filters.range)
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const text = String(new FormData(event.currentTarget).get("device") ?? "").trim()
-    nav.push(logHref({ range: filters.range, device: text === "" ? null : text }))
+    void navigate({ ...logHref({ range: filters.range, device: text === "" ? null : text }), resetScroll: false })
   }
 
   return (

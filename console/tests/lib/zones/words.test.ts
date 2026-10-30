@@ -141,7 +141,6 @@ test("the page and the table use the keys of the table", () => {
     "zones.serialBumpHelp",
     "zones.thawed",
     "zones.notFound",
-    "zones.noId",
     "zones.backToZones",
     "zones.download",
     "zones.loadMore",

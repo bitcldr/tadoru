@@ -1,9 +1,9 @@
+import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/components/session/form"
 import { buttonVariants } from "@/components/ui/button"
-import { useNav, useNavSearch } from "@/hooks/use-nav"
 import { useSetupView } from "@/hooks/use-setup-view"
 import { logIn } from "@/lib/api/session"
 import { SETUP_PATH } from "@/lib/navigation"
@@ -30,14 +30,14 @@ export function LoginPage() {
           <p role="status" className="text-sm">
             {t("login.noAdmin")}
           </p>
-          <NavLink href={SETUP_PATH} className={cn(buttonVariants({ variant: "outline" }))}>
+          <NavLink to={SETUP_PATH} className={cn(buttonVariants({ variant: "outline" }))}>
             {t("login.setUpNow")}
           </NavLink>
         </div>
       ) : null}
       <LoginForm />
       {view === "unknown" ? (
-        <NavLink href={SETUP_PATH} className="text-sm underline underline-offset-4">
+        <NavLink to={SETUP_PATH} className="text-sm underline underline-offset-4">
           {t("login.setupLink")}
         </NavLink>
       ) : null}
@@ -46,14 +46,14 @@ export function LoginPage() {
 }
 
 function LoginForm() {
-  const nav = useNav()
-  const searchParams = useNavSearch()
+  const navigate = useNavigate()
+  const next = useSearch({ from: "/auth/login" }).next
   return (
     <SessionForm
       fields={FIELDS}
       submit="login.submit"
       send={(value) => logIn({ user: value("user"), password: value("password") })}
-      onDone={() => nav.replace(nextPath(searchParams.get("next")), { ignoreBlocker: true })}
+      onDone={() => void navigate({ href: nextPath(next), replace: true, ignoreBlocker: true })}
     />
   )
 }

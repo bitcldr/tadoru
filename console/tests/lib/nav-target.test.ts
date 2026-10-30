@@ -1,9 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { hrefTarget, parseSearch, stringifySearch, withLastSlash } from "../../lib/nav-target.ts"
-
-const BASE = "http://127.0.0.1:3100/settings/dns/?tab=cache"
+import { parseSearch, stringifySearch, textKeys, withLastSlash } from "../../lib/nav-target.ts"
 
 test("the search reads every value as text", () => {
   assert.deepEqual(parseSearch("?revision=42&name=123"), { revision: "42", name: "123" })
@@ -19,29 +17,17 @@ test("the search writes text, and leaves out a value that is not text", () => {
 })
 
 test("a cache address comes through as the same text", () => {
-  const target = hrefTarget("/cache/?name=a%20b&server=1", BASE)
-  assert.deepEqual(target, { to: "/cache/", search: { name: "a b", server: "1" }, resetScroll: true })
-  assert.equal(`${target.to}${stringifySearch(target.search)}`, "/cache/?name=a%20b&server=1")
-  assert.deepEqual(parseSearch(stringifySearch(target.search)), target.search)
+  const search = textKeys(parseSearch("?name=a%20b&server=1"), ["name", "server"])
+  assert.deepEqual(search, { name: "a b", server: "1" })
+  assert.equal(stringifySearch(search), "?name=a%20b&server=1")
 })
 
-test("a target keeps the path and reads the query of the address", () => {
-  assert.deepEqual(hrefTarget("/zones/", BASE), { to: "/zones/", search: {}, resetScroll: true })
-  assert.deepEqual(hrefTarget("/login/?next=%2Fcache%2F%3Fname%3Dx", BASE), {
-    to: "/login/",
-    search: { next: "/cache/?name=x" },
-    resetScroll: true,
-  })
-})
-
-test("a change of the query string alone keeps the place of the page", () => {
-  assert.deepEqual(hrefTarget("?tab=tokens", BASE), {
-    to: "/settings/dns/",
-    search: { tab: "tokens" },
-    resetScroll: false,
-  })
-  assert.equal(hrefTarget("/settings/dns/", BASE).resetScroll, false)
-  assert.equal(hrefTarget("/settings/node/?tab=cache", BASE).resetScroll, true)
+test("textKeys keeps only the keys that the address holds, as text", () => {
+  assert.deepEqual(textKeys({}, ["tab"]), {})
+  assert.deepEqual(textKeys({ tab: "cache", other: "x" }, ["tab"]), { tab: "cache" })
+  assert.deepEqual(textKeys({ revision: "42" }, ["revision"]), { revision: "42" })
+  assert.deepEqual(textKeys({ revision: 42 }, ["revision"]), {})
+  assert.ok(!("tab" in textKeys({ id: "a" }, ["tab"])))
 })
 
 test("a path without its last slash takes it", () => {

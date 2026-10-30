@@ -7,12 +7,12 @@ const at = (pathname: string, search: Record<string, string> = {}): Place => ({ 
 
 test("a move to another path asks while the page holds changes", () => {
   assert.ok(asksBeforeMove(1, at("/settings/dns/"), at("/settings/node/")))
-  assert.ok(asksBeforeMove(3, at("/zones/zone/", { id: "a" }), at("/zones/")))
+  assert.ok(asksBeforeMove(3, at("/zones/a/"), at("/zones/")))
 })
 
 test("a move with no changes does not ask", () => {
   assert.ok(!asksBeforeMove(0, at("/settings/dns/"), at("/settings/node/")))
-  assert.ok(!asksBeforeMove(0, at("/zones/zone/", { id: "a" }), at("/zones/zone/", { id: "b" })))
+  assert.ok(!asksBeforeMove(0, at("/zones/a/"), at("/zones/b/")))
 })
 
 test("a move that changes only a view key, such as a tab or a filter, does not ask", () => {
@@ -21,9 +21,14 @@ test("a move that changes only a view key, such as a tab or a filter, does not a
   assert.ok(!asksBeforeMove(2, at("/queries/", { range: "1h" }), at("/queries/", { range: "24h", device: "x" })))
 })
 
-test("a move to another object on the same path asks", () => {
+test("a move to another zone asks, because the zone is in the path", () => {
+  assert.ok(asksBeforeMove(1, at("/zones/a/"), at("/zones/b/")))
+  assert.ok(asksBeforeMove(1, at("/zones/a/", { tab: "records" }), at("/zones/b/", { tab: "records" })))
+})
+
+test("a move that changes a key that is not a view key asks", () => {
   assert.ok(asksBeforeMove(1, at("/zones/zone/", { id: "a" }), at("/zones/zone/", { id: "b" })))
-  assert.ok(asksBeforeMove(1, at("/zones/zone/", { id: "a", tab: "records" }), at("/zones/zone/", { tab: "records" })))
+  assert.ok(asksBeforeMove(1, at("/settings/dns/", { other: "a" }), at("/settings/dns/")))
 })
 
 test("two places are the same only with the same view", () => {

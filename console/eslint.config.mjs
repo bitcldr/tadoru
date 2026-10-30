@@ -34,6 +34,20 @@ export default defineConfig([
       // An unused name or expression warns and does not fail the lint, as before the move.
       "@typescript-eslint/no-unused-vars": "warn",
       "@typescript-eslint/no-unused-expressions": "warn",
+      // The Link of the router puts aria-current="page" and data-status on an active link, over
+      // the marks of the caller. NavLink of components/nav/link.tsx keeps the marks of the caller.
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tanstack/react-router",
+              importNames: ["Link", "createLink"],
+              message: "Use NavLink of @/components/nav/link.",
+            },
+          ],
+        },
+      ],
     },
   },
 ])

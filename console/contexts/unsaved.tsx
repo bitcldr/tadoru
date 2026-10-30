@@ -23,8 +23,8 @@ const UnsavedContext = createContext<Unsaved | null>(null)
 // With changes, each move of the router to another path asks first: a link,
 // a push of code, and the Back and Forward buttons of the browser. "Log out"
 // asks through leave. The browser asks before a reload or a close. A move
-// that code starts with nothing left to save passes ignoreBlocker
-// (hooks/use-nav.ts).
+// that code starts with nothing left to save passes ignoreBlocker to
+// useNavigate of the router.
 export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const { t } = useTranslation()
   const [count, setCount] = useState(0)

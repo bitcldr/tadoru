@@ -254,7 +254,7 @@ The design stays small, so a change after the review is cheap.
 - `?revision=42` marks that row and scrolls to it. If the row is not in the rows loaded, a line
   says "Revision 42 is not in the revisions shown". A row that "Load older revisions" brings is
   marked too.
-- The page reads the query string from the search of the router, with `useNavSearch`.
+- The page reads `revision` from the search of its route, as text.
 
 ### The states of the page
 

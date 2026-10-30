@@ -71,7 +71,9 @@ test("nextPath refuses another origin or a path with dots, also with a query str
 })
 
 test("nextPath keeps the page of one zone with its id", () => {
+  assert.equal(nextPath("/zones/home-arpa/"), "/zones/home-arpa/")
+  assert.equal(nextPath("/zones/home-arpa"), "/zones/home-arpa/")
+  // The old address of a zone: the route of a zone opens /zones/<id>/ in its place.
   assert.equal(nextPath("/zones/zone/?id=home-arpa"), "/zones/zone/?id=home-arpa")
-  assert.equal(nextPath("/zones/zone?id=home-arpa"), "/zones/zone/?id=home-arpa")
-  assert.equal(nextPath("/zones/other/"), "/")
+  assert.equal(nextPath("/zones/a/b/"), "/")
 })

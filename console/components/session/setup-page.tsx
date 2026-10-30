@@ -1,9 +1,9 @@
+import { useNavigate } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
 import { Loading } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/components/session/form"
-import { useNav } from "@/hooks/use-nav"
 import { useSetupView } from "@/hooks/use-setup-view"
 import { setUp } from "@/lib/api/session"
 import { saved } from "@/lib/feedback/toast"
@@ -45,7 +45,7 @@ export function SetupPage() {
         </p>
       ) : null}
       {view === "needed" || view === "new-token" || view === "unknown" ? <SetupForm /> : null}
-      <NavLink href={LOGIN_PATH} className="text-sm underline underline-offset-4">
+      <NavLink to={LOGIN_PATH} className="text-sm underline underline-offset-4">
         {t("setup.loginLink")}
       </NavLink>
     </main>
@@ -54,7 +54,7 @@ export function SetupPage() {
 
 function SetupForm() {
   const { t } = useTranslation()
-  const nav = useNav()
+  const navigate = useNavigate()
   return (
     <SessionForm
       fields={FIELDS}
@@ -62,7 +62,7 @@ function SetupForm() {
       send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
       onDone={() => {
         saved(t("setup.done"))
-        nav.replace(LOGIN_PATH)
+        void navigate({ to: LOGIN_PATH, replace: true })
       }}
     />
   )

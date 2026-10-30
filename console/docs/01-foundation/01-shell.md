@@ -51,7 +51,7 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 - While the console reads the session back after a load, the layout shows the gray bars of the
   loading state (ADR-030). If
   the visitor has no session, the layout opens `/login/`. If the read did not reach the server, or the server failed, the layout opens no page. It shows "Tadoru does not answer", the problem and "Try again".
-- When a session ends, the layout opens the login page with `replace` of `useNav()`. No other place opens
+- When a session ends, the layout opens the login page with a `replace` of `useNavigate`. No other place opens
   it. After a 401, `next` holds the current page. After Log out, the login page opens
   with no `next`. `03-session.md` has the details.
 - The sidebar is the shadcn `sidebar` primitive, in the style of the shadcn example. At the top, it

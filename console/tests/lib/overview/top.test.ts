@@ -2,7 +2,11 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Rank } from "../../../lib/api/stats.ts"
+import { stringifySearch } from "../../../lib/nav-target.ts"
 import { deviceHref, topRows } from "../../../lib/overview/top.ts"
+
+// The address that a link target gives, as the router writes it.
+const address = ({ to, search }: { to: string; search: Record<string, unknown> }) => `${to}${stringifySearch(search)}`
 
 function rank(key: string, queries: number, blocked = 0): Rank {
   return { key, queries, blocked }
@@ -39,15 +43,15 @@ test("no ranks give no rows", () => {
 })
 
 test("deviceHref opens the query log of one device over the range of the overview", () => {
-  assert.equal(deviceHref("192.168.1.20", "24h"), "/queries/?range=24h&device=192.168.1.20")
-  assert.equal(deviceHref("192.168.1.20", "7d"), "/queries/?range=7d&device=192.168.1.20")
+  assert.equal(address(deviceHref("192.168.1.20", "24h")), "/queries/?range=24h&device=192.168.1.20")
+  assert.equal(address(deviceHref("192.168.1.20", "7d")), "/queries/?range=7d&device=192.168.1.20")
 })
 
 // The query log has no range of 30 days. Its next range is all the rows.
 test("deviceHref opens all the rows of the device for 30 days", () => {
-  assert.equal(deviceHref("192.168.1.20", "30d"), "/queries/?range=all&device=192.168.1.20")
+  assert.equal(address(deviceHref("192.168.1.20", "30d")), "/queries/?range=all&device=192.168.1.20")
 })
 
 test("deviceHref encodes the colons of an IPv6 address", () => {
-  assert.equal(deviceHref("fd00::1", "24h"), "/queries/?range=24h&device=fd00%3A%3A1")
+  assert.equal(address(deviceHref("fd00::1", "24h")), "/queries/?range=24h&device=fd00%3A%3A1")
 })

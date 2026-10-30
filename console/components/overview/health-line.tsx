@@ -55,7 +55,7 @@ export function HealthLine({ panel, retry }: HealthLineProps) {
             {problems.map((problem, index) => (
               <li key={`${problem.key}-${index}`} className="break-words">
                 {problem.href ? (
-                  <NavLink href={problem.href} className="underline underline-offset-4">
+                  <NavLink to={problem.href} className="underline underline-offset-4">
                     {t(problem.key, problem.values)}
                   </NavLink>
                 ) : (

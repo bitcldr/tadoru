@@ -1552,7 +1552,6 @@
     "thawUnknown": "The server did not say whether it thawed the zone. Click \"Thaw\" to ask again. The same request cannot apply twice.",
     "thawed": "Zone {{name}} thawed as revision {{revision}}",
     "thawedFirst": "Another change thawed {{name}} first",
-    "noId": "Open a zone from the list of zones.",
     "notFound": "No zone has the id {{id}}.",
     "backToZones": "Back to zones",
     "stub": {

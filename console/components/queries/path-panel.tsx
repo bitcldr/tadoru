@@ -84,7 +84,11 @@ function PathBody({ row, range, devices }: { row: Query; range: LogRange; device
       </ol>
       {present(row.client) ? (
         <div className="px-4 pb-4">
-          <NavLink href={logHref({ range, device: row.client })} className={buttonVariants({ variant: "outline" })}>
+          <NavLink
+            {...logHref({ range, device: row.client })}
+            resetScroll={false}
+            className={buttonVariants({ variant: "outline" })}
+          >
             {t("queries.path.byDevice")}
           </NavLink>
         </div>

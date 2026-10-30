@@ -175,8 +175,8 @@ the login page opens, and after the login the same address opens again.
 - Log in (`/login/`): the user name, the password, and the button. After login, the page opens
   `next`. The page reads `GET /api/setup` once. While setup is needed, a note above the form
   leads to setup. When an administrator exists, the page does not link to setup. If the read
-  fails, or the server is older than the route, the link to setup stays under the form. The form reads `next` from the search of the
-  router, with `useNavSearch`.
+  fails, or the server is older than the route, the link to setup stays under the form. The form reads `next` from the search of its
+  route.
 - Setup (`/setup/`): the setup token, the user name and the password of the first administrator.
   A refusal shows the `title` and the `detail` of the problem of the server. The page reads
   `GET /api/setup` once, and shows gray bars until the answer comes. The read waits 10 seconds at

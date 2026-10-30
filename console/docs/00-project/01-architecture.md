@@ -99,8 +99,9 @@ server. A value that is not an `http` URL stops the script.
 Only `lib/api/` calls `fetch`. A component never calls the API itself. A test reads the source and
 fails on a call to `fetch` outside `lib/api/`.
 
-`lib/` cannot import `next/navigation` or React. So a context gives `lib/` what it needs at run
-time. For example, `contexts/session.tsx` registers the handler of a 401 with
+`lib/` cannot import the router or React. A helper of `lib/` that makes a link gives a plain
+object, such as `{ to: "/queries/", search }`, and the `NavLink` that takes it checks its type. A
+context gives `lib/` what it needs at run time. For example, `contexts/session.tsx` registers the handler of a 401 with
 `setUnauthorizedHandler` in `lib/api/client.ts`. The handler clears the session store, and the
 dashboard layout opens the login page.
 

@@ -63,7 +63,7 @@ export function ZoneTable({
           header: t("zones.name"),
           cell: ({ row }) => (
             <NavLink
-              href={zoneHref(row.original.id)}
+              {...zoneHref(row.original.id)}
               className="focus-visible:ring-ring rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-2"
             >
               {row.original.name}

@@ -211,8 +211,8 @@ script.
   it. `ACCOUNT_TABS` and `accountTab(value)` in `lib/accounts/tabs.ts` hold the tabs and the rule.
   No parameter, and an id that no tab has, give "Password". A click on a tab replaces the address
   with `replaceState`, so "Back" leaves the page. The settings pages share this code:
-  `useAddressTab(parse)` in `hooks/use-address-tab.ts` reads the tab, `openTab(id)` in
-  `lib/address-tab.ts` writes it, and `PageTab` in `components/shell/page-tab.tsx` draws each tab.
+  `useAddressTab(parse)` in `hooks/use-address-tab.ts` reads the tab, `useOpenTab()` of the same
+  file writes it, and `PageTab` in `components/shell/page-tab.tsx` draws each tab.
 - Both panels stay mounted. A switch of tab keeps what the user typed, and does not read the
   tokens again. The page reads the tokens once on open, as before.
 - Neither tab has a heading of its own, because the tab names its panel, and the tab gives the

@@ -1,9 +1,9 @@
 "use client"
 
+import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { useNav } from "@/hooks/use-nav"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { removeZone, readZone } from "@/lib/api/zones"
 import { failed, notify, saved } from "@/lib/feedback/toast"
@@ -19,11 +19,11 @@ export type AskedZone = { id: string; name: string; tag: string }
 // The toast of a change that landed, with the link to its revision.
 export function useSavedToast(readAgain: () => void) {
   const { t } = useTranslation()
-  const nav = useNav()
+  const navigate = useNavigate()
   return (key: string, name: string, revision: number, values: Record<string, unknown> = {}) => {
     saved(t(key, { name, ...values }), {
       label: t("settings.showInHistory"),
-      onClick: () => nav.push(historyHref(revision)),
+      onClick: () => void navigate(historyHref(revision)),
     })
     readAgain()
   }

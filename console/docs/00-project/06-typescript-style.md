@@ -64,7 +64,17 @@ do not.
   `contexts/unsaved.tsx`. The blocker of the router asks before each move to another path. A
   button that leaves the page with no move of the router, such as "Log out", asks first through
   `leave` of `useLeaveGuard()`. A move that code starts with nothing left to save passes
-  `{ ignoreBlocker: true }` to `push` or `replace` of `useNav()`.
+  `ignoreBlocker: true` to `navigate` of `useNavigate()`.
+- A link to a page of the console is `NavLink` of `components/nav/link.tsx`, with the typed target
+  of the router: `{ to, params?, search? }`. The lint refuses the `Link` of the router, because it
+  puts its own `aria-current` and `data-status` on an active link. A move that changes only the
+  query string, such as a range or a name of the cache, passes `resetScroll: false`, and so does a
+  link of the sidebar to the page that shows.
+- A page reads the query string with `useSearch({ from })` of its route, whose `validateSearch`
+  gives only the keys that the address holds. The one exception is `useAddressTab` of
+  `hooks/use-address-tab.ts`, which serves the tabs of several routes with
+  `useSearch({ strict: false })`. A helper of `lib/` that makes a link, such as
+  `logHref`, gives the target and leaves a default out of `search`.
 
 ## Types
 

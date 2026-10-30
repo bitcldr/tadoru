@@ -55,7 +55,7 @@ function Rows({ list, rows, range }: { list: TopList; rows: TopRow[]; range: Ove
           header: t(list === "names" ? "overview.top.name" : "overview.top.device"),
           cell: (info) =>
             list === "devices" ? (
-              <NavLink href={deviceHref(info.getValue(), range)} className="underline-offset-4 hover:underline">
+              <NavLink {...deviceHref(info.getValue(), range)} className="underline-offset-4 hover:underline">
                 {info.getValue()}
               </NavLink>
             ) : (

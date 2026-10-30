@@ -22,15 +22,21 @@ export const RANGE_MS: Readonly<Record<LogRange, number | null>> = {
 // read.
 export type LogFilters = { range: LogRange; device: string | null }
 
-// The part of the query string that the page reads. `URLSearchParams` has it,
-// so a test in Node can pass one.
-export type SearchParams = { get(name: string): string | null }
+// The search of the query log, for its route: `?range=` and `?device=`. A key
+// that the address does not hold, a range that the page does not know and an
+// empty device stay out, so the page applies its default.
+export type LogSearch = { range?: LogRange; device?: string }
 
-// `?range=` and `?device=`. Another range, or none, gives the last hour.
-export function parseFilters(params: SearchParams): LogFilters {
-  const range = LOG_RANGES.find((each) => each === params.get("range")) ?? "1h"
-  const device = params.get("device")
-  return { range, device: device === null || device === "" ? null : device }
+export function logSearch(search: Record<string, unknown>): LogSearch {
+  const range = LOG_RANGES.find((each) => each === search.range)
+  const device = typeof search.device === "string" && search.device !== "" ? search.device : undefined
+  return { ...(range === undefined ? {} : { range }), ...(device === undefined ? {} : { device }) }
+}
+
+// The filters of the page. No range gives the last hour, and no device gives
+// any device.
+export function parseFilters({ range, device }: LogSearch): LogFilters {
+  return { range: range ?? "1h", device: device ?? null }
 }
 
 // The span of a range up to `now`, for a read of the counts of the server,
@@ -44,14 +50,13 @@ export function logSpan(range: LogRange, now: number): { from: number; to: numbe
   return { from: floorToUtcHour(now - length), to: now }
 }
 
-// The address of the query log with these filters. The defaults, the last
-// hour and any device, stay out of the query string.
-export function logHref({ range, device }: LogFilters): string {
-  const params = new URLSearchParams()
-  if (range !== "1h") params.set("range", range)
-  if (device !== null) params.set("device", device)
-  const query = params.toString()
-  return query === "" ? "/queries/" : `/queries/?${query}`
+// The link target of the query log with these filters. The defaults, the
+// last hour and any device, stay out of the query string.
+export function logHref({ range, device }: LogFilters) {
+  const search: LogSearch = {}
+  if (range !== "1h") search.range = range
+  if (device !== null) search.device = device
+  return { to: "/queries/", search } as const
 }
 
 // The filters that wait for the server. Each probe guesses the name of its

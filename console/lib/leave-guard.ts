@@ -1,13 +1,15 @@
 // The rules of the leave guard (contexts/unsaved.tsx). count is the number of
 // changes that the form of the page has not saved, and 0 means none.
 
-// An address as the router gives it: the path, and the query string as plain
-// text (lib/nav-target.ts).
-export type Place = { pathname: string; search: Record<string, string> }
+// An address as the router gives it: the path, and the search of the query
+// string, whose values are plain text (lib/nav-target.ts).
+export type Place = { pathname: string; search: Readonly<Record<string, unknown>> }
 
 // The keys of the query string that only change the view of a page: a tab, a
-// range, a filter, a name to look up, a marked revision. Any other key, such
-// as the id of a zone, names what the page edits.
+// range, a filter, a name to look up, a marked revision. Any other key names
+// what the page edits. A page about one object, such as a zone, takes it
+// from the path, /zones/<id>/ (ADR-047), so a move to another zone changes
+// the path.
 const VIEW_KEYS: ReadonlySet<string> = new Set(["tab", "range", "device", "name", "server", "revision"])
 
 // True when the two addresses show the same thing, maybe in another view.
@@ -18,8 +20,8 @@ function sameObject(from: Place, to: Place): boolean {
 }
 
 // True when a move of the router asks "Leave this page?" first: the page
-// holds changes, and the move goes to another path or another object, such
-// as another zone. A move that changes only a view key, such as a tab or a
+// holds changes, and the move goes to another path, such as another zone, or
+// changes a key that is not a view key. A move that changes only a view key, such as a tab or a
 // filter, stays on the page, so it does not ask. Back and Forward follow the
 // same rule.
 export function asksBeforeMove(count: number, from: Place, to: Place): boolean {

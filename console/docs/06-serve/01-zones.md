@@ -221,8 +221,9 @@ shows "Thaw the zone first." as a disabled menu item.
 
 ### The page of one zone
 
-The page is `/zones/zone/?id=home-arpa`, because the export has no dynamic route segments
-(ADR-001). It reads the id with `useSearchParams` inside a `Suspense` boundary.
+The page is `/zones/home-arpa/`. It takes the id from the path, because the id of a zone holds no
+`.` (ADR-047). An old address, `/zones/zone/?id=home-arpa`, opens `/zones/home-arpa/` in its place
+(`06-single-page-app.md`).
 
 ```
 +----------------------------------------------------------------------------+
@@ -456,8 +457,8 @@ A Serve group comes after Filter, with Zones (`/zones/`), as ADR-012 says: "Serv
 zones and DHCP". DHCP joins the group with server phase 15.
 
 The page of one zone is not in the sidebar. An item of `lib/navigation.ts` gets an optional
-`children` list of paths, and Zones lists `/zones/zone/`. `findPage` gives the item for a path of
-its `children`. `/` and `/account/` stay as they are. The
+`children` list of patterns, and Zones lists `/zones/$id/`. `findPage` gives the item for a path
+that matches a pattern of its `children`. `/` and `/account/` stay as they are. The
 breadcrumb then reads "Serve / Zones", and Zones is marked in the sidebar. The top bar knows only
 the path. The name of the zone comes from the read of the page. So the breadcrumb does not name
 the zone.
@@ -548,7 +549,6 @@ the zone.
 | `zones.thawUnknown`            | The server did not say whether it thawed the zone. Click "Thaw" to ask again. The same request cannot apply twice.                                    |
 | `zones.thawed`                 | Zone {{name}} thawed as revision {{revision}}                                                                                                         |
 | `zones.thawedFirst`            | Another change thawed {{name}} first                                                                                                                  |
-| `zones.noId`                   | Open a zone from the list of zones.                                                                                                                   |
 | `zones.notFound`               | No zone has the id {{id}}.                                                                                                                            |
 | `zones.backToZones`            | Back to zones                                                                                                                                         |
 | `zones.stub.source`            | Source                                                                                                                                                |
@@ -708,11 +708,12 @@ the zone.
 - `tests/lib/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
 - `tests/lib/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no
-  count. The file name of the download. `zoneHref`. `zoneIdOf` of a missing and an empty id.
+  count. The file name of the download. The link target of `zoneHref`.
   `zoneGone` of a 404, a 400 and another status. `loadMoreCount` is in `paging.test.ts`.
 - `tests/lib/session/next-path.test.ts`: the login returns to a child page such as
-  `/zones/zone/?id=home-arpa`.
-- `tests/lib/navigation.test.ts`: `findPage("/zones/zone/")` gives Serve and Zones.
+  `/zones/home-arpa/`, and to the old address, which the route of a zone then opens at the new one.
+- `tests/lib/navigation.test.ts`: `findPage("/zones/home-arpa/")` gives Serve and Zones.
+  `oldZoneAddress` gives the id of an old address, and `null` for `/zones/zone/` with no `?id=`.
   `findPage("/account/")` stays `null`, and `/` matches itself alone.
 - `tests/lib/zones/words.test.ts`: holds `common.json` to the table above.
 - By hand: add a zone with and without a name server, add one with an id in use, remove one, and

@@ -2,8 +2,10 @@
 
 The maintainer approved this map on 2026-10-17 (ADR-012).
 
-Paths end in `/`, because the export uses `trailingSlash`. A page about one object reads the object
-from the query string (ADR-001).
+Paths end in `/`, because the router uses `trailingSlash`. A page about one object takes the object
+from the path, where its id cannot hold a `.`, such as the page of one zone, `/zones/<id>/`. A view
+of a page, such as a tab, a range, a filter or a name of the cache, stays in the query string
+(ADR-047).
 
 ## The sidebar
 
@@ -200,7 +202,8 @@ below. The panel of the path opens as a full screen.
 The server cannot read these yet, so they are not in the navigation (ADR-007):
 
 - DHCP, in the Serve group, with Zones. It arrives with phase 15 of the server. Shared keys
-  (`/zones/keys/`), the TSIG keys of zone transfers and updates, arrive with its phase 12.
+  (`/settings/keys/`), the TSIG keys of zone transfers and updates, arrive with its phase 12. They
+  are not under `/zones/`, because each part of a path there is the id of a zone (ADR-047).
 - Cluster (`/settings/cluster/`), in the Settings group: start a cluster, and join, promote and
   remove a node. It arrives with phase 14 of the server.
 - A Tools group with "Search lists" (`/tools/search-lists/`): which list or rule blocks a name for

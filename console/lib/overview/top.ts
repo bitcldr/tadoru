@@ -22,6 +22,6 @@ const LOG_RANGE: Readonly<Record<OverviewRange, LogRange>> = { "24h": "24h", "7d
 // The query log of one device, over the range of the overview. The query
 // log reads `?range=` and `?device=` (docs/02-monitor/03-query-log.md), and
 // the colons of an IPv6 address are encoded.
-export function deviceHref(address: string, range: OverviewRange): string {
+export function deviceHref(address: string, range: OverviewRange) {
   return logHref({ range: LOG_RANGE[range], device: address })
 }

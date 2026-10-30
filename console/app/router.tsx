@@ -1,4 +1,4 @@
-import { createRoute, createRouter, lazyRouteComponent, Outlet, type RouteComponent } from "@tanstack/react-router"
+import { createRoute, createRouter, lazyRouteComponent, Outlet, redirect } from "@tanstack/react-router"
 
 import { AccountsPage } from "@/components/accounts/admin-page"
 import { YourAccount } from "@/components/accounts/your-account"
@@ -16,8 +16,11 @@ import { AuthFrame } from "@/components/shell/auth-frame"
 import { DashboardFrame } from "@/components/shell/dashboard-frame"
 import { Zones } from "@/components/zones/page"
 import { ZonePage } from "@/components/zones/zone-page"
+import { parseSearch, stringifySearch, textKeys } from "@/lib/nav-target"
+import { oldZoneAddress } from "@/lib/navigation"
+import { overviewSearch } from "@/lib/overview/range"
+import { logSearch } from "@/lib/queries/filters"
 import { BLOCKING_SCOPE } from "@/lib/settings/blocking"
-import { parseSearch, stringifySearch } from "@/lib/nav-target"
 
 import { CrashPage, FramedCrashPage, rootRoute } from "./root"
 
@@ -45,40 +48,100 @@ const dashboard = createRoute({
   ),
 })
 
-// A page of the dashboard at a path, such as "settings/dns". An error in the page shows in the
-// frame, so the sidebar stays.
-function page(path: string, component: RouteComponent) {
-  return createRoute({ getParentRoute: () => dashboard, path, component, errorComponent: FramedCrashPage })
-}
+// Each page of the dashboard is a route with its path, its component and the keys of the query string
+// that it reads (validateSearch). A key that the address does not hold stays out of the search, so the
+// page applies its default, and no link writes a default into the address. An error in the page shows in
+// the frame, so the sidebar stays.
+const inFrame = { getParentRoute: () => dashboard, errorComponent: FramedCrashPage } as const
+const tabSearch = (search: Record<string, unknown>) => textKeys(search, ["tab"])
 
-const routeTree = rootRoute.addChildren([
-  auth.addChildren([
-    createRoute({ getParentRoute: () => auth, path: "login", component: LoginPage }),
-    createRoute({ getParentRoute: () => auth, path: "setup", component: SetupPage }),
-  ]),
-  dashboard.addChildren([
-    // Only the overview loads its code on demand, because Recharts is large.
-    page(
-      "/",
-      lazyRouteComponent(() => import("@/components/overview/page"), "Overview"),
-    ),
-    page("queries", QueryLog),
-    page("cache", CacheBrowser),
-    page("blocklists", Blocklists),
-    page("rules", Rules),
-    page("devices", Devices),
-    page("zones", Zones),
-    page("zones/zone", ZonePage),
-    page("settings/dns", () => <SettingsForm file="server" />),
-    page("settings/node", () => <SettingsForm file="node" />),
-    // The single settings of blocking.toml. The Blocklists and Rules pages change its four lists
-    // (ADR-040).
-    page("settings/blocking", () => <SettingsForm file="blocking" scope={BLOCKING_SCOPE} />),
-    page("settings/accounts", AccountsPage),
-    page("settings/history", History),
-    page("account", YourAccount),
-  ]),
-])
+const login = createRoute({
+  getParentRoute: () => auth,
+  path: "login",
+  validateSearch: (search: Record<string, unknown>) => textKeys(search, ["next"]),
+  component: LoginPage,
+})
+const setup = createRoute({ getParentRoute: () => auth, path: "setup", component: SetupPage })
+
+// Only the overview loads its code on demand, because Recharts is large.
+const overview = createRoute({
+  ...inFrame,
+  path: "/",
+  validateSearch: overviewSearch,
+  component: lazyRouteComponent(() => import("@/components/overview/page"), "Overview"),
+})
+const queries = createRoute({ ...inFrame, path: "queries", validateSearch: logSearch, component: QueryLog })
+const cache = createRoute({
+  ...inFrame,
+  path: "cache",
+  validateSearch: (search: Record<string, unknown>) => textKeys(search, ["name", "server"]),
+  component: CacheBrowser,
+})
+const blocklists = createRoute({ ...inFrame, path: "blocklists", component: Blocklists })
+const rules = createRoute({ ...inFrame, path: "rules", validateSearch: tabSearch, component: Rules })
+const devices = createRoute({ ...inFrame, path: "devices", component: Devices })
+const zones = createRoute({ ...inFrame, path: "zones", component: Zones })
+
+// The page of one zone. A saved link of the old form, /zones/zone/?id=<id>, opens /zones/<id>/ in its
+// place, and Back does not return to it (ADR-047). The route declares id for that link only.
+const zone = createRoute({
+  ...inFrame,
+  path: "zones/$id",
+  validateSearch: (search: Record<string, unknown>) => textKeys(search, ["id"]),
+  beforeLoad: ({ params, search }) => {
+    const id = oldZoneAddress(params, search)
+    if (id !== null) throw redirect({ to: "/zones/$id/", params: { id }, replace: true })
+  },
+  component: ZonePage,
+})
+
+const dns = createRoute({
+  ...inFrame,
+  path: "settings/dns",
+  validateSearch: tabSearch,
+  component: () => <SettingsForm file="server" />,
+})
+const node = createRoute({
+  ...inFrame,
+  path: "settings/node",
+  validateSearch: tabSearch,
+  component: () => <SettingsForm file="node" />,
+})
+// The single settings of blocking.toml. The Blocklists and Rules pages change its four lists (ADR-040).
+const blocking = createRoute({
+  ...inFrame,
+  path: "settings/blocking",
+  validateSearch: tabSearch,
+  component: () => <SettingsForm file="blocking" scope={BLOCKING_SCOPE} />,
+})
+const accounts = createRoute({ ...inFrame, path: "settings/accounts", component: AccountsPage })
+const history = createRoute({
+  ...inFrame,
+  path: "settings/history",
+  validateSearch: (search: Record<string, unknown>) => textKeys(search, ["revision"]),
+  component: History,
+})
+const account = createRoute({ ...inFrame, path: "account", validateSearch: tabSearch, component: YourAccount })
+
+const routeTree = rootRoute.addChildren({
+  auth: auth.addChildren({ login, setup }),
+  dashboard: dashboard.addChildren({
+    overview,
+    queries,
+    cache,
+    blocklists,
+    rules,
+    devices,
+    zones,
+    zone,
+    dns,
+    node,
+    blocking,
+    accounts,
+    history,
+    account,
+  }),
+})
 
 // Every link ends in "/". The query string is plain text, so every value is a string, as it is in
 // the address. No page of the router draws: the console has its own error and "not found" pages.
@@ -94,4 +157,11 @@ export function makeRouter() {
     defaultNotFoundComponent: NotFoundPage,
     defaultErrorComponent: CrashPage,
   })
+}
+
+// Link, useNavigate and useSearch know the routes of the table, and check each target.
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: ReturnType<typeof makeRouter>
+  }
 }

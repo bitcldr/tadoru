@@ -2,26 +2,33 @@
 
 import { NavLink } from "@/components/nav/link"
 import { buttonVariants } from "@/components/ui/button"
+import type { overviewHref } from "@/lib/overview/range"
+import type { logHref } from "@/lib/queries/filters"
+
+// The link target of a range: the overview or the query log.
+type RangeTarget = ReturnType<typeof overviewHref> | ReturnType<typeof logHref>
 
 type RangeControlProps<Range extends string> = {
   // The name of the group, for a screen reader.
   label: string
   ranges: readonly Range[]
   current: Range
-  // The address that opens each range, and the words of its button.
-  href: (range: Range) => string
+  // The link target that opens each range, and the words of its button.
+  target: (range: Range) => RangeTarget
   text: (range: Range) => string
 }
 
 // The time range of a page that polls: one link per range, in the query
 // string. The current range is marked for the eye and for a screen reader.
-export function RangeControl<Range extends string>({ label, ranges, current, href, text }: RangeControlProps<Range>) {
+// The page keeps its place, because only the query string changes.
+export function RangeControl<Range extends string>({ label, ranges, current, target, text }: RangeControlProps<Range>) {
   return (
     <div role="group" aria-label={label} className="flex flex-wrap gap-1">
       {ranges.map((range) => (
         <NavLink
           key={range}
-          href={href(range)}
+          {...target(range)}
+          resetScroll={false}
           aria-current={range === current ? "true" : undefined}
           className={buttonVariants({ variant: range === current ? "secondary" : "ghost", size: "sm" })}
         >

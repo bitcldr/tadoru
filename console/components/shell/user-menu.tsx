@@ -1,5 +1,6 @@
 "use client"
 
+import { useLocation } from "@tanstack/react-router"
 import { RiExpandUpDownLine, RiLogoutBoxRLine, RiPaletteLine, RiUserLine } from "@remixicon/react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -23,7 +24,6 @@ import {
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useTheme } from "@/contexts/theme"
 import { useLeaveGuard } from "@/contexts/unsaved"
-import { useNav } from "@/hooks/use-nav"
 import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { logOut } from "@/lib/api/session"
 import { failed } from "@/lib/feedback/toast"
@@ -45,7 +45,7 @@ export function UserMenu({ session }: { session: Session }) {
   const { identity, expiresAt } = session
   const { t } = useTranslation()
   const { isMobile, setOpenMobile } = useSidebar()
-  const { pathname } = useNav()
+  const pathname = useLocation({ select: (location) => location.pathname })
   const { theme, setTheme } = useTheme()
   const { leave } = useLeaveGuard()
   // The time when the menu opened, so the end of the session shows with its
@@ -101,7 +101,8 @@ export function UserMenu({ session }: { session: Session }) {
             <DropdownMenuItem
               render={
                 <NavLink
-                  href={ACCOUNT_PATH}
+                  to={ACCOUNT_PATH}
+                  resetScroll={!isCurrentPage(ACCOUNT_PATH, pathname)}
                   onClick={() => isMobile && isCurrentPage(ACCOUNT_PATH, pathname) && setOpenMobile(false)}
                 />
               }

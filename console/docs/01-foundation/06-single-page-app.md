@@ -165,7 +165,9 @@ the query string.
 
 - One zone: `/zones/<id>/`. The id of a zone has lower-case letters, digits and hyphens, at most 40
   (server `GET /api/zones/{id}`). So it never holds a `.`, a `%` or a `/`, and the server never
-  takes it for a file.
+  takes it for a file. No other route may sit at `/zones/<part>/`, because each such part can be
+  the id of a zone, and a static route would hide that zone. So the shared keys go to
+  `/settings/keys/`. The maintainer decided this on 2026-10-30.
 - The cache keeps `?name=`. A name of the cache is a DNS name, such as `example.com.`, and the
   root is `.`. The server refuses a path segment `.`, and a segment with a `.` and no last `/` gets
   `404.html`. A name is also a place in a tree that the user moves through, not one object.
@@ -193,17 +195,23 @@ first task on the router. The default of TanStack Router reads a value as JSON w
 and `stringifySearch` to plain text, so every value is a string, and an old link reads as before.
 
 In the task of the path addresses, each route gets a `validateSearch` function. It gives only the
-keys that the address holds. Each key comes from the parser of `lib/` that reads it now. Examples
-are `parseRange` of `lib/overview/range.ts` and `parseFilters` of `lib/queries/filters.ts`. A key that is not in the
-address stays out of the object, and the page applies the default. So a link to a page never
-writes a default into the address, such as `?range=24h`. A value that the parser does not know is
-left out too, so the page shows the default, as now. A page reads `Route.useSearch()` and gets a
-type, not a string.
+keys that the address holds. `overviewSearch` of `lib/overview/range.ts` and `logSearch` of
+`lib/queries/filters.ts` keep a range that the page knows, and leave out another one. `textKeys` of
+`lib/nav-target.ts` keeps the other keys as text, such as `tab`, `name`, `revision` and `next`. A
+key that is not in the address stays out of the object, and the page applies the default, such as
+`parseRange` or `parseFilters`. So a link to a page never writes a default into the address, such
+as `?range=24h`. A page reads `useSearch({ from })` of its route and gets a type. The one exception
+is `hooks/use-address-tab.ts`: it serves the tabs of several routes, so it reads `tab` with
+`useSearch({ strict: false })`. The router does not rewrite the address on the first load: a key
+that a route does not read, and the order of the keys, stay as they are.
 
-Some helpers of `lib/` make an address: `zoneHref`, `logHref`, `cacheHref` and the History link
-of a saved form. Each one gives a link target: `{ to, params?, search? }`. It imports the type of
-the target from the router with `import type`, which the type stripping of Node removes. So `lib/`
-still imports no React and no router code, and a test of `lib/` still runs in Node.
+Some helpers of `lib/` make an address: `zoneHref`, `logHref`, `cacheHref`, `overviewHref`,
+`deviceHref` and `historyHref`. Each one gives a link target: `{ to, params?, search? }`, as a
+plain object with `as const`. The `NavLink` or `navigate` that takes it checks the target against
+the route table, so `lib/` needs no type of the router. So `lib/` still imports no React and no
+router code, and a test of `lib/` still runs in Node. The plan was an `import type` of the router.
+The task found that the types of the router check the target at the call, so the import was not
+needed.
 
 ### Navigation
 
@@ -234,8 +242,10 @@ and written as plain text by `parseSearch` and `stringifySearch`. That task chec
 number come through as the same text.
 
 The router scrolls to the top after each move. A move that changes only the query string, such as
-a tab, a range or a filter, passes `resetScroll: false`, so the page keeps its place. `hrefTarget`
-of `lib/nav-target.ts` decides this. A tab opens through `useOpenTab` of
+a tab, a range or a filter, passes `resetScroll: false`, so the page keeps its place. Since the
+task of the path addresses, each such move passes it itself, because `hrefTarget` is gone. A link
+of the sidebar, the logo and "Your account" pass it when they lead to the page that shows. A tab
+opens through `useOpenTab` of
 `hooks/use-address-tab.ts`, a replace of the router. The router also has `scrollRestoration:
 true`, so Back and Forward bring a list back to its place. It keeps the positions in
 `sessionStorage`. A position is no secret, so ADR-003 allows it. The router restores the place
@@ -246,8 +256,17 @@ The router marks an active link with `aria-current="page"`, the class `active` a
 `NavLink` renders its own `<a>` with `useLinkProps`, and keeps the `aria-current` and the class of
 the caller. So the sidebar still says that Zones is the parent of the page of a zone.
 
-In the task of the path addresses, the files take the typed
-`Link` and `useNavigate` of the router, and the wrapper goes.
+In the task of the path addresses, the files take `useNavigate`, `useSearch`, `useParams` and
+`useLocation` of the router, and `hooks/use-nav.ts` and `hrefTarget` go. `NavLink` stays, typed as
+the `Link` of the router, with a target in place of a string `href`. The `Link` of the router puts
+`aria-current="page"` and `data-status` on an active link after the props of the caller, so the
+caller cannot keep its own marks. A `/zones/` link is active on `/zones/<id>/`, so the sidebar
+would say `"page"` for Zones there. The lint refuses the `Link` and `createLink` of the router in
+every other file. Each move that changes only the query string passes `resetScroll: false` itself,
+because no wrapper compares the paths now. The route table is a set of named routes, joined with
+the object form of `addChildren`. An array of routes made in place lost the type of each path, so
+a link took any string. `tests/types/routes.probe.tsx` holds a bad link of each kind under
+`@ts-expect-error`, so `pnpm type-check` fails when the types go loose again.
 
 ### The leave guard
 
@@ -480,7 +499,7 @@ numbers in parentheses are the estimated changed lines, tests included.
       `05-release.md`, `06-typescript-style.md`, `04-doc-style.md` (the `build` type) and
       `manual/building.md`.
       List the steering edits for Zeus. (about 380)
-- [ ] Move the page of a zone to `/zones/$id/`, with `oldZoneAddress` and its redirect. Give each
+- [x] Move the page of a zone to `/zones/$id/`, with `oldZoneAddress` and its redirect. Give each
       route its `validateSearch`. Make the address helpers of `lib/` give typed targets, move the
       files to the typed `Link` and `useNavigate`, and remove the wrapper. Update
       `05-page-map.md`, `06-serve/01-zones.md` (lines 224, 459 and 714), the addresses of

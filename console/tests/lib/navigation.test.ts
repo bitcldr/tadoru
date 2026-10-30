@@ -7,8 +7,10 @@ import {
   findPage,
   isCurrentItem,
   isCurrentPage,
+  matchesPattern,
   navigation,
   type NavigationGroup,
+  oldZoneAddress,
   visibleNavigation,
 } from "../../lib/navigation.ts"
 import type { Role } from "../../lib/session/store.ts"
@@ -133,13 +135,18 @@ test("isCurrentPage does not mark another page or a page with the same start", (
 })
 
 // The paths of the pages of the dashboard in the route table of app/router.tsx, such as
-// "/settings/dns/". The table names each path without its slashes, as in page("settings/dns", ...).
+// "/settings/dns/" and "/zones/$id/". Each route of the dashboard spreads inFrame before its path, and
+// the table names the path without its slashes, as in path: "settings/dns".
 function dashboardPaths(): Set<string> {
   const table = readFileSync(new URL("../../app/router.tsx", import.meta.url), "utf8")
-  const dashboard = table.slice(table.indexOf("dashboard.addChildren("))
-  const names = [...dashboard.matchAll(/(?:page\(\s*|path: )"([^"]*)"/g)].map(([, name = ""]) =>
+  const names = [...table.matchAll(/\.\.\.inFrame,\s*path: "([^"]*)"/g)].map(([, name = ""]) =>
     name.replace(/^\/|\/$/g, ""),
   )
+  // Each route of the dashboard: a createRoute with inFrame or with the dashboard as its parent. A
+  // route written another way would drop out of the scan, so the count must match.
+  const routes = table.split("createRoute(").slice(1)
+  const inDashboard = routes.filter((route) => /^\{\s*(\.\.\.inFrame|getParentRoute: \(\) => dashboard\b)/.test(route))
+  assert.equal(names.length, inDashboard.length, "a route of the dashboard does not spread inFrame before its path")
   return new Set(names.map((name) => (name === "" ? "/" : `/${name}/`)))
 }
 
@@ -199,22 +206,43 @@ test("findPage answers null for a path that is not in navigation", () => {
 })
 
 test("findPage gives Serve and Zones for the page of one zone", () => {
-  for (const path of ["/zones/", "/zones/zone/", "/zones/zone"]) {
+  for (const path of ["/zones/", "/zones/home-arpa/", "/zones/home-arpa", "/zones/zone/"]) {
     assert.deepEqual([findPage(path)?.group.label, findPage(path)?.item.label], ["nav.serve", "nav.zones"], path)
   }
 })
 
 test("findPage keeps the overview to the root path alone", () => {
   assert.equal(findPage("/")?.item.label, "nav.overview")
-  assert.equal(findPage("/zones/other/"), null)
+  assert.equal(findPage("/zones/a/b/"), null)
+  assert.equal(findPage("/zonesx/"), null)
 })
 
 test("isCurrentItem marks the item for its own path and for a child path", () => {
-  const item = { label: "nav.zones", path: "/zones/", children: ["/zones/zone/"] }
+  const item = { label: "nav.zones", path: "/zones/", children: ["/zones/$id/"] }
   assert.equal(isCurrentItem(item, "/zones/"), true)
-  assert.equal(isCurrentItem(item, "/zones/zone"), true)
-  assert.equal(isCurrentItem(item, "/zones/keys/"), false)
-  assert.equal(isCurrentItem({ label: "nav.cache", path: "/cache/" }, "/zones/zone/"), false)
+  assert.equal(isCurrentItem(item, "/zones/home-arpa"), true)
+  assert.equal(isCurrentItem(item, "/zones/home-arpa/records/"), false)
+  assert.equal(isCurrentItem({ label: "nav.cache", path: "/cache/" }, "/zones/home-arpa/"), false)
+})
+
+test("matchesPattern matches one part of the path for each $ part", () => {
+  assert.equal(matchesPattern("/zones/$id/", "/zones/home-arpa/"), true)
+  assert.equal(matchesPattern("/zones/$id/", "/zones/zone"), true)
+  assert.equal(matchesPattern("/zones/$id/", "/zones/"), false)
+  assert.equal(matchesPattern("/zones/$id/", "/zones//"), false)
+  assert.equal(matchesPattern("/zones/$id/", "/zones/a/b/"), false)
+  assert.equal(matchesPattern("/cache/", "/cache/"), true)
+  assert.equal(matchesPattern("/cache/", "/cache-old/"), false)
+})
+
+// ADR-047: the old address of a zone opens /zones/<id>/, and a zone whose id
+// is "zone" still opens at /zones/zone/.
+test("oldZoneAddress gives the id of an old address of a zone, and null for any other", () => {
+  assert.equal(oldZoneAddress({ id: "zone" }, { id: "home-arpa" }), "home-arpa")
+  assert.equal(oldZoneAddress({ id: "zone" }, { id: "zone" }), "zone")
+  assert.equal(oldZoneAddress({ id: "zone" }, {}), null)
+  assert.equal(oldZoneAddress({ id: "zone" }, { id: "" }), null)
+  assert.equal(oldZoneAddress({ id: "home-arpa" }, { id: "other" }), null)
 })
 
 test("every child path of navigation ends in a slash and lies under its item", () => {
@@ -222,6 +250,7 @@ test("every child path of navigation ends in a slash and lies under its item", (
     for (const item of group.items) {
       for (const child of "children" in item ? item.children : []) {
         assert.ok(child.endsWith("/") && child.startsWith(item.path), child)
+        assert.ok(matchesPattern(child, child.replaceAll(/\$[^/]+/g, "x")), child)
       }
     }
   }

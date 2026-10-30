@@ -30,7 +30,8 @@ export function Below({ view, busy, onMore }: BelowProps) {
           {view.below.map((entry) => (
             <li key={entry.label}>
               <NavLink
-                href={cacheHref(childName(view.name, entry.label), true)}
+                {...cacheHref(childName(view.name, entry.label), true)}
+                resetScroll={false}
                 className="hover:bg-muted/50 focus-visible:outline-ring flex h-10 items-center justify-between gap-4 px-3 focus-visible:outline-2 focus-visible:-outline-offset-2"
               >
                 <span className="min-w-0 truncate font-mono">{entry.label}</span>

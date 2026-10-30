@@ -1,5 +1,6 @@
 "use client"
 
+import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -9,7 +10,6 @@ import { Setting, settingId } from "@/components/settings/field"
 import { Review } from "@/components/settings/review"
 import { SaveBar } from "@/components/settings/save-bar"
 import { TabMarkIcon } from "@/components/settings/tab-mark"
-import { useNav } from "@/hooks/use-nav"
 import { fieldsInDraft } from "@/lib/settings/blocking"
 import { Button } from "@/components/ui/button"
 import { PageTab } from "@/components/shell/page-tab"
@@ -45,7 +45,7 @@ const REFUSAL_ID = "settings-refusal"
 export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: readonly string[] }) {
   const { t } = useTranslation()
   const session = useSession()
-  const nav = useNav()
+  const navigate = useNavigate()
   const form = useSettingsForm(file, scope)
   const { panel, reading, readAgain, header, fields, noRules, draft, changes, count, edit, discard } = form
   const { conflicts, merged, waiting, pick, saving, save, refusal, unknown, check, startCheck, closeCheck } = form
@@ -65,7 +65,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
       label: t("settings.showInHistory"),
       // An edit made after the save is not saved, so the blocker of the leave
       // guard asks.
-      onClick: () => nav.push(historyHref(saved)),
+      onClick: () => void navigate(historyHref(saved)),
     }))
 
   let body: React.ReactNode

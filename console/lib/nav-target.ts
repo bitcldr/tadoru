@@ -21,18 +21,21 @@ export function stringifySearch(search: Record<string, unknown>): string {
   return pairs.length > 0 ? `?${pairs.join("&")}` : ""
 }
 
-// The target of the router for an address of the console, such as
-// "/cache/?name=a%20b". base is the current address, so "?tab=x" stays on
-// the same page. The router scrolls to the top after a move. resetScroll is
-// false when only the query string changes, such as a tab or a filter, so
-// the page keeps its place.
-export function hrefTarget(href: string, base: string): { to: string; search: Search; resetScroll: boolean } {
-  const url = new URL(href, base)
-  return {
-    to: url.pathname,
-    search: Object.fromEntries(url.searchParams),
-    resetScroll: url.pathname !== new URL(base).pathname,
+// The keys of the query string that a route reads, each as plain text, for
+// its validateSearch. A key that the address does not hold stays out, so the
+// page applies its default, and a link never writes the default into the
+// address. A key that the route does not read stays in the address too:
+// the router keeps it, and only the page ignores it.
+export function textKeys<Key extends string>(
+  search: Record<string, unknown>,
+  keys: readonly Key[],
+): { [K in Key]?: string } {
+  const kept: { [K in Key]?: string } = {}
+  for (const key of keys) {
+    const value = search[key]
+    if (typeof value === "string") kept[key] = value
   }
+  return kept
 }
 
 // The path with its last "/", for a path typed without it, such as
