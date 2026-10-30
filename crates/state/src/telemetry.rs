@@ -47,6 +47,7 @@ pub(crate) mod gate {
         BeforeOpen,
         InStep,
         Commit,
+        GiveBack,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -991,9 +992,9 @@ impl Drop for OpeningGuard {
 }
 
 /// How long a stop waits for a database that still opens. Past it, the stop gives up: the step
-/// of the migration that runs then does not commit, no row of this start is written, and the
-/// rows on the queue are counted as `log_off`. The next start runs the upgrade again
-/// (`10-web-console/06-query-log.md`).
+/// of the migration that runs then does not commit, a give-back of free pages after it ends at its
+/// next chunk, no row of this start is written, and the rows on the queue are counted as
+/// `log_off`. The next start runs the upgrade again (`10-web-console/06-query-log.md`).
 const OPENING_STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// Whether the writer thread gets an open connection or opens one itself.
@@ -1398,16 +1399,19 @@ impl Writer {
     /// Stop the writer once it has written what it holds.
     ///
     /// A database that still opens gets `limit`. Past it, the stop gives up and does not join:
-    /// the step of the migration that runs then rolls back, the writer writes no row, and it
-    /// counts what is on the queue as `log_off` and ends. A join would hold the stop for as long
-    /// as the migration takes (`10-web-console/06-query-log.md`, Q1).
+    /// the step of the migration that runs then rolls back, or the give-back of free pages after
+    /// it ends at its next chunk, the writer writes no row, and it counts what is on the queue as
+    /// `log_off` and ends. A join would hold the stop for as long as the migration takes
+    /// (`10-web-console/06-query-log.md`, Q1).
     fn stop_within(&mut self, limit: Duration) {
         self.stopping.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             if self.stage.give_up_after(limit) == Lifecycle::Opening {
                 tracing::warn!(
-                    "the query log was still opening at the stop. Its upgrade does not commit and \
-                     runs again at the next start, and the rows of this start are counted as lost"
+                    "the query log was still opening at the stop. A step of its upgrade that had \
+                     not committed runs again at the next start, a give-back of free space that \
+                     had not ended goes on at the next start, and the rows of this start are \
+                     counted as lost"
                 );
                 return;
             }
@@ -1436,6 +1440,7 @@ impl TelemetryStore {
                 commit: &|commit| commit(),
             },
         )?;
+        room::give_back(&connection, &path, &|| false);
         let (telemetry, spawned) = Self::spawn(path, retention, Opened::Now(connection));
         spawned.map_err(|error| StoreError::unopenable(&telemetry.store.path, &error))?;
         Ok(telemetry)
@@ -1929,7 +1934,15 @@ fn open_in_thread(
         prepare: &prepare_step,
         commit: &commit_step,
     };
-    match open_committing_with(path, Durability::Relaxed, MIGRATIONS, &steps) {
+    // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
+    // its time too (`10-web-console/06-query-log.md`, "After the copy").
+    let opened =
+        open_committing_with(path, Durability::Relaxed, MIGRATIONS, &steps).inspect(|connection| {
+            room::give_back(connection, path, &|| {
+                stage.cancelled.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed)
+            });
+        });
+    match opened {
         Ok(connection) if stage.reach(Lifecycle::Ready) => {
             tracing::info!(
                 took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -2361,8 +2374,11 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> bool {
 
         // Pages a deletion freed, back to the filesystem. This is what
         // `auto_vacuum = INCREMENTAL` at creation is for (`open.rs`), and it is
-        // bounded, unlike the rewrite below.
-        let _ = connection.pragma_update(None, "incremental_vacuum", 1024);
+        // bounded, unlike the rewrite below. Stepped to its end: `pragma_update`
+        // stepped it once, which freed one page (review CA-02).
+        if let Err(error) = room::incremental_vacuum(connection, 1024) {
+            tracing::debug!(%error, "could not give back the pages a prune freed");
+        }
         // The log holds every deletion until it is folded back in, so a big prune
         // without this trades table space for log space. A reader holding a
         // snapshot stops it, and then the log stays until that reader finishes.
@@ -2371,15 +2387,22 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> bool {
 
     // Space back to the filesystem, but only when there is a lot of it. A file
     // that stopped growing is doing what the limit asks, and reusing free pages
-    // costs nothing. What is worth a rewrite is a file that is mostly holes,
-    // which is what lowering the limit leaves behind. `VACUUM` rewrites the
-    // database and needs room for a second copy while it runs, so it is not
-    // something to do every minute.
+    // costs nothing. What is worth giving back is a file that is mostly holes,
+    // which is what lowering the limit leaves behind, or a give-back after the
+    // copy of migration 10 that a reader cut short. A file with incremental
+    // vacuum gives its pages back in chunks, as the open does. A full `VACUUM`
+    // there rewrote the file on a disk the copy had just filled (review CA-01).
+    // `VACUUM` rewrites the database and needs room for a second copy while it
+    // runs, so only a file without incremental vacuum takes it.
     if mostly_free(connection) {
-        if let Err(error) = connection.execute_batch("VACUUM") {
-            tracing::warn!(%error, "could not give the query log's free space back");
+        if room::incremental(connection) {
+            room::give_back(connection, path, &|| false);
+        } else {
+            if let Err(error) = connection.execute_batch("VACUUM") {
+                tracing::warn!(%error, "could not give the query log's free space back");
+            }
+            checkpoint(connection);
         }
-        checkpoint(connection);
     }
 
     #[allow(clippy::cast_precision_loss)]

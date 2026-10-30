@@ -2,8 +2,9 @@
 //! `queries` copied into a table with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with each row under
 //! its old rowid and its name in lower case, the sequence above the watermark, and the repair of a
 //! watermark past every row, and the prepare of the step: the objects that depend on `queries`,
-//! and the free space of the copy. Each test builds a file at version 9 through the migrations of that
-//! version, and writes its rows by SQL, with the rowids it names.
+//! and the free space of the copy. Then the give-back of the free pages after the copy. Each test
+//! builds a file at version 9 through the migrations of that version, and writes its rows by SQL,
+//! with the rowids it names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -980,4 +981,396 @@ fn a_stop_that_gave_up_refuses_the_copy() {
     }
     assert_eq!(gate::version(dir.path()).unwrap(), 9);
     assert!(!has_table(&connection, "queries_new"));
+}
+
+/// A file at version 9 with 30,000 rows written in one statement, about 4 MiB of the table and its
+/// indexes: past the 1000 pages below which no file counts as mostly free.
+fn at_nine_with_mebibytes(state_root: &Path) {
+    at_nine(state_root)
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000)
+             INSERT INTO queries (rowid, at, name, qtype, rcode, answers, elapsed_us, source)
+             SELECT i, 400 * 24 * 3600000 + i,
+                    printf('host-%06d.a-fairly-long-zone-name.example.', i),
+                    1, 0, 1, 10, 'forwarded'
+               FROM n",
+        )
+        .unwrap();
+}
+
+fn free_pages(state_root: &Path) -> u64 {
+    pragma_number(&raw(state_root), "freelist_count")
+}
+
+/// The copy gives the free pages of the old table back before the log is ready: no page is free,
+/// and the file is the size it had at version 9, within a tenth. The control, with a stop at the
+/// first chunk, is the next test, where the file stays near twice its size. Break: no call of
+/// `give_back` in the open, and half the file is free pages.
+#[test]
+fn the_copy_gives_its_space_back() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_mebibytes(dir.path());
+    let before = on_disk(dir.path());
+
+    upgrade(dir.path());
+    let connection = raw(dir.path());
+    assert_eq!(pragma_number(&connection, "freelist_count"), 0);
+    assert!(!mostly_free(&connection));
+    drop(connection);
+    let after = on_disk(dir.path());
+    assert!(
+        after * 10 <= before * 11 && after * 10 >= before * 9,
+        "{after} for {before}"
+    );
+}
+
+/// A stop while the log gives back its free pages ends the give-back at its next chunk. The
+/// upgrade stays done at version 10, the log is off for the run, and the rows of the queue are
+/// counted as lost. The file keeps the free pages of the chunks that did not run, so it stays half
+/// as large again as it was or more, and a later start gives the rest back. Break: no check of `stopped` in the
+/// loop, and no page is free after the stop.
+#[test]
+fn a_stop_during_the_give_back_leaves_version_10_and_the_rest_for_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_mebibytes(dir.path());
+    let before = on_disk(dir.path());
+
+    let gate = Gate::hold(dir.path(), Point::GiveBack).unwrap();
+    let Telemetry {
+        log,
+        store,
+        mut writer,
+    } = TelemetryStore::start(dir.path(), Retention::default());
+    assert!(gate.reached(OUTER), "the give-back never ran");
+    // The chunk has committed, so a connection of the test's own reads it.
+    let after_one_chunk = free_pages(dir.path());
+    assert!(after_one_chunk > 0);
+    log.record(QueryRow::new(1_000, 1, 0, Source::Forwarded));
+    log.record(QueryRow::new(2_000, 1, 0, Source::Forwarded));
+    writer.stop_within(SHORT);
+    gate.release();
+    assert_eq!(store.stage.wait_while_opening(OUTER), Lifecycle::Failed);
+    // The thread holds the stage until it has counted the queue and closed its file. The store
+    // and the log hold it too, and the handle of the writer, whose stop has run, goes first.
+    drop(writer);
+    let began = Instant::now();
+    while Arc::strong_count(&store.stage) > 2 && began.elapsed() < OUTER {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert_eq!(log.dropped(), 2);
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(
+        free_pages(dir.path()),
+        after_one_chunk,
+        "a chunk ran after the stop"
+    );
+    assert!(
+        on_disk(dir.path()) * 10 >= before * 14,
+        "{} for {before}",
+        on_disk(dir.path())
+    );
+
+    let later = TelemetryStore::start(dir.path(), Retention::default());
+    assert_eq!(
+        later.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready
+    );
+    drop(later);
+    assert_eq!(free_pages(dir.path()), 0);
+}
+
+/// A reader that holds the write-ahead log ends the give-back after one chunk, at once and
+/// without waiting for it: the log grows by that chunk alone, and the free pages of the rest stay.
+/// Once the reader ends, the next open gives the rest back, and the log is cut. Here the copy runs
+/// through the open of the test's own, which has no give-back, so the give-back is called alone.
+/// Breaks: no end on a held checkpoint, and every chunk runs; the checkpoint with the wait of the
+/// connection, and the give-back waits 5 s for the reader; the pragma stepped once, as
+/// `execute_batch` does, and a chunk frees one page.
+#[test]
+fn a_reader_held_through_the_give_back_leaves_the_rest_for_the_next_open() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_mebibytes(dir.path());
+    let before = on_disk(dir.path());
+    let path = dir.path().join(FILE);
+    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    let free = pragma_number(&connection, "freelist_count");
+    assert!(free > 2 * room::GIVE_BACK_PAGES, "{free}");
+
+    let reader =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    let wal_before = wal_bytes(&path);
+    let began = Instant::now();
+    let gave_back = room::give_back(&connection, &path, &|| false);
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    let page_size = pragma_number(&connection, "page_size");
+    let left = pragma_number(&connection, "freelist_count");
+    // What stays counts the chunk that the held log keeps from the file, as well as the free
+    // pages: the file keeps its size until a checkpoint folds the chunk in.
+    match gave_back {
+        room::GaveBack::Held { stays_bytes } => assert!(
+            stays_bytes >= (left + room::GIVE_BACK_PAGES) * page_size,
+            "{stays_bytes} for {left} free pages"
+        ),
+        other => panic!("{other:?}"),
+    }
+    // One whole chunk, and no more.
+    assert_eq!(left, free - room::GIVE_BACK_PAGES);
+    // A chunk moves its pages and writes the pages that point at them, so its frames are a few
+    // times the chunk. The rest of the chunks would be many times more.
+    let grown = wal_bytes(&path) - wal_before;
+    assert!(
+        grown <= 4 * room::GIVE_BACK_PAGES * page_size,
+        "{grown} bytes for one chunk"
+    );
+
+    drop(reader);
+    drop(connection);
+    upgrade(dir.path());
+    assert_eq!(free_pages(dir.path()), 0);
+    assert_eq!(wal_bytes(&path), 0);
+    let after = on_disk(dir.path());
+    assert!(
+        after * 10 <= before * 11 && after * 10 >= before * 9,
+        "{after} for {before}"
+    );
+}
+
+/// A reader that holds the write-ahead log at the checkpoint of the last chunk ends the give-back
+/// as `Held`, not `Done`: no page is free, but the checkpoint cannot fold the chunk in, so the file
+/// keeps its size. Held at the first chunk, a reader opens and a second connection frees the rest,
+/// so that chunk is the last. Break: answer `Done` once no page is free, before the result of the
+/// checkpoint, and this gives `Done` with every free page as given back (SM-01).
+#[test]
+fn a_reader_held_at_the_last_chunk_is_not_done() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_mebibytes(dir.path());
+    let path = dir.path().join(FILE);
+    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    let free = pragma_number(&connection, "freelist_count");
+    assert!(free > 2 * room::GIVE_BACK_PAGES, "{free}");
+
+    let gate = Gate::hold(dir.path(), Point::GiveBack).unwrap();
+    let (gave_back, stays) = std::thread::scope(|scope| {
+        let giving = scope.spawn({
+            let path = &path;
+            move || room::give_back(&connection, path, &|| false)
+        });
+        assert!(gate.reached(OUTER), "the give-back never ran");
+        // The reader first, so its snapshot is older than the last chunk, and no checkpoint can
+        // fold that chunk in while it reads.
+        let reader =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let _: i64 = reader
+            .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+            .unwrap();
+        let other = raw(dir.path());
+        other.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        room::incremental_vacuum(&other, free).unwrap();
+        assert_eq!(pragma_number(&other, "freelist_count"), 0);
+        gate.release();
+        let gave_back = giving.join().unwrap();
+        // The size that stays while the reader still holds the log.
+        let live = pragma_number(&other, "page_count") * pragma_number(&other, "page_size");
+        let stays = std::fs::metadata(&path).unwrap().len().saturating_sub(live);
+        drop(reader);
+        (gave_back, stays)
+    });
+    assert!(stays > 0, "the file kept no free space");
+    match gave_back {
+        room::GaveBack::Held { stays_bytes } => assert!(stays_bytes > 0, "{stays_bytes}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A file made without incremental vacuum gets no give-back: it upgrades, `give_back` answers
+/// `Skipped`, and its free pages and its `auto_vacuum` stay. Control: a file that a build made
+/// reads incremental before the upgrade and after it, and its give-back answers `Done`. Break: no
+/// read of `auto_vacuum`, and the first answers `Done` for a chunk that freed nothing.
+#[test]
+fn a_file_without_incremental_vacuum_gets_no_give_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA auto_vacuum = NONE; PRAGMA journal_mode = WAL;
+             CREATE TABLE schema_version (version INTEGER NOT NULL)",
+        )
+        .unwrap();
+    at_nine_with_mebibytes(dir.path());
+    assert_eq!(pragma_number(&raw(dir.path()), "auto_vacuum"), 0);
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    let connection = raw(dir.path());
+    let free = pragma_number(&connection, "freelist_count");
+    assert_eq!(
+        room::give_back(&connection, &path, &|| false),
+        room::GaveBack::Skipped
+    );
+    assert_eq!(pragma_number(&connection, "auto_vacuum"), 0);
+    assert_eq!(pragma_number(&connection, "freelist_count"), free);
+
+    let made = tempfile::tempdir().unwrap();
+    let path = made.path().join(FILE);
+    at_nine_with_mebibytes(made.path());
+    assert_eq!(pragma_number(&raw(made.path()), "auto_vacuum"), 2);
+    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    assert!(matches!(
+        room::give_back(&connection, &path, &|| false),
+        room::GaveBack::Done { bytes } if bytes > 0
+    ));
+    assert_eq!(pragma_number(&connection, "auto_vacuum"), 2);
+    assert_eq!(pragma_number(&connection, "freelist_count"), 0);
+}
+
+/// A file at version 9 with the rows of [`at_nine_with_mebibytes`], folded already, so the first
+/// fold of the writer writes no statistics into the free pages.
+fn at_nine_folded(state_root: &Path) {
+    at_nine_with_mebibytes(state_root);
+    set_watermark(&at_nine(state_root), 30_000);
+}
+
+/// Bounds that keep every row, so a prune does no more than give space back.
+const KEEP_ALL: Retention = Retention {
+    max_age: Duration::from_secs(100 * 365 * 24 * 60 * 60),
+    max_bytes: u64::MAX,
+};
+
+/// The most frames the write-ahead log of a connection held at a commit, for the hook of
+/// [`a_prune_after_a_held_give_back_gives_the_rest_back_in_chunks`].
+static MOST_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+fn count_frames(_: &rusqlite::hooks::Wal, frames: std::ffi::c_int) -> rusqlite::Result<()> {
+    MOST_FRAMES.fetch_max(u64::try_from(frames).unwrap_or(0), Ordering::Relaxed);
+    Ok(())
+}
+
+/// A stop that comes within its wait ends the give-back at its next chunk, and the log still
+/// reaches `Ready`: the stop then writes the queue, and no row is lost. The free pages of the
+/// chunks that did not run stay. Break: the stop closure without `stopping`, and the give-back
+/// runs to its end, so no page is free.
+#[test]
+fn a_stop_within_its_wait_ends_the_give_back_and_writes_the_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_folded(dir.path());
+    let gate = Gate::hold(dir.path(), Point::GiveBack).unwrap();
+    let Telemetry { log, store, writer } = TelemetryStore::start(dir.path(), Retention::default());
+    assert!(gate.reached(OUTER), "the give-back never ran");
+    log.record(QueryRow::new(1_000, 1, 0, Source::Forwarded));
+    log.record(QueryRow::new(2_000, 1, 0, Source::Forwarded));
+    let stopping = Arc::clone(&writer.stopping);
+    let stop = std::thread::spawn(move || {
+        let mut writer = writer;
+        writer.stop_within(OUTER);
+    });
+    let began = Instant::now();
+    while !stopping.load(Ordering::Relaxed) && began.elapsed() < OUTER {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    gate.release();
+    stop.join().unwrap();
+
+    assert_eq!(store.lifecycle(), Lifecycle::Ready);
+    assert_eq!(log.dropped(), 0);
+    let count: i64 = raw(dir.path())
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 30_002);
+    assert!(
+        free_pages(dir.path()) > 0,
+        "the give-back ran past the stop"
+    );
+}
+
+/// The prune gives back what a give-back that a reader cut short left, in chunks, and never
+/// rewrites the file whole: the write-ahead log never holds more than a few chunks. Break: the
+/// prune with `VACUUM` on a file with incremental vacuum, and the log holds the whole file.
+#[test]
+fn a_prune_after_a_held_give_back_gives_the_rest_back_in_chunks() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_folded(dir.path());
+    let path = dir.path().join(FILE);
+    let reader =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    upgrade(dir.path());
+    drop(reader);
+
+    let connection = raw(dir.path());
+    assert!(mostly_free(&connection), "the give-back was not held");
+    let pages = pragma_number(&connection, "page_count");
+    // The frames the held reader kept go first, so the hook counts the prune's alone.
+    assert_eq!(
+        room::checkpoint_now(&connection, &path),
+        room::Checkpointed::Truncated
+    );
+    connection.wal_hook(Some(count_frames));
+    prune(&connection, KEEP_ALL, &path);
+    assert_eq!(pragma_number(&connection, "freelist_count"), 0);
+    let most = MOST_FRAMES.load(Ordering::Relaxed);
+    assert!(
+        most <= 4 * room::GIVE_BACK_PAGES && most < pages / 4,
+        "{most} frames for a file of {pages} pages"
+    );
+}
+
+/// A prune by size gives back the pages its deletions free, not one page a pass. Break: the
+/// pragma through `pragma_update`, which steps it once, and free pages stay.
+#[test]
+fn a_prune_by_size_gives_back_the_pages_it_frees() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_folded(dir.path());
+    upgrade(dir.path());
+    let path = dir.path().join(FILE);
+    let connection = raw(dir.path());
+    assert_eq!(pragma_number(&connection, "freelist_count"), 0);
+    let pages = pragma_number(&connection, "page_count");
+    let retention = Retention {
+        max_bytes: live_bytes(&connection, &path) / 10 * 9,
+        ..KEEP_ALL
+    };
+    prune(&connection, retention, &path);
+    assert_eq!(pragma_number(&connection, "freelist_count"), 0);
+    let now = pragma_number(&connection, "page_count");
+    assert!(now * 10 < pages * 95 / 10, "{now} pages of {pages}");
+}
+
+/// A checkpoint that fails is not a reader that holds the log: the give-back ends as `Unfolded`,
+/// with what stays in the file, not as `Held`. Here the file has no write-ahead log, so the
+/// checkpoint answers that it has none. Break: every checkpoint that does not truncate read as
+/// held, and it answers `Held`.
+#[test]
+fn a_checkpoint_that_fails_is_not_blamed_on_a_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_folded(dir.path());
+    let path = dir.path().join(FILE);
+    drop(open(&path, Durability::Relaxed, MIGRATIONS).unwrap());
+    let connection = raw(dir.path());
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    let free = pragma_number(&connection, "freelist_count");
+
+    match room::give_back(&connection, &path, &|| false) {
+        room::GaveBack::Unfolded { stays_bytes } => assert!(stays_bytes > 0),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        pragma_number(&connection, "freelist_count"),
+        free - room::GIVE_BACK_PAGES
+    );
 }

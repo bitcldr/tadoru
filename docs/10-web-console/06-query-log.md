@@ -181,6 +181,42 @@ on the staged copy in the temporary directory of the restore (`TMPDIR`). So the 
 the room of that directory. A `NoRoom` there names the directory, and says that the restored server
 upgrades the log at its start, rather than that the file cannot be read.
 
+#### After the copy
+
+The copy leaves the old pages free in the middle of the file and the new ones at its end. A file
+twice its size is not what the limit asks, and the first prune would rewrite it whole with
+`VACUUM`. So before the log is ready, the writer gives the free pages back in chunks of 4096 pages:
+`incremental_vacuum`, then a checkpoint with no wait, until no page is free. It does this where the
+file is mostly free pages, and where `auto_vacuum` is incremental. Every build has made the file
+that way. A file made another way gets no give-back, and the prune's `VACUUM` stays its way back.
+The give-back stops early where a reader holds the write-ahead log, where the checkpoint after a
+chunk fails, and where a stop comes. Each chunk is a transaction of its own, and changes where pages
+are and no row. A reader that holds the log lets it grow by a few times one chunk at most, since a
+chunk moves its pages and writes the pages that point at them. What is left goes back at the next
+prune, a minute later, or at the next start, while the file is still mostly free pages, because the
+trigger is the shape of the file and not the migration. Below that, new rows reuse the free pages.
+
+The prune gives pages back the same way. Where the file is mostly free pages and has incremental
+vacuum, it runs the give-back, in chunks. Before review it ran a full `VACUUM` there, which
+rewrote the file on a disk that the copy had just filled (CA-01). Only a file without incremental
+vacuum takes the `VACUUM`. After each deletion of a prune by size, the prune frees up to 1024 pages
+with the same stepped pragma.
+
+The pragma frees one page each time it is stepped, so the give-back reads every row it answers.
+`execute_batch` and `pragma_update` step a statement once, and free one page. The prune freed one
+page a pass that way until review found it (CA-02). Each way the give-back ends writes one line: at
+`info`, the bytes given back, a reader that held the log, a stop, or a file without incremental
+vacuum. At `warn`, a chunk that failed, or a checkpoint that failed, which is not blamed on a
+reader. A line that says what stays counts the size of the file past its live pages, so a last
+chunk that no checkpoint folded in counts too. The give-back ends as done only where the checkpoint
+after its last chunk folded it in. Where a reader holds that checkpoint, or it fails, the end is the
+held one or the failed one, as after any other chunk (SM-01). None of them is an error, and none keeps the log
+from being ready. A stop that gives up while the give-back runs leaves the upgrade done at version
+10, and the log is off for the run as for any stop while it opens. So the warning of that stop says
+that a step that had not committed runs again, and that a give-back that had not ended goes on at
+the next start. A stop within its wait ends the give-back at the next chunk too, and the log then
+reaches ready and writes its queue.
+
 `stats_watermark.folded_rowid` keeps its name and now reads `id`. Every statement that reads `rowid`
 of `queries` reads `id`.
 
@@ -540,7 +576,7 @@ what it adds too.
 - [x] The room check of migration 10: free space below twice the table and its indexes and a margin
       stops the step, with `NoRoom`. The sort's temporary files are not checked, and the manual says
       where SQLite puts them.
-- [ ] The give-back of the free pages after the copy, in chunks, before the log is ready. A reader
+- [x] The give-back of the free pages after the copy, in chunks, before the log is ready. A reader
       that holds the write-ahead log, and a stop, leave the rest to the next start.
 - [ ] `write_batch` folds `name` for every row, and the note of the upgrade in
       `manual/query-log.md`.

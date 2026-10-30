@@ -8,6 +8,9 @@
 //! The check does not cover the temporary files that the sort of an index can write past the page
 //! cache. SQLite puts them in `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp` or `/tmp`, which
 //! can be another file system. The manual says so, and how to move them.
+//!
+//! After the copy, [`give_back`] gives the free pages of the old table back to the file system,
+//! before the log is ready. The prune gives free pages back with it too.
 
 use std::path::Path;
 use std::time::Duration;
@@ -133,11 +136,12 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
 
     // The write-ahead log first, so a log left by a crash in an earlier copy gives its space
     // back before the measure. A log that stays gets no credit: the copy can append to it.
-    if let Checkpointed::Held { wal_bytes } = checkpoint_now(connection, path) {
-        tracing::debug!(
+    match checkpoint_now(connection, path) {
+        Checkpointed::Truncated => {}
+        Checkpointed::Held { wal_bytes } | Checkpointed::Failed { wal_bytes } => tracing::debug!(
             wal_bytes,
-            "the query log's write-ahead log is held, so its space does not count as free"
-        );
+            "the query log's write-ahead log is not folded in, so its space does not count as free"
+        ),
     }
     let free = match free_bytes(path) {
         Ok(free) => free,
@@ -233,8 +237,11 @@ fn free_bytes(path: &Path) -> std::io::Result<u64> {
 pub(super) enum Checkpointed {
     /// Every frame went into the file, and the write-ahead log was cut to nothing.
     Truncated,
-    /// A reader or a writer held the log, or the checkpoint failed. The log keeps this many bytes.
+    /// A reader or a writer held the log. The log keeps this many bytes.
     Held { wal_bytes: u64 },
+    /// The checkpoint did not run or failed, or the file has no write-ahead log. The log keeps
+    /// this many bytes.
+    Failed { wal_bytes: u64 },
 }
 
 /// Fold the write-ahead log into the file and cut it, without waiting for a reader.
@@ -242,14 +249,14 @@ pub(super) enum Checkpointed {
 /// The busy wait goes to 0 for the checkpoint and back after it. While migrations run it is
 /// `MIGRATION_WAIT`, and a checkpoint in `TRUNCATE` mode waits that long for a reader to end.
 pub(super) fn checkpoint_now(connection: &Connection, path: &Path) -> Checkpointed {
-    let held = || Checkpointed::Held {
-        wal_bytes: super::wal_bytes(path),
-    };
-    // A wait that cannot be read cannot be set back, so there is no checkpoint, and the log
-    // counts as held. Setting it to 0 left the connection with no wait. Review found it (BA-09).
+    let wal_bytes = || super::wal_bytes(path);
+    // A wait that cannot be read cannot be set back, so there is no checkpoint. Setting it to 0
+    // left the connection with no wait. Review found it (BA-09).
     let Ok(wait) = connection.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))
     else {
-        return held();
+        return Checkpointed::Failed {
+            wal_bytes: wal_bytes(),
+        };
     };
     let _ = connection.busy_timeout(Duration::ZERO);
     let outcome: rusqlite::Result<(i64, i64, i64)> =
@@ -260,7 +267,170 @@ pub(super) fn checkpoint_now(connection: &Connection, path: &Path) -> Checkpoint
     match outcome {
         // Not busy, and a write-ahead log at all: `log` is -1 for a file that has none.
         Ok((0, log, _)) if log >= 0 => Checkpointed::Truncated,
-        _ => held(),
+        Ok((1, _, _)) => Checkpointed::Held {
+            wal_bytes: wal_bytes(),
+        },
+        _ => Checkpointed::Failed {
+            wal_bytes: wal_bytes(),
+        },
+    }
+}
+
+/// How many pages one chunk of the give-back frees. 16 MiB at the page of 4 KiB, so one chunk is a
+/// short transaction. A write-ahead log that a reader holds grows by a few times one chunk at
+/// most: a chunk moves its pages and writes the pages that point at them. The tests take chunks of
+/// 128 pages, so a log of a few MiB gives its space back in many.
+#[cfg(not(test))]
+const GIVE_BACK_PAGES: u64 = 4096;
+#[cfg(test)]
+pub(super) const GIVE_BACK_PAGES: u64 = 128;
+
+/// Free `pages` pages, in one transaction of its own.
+///
+/// The pragma frees one page each time it is stepped, and answers a row for each. So every row is
+/// read: `execute_batch` and `pragma_update` step once, and free one page. The prune freed one
+/// page a pass that way until review found it (CA-02).
+pub(super) fn incremental_vacuum(connection: &Connection, pages: u64) -> rusqlite::Result<()> {
+    let mut statement = connection.prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+    let mut rows = statement.query([])?;
+    while rows.next()?.is_some() {}
+    Ok(())
+}
+
+/// Whether the file gives free pages back with `incremental_vacuum`. 2 is incremental. Every
+/// build makes the file so (`open.rs`), but a file made by hand or restored from elsewhere may not
+/// be, and there the pragma frees nothing.
+pub(super) fn incremental(connection: &Connection) -> bool {
+    super::pragma_number(connection, "auto_vacuum") == 2
+}
+
+/// How the give-back of the free pages ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GaveBack {
+    /// The file is not mostly free pages, so there is nothing worth giving back.
+    NotNeeded,
+    /// The file was made without incremental vacuum, so the prune's `VACUUM` gives its space back.
+    Skipped,
+    /// No page is free now, or a chunk freed none, and the checkpoint after the last chunk folded
+    /// it in, so the file is this many bytes smaller.
+    Done { bytes: u64 },
+    /// A reader holds the write-ahead log, so the chunks stop. This many bytes stay in the file.
+    Held { stays_bytes: u64 },
+    /// The checkpoint after a chunk did not run or failed, so the chunks stop. This many bytes
+    /// stay in the file.
+    Unfolded { stays_bytes: u64 },
+    /// A stop came. This many bytes stay in the file.
+    Stopped { stays_bytes: u64 },
+    /// A chunk failed. This many bytes stay in the file.
+    Failed { stays_bytes: u64 },
+}
+
+/// Give the free pages of a file that is mostly free back to the file system, in chunks, and log
+/// how it ended (`10-web-console/06-query-log.md`, "After the copy").
+///
+/// The copy of migration 10 leaves the old pages free in the middle of the file. Without this the
+/// first prune would rewrite the file whole with `VACUUM`, which holds the writer and needs room
+/// for a second copy. Each chunk is a transaction of its own, which moves pages and no row, so a
+/// crash in it loses that chunk alone. The trigger is the shape of the file, not the migration,
+/// so the next start, or the prune, goes on where this one ended.
+///
+/// `stopped` says whether a stop came. It is read before each chunk.
+pub(super) fn give_back(
+    connection: &Connection,
+    path: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> GaveBack {
+    let gave_back = chunks(connection, path, stopped);
+    match gave_back {
+        GaveBack::NotNeeded => {}
+        GaveBack::Skipped => tracing::info!(
+            "the query log was made without incremental vacuum, so its free space comes back at \
+             the first prune, which rewrites it"
+        ),
+        GaveBack::Done { bytes } => tracing::info!(bytes, "gave back free space of the query log"),
+        GaveBack::Held { stays_bytes } => tracing::info!(
+            stays_bytes,
+            "a reader holds the query log's write-ahead log, so part of its free space stays in \
+             the file until the next prune"
+        ),
+        GaveBack::Unfolded { stays_bytes } => tracing::warn!(
+            stays_bytes,
+            "could not fold the query log's write-ahead log into its file, so part of its free \
+             space stays in the file until the next prune"
+        ),
+        GaveBack::Stopped { stays_bytes } => tracing::info!(
+            stays_bytes,
+            "the stop came while the query log gave back free space. Its upgrade is done, and the \
+             next start goes on with the rest"
+        ),
+        // Logged where it failed, with its error.
+        GaveBack::Failed { .. } => {}
+    }
+    gave_back
+}
+
+fn chunks(connection: &Connection, path: &Path, stopped: &dyn Fn() -> bool) -> GaveBack {
+    if !super::mostly_free(connection) {
+        return GaveBack::NotNeeded;
+    }
+    if !incremental(connection) {
+        return GaveBack::Skipped;
+    }
+    let page_size = super::pragma_number(connection, "page_size");
+    // What stays in the file: its size on disk past its live pages. Until a checkpoint folds a
+    // chunk in, the file keeps its size, so the free pages alone count low by that chunk.
+    let stays_bytes = || {
+        let live = super::pragma_number(connection, "page_count")
+            .saturating_sub(super::pragma_number(connection, "freelist_count"))
+            .saturating_mul(page_size);
+        std::fs::metadata(path)
+            .map_or(0, |metadata| metadata.len())
+            .saturating_sub(live)
+    };
+    let before = super::pragma_number(connection, "freelist_count");
+    let mut free = before;
+    loop {
+        if stopped() {
+            return GaveBack::Stopped {
+                stays_bytes: stays_bytes(),
+            };
+        }
+        if let Err(error) = incremental_vacuum(connection, GIVE_BACK_PAGES) {
+            tracing::warn!(
+                %error,
+                stays_bytes = stays_bytes(),
+                "could not give back free space of the query log, so part of it stays in the file \
+                 until the next prune"
+            );
+            return GaveBack::Failed {
+                stays_bytes: stays_bytes(),
+            };
+        }
+        super::gate::reach(super::gate::Point::GiveBack, path);
+        let left = super::pragma_number(connection, "freelist_count");
+        let checkpointed = checkpoint_now(connection, path);
+        // No page free, or a chunk that freed nothing, so the loop cannot spin. It is done only
+        // where the checkpoint folded the last chunk in: before that, the file keeps its size, and
+        // a held or failed checkpoint ends as it does after any other chunk (SM-01).
+        let last = left == 0 || left >= free;
+        match checkpointed {
+            Checkpointed::Truncated if last => {
+                return GaveBack::Done {
+                    bytes: before.saturating_sub(left).saturating_mul(page_size),
+                };
+            }
+            Checkpointed::Truncated => free = left,
+            Checkpointed::Held { .. } => {
+                return GaveBack::Held {
+                    stays_bytes: stays_bytes(),
+                };
+            }
+            Checkpointed::Failed { .. } => {
+                return GaveBack::Unfolded {
+                    stays_bytes: stays_bytes(),
+                };
+            }
+        }
     }
 }
 
