@@ -1,5 +1,6 @@
-//! The prune of the ledger (ADR-157, ADR-166): the finished commands of dynamic updates, of ACME
-//! and of aging that made no revision go, at least 7 days after they finished.
+//! The prune of the ledger (ADR-157, ADR-166): the finished commands of dynamic updates, of ACME,
+//! of aging and of the moves of the serial witness that made no revision go, at least 7 days
+//! after they finished.
 //!
 //! A new command of these origins draws a fresh id of 128 random bits, so no other command takes
 //! it. A retry of the same command repeats its id, as the ACME task does, and the 7 days cover
@@ -69,6 +70,25 @@ pub(super) const MIGRATION_15: &str = "
     DROP INDEX commands_ledger_prune;
 ";
 
+/// Migration 18: the two partial indexes of migration 14 again, with the origin `witness` of a move
+/// of the serial witness beside the three of the prune, so a finished move goes as an update goes
+/// (ADR-157, ADR-194, R-W8-006). Each query of the prune names the same four origins, so SQLite
+/// still reads these indexes for it.
+pub(super) const MIGRATION_18: &str = "
+    DROP INDEX commands_ledger_kept;
+    DROP INDEX commands_ledger_unstamped;
+    CREATE INDEX commands_ledger_kept ON commands (kept_from, id)
+      WHERE kept_from IS NOT NULL
+        AND revision IS NULL
+        AND origin IN ('dynamic-update', 'acme', 'aging', 'witness')
+        AND state IN ('activated', 'failed');
+    CREATE INDEX commands_ledger_unstamped ON commands (id)
+      WHERE kept_from IS NULL
+        AND revision IS NULL
+        AND origin IN ('dynamic-update', 'acme', 'aging', 'witness')
+        AND state IN ('activated', 'failed');
+";
+
 /// The margin of frame time that the cutoff and the start hold add to the 7 days, in seconds
 /// (ADR-166 point 5): it covers a monotonic clock up to 500 ppm faster than real time.
 pub const LEDGER_MARGIN_SECONDS: i64 = 3_600;
@@ -133,7 +153,7 @@ pub(super) const LEDGER_CAP_IDS: &str = "
     SELECT c.id FROM commands AS c INDEXED BY commands_ledger_kept
      WHERE c.kept_from IS NOT NULL
        AND c.revision IS NULL
-       AND c.origin IN ('dynamic-update', 'acme', 'aging')
+       AND c.origin IN ('dynamic-update', 'acme', 'aging', 'witness')
        AND c.state IN ('activated', 'failed')
        AND c.kept_from > ?1
      ORDER BY c.kept_from, c.id
@@ -144,7 +164,7 @@ pub(super) const LEDGER_UNSTAMPED_IDS: &str = "
     SELECT c.id FROM commands AS c INDEXED BY commands_ledger_unstamped
      WHERE c.kept_from IS NULL
        AND c.revision IS NULL
-       AND c.origin IN ('dynamic-update', 'acme', 'aging')
+       AND c.origin IN ('dynamic-update', 'acme', 'aging', 'witness')
        AND c.state IN ('activated', 'failed')
      ORDER BY c.id
      LIMIT ?1";
@@ -155,7 +175,7 @@ pub(super) const LEDGER_KEPT_IDS: &str = "
     SELECT c.id FROM commands AS c INDEXED BY commands_ledger_kept
      WHERE c.kept_from IS NOT NULL
        AND c.revision IS NULL
-       AND c.origin IN ('dynamic-update', 'acme', 'aging')
+       AND c.origin IN ('dynamic-update', 'acme', 'aging', 'witness')
        AND c.state IN ('activated', 'failed')
        AND c.kept_from < ?1
        AND NOT EXISTS (SELECT 1 FROM acme_records AS a WHERE a.command = c.id AND a.held = 1)

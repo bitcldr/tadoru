@@ -67,6 +67,9 @@ pub enum ChangeOrigin {
     /// The record of an ACME DNS-01 challenge that the server writes into this zone for itself, a
     /// command of its own kind and no update of RFC 2136 (ADR-082).
     Acme { zone: String },
+    /// A move of the serial of this zone past the serial that its apex served, which the server
+    /// writes into its journal for itself: a `SerialMove` of the serial witness (ADR-194).
+    Witness { zone: String },
 }
 
 impl ChangeOrigin {
@@ -79,6 +82,7 @@ impl ChangeOrigin {
             Self::Cluster { .. } => "cluster",
             Self::DynamicUpdate { .. } => "dynamic-update",
             Self::Acme { .. } => "acme",
+            Self::Witness { .. } => "witness",
         }
     }
 
@@ -88,7 +92,9 @@ impl ChangeOrigin {
         match self {
             Self::Api { user } => Some(user),
             Self::Cluster { node } => Some(node),
-            Self::DynamicUpdate { zone } | Self::Acme { zone } => Some(zone),
+            Self::DynamicUpdate { zone } | Self::Acme { zone } | Self::Witness { zone } => {
+                Some(zone)
+            }
             Self::Filesystem => None,
         }
     }
@@ -107,6 +113,9 @@ impl ChangeOrigin {
                 zone: zone.to_string(),
             }),
             ("acme", Some(zone)) => Some(Self::Acme {
+                zone: zone.to_string(),
+            }),
+            ("witness", Some(zone)) => Some(Self::Witness {
                 zone: zone.to_string(),
             }),
             _ => None,
@@ -207,6 +216,9 @@ mod tests {
             ChangeOrigin::Acme {
                 zone: "example-net".into(),
             },
+            ChangeOrigin::Witness {
+                zone: "example-net".into(),
+            },
         ];
 
         for origin in origins {
@@ -225,6 +237,20 @@ mod tests {
         assert!(ChangeOrigin::from_parts("api", None).is_none());
         assert!(ChangeOrigin::from_parts("cluster", None).is_none());
         assert!(ChangeOrigin::from_parts("acme", None).is_none());
+        assert!(ChangeOrigin::from_parts("witness", None).is_none());
+    }
+
+    /// A move of the serial witness is its own origin, with the zone as its actor (ADR-194).
+    #[test]
+    fn a_move_of_the_serial_witness_names_its_zone() {
+        let moved = ChangeOrigin::Witness {
+            zone: "example-net".into(),
+        };
+        assert_eq!(
+            (moved.label(), moved.actor()),
+            ("witness", Some("example-net"))
+        );
+        assert_eq!(moved.to_string(), "witness example-net");
     }
 
     /// The record of an ACME challenge is its own origin, apart from an update, so the audit and

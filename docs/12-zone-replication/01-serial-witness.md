@@ -1610,7 +1610,7 @@ sees. Its line says so with "(ADR-194)".
         the first start asserts that a kept row of `lab.test` stays while the zone serves serial 0
         with other records, and that a marked store gives `other.test` no row. The serve gate moves
         the first zone past its row and writes the row of the second.
-- [ ] 8a. `zone`, `core`, `state` and `config`: the plan of a move, the origin `witness`, and the
+- [x] 8a. `zone`, `core`, `state` and `config`: the plan of a move, the origin `witness`, and the
       append of a group.
       - `MovePlan::new`, as "How a serial moves" says (W8-001), with a test of each prefix whose
         judgment against the row before the move is written by hand (ADR-198).
@@ -1622,6 +1622,11 @@ sees. Its line says so with "(ADR-194)".
         encoded before anything is written, then one write and one sync (W8-005). Tests: a group
         cut at each byte reads back as its whole frames and a torn tail. A finished `witness` row
         is in the audit before its cutoff, and the prune deletes it after.
+      - What it built, beyond the line. Migration 18 of `control.sqlite` makes the two partial
+        indexes of the prune again with `witness` beside `dynamic-update`, `acme` and `aging`, and
+        each query of the prune names it, so a finished move goes 7 days after it finishes, as an
+        update does. `Journal::encode` checks and encodes a group, `Journal::append_encoded`
+        writes it, and `Journal::append` is the two for one frame.
 - [ ] 8b. `config`: the serve gate at the start, and the waits.
       - The judgment of each zone after the replay: `Ahead` rows in one batch before the publish,
         and a failed write refuses the start. `MovePast` gives a wait, `Move` or `Frozen`. A

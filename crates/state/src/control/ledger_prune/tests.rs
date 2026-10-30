@@ -271,6 +271,17 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 18 {
+        connection
+            .execute_batch(&format!(
+                "DROP INDEX commands_ledger_kept;
+                 DROP INDEX commands_ledger_unstamped;
+                 {}
+                 DELETE FROM schema_version WHERE version = 18;",
+                MIGRATION_14_INDEXES
+            ))
+            .unwrap();
+    }
     if version < 17 {
         connection
             .execute_batch(
@@ -316,6 +327,21 @@ fn back_to(connection: &rusqlite::Connection, version: usize) {
             .unwrap();
     }
 }
+
+/// The two partial indexes as migration 14 made them, written out, which migration 18 makes
+/// again with the origin `witness`.
+const MIGRATION_14_INDEXES: &str = "
+    CREATE INDEX commands_ledger_kept ON commands (kept_from, id)
+      WHERE kept_from IS NOT NULL
+        AND revision IS NULL
+        AND origin IN ('dynamic-update', 'acme', 'aging')
+        AND state IN ('activated', 'failed');
+    CREATE INDEX commands_ledger_unstamped ON commands (id)
+      WHERE kept_from IS NULL
+        AND revision IS NULL
+        AND origin IN ('dynamic-update', 'acme', 'aging')
+        AND state IN ('activated', 'failed');
+";
 
 /// The schema of a new file made by the first `version` migrations.
 fn schema_of_version(version: usize) -> Vec<String> {
@@ -516,6 +542,69 @@ fn migration_15_drops_the_index_of_13_alone() {
     assert_eq!(versions(&connection), (1..=15).collect::<Vec<i64>>());
 }
 
+/// Migration 18 makes the two partial indexes of the prune again with the origin `witness`, and
+/// changes nothing else (R-W8-006): taken back to version 17, the used ledger has the schema of
+/// migrations 1 to 17, and after migration 18 every table reads the same and `sqlite_schema`
+/// changes the SQL of those two indexes alone, to the SQL written out here. Breaks: a migration
+/// that leaves out the origin, and one that drops another index.
+#[test]
+fn migration_18_adds_the_origin_witness_to_the_two_indexes_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rows, objects) = {
+        let store = used(dir.path());
+        let connection = store.lock_for_tests();
+        back_to(&connection, 17);
+        (snapshot(&connection), schema(&connection))
+    };
+    assert_eq!(
+        schema_of_version(17),
+        objects,
+        "the ledger is at version 17"
+    );
+    let connection = super::super::open(
+        &dir.path().join(FILE),
+        super::super::Durability::Flush,
+        &super::super::MIGRATIONS[..18],
+    )
+    .unwrap();
+    assert_eq!(snapshot(&connection), rows);
+    let after = schema(&connection);
+    let added: Vec<&String> = after
+        .iter()
+        .filter(|entry| !objects.contains(entry))
+        .collect();
+    let gone: Vec<&String> = objects
+        .iter()
+        .filter(|entry| !after.contains(entry))
+        .collect();
+    let kept = index_entry(
+        "commands_ledger_kept",
+        "CREATE INDEX commands_ledger_kept ON commands (kept_from, id) \
+         WHERE kept_from IS NOT NULL AND revision IS NULL \
+         AND origin IN ('dynamic-update', 'acme', 'aging', 'witness') \
+         AND state IN ('activated', 'failed')",
+    );
+    let unstamped = index_entry(
+        "commands_ledger_unstamped",
+        "CREATE INDEX commands_ledger_unstamped ON commands (id) \
+         WHERE kept_from IS NULL AND revision IS NULL \
+         AND origin IN ('dynamic-update', 'acme', 'aging', 'witness') \
+         AND state IN ('activated', 'failed')",
+    );
+    let mut added: Vec<String> = added.into_iter().cloned().collect();
+    added.sort();
+    let mut expected = vec![kept, unstamped];
+    expected.sort();
+    assert_eq!(added, expected);
+    assert_eq!(gone.len(), 2, "{gone:?}");
+    assert!(
+        gone.iter()
+            .all(|entry| entry.starts_with("index commands_ledger_")),
+        "{gone:?}"
+    );
+    assert_eq!(versions(&connection), (1..=18).collect::<Vec<i64>>());
+}
+
 /// A build that knows migration 13 alone refuses a ledger of this build, so no older binary
 /// misreads the column of the stamp (L2K-010).
 #[test]
@@ -531,7 +620,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 17,
+                found: 18,
                 known: 13,
                 ..
             })

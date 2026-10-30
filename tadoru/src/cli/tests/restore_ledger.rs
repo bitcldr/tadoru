@@ -175,7 +175,7 @@ fn archive_at(
 }
 
 /// Archives whose ledger an older build wrote, at 12 and 13 with no stamps and at 14 with stamps
-/// 100 days ahead (12 by review L2c r1): the restore migrates each to the newest version, 17, before it puts it in place, its rows come in as the
+/// 100 days ahead (12 by review L2c r1): the restore migrates each to the newest version, 18, before it puts it in place, its rows come in as the
 /// archive holds them, and the first process stamps or caps them at its frame time and keeps them
 /// through its hold (review L2T-001). A stop right after `control.sqlite` is in place, before the
 /// restore opens it, shows the file that the restore installed, read by a store that migrates
@@ -194,11 +194,11 @@ fn archives_before_15_come_in_as_they_were() {
         stop_at(None);
         assert!(stopped.unwrap_err().contains("a test stopped the restore"));
         let installed = state::ControlStore::open_read_only(root)
-            .unwrap_or_else(|error| panic!("the ledger in place is at 17 ({version}): {error}"));
+            .unwrap_or_else(|error| panic!("the ledger in place is at 18 ({version}): {error}"));
         assert_eq!(stamps_in(&installed, "old"), [Some(stamp); 3], "{version}");
         drop(installed);
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
-        assert_eq!(version_of(root), 17, "{version}");
+        assert_eq!(version_of(root), 18, "{version}");
         assert_eq!(stamps(root, "old"), [Some(stamp); 3], "{version}");
         let first = first_process(root, &["old"]);
         let expected = if stamp.is_some() { (0, 3) } else { (3, 0) };
@@ -338,7 +338,7 @@ fn ledger_of(
 
 /// An archive whose ledger a build of migration 12 wrote, with old updates, a held add, an add
 /// that its removal let go with that removal, a sweep of aging with a revision, and the commands
-/// of the adoption (task L2c). The restore migrates it to the newest version, 17. The start
+/// of the adoption (task L2c). The restore migrates it to the newest version, 18. The start
 /// recovers, then runs one batch, which stamps 1,000 rows and deletes none. The next tick stamps the rest. Each batch is
 /// in the start hold until it ends, and past it each is open (review L2CA-001). Then the ticks
 /// take the old rows, and the held add and the commands with a revision stay, the sweep of aging
@@ -351,7 +351,7 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     let root = &roots.state.path;
     let archive = archive_at(dir.path(), &roots, 12, None, AT_12);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 17);
+    assert_eq!(version_of(root), 18);
     let revisions = count(root, "revision IS NOT NULL");
     assert!(revisions > 1, "the adoption and the sweep with a revision");
     let prune = "revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging')";

@@ -1104,33 +1104,81 @@ impl Journal {
     /// on the disk after a crash. Either way the journal then
     /// takes no append until it is opened again and what is there is read.
     pub fn append(&mut self, transaction: &Transaction) -> Result<[u8; 32], JournalFileError> {
+        let group = self.encode(std::slice::from_ref(transaction))?;
+        // The encode gives one checksum for each transaction, so one here.
+        Ok(self
+            .append_encoded(group)?
+            .first()
+            .copied()
+            .unwrap_or_default())
+    }
+
+    /// Check and encode `transactions` as the next frames of this journal, in their order, and
+    /// write nothing: each sequence the one after the one before, the first the one after the last
+    /// whole transaction, each one that the ledger can hold. A `SerialMove` encodes its whole group
+    /// before it writes the row of the witness, so a refusal comes before that row (W8-005).
+    pub fn encode(&self, transactions: &[Transaction]) -> Result<Encoded, JournalFileError> {
         if self.tail != Tail::None {
             return Err(JournalFileError::Tail {
                 path: self.path.clone(),
                 tail: self.tail,
             });
         }
-        if Some(transaction.sequence) != self.sequence.checked_add(1) {
+        let mut bytes = Vec::new();
+        let mut checksums = Vec::with_capacity(transactions.len());
+        let mut last = self.sequence;
+        for transaction in transactions {
+            if Some(transaction.sequence) != last.checked_add(1) {
+                return Err(JournalFileError::OutOfOrder {
+                    path: self.path.clone(),
+                    sequence: transaction.sequence,
+                    last,
+                });
+            }
+            if i64::try_from(transaction.sequence).is_err() {
+                return Err(JournalFileError::TooHigh {
+                    path: self.path.clone(),
+                    sequence: transaction.sequence,
+                });
+            }
+            checksums.push(transaction.write(&mut bytes).map_err(|source| {
+                JournalFileError::Encode {
+                    path: self.path.clone(),
+                    source,
+                }
+            })?);
+            last = transaction.sequence;
+        }
+        Ok(Encoded {
+            after: self.sequence,
+            last,
+            bytes,
+            checksums,
+        })
+    }
+
+    /// Append the frames of `group`, which [`Journal::encode`] made, in one write and one sync, and
+    /// give the checksum of each. A group made before another append is refused before anything
+    /// is written. A failure is as for [`Journal::append`]: the file goes back to the last whole
+    /// transaction where the disk lets it, and a crash can leave any prefix of the group on the
+    /// disk, whole frames and a short one after them.
+    pub fn append_encoded(&mut self, group: Encoded) -> Result<Vec<[u8; 32]>, JournalFileError> {
+        if self.tail != Tail::None {
+            return Err(JournalFileError::Tail {
+                path: self.path.clone(),
+                tail: self.tail,
+            });
+        }
+        if group.after != self.sequence {
             return Err(JournalFileError::OutOfOrder {
                 path: self.path.clone(),
-                sequence: transaction.sequence,
+                sequence: group.after.saturating_add(1),
                 last: self.sequence,
             });
         }
-        if i64::try_from(transaction.sequence).is_err() {
-            return Err(JournalFileError::TooHigh {
-                path: self.path.clone(),
-                sequence: transaction.sequence,
-            });
+        if group.checksums.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut bytes = Vec::new();
-        let checksum =
-            transaction
-                .write(&mut bytes)
-                .map_err(|source| JournalFileError::Encode {
-                    path: self.path.clone(),
-                    source,
-                })?;
         // `sync_data` writes the length of the file with its data, because a reader needs the
         // length to find the data (fdatasync(2)). The write and the sync fail apart, and the error
         // names which (ADR-095 Decision 5): a sync that failed can leave a frame that a later
@@ -1143,7 +1191,7 @@ impl Journal {
         } else {
             self.file
                 .seek(SeekFrom::Start(self.end))
-                .and_then(|_| self.file.write_all(&bytes))
+                .and_then(|_| self.file.write_all(&group.bytes))
                 .map_err(|source| (AppendStage::Write, source))
                 .and_then(|()| {
                     if sync_fails_for_a_test() {
@@ -1169,9 +1217,26 @@ impl Journal {
                 source,
             });
         }
-        self.end += offset(bytes.len());
-        self.sequence = transaction.sequence;
-        Ok(checksum)
+        self.end += offset(group.bytes.len());
+        self.sequence = group.last;
+        Ok(group.checksums)
+    }
+}
+
+/// Frames that [`Journal::encode`] checked and encoded, for one append after the last whole
+/// transaction `after`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Encoded {
+    after: u64,
+    last: u64,
+    bytes: Vec<u8>,
+    checksums: Vec<[u8; 32]>,
+}
+
+impl Encoded {
+    /// The octets of the frames, in their order.
+    pub fn octets(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
@@ -1609,6 +1674,97 @@ mod tests {
         }
         let (_, reading) = Journal::open(&zones, &zone()).unwrap();
         assert_eq!((reading.frames.len(), reading.end), (1, End::Whole));
+    }
+
+    /// A group of three transactions appends in one write and reads back as three frames with
+    /// their checksums. A group out of order is refused by its encode, before anything is written,
+    /// and a group encoded before another append is refused by the append. The control: the same
+    /// group encoded again appends.
+    #[test]
+    fn a_group_appends_whole_or_is_refused_before_it_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let mut journal = Journal::create(&zones, &header()).unwrap();
+        journal.append(&transaction(1)).unwrap();
+        let refused = journal
+            .encode(&[transaction(2), transaction(4)])
+            .unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                JournalFileError::OutOfOrder {
+                    sequence: 4,
+                    last: 2,
+                    ..
+                }
+            ),
+            "{refused}"
+        );
+        let group = [transaction(2), transaction(3), transaction(4)];
+        let stale = journal.encode(&group).unwrap();
+        journal.append(&transaction(2)).unwrap();
+        let refused = journal.append_encoded(stale).unwrap_err();
+        assert!(
+            matches!(refused, JournalFileError::OutOfOrder { last: 2, .. }),
+            "{refused}"
+        );
+        assert_eq!(journal.sequence(), 2);
+
+        let group = [transaction(3), transaction(4), transaction(5)];
+        let encoded = journal.encode(&group).unwrap();
+        let sums = journal.append_encoded(encoded).unwrap();
+        assert_eq!((sums.len(), journal.sequence()), (3, 5));
+        drop(journal);
+        let (journal, reading) = Journal::open(&zones, &zone()).unwrap();
+        assert_eq!((reading.end, journal.sequence()), (End::Whole, 5));
+        let read: Vec<_> = reading.frames[2..]
+            .iter()
+            .map(|frame| frame.checksum)
+            .collect();
+        assert_eq!(read, sums);
+    }
+
+    /// A crash inside the one write of a group can leave any prefix of its octets. Cut at each
+    /// octet, the journal reads as the frames of the group that are whole and a short tail after
+    /// them, never as damage: the start cuts the short tail as a torn append, and keeps each whole
+    /// frame. The control: the group whole reads as its three frames and no tail.
+    #[test]
+    fn a_group_cut_at_each_octet_reads_as_its_whole_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let journal = Journal::create(&zones, &header()).unwrap();
+        let group = [transaction(1), transaction(2), transaction(3)];
+        let encoded = journal.encode(&group).unwrap();
+        drop(journal);
+        let path = zones.join(zone().as_str()).join(FILE);
+        let head = std::fs::read(&path).unwrap();
+        let mut ends = Vec::new();
+        for transaction in &group {
+            let mut one = Vec::new();
+            transaction.write(&mut one).unwrap();
+            ends.push(ends.last().copied().unwrap_or(0) + one.len());
+        }
+        let octets = encoded.octets();
+        assert_eq!(ends.last().copied(), Some(octets.len()));
+        for cut in 0..=octets.len() {
+            let mut file = head.clone();
+            file.extend_from_slice(&octets[..cut]);
+            std::fs::write(&path, &file).unwrap();
+            let (journal, reading) = Journal::open(&zones, &zone()).unwrap();
+            let whole = ends.iter().filter(|end| **end <= cut).count();
+            assert_eq!(reading.frames.len(), whole, "cut at {cut}");
+            assert_eq!(
+                journal.sequence(),
+                u64::try_from(whole).unwrap(),
+                "cut at {cut}"
+            );
+            let tail = if ends.contains(&cut) || cut == 0 {
+                Tail::None
+            } else {
+                Tail::Short
+            };
+            assert_eq!(journal.tail(), tail, "cut at {cut}");
+        }
     }
 
     /// The journal file of `zones` with `extra` octets written after its one transaction.
