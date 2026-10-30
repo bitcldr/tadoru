@@ -1,6 +1,7 @@
 //! The serve gate at the start (task 8b of `01-serial-witness.md`).
 
 use super::*;
+use state::WitnessWrite;
 
 /// The records of `lab.test` at `serial`, with the host `ns` at `192.0.2.<host>`.
 fn records(serial: u32, host: u8) -> String {
@@ -66,4 +67,246 @@ fn a_start_with_nothing_changed_writes_no_row_and_a_changed_zone_waits() {
     );
     drop(manager);
     assert_eq!(rows_of(&dir), before, "a wait writes no row");
+}
+
+/// A candidate ahead of its row writes the row before the publish, and serves. The control: the
+/// same start with the write failing, through the seam, refuses the start: nothing is published,
+/// and the row stays.
+#[cfg(debug_assertions)]
+#[test]
+fn an_ahead_zone_writes_its_row_and_a_failed_write_refuses_the_start() {
+    let dir = seeded();
+    let before = rows_of(&dir);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
+        edit(manager, 5, 9, NOW + 100);
+        manager
+            .witness_lock()
+            .as_ref()
+            .unwrap()
+            .store
+            .fail_next_write();
+    });
+    // The generation of the reconcile publishes before the replay, which task 9 judges. The
+    // replay refuses the start, and its publish never comes.
+    assert!(replayed.is_err());
+    drop(live);
+    drop(manager);
+    assert_eq!(rows_of(&dir), before, "a failed write writes no row");
+
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
+    replayed.unwrap();
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    let (serial, digest) = served(&live, "lab-test");
+    assert_eq!(serial, 5);
+    drop(manager);
+    let rows = rows_of(&dir);
+    let moved = row(&rows, "lab.test").unwrap();
+    assert_eq!(
+        (moved.first, moved.serial, moved.digest),
+        (1, 5, Some(digest))
+    );
+}
+
+/// A candidate ahead of its row at or past 2^31 from its first serial stops its zone with
+/// `witness-bound`, and writes no row. The row first moves ahead to 2^30, so the candidate is
+/// ahead of it. The control: one serial less, the last inside the bound, serves and takes its
+/// row.
+#[test]
+fn a_candidate_past_the_bound_stops_its_zone() {
+    for (serial, stops) in [(2_147_483_649, true), (2_147_483_648, false)] {
+        let dir = seeded();
+        let (manager, _live, _witness, replayed) = started(&dir, NOW + 50, |manager| {
+            edit(manager, 1 << 30, 8, NOW + 50)
+        });
+        replayed.unwrap();
+        drop(manager);
+        assert_eq!(
+            row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
+            Some((1, 1 << 30))
+        );
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
+            edit(manager, serial, 9, NOW + 100)
+        });
+        let replayed = replayed.unwrap();
+        let stop = stop_in(&live, "lab-test").unwrap();
+        drop(manager);
+        let held = row(&rows_of(&dir), "lab.test").map(|row| row.serial);
+        match stops {
+            true => {
+                assert!(
+                    stop.as_deref().is_some_and(|reason| reason
+                        .starts_with("witness-bound: zone lab-test serves serial 2147483649")),
+                    "{stop:?}"
+                );
+                assert!(
+                    replayed
+                        .stopped
+                        .iter()
+                        .any(|(id, _)| id.as_str() == "lab-test")
+                );
+                assert_eq!(held, Some(1 << 30));
+            }
+            false => {
+                assert_eq!(stop, None);
+                assert_eq!(held, Some(serial));
+            }
+        }
+    }
+}
+
+/// A frozen zone behind its row waits with the reason that names the bump, since a freeze holds
+/// every writer. The control: the same zone thawed waits for its move, with no word of a bump.
+#[test]
+fn a_frozen_zone_behind_its_row_waits_for_the_bump() {
+    for frozen in [true, false] {
+        let dir = seeded();
+        if frozen {
+            let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+            manager
+                .freeze(
+                    &zone::ZoneId::new("lab-test").unwrap(),
+                    crate::command::tests::id("freeze-1"),
+                    crate::command::tests::by_hand(),
+                    NOW + 50,
+                )
+                .unwrap();
+        }
+        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let mut ahead = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
+        ahead.serial = 6;
+        store.record(&[WitnessWrite::Import(ahead)]).unwrap();
+        drop(store);
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        let stop = stop_in(&live, "lab-test").unwrap().unwrap();
+        drop(manager);
+        assert!(
+            stop.starts_with("witness: zone lab-test serves serial 1"),
+            "{stop}"
+        );
+        assert_eq!(
+            stop.contains("tadoru zone thaw lab-test --serial-bump"),
+            frozen,
+            "{stop}"
+        );
+    }
+}
+
+/// A zone that another stop holds is not judged: the stop of its journal holds it, and the gate
+/// adds no wait and writes no row. The control: the same zone with its journal whole waits.
+#[test]
+fn a_zone_that_another_stop_holds_is_not_judged() {
+    for damaged in [true, false] {
+        let dir = seeded();
+        let (manager, _live, _witness, replayed) =
+            started(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+        replayed.unwrap();
+        // A file in place of a journal that no ledger names stops the zone for its journal.
+        let id = zone::ZoneId::new("lab-test").unwrap();
+        drop(manager);
+        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let before = store.read_all().unwrap();
+        drop(store);
+        if damaged {
+            let path = state_root(&dir)
+                .join(crate::zones::DIR)
+                .join("lab-test")
+                .join(crate::journal::FILE);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"not a journal").unwrap();
+        }
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
+        let replayed = replayed.unwrap();
+        let stop = stop_in(&live, id.as_str()).unwrap().unwrap();
+        let waits = manager.witness_wait_of(&id).is_some();
+        drop(manager);
+        assert_eq!(waits, !damaged, "{stop}");
+        assert_eq!(
+            replayed.stopped.iter().any(|(stopped, _)| *stopped == id),
+            damaged
+        );
+        assert_eq!(
+            stop.starts_with("witness: zone lab-test"),
+            !damaged,
+            "{stop}"
+        );
+        assert_eq!(rows_of(&dir), before);
+    }
+}
+
+/// A freeze takes no zone that waits for its move, and names the wait (W8-004). The control: a
+/// zone of the same start with no wait takes its freeze.
+#[test]
+fn a_freeze_refuses_a_zone_that_waits() {
+    let dir = seeded();
+    let (manager, _live, _witness, replayed) =
+        started(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+    replayed.unwrap();
+    let id = zone::ZoneId::new("lab-test").unwrap();
+    let refused = manager
+        .freeze(
+            &id,
+            crate::command::tests::id("freeze-2"),
+            crate::command::tests::by_hand(),
+            NOW + 150,
+        )
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("the zone waits for the serial witness"),
+        "{refused}"
+    );
+    assert!(manager.witness_wait_of(&id).is_some());
+    manager
+        .freeze(
+            &zone::ZoneId::new("example-test").unwrap(),
+            crate::command::tests::id("freeze-3"),
+            crate::command::tests::by_hand(),
+            NOW + 160,
+        )
+        .unwrap();
+}
+
+/// A generation of the process keeps a zone that waits stopped, with its reason, so no publish
+/// serves it unjudged. The control: the zone that the generation adds, with no wait, serves.
+#[test]
+fn a_generation_keeps_a_zone_that_waits_stopped() {
+    let dir = seeded();
+    let (manager, live, _witness, replayed) =
+        started(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+    replayed.unwrap();
+    let waiting = stop_in(&live, "lab-test").unwrap();
+    assert!(waiting.is_some());
+    add_zone(&manager, "other", 4, NOW + 150);
+    assert_eq!(stop_in(&live, "lab-test"), Some(waiting));
+    assert_eq!(stop_in(&live, "other-test"), Some(None));
+}
+
+/// The prune of a journal leaves a zone that waits for its move held, in each check of its plans,
+/// so the head of the wait stays the head of the file (W8-004). The zone has a journal that is due
+/// for a prune, and its row is moved ahead of it by hand, so the start makes it wait. The control:
+/// the same zone with its row as the start wrote it does not wait, and its prune is due.
+#[test]
+fn the_prune_of_a_journal_leaves_a_waiting_zone_held() {
+    for waits in [true, false] {
+        let (dir, manager, _live, _journal) = crate::command::updates::tests::due_for_a_prune();
+        drop(manager);
+        let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        drop(manager);
+        if waits {
+            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let mut ahead = row(&store.read_all().unwrap(), "example.test")
+                .unwrap()
+                .clone();
+            ahead.serial += 5;
+            store.record(&[WitnessWrite::Import(ahead)]).unwrap();
+        }
+        let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        let id = zone::ZoneId::new("example-test").unwrap();
+        assert_eq!(manager.witness_wait_of(&id).is_some(), waits);
+        assert_eq!(manager.prune_leaves_for_tests(&id), waits);
+    }
 }
