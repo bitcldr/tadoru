@@ -35,7 +35,7 @@ A body that is not `application/problem+json` becomes a problem with the type `a
 the HTTP status. An empty body and broken JSON do the same. `toProblem(response)` in
 `lib/api/problem.ts` does this work.
 
-The type is written by hand, not taken from `schema.d.ts`. The generated type needs `detail`, and a
+The type is written by hand, not taken from the generated types in `lib/api/gen/types.gen.ts`. The generated type needs `detail`, and a
 body that is not a problem document has none.
 
 ### The request function
@@ -91,8 +91,8 @@ A key generator for `Idempotency-Key` waits for its first user in phase 04.
 
 ### Generated types
 
-`lib/api/schema.d.ts` comes from `TADORU_OPENAPI=tests/fixtures/openapi.json pnpm api:types`.
-Nobody edits it by hand. `tests/fixtures/openapi.json` is the schema of a running server, and its
+`lib/api/gen/types.gen.ts` and the rest of `lib/api/gen/` come from `pnpm api:types`, which reads
+`tests/fixtures/openapi.json` (`07-server-state.md`). Nobody edits them by hand. `tests/fixtures/openapi.json` is the schema of a running server, and its
 paths start with `/api`.
 
 ### Rules for the code

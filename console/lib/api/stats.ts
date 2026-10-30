@@ -3,10 +3,10 @@
 // parameter.
 import { type Result, request } from "./client.ts"
 import { withQuery } from "./query-string.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type Hour = components["schemas"]["Hour"]
-export type Rank = components["schemas"]["Rank"]
+export type Hour = Gen.Hour
+export type Rank = Gen.Rank
 
 // A time range in milliseconds since the Unix epoch. Both ends are inside.
 export type Range = { from: number; to: number }
@@ -15,7 +15,7 @@ export type Range = { from: number; to: number }
 // `domains` and `clients`.
 export type TopList = "names" | "devices"
 
-const KINDS: Record<TopList, components["schemas"]["TopKind"]> = { names: "domains", devices: "clients" }
+const KINDS: Record<TopList, Gen.TopKind> = { names: "domains", devices: "clients" }
 
 // GET /api/stats/hourly. It answers only the hours that have a bucket,
 // oldest first.

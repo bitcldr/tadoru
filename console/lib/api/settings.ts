@@ -6,13 +6,13 @@
 // and each change sends that tag back in If-Match as it came (ADR-029).
 // Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type ServerSettings = components["schemas"]["Server"]
-export type NodeSettings = components["schemas"]["Node"]
-export type BlockingSettings = components["schemas"]["Blocking"]
-export type Applied = components["schemas"]["Applied"]
-export type CheckedChange = components["schemas"]["CheckedChange"]
+export type ServerSettings = Gen.Server
+export type NodeSettings = Gen.Node
+export type BlockingSettings = Gen.Blocking
+export type Applied = Gen.Applied
+export type CheckedChange = Gen.CheckedChange
 
 // The settings and the tag of the answer. useRead takes an Outcome,
 // which has no tag, so the tag travels inside the data.

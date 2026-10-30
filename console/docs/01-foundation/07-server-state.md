@@ -52,15 +52,43 @@ TanStack Query do not ship. They add a script, and the console has no use for th
 import { defineConfig } from "@hey-api/openapi-ts"
 
 export default defineConfig({
-  input: process.env.TADORU_OPENAPI ?? "http://127.0.0.1:8080/api/openapi.json",
-  output: { path: process.env.TADORU_API_OUT ?? "lib/api/gen", importFileExtension: ".ts", clean: true },
-  plugins: [{ name: "@hey-api/client-fetch", throwOnError: false }, "@hey-api/typescript", "@hey-api/sdk"],
+  input: "tests/fixtures/openapi.json",
+  output: {
+    path: process.env.TADORU_API_OUT ?? "lib/api/gen",
+    module: { extension: ".ts" },
+    entryFile: false,
+    clean: true,
+  },
+  logs: { file: false },
+  plugins: [
+    { name: "@hey-api/client-fetch", throwOnError: false, baseUrl: false },
+    "@hey-api/typescript",
+    "@hey-api/sdk",
+  ],
 })
 ```
 
-- `pnpm api:types` runs `openapi-ts`. The name of the script stays, so the steering files and the
-  habits stay. `TADORU_OPENAPI=tests/fixtures/openapi.json pnpm api:types` gives the committed
-  output, as now.
+The plan named `importFileExtension: ".ts"`. Version 0.99.0 marks that option as deprecated, so the
+config uses `module.extension`, which gives the same output. Three more options came in during the
+build:
+
+- `entryFile: false`. The generator writes no `index.ts`, because the console imports each file by
+  its name.
+- `baseUrl: false` on the client plugin. Without it, the generator takes a base URL from the input
+  path, such as `'tests'`, and writes it into `client.gen.ts`. Then the output changes with the
+  address of the document. `lib/api/client.ts` gives the base URL. One line still depends on the
+  input path: `ClientOptions.baseUrl` in `types.gen.ts` holds `` `${string}://tests` ``. It changes
+  no behavior, and the test of the output always uses the same path of the fixture.
+- `logs: { file: false }`. A failed run writes no log file into the repository.
+- `input` is the fixture only, with no address of a server. So the output depends on one file, and
+  the `ClientOptions.baseUrl` line always says `://tests`.
+
+- `pnpm api:fetch` reads the document of a running server into `tests/fixtures/openapi.json`, and
+  runs Prettier on it. It reads the address in `TADORU_OPENAPI`, or the dev address. It refuses an
+  answer that is not 200, and a body that is not an OpenAPI document. `scripts/api-fetch.ts` holds
+  it, and `tests/scripts/api-fetch.test.ts` tests its checks.
+- `pnpm api:types` runs `openapi-ts` on the fixture. The name of the script stays, so the steering
+  files and the habits stay. `pnpm api:fetch && pnpm api:types` reads the types of a server again.
 - The output is `lib/api/gen/`: `types.gen.ts`, `sdk.gen.ts`, `client.gen.ts`, and the folders
   `client/` and `core/` of the fetch client. It replaces `lib/api/schema.d.ts`. Nobody edits it.
   Prettier and ESLint skip it. Its lines do not count against the 400 lines of a pull request, as
@@ -68,11 +96,19 @@ export default defineConfig({
 - `tests/scripts/api-types.test.ts` runs the generator on the fixture into a temporary folder,
   through `TADORU_API_OUT`, and compares it with `lib/api/gen/`. So an edit by hand, or a new
   version that writes other code, fails `pnpm test:run`.
-- `importFileExtension: ".ts"` makes every import of the output end in `.ts`, also in `client/` and
+- `module.extension: ".ts"` makes every import of the output end in `.ts`, also in `client/` and
   `core/`. So `node --test` loads the output with type stripping, as it loads `lib/`. The first
   task proves it with a test that imports `client.gen.ts`.
 - The `@hey-api/typescript` plugin writes types and unions, and no `enum`. Type stripping cannot run
   an `enum` (`06-typescript-style.md`).
+- The fixture is the document of the server at commit 28380494. The types of `schema.d.ts` came
+  from that commit, but the fixture was older, so task 1 made it again. A running server serves its
+  document at `/api/openapi.json`, and `pnpm api:fetch` reads it. For the document of an old commit
+  with no running server, copy the server tree with `git archive <commit>` to a
+  scratch folder. There, add a test to `crates/api/src/routes.rs` that writes
+  `ApiDoc::openapi().to_json()` to a file, and run it with `cargo test -p api --lib`. This is the
+  same call as the handler of `/api/openapi.json`. Write the document with
+  `JSON.stringify(document, null, 2)`, then run Prettier on it, so a diff shows only the changes.
 - The console does not use the TanStack Query plugin of Hey API. Its query functions give only the
   data, and the console needs the `ETag` of a read too. Its keys are objects of the generator. A
   family of them can be matched only with a function over those objects, and the console wants
@@ -85,9 +121,17 @@ export default defineConfig({
 Task 1 moves every import of `lib/api/schema.d.ts` to `lib/api/gen/types.gen.ts`. Outside
 `lib/api/`, these files import it now: `lib/revisions/preview.ts`, `lib/revisions/changes.ts`,
 `lib/zones/stub.ts` and `tests/lib/zones/stub.test.ts`. They import it through `lib/api/` after the
-task, so the scan of task 14 passes. `tests/lib/blocklists/sources.test.ts` and
+task, so the scan of imports of `lib/api/gen/` passes. That scan came in task 1, in
+`tests/lib/api/gen.test.ts`, and not in task 14 as planned. `tests/lib/blocklists/sources.test.ts` and
 `tests/lib/settings/rules.test.ts` read the schemas of the fixture, not `schema.d.ts`, so they need
 no change, but the task runs them.
+
+The generated types differ from `schema.d.ts` in one way. A property with a default in the document
+is optional now, where `openapi-typescript` made it required. The fixture has 114 of them, all in
+the schemas of the configuration: `Blocking`, `BlockingSource`, `BlockingRegex`, `ClientsGroup`,
+`Forward`, `NegativeTrustAnchor`, `Node`, `Server` and `ZoneDefaults`. So code that reads them later
+must handle `undefined` as well as `null`. Task 1 changes no code for it, because the type check
+passes.
 
 ### The hard rules
 
@@ -381,7 +425,7 @@ Each group of pages moves in one task. Until its task, a group keeps `request` a
 state. The numbers in parentheses are the estimated changed lines, tests included. They do not
 count the generated files.
 
-- [ ] Generate the client with Hey API, at an exact version: `openapi-ts.config.ts`,
+- [x] Generate the client with Hey API, at an exact version: `openapi-ts.config.ts`,
       `pnpm api:types`, and `lib/api/gen/` from the fixture. Move the type names of
       `lib/api/<domain>.ts` and the four files of "Files that use the generated types" to
       `types.gen.ts`. Add the ignores of Prettier and ESLint, the test that Node loads the output,
@@ -412,8 +456,7 @@ count the generated files.
       replace and export. (about 380)
 - [ ] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
       draft. (about 380)
-- [ ] Remove `request`, `nextPanel` and the reads that no page uses. Add the scan for
-      `lib/api/gen/`. Update "How a request travels", "Polling" and "State" of
+- [ ] Remove `request`, `nextPanel` and the reads that no page uses. Update "How a request travels", "Polling" and "State" of
       `01-architecture.md`, `02-api-client.md`, and "The API client" and "Tests" of
       `06-typescript-style.md`. Zeus adds the line of `lib/api/gen/` to the hard rules of
       `AGENTS.md`, and the line of `pnpm api:types` in "Commands". (about 300)

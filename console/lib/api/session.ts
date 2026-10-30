@@ -14,9 +14,7 @@ import {
   SUPERSEDED_PROBLEM_TYPE,
   UNKNOWN_ROLE_PROBLEM_TYPE,
 } from "./problem.ts"
-import type { components } from "./schema.d.ts"
-
-type Schemas = components["schemas"]
+import type * as Gen from "./gen/types.gen.ts"
 
 const ROLES: readonly string[] = ["admin", "operator", "viewer"] satisfies Role[]
 
@@ -113,7 +111,7 @@ function notReached(problem: Problem): boolean {
 
 // POST /api/session. The server sets the cookie, and the console keeps the
 // identity, the forgery token and the end of the session in the store.
-export async function logIn(login: Schemas["Login"], send?: typeof fetch): Promise<Result<Identity>> {
+export async function logIn(login: Gen.Login, send?: typeof fetch): Promise<Result<Identity>> {
   const { isNewest, signal } = startSessionCall()
   const answer = await request<unknown>("POST", "/api/session", { body: login, ignoreUnauthorized: true, signal }, send)
   if (!isNewest()) return SUPERSEDED
@@ -138,7 +136,7 @@ function toSession(identity: Identity, answer: unknown): session.Session {
 // POST /api/setup. The server answers the identity of the new administrator,
 // but sets no cookie and sends no forgery token. So the store stays empty,
 // and the user logs in next.
-export async function setUp(setup: Schemas["Setup"], send?: typeof fetch): Promise<Result<Identity>> {
+export async function setUp(setup: Gen.Setup, send?: typeof fetch): Promise<Result<Identity>> {
   const { isNewest, signal } = startSessionCall()
   const answer = await request<unknown>("POST", "/api/setup", { body: setup, ignoreUnauthorized: true, signal }, send)
   if (!isNewest()) return SUPERSEDED

@@ -3,18 +3,18 @@
 // route needs an admin. Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
 import { withQuery } from "./query-string.ts"
-import type { components, operations } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type AccountRow = components["schemas"]["AccountRow"]
-export type AccountChangeRow = components["schemas"]["AccountChangeRow"]
-export type NewAccount = components["schemas"]["NewAccount"]
-export type ChangeAccount = components["schemas"]["ChangeAccount"]
-export type NewPassword = components["schemas"]["NewPassword"]
+export type AccountRow = Gen.AccountRow
+export type AccountChangeRow = Gen.AccountChangeRow
+export type NewAccount = Gen.NewAccount
+export type ChangeAccount = Gen.ChangeAccount
+export type NewPassword = Gen.NewPassword
 
 // One page of the history, as the query of the route. `before` asks for the
 // changes with a smaller `seq`, and no `before` starts at the newest change.
 // `limit` is from 1 to 1000, and the server takes 200 without it.
-export type AccountHistoryPage = NonNullable<operations["account_history"]["parameters"]["query"]>
+export type AccountHistoryPage = NonNullable<Gen.AccountHistoryData["query"]>
 
 export function readAccounts(signal?: AbortSignal, send?: typeof fetch): Promise<Result<AccountRow[]>> {
   return request<AccountRow[]>("GET", "/api/accounts", { signal }, send)

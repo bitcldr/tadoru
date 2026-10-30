@@ -78,9 +78,10 @@ do not.
 
 ## Types
 
-- The response and request types come from `lib/api/schema.d.ts`, which `pnpm api:types` generates
-  from the OpenAPI document of the server. Never write such a type by hand, and never edit the
-  generated file.
+- The response and request types come from `lib/api/gen/types.gen.ts`, which `pnpm api:types`
+  generates from the OpenAPI document of the server. Only `lib/api/` imports `lib/api/gen/`, and
+  `lib/api/<domain>.ts` gives each type the name of the console. Never write such a type by hand,
+  and never edit the generated files.
 - No `any`. Use `unknown`, and narrow it.
 - Model a state as a union with a tag, not as several flags that can disagree:
   `{ kind: "loading" } | { kind: "error"; problem: Problem } | { kind: "ready"; data: T }`.

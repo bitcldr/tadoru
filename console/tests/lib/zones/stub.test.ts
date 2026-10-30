@@ -1,11 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import type { components } from "../../../lib/api/schema.d.ts"
+import type { StubRow } from "../../../lib/api/zones.ts"
 import { anameLines, stubPanel, timerSpan } from "../../../lib/zones/stub.ts"
 import { english, withZone } from "../../helpers.ts"
-
-type StubRow = components["schemas"]["StubRow"]
 
 function stub(parts: Record<string, unknown>): StubRow {
   return { source: "learned", servers: [], ...parts } as StubRow

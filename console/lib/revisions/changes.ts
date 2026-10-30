@@ -5,11 +5,8 @@
 // `more_settings`. The short form shows fewer, and counts what it leaves out
 // in the same "and N more". The component calls `t`, so this file gives keys
 // of common.json and no English. A file name and a setting name are data.
-import type { Changes } from "../api/revisions.ts"
-import type { components } from "../api/schema.d.ts"
+import type { Changes, FileChange } from "../api/revisions.ts"
 import type { Phrase } from "../phrase.ts"
-
-type FileChange = components["schemas"]["FileChange"]
 
 // The short form shows this many files, and this many settings of each.
 export const SHOWN_FILES = 3

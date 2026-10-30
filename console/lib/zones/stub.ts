@@ -3,14 +3,11 @@
 // no English, except the words of the server and the numbers. The design is
 // in docs/06-serve/01-zones.md. The server gives times in seconds since the
 // Unix epoch.
-import type { components } from "../api/schema.d.ts"
+import type { AnameRow, StubRow } from "../api/zones.ts"
 import { formatDateTime } from "../format.ts"
 import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 import { relativeOwner, type StateWord } from "./view.ts"
-
-type StubRow = components["schemas"]["StubRow"]
-type AnameRow = components["schemas"]["AnameRow"]
 
 // One timer of the last refresh: the key of its label and its span, such as
 // "6 hours".

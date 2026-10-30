@@ -6,15 +6,12 @@
 // docs/04-server/04-history.md. The component calls `t`, so this file gives
 // keys of common.json and no English. A file name, a setting name and a value
 // are data.
-import type { Difference, DifferencePage, Revision } from "../api/revisions.ts"
+import type { Difference, DifferencePage, FileDifference, Revision } from "../api/revisions.ts"
 import type { Problem } from "../api/problem.ts"
-import type { components } from "../api/schema.d.ts"
 import type { Outcome } from "../polling/panel.ts"
 import type { Phrase } from "../phrase.ts"
 import type { FileLine } from "./changes.ts"
 import { rollBackTag, runningRevision } from "./view.ts"
-
-type FileDifference = components["schemas"]["FileDifference"]
 
 // The first page of the preview. "Show more files" reads the next one.
 export const PREVIEW_PAGE: DifferencePage = { limit: 200 }

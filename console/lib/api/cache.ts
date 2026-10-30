@@ -4,15 +4,15 @@
 // file on disk. Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
 import { withQuery } from "./query-string.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type CacheView = components["schemas"]["CacheView"]
-export type CacheFlushed = components["schemas"]["CacheFlushed"]
-export type FlushCounts = components["schemas"]["FlushCounts"]
-export type CacheEntry = components["schemas"]["CacheEntry"]
-export type EntryKind = components["schemas"]["EntryKind"]
-export type ValidationState = components["schemas"]["ValidationState"]
-type FlushCache = components["schemas"]["FlushCache"]
+export type CacheView = Gen.CacheView
+export type CacheFlushed = Gen.CacheFlushed
+export type FlushCounts = Gen.FlushCounts
+export type CacheEntry = Gen.CacheEntry
+export type EntryKind = Gen.EntryKind
+export type ValidationState = Gen.ValidationState
+type FlushCache = Gen.FlushCache
 
 // Each part is optional, and the browse leaves out each part that it does
 // not get. With no `name`, the server shows the root. `after` is the `more`
