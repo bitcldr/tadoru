@@ -3,10 +3,10 @@
 // give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type SourceReport = components["schemas"]["SourceReport"]
-export type SourceRun = components["schemas"]["SourceRun"]
+export type SourceReport = Gen.SourceReport
+export type SourceRun = Gen.SourceRun
 
 // The answer of a refresh or an accept. `done` holds the report of the
 // source after the pass. `running` means that the pass took longer than the

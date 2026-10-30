@@ -6,21 +6,23 @@
 // their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
 import { withQuery } from "./query-string.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 import type { Applied, Guard, KeyGuard } from "./settings.ts"
 
-export type ZoneRow = components["schemas"]["ZoneRow"]
-export type NewZone = components["schemas"]["NewZone"]
-export type NewStubServer = components["schemas"]["NewStubServer"]
-export type NewZoneKind = components["schemas"]["NewZoneKind"]
-export type RecordsPage = components["schemas"]["RecordsPage"]
-export type RecordLine = components["schemas"]["RecordLine"]
-export type RecordChange = components["schemas"]["RecordChange"]
-export type RecordsChanged = components["schemas"]["RecordsChanged"]
-export type SetTtl = components["schemas"]["SetTtl"]
-export type Frozen = components["schemas"]["Frozen"]
-export type Thawed = components["schemas"]["Thawed"]
-export type ThawAsked = components["schemas"]["ThawAsked"]
+export type ZoneRow = Gen.ZoneRow
+export type NewZone = Gen.NewZone
+export type NewStubServer = Gen.NewStubServer
+export type NewZoneKind = Gen.NewZoneKind
+export type RecordsPage = Gen.RecordsPage
+export type RecordLine = Gen.RecordLine
+export type RecordChange = Gen.RecordChange
+export type RecordsChanged = Gen.RecordsChanged
+export type SetTtl = Gen.SetTtl
+export type Frozen = Gen.Frozen
+export type Thawed = Gen.Thawed
+export type ThawAsked = Gen.ThawAsked
+export type StubRow = Gen.StubRow
+export type AnameRow = Gen.AnameRow
 
 // The body of a change of zone.toml. The pages change `enabled` alone, the
 // one setting that a read of the zone gives (06-serve/01-zones.md).

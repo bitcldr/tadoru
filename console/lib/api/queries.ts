@@ -4,11 +4,11 @@
 // their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
 import { withQuery } from "./query-string.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type Queries = components["schemas"]["Queries"]
-export type Query = components["schemas"]["Query"]
-export type Cleared = components["schemas"]["Redacted"]
+export type Queries = Gen.Queries
+export type Query = Gen.Query
+export type Cleared = Gen.Redacted
 // The names or the devices. The server calls the device `client`.
 export type ClearColumn = "name" | "client"
 

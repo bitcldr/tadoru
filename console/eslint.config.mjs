@@ -10,8 +10,9 @@ import reactHooks from "eslint-plugin-react-hooks"
 import tseslint from "typescript-eslint"
 
 export default defineConfig([
-  // .next is a leftover of the Next.js build, in a checkout that once ran it.
-  globalIgnores(["out/**", "dist/**", ".next/**"]),
+  // .next is a leftover of the Next.js build, in a checkout that once ran it. lib/api/gen is the
+  // output of the generator of the API client, which nobody edits (07-server-state.md).
+  globalIgnores(["out/**", "dist/**", ".next/**", "lib/api/gen/**"]),
   tseslint.configs.recommended,
   react.configs.flat.recommended,
   // The JSX transform of React 19 needs no React in scope.

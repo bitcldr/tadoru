@@ -1,5 +1,5 @@
 pnpm-lock.yaml
-lib/api/schema.d.ts
+lib/api/gen/
 out/
 # A leftover of the Next.js build, in a checkout that once ran it
 .next/

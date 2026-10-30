@@ -74,11 +74,15 @@ Otherwise, it publishes the zip and its sum.
 ## Read the API types again
 
 The types of the API come from the OpenAPI document of the server. After the server changes, read
-them again:
+them again in two steps:
 
 ```bash
+pnpm api:fetch
 pnpm api:types
 ```
 
-The command reads the address in `TADORU_OPENAPI`. Without it, the command reads
-`http://127.0.0.1:8080/api/openapi.json`. It writes `lib/api/schema.d.ts`.
+1. `pnpm api:fetch` reads the document of a running server into `tests/fixtures/openapi.json`. It
+   reads the address in `TADORU_OPENAPI`. Without it, the command reads
+   `http://127.0.0.1:8080/api/openapi.json`. If the answer is not 200, or is not an OpenAPI
+   document, the command stops and keeps the old file.
+2. `pnpm api:types` writes the client and the types to `lib/api/gen/`, from that file only.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { relative, sep } from "node:path"
+import { join, relative, sep } from "node:path"
 import { afterEach, test } from "node:test"
 
 import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
@@ -218,8 +218,15 @@ test("a success whose body stops in the middle answers a problem and does not th
 // holds under another name, so a review still checks for that.
 const NETWORK_CALLS = /\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\b|\bEventSource\b|\bWebSocket\b/
 
+// The one exception: the script of `pnpm api:fetch` reads the OpenAPI document of a server into
+// the fixture. It runs in Node on the machine of a developer, and never in the console.
+const FETCH_SCRIPT = join("scripts", "api-fetch.ts")
+
 test("no file outside lib/api/ calls fetch or another network API", () => {
-  const files = sourceFiles().filter((path) => !relative(ROOT, path).startsWith(`lib${sep}api${sep}`))
+  const files = sourceFiles().filter((path) => {
+    const name = relative(ROOT, path)
+    return !name.startsWith(`lib${sep}api${sep}`) && name !== FETCH_SCRIPT
+  })
   assert.ok(files.length > 0, "the scan found no source files")
   const callers = files.filter((path) => NETWORK_CALLS.test(readFileSync(path, "utf8")))
   assert.deepEqual(

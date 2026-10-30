@@ -19,7 +19,8 @@
     "test:run": "TZ=UTC node --test \"tests/**/*.test.ts\"",
     "release": "node scripts/release.ts",
     "serve:csp": "node scripts/serve-csp.ts",
-    "api:types": "openapi-typescript \"${TADORU_OPENAPI:-http://127.0.0.1:8080/api/openapi.json}\" -o lib/api/schema.d.ts"
+    "api:types": "openapi-ts",
+    "api:fetch": "node scripts/api-fetch.ts"
   },
   "packageManager": "pnpm@12.14.0",
   "dependencies": {
@@ -42,6 +43,7 @@
     "sonner": "^2.0.8"
   },
   "devDependencies": {
+    "@hey-api/openapi-ts": "0.99.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tanstack/eslint-plugin-router": "1.162.0",
     "@types/node": "^24.19.2",
@@ -53,7 +55,6 @@
     "eslint-plugin-jsx-a11y": "6.10.2",
     "eslint-plugin-react": "7.37.5",
     "eslint-plugin-react-hooks": "7.1.1",
-    "openapi-typescript": "^7.13.0",
     "prettier": "^3.9.10",
     "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4.3.3",

@@ -3,9 +3,9 @@
 // Tests give their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type SetupState = components["schemas"]["SetupState"]
+export type SetupState = Gen.SetupState
 
 // How long the read waits. A server that never answers then gives a
 // network problem, and the pages show what they showed before the route,

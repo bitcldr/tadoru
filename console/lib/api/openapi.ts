@@ -4,7 +4,7 @@ import { type Result, request } from "./client.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem, type Problem } from "./problem.ts"
 
 // Only the parts of the document that the console reads. The generated
-// types in schema.d.ts describe the routes, not the document itself.
+// types in gen/types.gen.ts describe the routes, not the document itself.
 export type OpenApiDocument = {
   info?: { version?: string }
   paths?: Record<string, Record<string, unknown> | undefined>

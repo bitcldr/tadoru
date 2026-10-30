@@ -3,10 +3,10 @@
 // A timed off past its end reads as on. Tests give their own fetch as the
 // last parameter.
 import { type Result, request } from "./client.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type BlockingState = components["schemas"]["BlockingState"]
-type SetBlockingState = components["schemas"]["SetBlockingState"]
+export type BlockingState = Gen.BlockingState
+type SetBlockingState = Gen.SetBlockingState
 
 // A change of the switch: off for a number of seconds (1 to 86,400), off
 // until a user turns it on again, or on.

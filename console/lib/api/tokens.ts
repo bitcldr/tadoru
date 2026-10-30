@@ -2,10 +2,10 @@
 // Any role uses them. An admin sees the tokens of every account. Tests give
 // their own fetch as the last parameter.
 import { type Result, request } from "./client.ts"
-import type { components } from "./schema.d.ts"
+import type * as Gen from "./gen/types.gen.ts"
 
-export type TokenRow = components["schemas"]["TokenRow"]
-export type Created = components["schemas"]["Created"]
+export type TokenRow = Gen.TokenRow
+export type Created = Gen.Created
 
 export function readTokens(signal?: AbortSignal, send?: typeof fetch): Promise<Result<TokenRow[]>> {
   return request<TokenRow[]>("GET", "/api/tokens", { signal }, send)
