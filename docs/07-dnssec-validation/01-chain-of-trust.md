@@ -713,6 +713,14 @@ held as a failure entry like any other Bogus answer.
 - In the forwarding mode, the chain questions run inside the resolution's deadline,
   `resolution_deadline_ms`. The chase takes no new permit, because it runs inside the leader's
   task.
+- A client question that `ask_elsewhere` sends to a route that validates, with no walk, has one
+  deadline and one budget for every route of its chase (ADR-179): the deadline of one resolution,
+  24 chain questions, and one crypto budget. `Spend` carries them in `ChaseState`. Each chase
+  takes the count with `Chase::with_asked` and the crypto budget with `Chase::with_budget`, and
+  gives both back. The first half resolves as any question does. Each later half ends at the
+  deadline of the question at the latest, through `Resolution::resolve_before`. A half that
+  joins the flight of another question spends nothing, and waits until the deadline at most. A
+  chase out of a zone or a stub has no such budget, and each of its routes resolves as before.
 - A chase past its budget is `Unresolvable`. The driver marks the answer `Cost::Question`, which is
   the rule of `06-advanced-cache/01-serve-stale.md` for a walk that spent its budget. It is not a
   Bogus state, because nothing was proved broken. In the walk it is
@@ -1706,12 +1714,25 @@ The order is the build order. Each line is one commit.
       one chase to the next. Two unit tests hold them: the bound ends a silent resolution there,
       with its error and its sample, a bound past the deadline leaves the deadline in charge, and
       a chase counts on from the count it got.
-- [ ] One client question on a validating route spends one deadline and one work budget across all
+- [x] One client question on a validating route spends one deadline and one work budget across all
       its crossings (ADR-179 point 5): 24 chain questions and one crypto budget, carried into the
       half that leads a flight. The deadline bounds the resolution of each later half as an upper
       bound of its own clock, so a timeout keeps its failure entry and its health sample. A test
       with eight crossings stays inside the one budget. A chase on a route that validates nothing
-      has no such budget.
+      has no such budget. What was built: `ask_elsewhere` makes a `Spend` where its route has no
+      walk and validates, and `ChaseState::with_spend` carries it through the chase. `resolve`,
+      `race`, `refresh`, `fetch`, `Forwarder::forward` and `Forwarder::recurse` take it, and
+      `Forwarder::chase` lends its `resolver::Share` to each chase and takes it back. The first half
+      resolves as before, its refresh behind a stale answer included. `Spend::follow`, which
+      `ask_elsewhere` calls as the chase follows the alias, makes each half after it a later half,
+      which `Resolution::resolve_before` ends at the deadline of the question at the latest. A later
+      half that this deadline cut short is costly, with no failure entry. `chase_outside` waits for
+      a target until the deadline at most. In `resolver`, `Chase::with_asked` and `Chase::asked`
+      move the count. Tests: eight crossings, each in two zones of their own, stop with SERVFAIL
+      after at most 24 chain questions, where a budget for each crossing gave the answer; two
+      crossings answer with AD; a silent later half that its own deadline ends is a failure of the
+      name, with its entry and its sample; a resolution with an upper bound ends there; and only the
+      chase makes a later half.
 - [ ] The first half, and the chases that ADR-179 does not start, keep their own clocks: a slow
       chase out of a stub with validation off answers as before, and a refresh behind a stale answer
       keeps its failure entry (ADR-179 points 5 and 7).
