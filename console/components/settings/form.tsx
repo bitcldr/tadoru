@@ -1,6 +1,5 @@
 "use client"
 
-import { useRouter } from "next/navigation"
 import { Suspense, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -10,6 +9,7 @@ import { Setting, settingId } from "@/components/settings/field"
 import { Review } from "@/components/settings/review"
 import { SaveBar } from "@/components/settings/save-bar"
 import { TabMarkIcon } from "@/components/settings/tab-mark"
+import { useNav } from "@/hooks/use-nav"
 import { fieldsInDraft } from "@/lib/settings/blocking"
 import { Button } from "@/components/ui/button"
 import { PageTab } from "@/components/shell/page-tab"
@@ -47,7 +47,7 @@ const REFUSAL_ID = "settings-refusal"
 export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: readonly string[] }) {
   const { t } = useTranslation()
   const session = useSession()
-  const router = useRouter()
+  const nav = useNav()
   const { leave } = useLeaveGuard()
   const form = useSettingsForm(file, scope)
   const { panel, reading, readAgain, header, fields, noRules, draft, changes, count, edit, discard } = form
@@ -67,7 +67,7 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
     save((saved) => ({
       label: t("settings.showInHistory"),
       // An edit made after the save is not saved, so the leave guard asks.
-      onClick: () => leave(() => router.push(historyHref(saved))),
+      onClick: () => leave(() => nav.push(historyHref(saved))),
     }))
 
   let body: React.ReactNode

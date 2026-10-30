@@ -1,13 +1,13 @@
 "use client"
 
-import Link from "next/link"
-import { useRouter, useSearchParams } from "next/navigation"
 import { Suspense } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Loading } from "@/components/feedback/states"
+import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/components/session/form"
 import { buttonVariants } from "@/components/ui/button"
+import { useNav, useNavSearch } from "@/hooks/use-nav"
 import { useSetupView } from "@/hooks/use-setup-view"
 import { logIn } from "@/lib/api/session"
 import { SETUP_PATH } from "@/lib/navigation"
@@ -34,9 +34,9 @@ export default function LoginPage() {
           <p role="status" className="text-sm">
             {t("login.noAdmin")}
           </p>
-          <Link href={SETUP_PATH} className={cn(buttonVariants({ variant: "outline" }))}>
+          <NavLink href={SETUP_PATH} className={cn(buttonVariants({ variant: "outline" }))}>
             {t("login.setUpNow")}
-          </Link>
+          </NavLink>
         </div>
       ) : null}
       {/* The static export needs a Suspense boundary around useSearchParams. */}
@@ -44,23 +44,23 @@ export default function LoginPage() {
         <LoginForm />
       </Suspense>
       {view === "unknown" ? (
-        <Link href={SETUP_PATH} className="text-sm underline underline-offset-4">
+        <NavLink href={SETUP_PATH} className="text-sm underline underline-offset-4">
           {t("login.setupLink")}
-        </Link>
+        </NavLink>
       ) : null}
     </main>
   )
 }
 
 function LoginForm() {
-  const router = useRouter()
-  const searchParams = useSearchParams()
+  const nav = useNav()
+  const searchParams = useNavSearch()
   return (
     <SessionForm
       fields={FIELDS}
       submit="login.submit"
       send={(value) => logIn({ user: value("user"), password: value("password") })}
-      onDone={() => router.replace(nextPath(searchParams.get("next")))}
+      onDone={() => nav.replace(nextPath(searchParams.get("next")))}
     />
   )
 }

@@ -1,11 +1,11 @@
 "use client"
 
 import { RiExpandUpDownLine, RiLogoutBoxRLine, RiPaletteLine, RiUserLine } from "@remixicon/react"
-import Link from "next/link"
 import { useTheme } from "next-themes"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { NavLink } from "@/components/nav/link"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import {
   DropdownMenu,
@@ -100,7 +100,9 @@ export function UserMenu({ session }: { session: Session }) {
             {/* On a phone, the sidebar is a sheet over the page. It closes when
                 the move goes ahead, so the account page shows, and "Cancel" in
                 the leave question keeps it open. */}
-            <DropdownMenuItem render={<Link href={ACCOUNT_PATH} onNavigate={guardLink(ACCOUNT_PATH, closeOnMobile)} />}>
+            <DropdownMenuItem
+              render={<NavLink href={ACCOUNT_PATH} onNavigate={guardLink(ACCOUNT_PATH, closeOnMobile)} />}
+            >
               <RiUserLine aria-hidden="true" />
               {t("page.account")}
             </DropdownMenuItem>

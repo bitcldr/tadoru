@@ -1,10 +1,10 @@
 "use client"
 
-import { useRouter } from "next/navigation"
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
+import { useNav } from "@/hooks/use-nav"
 
 type Unsaved = {
   // A form tells the count of its changes. 0 means no changes.
@@ -27,7 +27,7 @@ const UnsavedContext = createContext<Unsaved | null>(null)
 // of the browser does not ask, because the App Router gives no hook for it.
 export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const { t } = useTranslation()
-  const router = useRouter()
+  const { push } = useNav()
   const [count, setCount] = useState(0)
   // The handlers of the links read the count when they run, not when they
   // were made.
@@ -55,11 +55,11 @@ export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNo
       setPending({
         go: () => {
           onGo?.()
-          router.push(href)
+          push(href)
         },
       })
     },
-    [router],
+    [push],
   )
 
   // The browser shows its own words before a reload or a close. A page

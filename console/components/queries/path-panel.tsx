@@ -1,10 +1,10 @@
 "use client"
 
 import { RiCloseLine } from "@remixicon/react"
-import Link from "next/link"
 import { type RefObject, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { NavLink } from "@/components/nav/link"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { type DevicePolicy, readDevices } from "@/lib/api/devices"
@@ -84,9 +84,9 @@ function PathBody({ row, range, devices }: { row: Query; range: LogRange; device
       </ol>
       {present(row.client) ? (
         <div className="px-4 pb-4">
-          <Link href={logHref({ range, device: row.client })} className={buttonVariants({ variant: "outline" })}>
+          <NavLink href={logHref({ range, device: row.client })} className={buttonVariants({ variant: "outline" })}>
             {t("queries.path.byDevice")}
-          </Link>
+          </NavLink>
         </div>
       ) : null}
     </>

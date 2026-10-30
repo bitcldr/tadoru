@@ -15,10 +15,9 @@ import {
   RiTeamLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
-import Link from "next/link"
-import { usePathname } from "next/navigation"
 import { Trans, useTranslation } from "react-i18next"
 
+import { NavLink } from "@/components/nav/link"
 import {
   Sidebar,
   SidebarContent,
@@ -34,6 +33,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar"
 import { useLeaveGuard } from "@/contexts/unsaved"
+import { useNav } from "@/hooks/use-nav"
 import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
 
@@ -67,7 +67,7 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
 export function ShellSidebar({ session }: { session: Session }) {
   const { identity } = session
   const { t } = useTranslation()
-  const pathname = usePathname()
+  const { pathname } = useNav()
   const { isMobile, setOpenMobile } = useSidebar()
   const { guardLink } = useLeaveGuard()
 
@@ -82,7 +82,7 @@ export function ShellSidebar({ session }: { session: Session }) {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" render={<Link href="/" onNavigate={guardLink("/", closeOnMobile)} />}>
+            <SidebarMenuButton size="lg" render={<NavLink href="/" onNavigate={guardLink("/", closeOnMobile)} />}>
               <span className="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
                 <LogoMark className="size-6!" />
               </span>
@@ -114,7 +114,7 @@ export function ShellSidebar({ session }: { session: Session }) {
                         isActive={current}
                         tooltip={t(item.label)}
                         render={
-                          <Link
+                          <NavLink
                             href={item.path}
                             aria-current={current ? (isCurrentPage(item.path, pathname) ? "page" : "true") : undefined}
                             onNavigate={guardLink(item.path, closeOnMobile)}

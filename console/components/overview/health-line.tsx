@@ -1,10 +1,10 @@
 "use client"
 
 import { RiCheckboxCircleLine, RiCloseCircleLine, RiErrorWarningLine } from "@remixicon/react"
-import Link from "next/link"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading, type Retry } from "@/components/feedback/states"
+import { NavLink } from "@/components/nav/link"
 import { useBlocking } from "@/contexts/blocking"
 import { useNow } from "@/hooks/use-now"
 import { type HealthLevel, healthLevel, type HealthRead, lineProblems, needsClock } from "@/lib/overview/health"
@@ -55,9 +55,9 @@ export function HealthLine({ panel, retry }: HealthLineProps) {
             {problems.map((problem, index) => (
               <li key={`${problem.key}-${index}`} className="break-words">
                 {problem.href ? (
-                  <Link href={problem.href} className="underline underline-offset-4">
+                  <NavLink href={problem.href} className="underline underline-offset-4">
                     {t(problem.key, problem.values)}
-                  </Link>
+                  </NavLink>
                 ) : (
                   t(problem.key, problem.values)
                 )}

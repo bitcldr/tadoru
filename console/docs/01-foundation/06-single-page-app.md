@@ -197,11 +197,28 @@ still imports no React and no router code, and a test of `lib/` still runs in No
 ### Navigation
 
 In the first task, `components/nav/link.tsx` and `hooks/use-nav.ts` wrap the link and the hooks of
-Next.js: a `NavLink` with `href`, and `useNav()` with `push`, `replace`, `pathname` and `search`.
-The 30 files that import `next/link` or `next/navigation` move onto them, with no change of
-behavior. In the task of the router, the wrapper switches to TanStack Router, so each of those
-files stays as it is. In the task of the path addresses, the files take the typed `Link` and
-`useNavigate` of the router, and the wrapper goes.
+Next.js: a `NavLink` with `href`, `useNav()` with `push`, `replace` and `pathname`, and
+`useNavSearch()` with the query string. The query string has a hook of its own. In the static
+export, `useSearchParams` needs a Suspense boundary, and the layout, the sidebar, the top bar and
+the setup page have none. The 29 files that import `next/link` or `next/navigation` move onto
+them, with no change of behavior. A source scan, `tests/components/navigation-import.test.ts`,
+fails when another file imports `next/link` or `next/navigation`. The scan of the task of the
+scripts and the lint, which finds any import of `next`, replaces it.
+
+`NavLink` keeps the rules of `onNavigate` of Next.js. It does not run for a click with Ctrl, Cmd
+or Shift, for a middle click, or for a link with `target="_blank"` or `download`. It runs after
+the `onClick` of the caller. Its `preventDefault` stops only the move inside the console, not the
+default of the browser.
+
+In the task of the router, the wrapper switches to TanStack Router, and `useNavSearch()` reads the
+search of the router and can join `useNav()`, so each of those files stays as it is. The wrapper
+then calls `onNavigate` only for a click of button 0 with no modifier key, on a link with no
+`target` and no `download`. A pure filter in `lib/` decides this, with a test. The wrapper turns
+the string `href` into a target with `new URL(href, location.origin)`: `to` is its `pathname`, and
+`search` is `Object.fromEntries(searchParams)`, read and written as plain text by `parseSearch`
+and `stringifySearch`. That task checks `/cache/?name=a%20b&server=1` by hand, so a space and a
+number come through as the same text. In the task of the path addresses, the files take the typed
+`Link` and `useNavigate` of the router, and the wrapper goes.
 
 ### The leave guard
 
@@ -369,8 +386,8 @@ workspace `CLAUDE.md` is outside it. So each task lists the edits. When the task
 Each task is one commit that passes the five checks. The console works after each one. The
 numbers in parentheses are the estimated changed lines, tests included.
 
-- [ ] Wrap the navigation of Next.js in `components/nav/link.tsx` and `hooks/use-nav.ts`, and move
-      the 30 files onto them. No change of behavior. (about 200)
+- [x] Wrap the navigation of Next.js in `components/nav/link.tsx` and `hooks/use-nav.ts`, and move
+      the 29 files onto them. No change of behavior. (about 200)
 - [ ] Replace `next-themes` with `contexts/theme.tsx`, `lib/theme.ts` and `public/theme.js`, still
       on Next.js, with the scoped exception of the storage scan and its test. (about 220)
 - [ ] Move the two layouts, the "not found" page and the error page into `components/`, still on

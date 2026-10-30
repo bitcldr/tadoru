@@ -1,6 +1,5 @@
 "use client"
 
-import { usePathname, useRouter } from "next/navigation"
 import { useEffect } from "react"
 
 import { Loading } from "@/components/feedback/states"
@@ -12,6 +11,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { BlockingProvider } from "@/contexts/blocking"
 import { useSessionState } from "@/contexts/session"
 import { UnsavedProvider } from "@/contexts/unsaved"
+import { useNav } from "@/hooks/use-nav"
 import { loginAddress } from "@/lib/session/login-address"
 import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
@@ -29,15 +29,14 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 // the sidebar, and the static HTML never holds it.
 export default function DashboardLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const state = useSessionState()
-  const router = useRouter()
-  const pathname = usePathname()
+  const { replace, pathname } = useNav()
 
   useEffect(() => {
     if (state.kind !== "none") return
     // The effect runs only in the browser, so window is there. useSearchParams
     // would need a Suspense boundary around the whole frame.
-    router.replace(loginAddress(`${pathname}${window.location.search}`, state.reason))
-  }, [state, router, pathname])
+    replace(loginAddress(`${pathname}${window.location.search}`, state.reason))
+  }, [state, replace, pathname])
 
   if (state.kind === "unreachable") return <SessionUnreachable problem={state.problem} />
   if (state.kind === "reading") {

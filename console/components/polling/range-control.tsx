@@ -1,7 +1,6 @@
 "use client"
 
-import Link from "next/link"
-
+import { NavLink } from "@/components/nav/link"
 import { buttonVariants } from "@/components/ui/button"
 
 type RangeControlProps<Range extends string> = {
@@ -10,7 +9,7 @@ type RangeControlProps<Range extends string> = {
   ranges: readonly Range[]
   current: Range
   // The address that opens each range, and the words of its button.
-  href: (range: Range) => React.ComponentProps<typeof Link>["href"]
+  href: (range: Range) => string
   text: (range: Range) => string
 }
 
@@ -20,14 +19,14 @@ export function RangeControl<Range extends string>({ label, ranges, current, hre
   return (
     <div role="group" aria-label={label} className="flex flex-wrap gap-1">
       {ranges.map((range) => (
-        <Link
+        <NavLink
           key={range}
           href={href(range)}
           aria-current={range === current ? "true" : undefined}
           className={buttonVariants({ variant: range === current ? "secondary" : "ghost", size: "sm" })}
         >
           {text(range)}
-        </Link>
+        </NavLink>
       ))}
     </div>
   )

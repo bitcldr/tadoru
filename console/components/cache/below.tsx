@@ -1,8 +1,8 @@
 "use client"
 
-import Link from "next/link"
 import { useTranslation } from "react-i18next"
 
+import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
 import type { CacheView } from "@/lib/api/cache"
 import { cacheHref, childName } from "@/lib/cache/view"
@@ -29,7 +29,7 @@ export function Below({ view, busy, onMore }: BelowProps) {
         <ul className="flex flex-col divide-y rounded-lg border text-sm">
           {view.below.map((entry) => (
             <li key={entry.label}>
-              <Link
+              <NavLink
                 href={cacheHref(childName(view.name, entry.label), true)}
                 className="hover:bg-muted/50 focus-visible:outline-ring flex h-10 items-center justify-between gap-4 px-3 focus-visible:outline-2 focus-visible:-outline-offset-2"
               >
@@ -37,7 +37,7 @@ export function Below({ view, busy, onMore }: BelowProps) {
                 <span className="text-muted-foreground shrink-0 tabular-nums">
                   {t("cache.belowCount", { count: entry.names })}
                 </span>
-              </Link>
+              </NavLink>
             </li>
           ))}
         </ul>

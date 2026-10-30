@@ -154,13 +154,14 @@ do not.
   `tests/lib/blocklists/`, `tests/lib/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
   and `tests/lib/accounts/` hold `common.json` to those tables. i18next cannot give one key a
   text and keys below it. So in the query log and the cache, such a key fails the test.
-- A test can scan the source for a hard rule. Four tests do now. The first finds `fetch(`,
+- A test can scan the source for a hard rule. Five tests do now. The first finds `fetch(`,
   `XMLHttpRequest`, `sendBeacon`, `EventSource` and `WebSocket` outside `lib/api/`. The second
   finds `localStorage`, `sessionStorage` and `indexedDB` in the code of the console. The third
   finds `style=` and `<style` outside `components/ui/`. The fourth is in
   `tests/lib/accounts/words.test.ts`. It finds the keys of the Accounts page and Your account in
   their source with no comments. It also finds any storage or log call in the code of a new
-  token. A scan finds a name, so it cannot find `fetch` that a variable holds under another name.
+  token. The fifth finds an import of `next/link` or `next/navigation` outside
+  `components/nav/link.tsx` and `hooks/use-nav.ts`. A scan finds a name, so it cannot find `fetch` that a variable holds under another name.
   A review checks that.
 - A function that reads the outside world takes it as a parameter with a default. Example:
   `buildId(readCommit)` in `scripts/build-id.ts`.

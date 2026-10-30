@@ -1,7 +1,6 @@
 "use client"
 
-import { useSearchParams } from "next/navigation"
-
+import { useNavSearch } from "@/hooks/use-nav"
 import { TAB_PARAMETER } from "@/lib/address-tab"
 
 // The active tab of the page, from ?tab= in the address. parse turns the
@@ -9,5 +8,5 @@ import { TAB_PARAMETER } from "@/lib/address-tab"
 // lib/address-tab.ts changes it. The caller needs a Suspense boundary,
 // because the static export needs one around useSearchParams.
 export function useAddressTab<T extends string>(parse: (value: string | null) => T): T {
-  return parse(useSearchParams().get(TAB_PARAMETER))
+  return parse(useNavSearch().get(TAB_PARAMETER))
 }
