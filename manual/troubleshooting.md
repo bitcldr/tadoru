@@ -2191,7 +2191,9 @@ upgrade that ran does not commit, and the rows that waited in memory are lost. T
 the upgrade again from the last step that committed.
 
 The upgrade to this build copies the query log once, to give each row an identifier. That copy is
-most of the time the log takes to open after the upgrade.
+most of the time the log takes to open after the upgrade. After the copy, the log gives the space
+of the old copy back to the disk before it is open, which takes some more time. A stop in that
+part leaves the upgrade done, and the next start gives back the rest.
 
 ## The query log is off after an upgrade
 
