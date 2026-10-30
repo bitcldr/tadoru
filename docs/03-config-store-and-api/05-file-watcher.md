@@ -480,9 +480,11 @@ timing, and a failure in one file would reject the other.
       after its `mkdir` takes the write outside the state root. Only the account of the server
       writes there, and that account reads every secret already. Found by the review of the walk
       through held directories.
-- [ ] The same for the zones of the config root that `tadoru zone import` and
+- [x] The same for the zones of the config root that `tadoru zone import` and
       `tadoru zone check` read: `zones::parts_in_root`, `parts_under`, `parts_of` and `text_of`.
-      A swap there can hide an edit that the import then writes over.
+      A swap there hid an edit that the import then wrote over. Each now reads through held
+      directories, and looks at the name of each directory again once it has read it.
+      `tadoru zone check` resolves the path an operator types once, as ADR-030 says of a root.
 - [x] A record that cannot be used stops the pass instead of guessing. If the
       config root holds exactly what is running, the pass rebuilds the record. In
       every other case a command through the write path rebuilds it.

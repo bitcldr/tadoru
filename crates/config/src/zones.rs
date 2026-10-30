@@ -487,38 +487,81 @@ pub fn parts_in_set<'a>(
 /// their exact names, as [`read`] finds `zones/`, so `Zones/` or `Home-Arpa/` on a filesystem that
 /// folds case is refused here as the start refuses it. Review found that too.
 pub fn parts_in_root(root: &Path, id: &ZoneId) -> Result<Parts<'static>, ConfigError> {
-    let zones = root.join(DIR);
-    let directory = zones.join(id.as_str());
-    for (parent, name) in [(root, DIR), (zones.as_path(), id.as_str())] {
-        let each = parent.join(name);
-        if !spelled_exactly(parent, name)? {
-            return Ok(Parts::default());
+    // Each directory opens relative to the one before it with no link followed, so a directory
+    // swapped for a link between a look and the reads leads nowhere outside the root. The reads by
+    // path that came before followed one, and the comparison then missed an edit that the import
+    // wrote over. Found by the plan pass of the walk through held directories.
+    let top = match crate::walk::Directory::root(root) {
+        Ok(top) => top,
+        Err(crate::walk::Refused::Missing(_)) => return Ok(Parts::default()),
+        Err(refused) => return Err(refused.into_config("zones")),
+    };
+    let Some(zones) = step(&top, DIR)? else {
+        return Ok(Parts::default());
+    };
+    let Some(directory) = step(&zones, id.as_str())? else {
+        return Ok(Parts::default());
+    };
+    let parts = parts_in(&directory, &mut 0)?;
+    held_still(&directory, &zones, id.as_str())?;
+    held_still(&zones, &top, DIR)?;
+    Ok(parts)
+}
+
+/// The directory `name` in `parent`, found among its entries by its exact name and opened relative
+/// to it, or `None` where it is not there. A link or anything that is not a directory is refused.
+fn step(
+    parent: &crate::walk::Directory,
+    name: &str,
+) -> Result<Option<crate::walk::Directory>, ConfigError> {
+    if !spelled_exactly(parent, name)? {
+        return Ok(None);
+    }
+    let each = parent.path().join(name);
+    match parent.kind(std::ffi::OsStr::new(name)) {
+        Ok(crate::walk::Kind::Directory) => {}
+        Ok(crate::walk::Kind::Link) => {
+            return Err(crate::walk::Refused::Link(each).into_config("zones"));
         }
-        if !kind_of(&each)?.is_dir() {
-            return Err(ConfigError::invalid(
-                &each,
-                "zones",
-                format!(
+        Ok(_) => {
+            let problem = match name {
+                DIR => format!("is not a directory, and it is where a zone holding {META} sits"),
+                _ => format!(
                     "is not a directory, and a zone is a directory holding {META} and {RECORDS}"
                 ),
-            ));
+            };
+            return Err(ConfigError::invalid(&each, "zones", problem));
         }
+        Err(crate::walk::Refused::Missing(_)) => return Ok(None),
+        Err(refused) => return Err(refused.into_config("zones")),
     }
-    parts_of(&directory, &mut 0)
+    parent
+        .open(std::ffi::OsStr::new(name))
+        .map(Some)
+        .map_err(|refused| refused.into_config("zones"))
+}
+
+/// That `name` in `parent` still names `held`, once the files under it were read.
+fn held_still(
+    held: &crate::walk::Directory,
+    parent: &crate::walk::Directory,
+    name: &str,
+) -> Result<(), ConfigError> {
+    held.still_named(parent, std::ffi::OsStr::new(name))
+        .map_err(|refused| refused.into_config("zones"))
 }
 
 /// Whether `parent` holds an entry called `name`, letter for letter. An entry that is `name` in
 /// another case is refused: the start refuses it, as `zones` spelled another way or as a name
 /// that is not a zone id. No entry at all, or no `parent`, is `false`.
-fn spelled_exactly(parent: &Path, name: &str) -> Result<bool, ConfigError> {
-    let entries = match std::fs::read_dir(parent) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(ConfigError::unreadable(parent, &error)),
-        Ok(entries) => entries,
+fn spelled_exactly(parent: &crate::walk::Directory, name: &str) -> Result<bool, ConfigError> {
+    let names = match parent.names() {
+        Err(crate::walk::Refused::Missing(_)) => return Ok(false),
+        Err(refused) => return Err(refused.into_config("zones")),
+        Ok(names) => names,
     };
-    for entry in entries {
-        let entry = entry.map_err(|error| ConfigError::unreadable(parent, &error))?;
-        let found = entry.file_name();
+    for found in names {
+        let found = found.map_err(|refused| refused.into_config("zones"))?;
         if found == std::ffi::OsStr::new(name) {
             return Ok(true);
         }
@@ -529,7 +572,7 @@ fn spelled_exactly(parent: &Path, name: &str) -> Result<bool, ConfigError> {
             return Err(match name {
                 DIR => another_spelling(Path::new(&found)),
                 _ => ConfigError::invalid(
-                    &parent.join(&found),
+                    &parent.path().join(&found),
                     "zones",
                     format!("is the zone directory {name} spelled another way. Write it as {name}"),
                 ),
@@ -1311,20 +1354,23 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
     // name it read and calls `Zones/home-arpa/zone.toml` an ordinary file. So one path served a
     // zone the other never validated. Review found it. Looking the name up in the root's own
     // entries makes both paths use the same string comparison, on every filesystem.
+    // Each directory opens relative to the one before it with no link followed, so a directory
+    // swapped for a link between the look at it and the reads under it leads nowhere outside the
+    // root (ADR-030).
     let directory = root.join(DIR);
-    let listed = match std::fs::read_dir(root) {
+    let top = match crate::walk::Directory::root(root) {
         // No config root here is no zones. `crate::load` reads the files it needs by name and
         // says what is missing, so this is not the place to refuse it.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(BTreeMap::new());
-        }
-        Err(error) => return Err(ConfigError::unreadable(root, &error)),
-        Ok(entries) => entries,
+        Err(crate::walk::Refused::Missing(_)) => return Ok(BTreeMap::new()),
+        Err(refused) => return Err(refused.into_config("zones")),
+        Ok(top) => top,
     };
     let mut named = false;
-    for entry in listed {
-        let entry = entry.map_err(|error| ConfigError::unreadable(root, &error))?;
-        let name = entry.file_name();
+    for name in top
+        .names()
+        .map_err(|refused| refused.into_config("zones"))?
+    {
+        let name = name.map_err(|refused| refused.into_config("zones"))?;
         if name == std::ffi::OsStr::new(DIR) {
             named = true;
             break;
@@ -1341,18 +1387,12 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
     if !named {
         return Ok(BTreeMap::new());
     }
-    // The zones directory itself, before anything in it is read. `read_dir` follows a link, so
-    // without this a `zones` symbolic link read a tree from anywhere on the machine while the
-    // write path refused the same config root. Review found it.
-    if !kind_of(&directory)?.is_dir() {
-        return Err(ConfigError::invalid(
-            &directory,
-            "zones",
-            format!("is not a directory, and it is where a zone holding {META} sits"),
-        ));
-    }
-    let entries = std::fs::read_dir(&directory)
-        .map_err(|error| ConfigError::unreadable(&directory, &error))?;
+    // The zones directory itself, before anything in it is read, and not a link to one. Without
+    // this a `zones` symbolic link read a tree from anywhere on the machine while the write path
+    // refused the same config root. Review found it.
+    let Some(zones) = step(&top, DIR)? else {
+        return Ok(BTreeMap::new());
+    };
 
     // What every zone's files come to, against the bound a file set carries. A per-file bound
     // alone let fifty zones of four megabytes each pass a start that no revision could hold,
@@ -1360,30 +1400,46 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
     // are part of it.
     let mut total = 0u64;
     let mut parts: BTreeMap<ZoneId, Parts<'static>> = BTreeMap::new();
-    for entry in entries {
-        let entry = entry.map_err(|error| ConfigError::unreadable(&directory, &error))?;
-        let path = entry.path();
-        let name = entry.file_name();
+    for name in zones
+        .names()
+        .map_err(|refused| refused.into_config("zones"))?
+    {
+        let name = name.map_err(|refused| refused.into_config("zones"))?;
+        let path = directory.join(&name);
         // An editor's leavings are skipped, the same as everywhere else this walks a directory a
         // person writes into (`crate::watcher::skipped_name`). The name rather than the path,
         // because the path rule holds one file at the top of the config root.
         if crate::watcher::skipped_name(&name).is_some() {
             continue;
         }
-        if !kind_of(&path)?.is_dir() {
-            // The words `placement_of` uses for the same path in a file set. A zone is a directory, so
-            // a file here is a zone that answers nothing.
-            return Err(ConfigError::invalid(
-                &path,
-                "zones",
-                format!(
-                    "sits directly in the zones directory, and a zone is a directory holding \
-                     {META} and {RECORDS}"
-                ),
-            ));
+        match zones
+            .kind(&name)
+            .map_err(|refused| refused.into_config("zones"))?
+        {
+            crate::walk::Kind::Directory => {}
+            crate::walk::Kind::Link => {
+                return Err(crate::walk::Refused::Link(path).into_config("zones"));
+            }
+            // The words `placement_of` uses for the same path in a file set. A zone is a
+            // directory, so a file here is a zone that answers nothing.
+            _ => {
+                return Err(ConfigError::invalid(
+                    &path,
+                    "zones",
+                    format!(
+                        "sits directly in the zones directory, and a zone is a directory holding \
+                         {META} and {RECORDS}"
+                    ),
+                ));
+            }
         }
         let id = id_of(&path)?;
-        let found = parts_of(&path, &mut total)?;
+        let held = zones
+            .open(&name)
+            .map_err(|refused| refused.into_config("zones"))?;
+        let found = parts_in(&held, &mut total)?;
+        held.still_named(&zones, &name)
+            .map_err(|refused| refused.into_config("zones"))?;
         // An empty zone directory is not a zone here, because it is not one on the write path
         // either: a file set holds files, so `mkdir zones/home-arpa` reaches no revision and
         // nothing refuses it. A version of this refused the start instead, which stopped a
@@ -1394,6 +1450,7 @@ pub fn parts_under(root: &Path) -> Result<BTreeMap<ZoneId, Parts<'static>>, Conf
         }
         parts.insert(id, found);
     }
+    held_still(&zones, &top, DIR)?;
     Ok(parts)
 }
 
@@ -1421,9 +1478,10 @@ fn id_of(directory: &Path) -> Result<ZoneId, ConfigError> {
 /// `total` is what every zone read so far came to, because the bound is on the set and not on
 /// one file.
 fn parts_of(directory: &Path, total: &mut u64) -> Result<Parts<'static>, ConfigError> {
-    // A directory, and not a link to one. `read_dir` follows a link, and `check_one` reaches
-    // here with whatever path an operator typed. The write path refuses a linked zone directory,
-    // so a zone behind one cannot be committed and must not read as valid. Review found it.
+    // A directory, and not a link to one. `check_one` reaches here with whatever path an operator
+    // typed. The write path refuses a linked zone directory, so a zone behind one cannot be
+    // committed and must not read as valid. Review found it. The open refuses a link as well, so a
+    // swap after this look is refused too, and this look gives the message.
     if !kind_of(directory)?.is_dir() {
         return Err(ConfigError::invalid(
             directory,
@@ -1431,19 +1489,29 @@ fn parts_of(directory: &Path, total: &mut u64) -> Result<Parts<'static>, ConfigE
             format!("is not a directory, and a zone is a directory holding {META} and {RECORDS}"),
         ));
     }
-    let entries =
-        std::fs::read_dir(directory).map_err(|error| ConfigError::unreadable(directory, &error))?;
+    let held =
+        crate::walk::Directory::root(directory).map_err(|refused| refused.into_config("zones"))?;
+    parts_in(&held, total)
+}
+
+/// The files of one zone, read from the held directory that holds them, each relative to it.
+fn parts_in(
+    directory: &crate::walk::Directory,
+    total: &mut u64,
+) -> Result<Parts<'static>, ConfigError> {
     let mut parts = Parts::default();
-    for entry in entries {
-        let entry = entry.map_err(|error| ConfigError::unreadable(directory, &error))?;
-        let name = entry.file_name();
+    for name in directory
+        .names()
+        .map_err(|refused| refused.into_config("zones"))?
+    {
+        let name = name.map_err(|refused| refused.into_config("zones"))?;
         if crate::watcher::skipped_name(&name).is_some() {
             continue;
         }
         // Judged before it is read, the same order the write path uses: a file that is not one
         // of a zone's two is refused whatever is in it.
-        let part = part_of(directory, &name)?;
-        let text = text_of(&entry.path(), &part, total)?;
+        let part = part_of(directory.path(), &name)?;
+        let text = text_in(directory, &name, &part, total)?;
         match part {
             Part::Meta => parts.meta = Some(Cow::Owned(text)),
             Part::Records => parts.records = Some(Cow::Owned(text)),
@@ -1482,14 +1550,34 @@ fn kind_of(path: &Path) -> Result<std::fs::FileType, ConfigError> {
 /// unbounded read here accepted a file the next revision would refuse, which review found.
 /// Not a pipe and not a socket either: reading one can block for as long as nobody writes to
 /// it, and this runs while the server starts.
-fn text_of(path: &Path, part: &Part, total: &mut u64) -> Result<String, ConfigError> {
-    if !kind_of(path)?.is_file() {
-        return Err(ConfigError::invalid(path, "zones", "is not a regular file"));
+fn text_in(
+    directory: &crate::walk::Directory,
+    name: &std::ffi::OsStr,
+    part: &Part,
+    total: &mut u64,
+) -> Result<String, ConfigError> {
+    let path = &directory.path().join(name);
+    match directory
+        .kind(name)
+        .map_err(|refused| refused.into_config("zones"))?
+    {
+        crate::walk::Kind::File(_) => {}
+        crate::walk::Kind::Link => {
+            return Err(crate::walk::Refused::Link(path.clone()).into_config("zones"));
+        }
+        _ => return Err(ConfigError::invalid(path, "zones", "is not a regular file")),
     }
     // The bound of the part, the one `crate::max_bytes_of` gives on the write path. The look above
-    // gives the message about a link, and this read opens without following one, so a swap
-    // between the two reads nothing from outside the directory.
-    let bytes = crate::command::read_regular(path, part.max_bytes())?;
+    // gives the message about a link, and this read opens relative to the held directory without
+    // following one, so a swap between the two reads nothing from outside the directory.
+    let bytes = directory
+        .read_file(name, part.max_bytes())
+        .map_err(|refused| match refused {
+            crate::walk::Refused::NotRegular(path) => {
+                ConfigError::invalid(&path, "zones", "is not a regular file")
+            }
+            other => other.into_config("configuration"),
+        })?;
     *total = total.saturating_add(bytes.len() as u64);
     if *total > crate::command::MAX_TOTAL_BYTES {
         return Err(ConfigError::invalid(
@@ -4077,5 +4165,106 @@ pub(crate) mod tests {
         written.records = Some(Cow::Owned(text));
         let read = one(Path::new(""), &checkpoint_id(), &written).unwrap();
         assert!(same_checkpoint_state(&read, &at_head));
+    }
+}
+
+/// The readers of the zones of a config root, through held directories (ADR-030). A hook makes
+/// each change between two steps of the read.
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod held_tests {
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+
+    use super::{ZoneId, parts_in_root, parts_under};
+    use crate::walk::{Point, hook};
+
+    const RECORDS: &str = "$TTL 300\n@ IN SOA ns.home.arpa. admin.home.arpa. ( 1 3600 600 \
+                           604800 300 )\n@ IN NS ns.home.arpa.\nns IN A 192.168.1.2\n";
+
+    /// A config root with the zone `home-arpa`, and beside it a directory outside the root with
+    /// the files of a zone of the same names and other text.
+    fn tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("config");
+        let zone = root.join("zones/home-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
+        std::fs::write(zone.join("records.zone"), RECORDS).unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("zone.toml"), "name = \"home.arpa\"\n").unwrap();
+        std::fs::write(
+            outside.join("records.zone"),
+            format!("; outside\n{RECORDS}"),
+        )
+        .unwrap();
+        (dir, root, outside)
+    }
+
+    /// Swap the zone directory for a link to `outside` once, at `point` of the step `at`.
+    fn swap_at(
+        dir: &Path,
+        root: &Path,
+        outside: &Path,
+        at: PathBuf,
+        point: Point,
+    ) -> crate::walk::Hooked {
+        let zone = root.join("zones/home-arpa");
+        let moved = dir.join("moved");
+        let outside = outside.to_path_buf();
+        let mut once = true;
+        hook(move |path, reached| {
+            if once && reached == point && path == at {
+                once = false;
+                std::fs::rename(&zone, &moved).unwrap();
+                symlink(&outside, &zone).unwrap();
+            }
+        })
+    }
+
+    /// The reader of the import refuses a zone directory swapped for a link, before its open or
+    /// after its listing, and the same tree with no swap reads the zone. The reads by path read the
+    /// zone outside the root, so the import compared a text nobody wrote there.
+    #[test]
+    fn the_reader_of_one_zone_refuses_a_directory_swapped_for_a_link() {
+        let id = ZoneId::new("home-arpa").unwrap();
+        let (_dir, root, _) = tree();
+        let parts = parts_in_root(&root, &id).unwrap();
+        assert_eq!(parts.records.as_deref(), Some(RECORDS));
+
+        let zone = PathBuf::from("zones/home-arpa");
+        for (at, point) in [
+            (zone.clone(), Point::Directory),
+            (zone.join("records.zone"), Point::File),
+        ] {
+            let (dir, root, outside) = tree();
+            let _hooked = swap_at(dir.path(), &root, &outside, root.join(&at), point);
+            let error = parts_in_root(&root, &id)
+                .expect_err("the link was followed")
+                .to_string();
+            assert!(
+                error.contains("zones/home-arpa") && error.contains("symbolic link"),
+                "{point:?}: {error}"
+            );
+        }
+    }
+
+    /// The reader of every zone refuses a zone directory swapped for a link after its listing.
+    #[test]
+    fn the_reader_of_every_zone_refuses_a_directory_swapped_for_a_link() {
+        let (_dir, root, _) = tree();
+        assert_eq!(parts_under(&root).unwrap().len(), 1);
+
+        let (dir, root, outside) = tree();
+        let at = root.join("zones/home-arpa/records.zone");
+        let _hooked = swap_at(dir.path(), &root, &outside, at, Point::File);
+        let error = parts_under(&root)
+            .expect_err("the link was followed")
+            .to_string();
+        assert!(
+            error.contains("zones/home-arpa") && error.contains("symbolic link"),
+            "{error}"
+        );
     }
 }
