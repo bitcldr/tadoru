@@ -151,6 +151,19 @@ such a query stands, and the walk asks the question again without the option
 (`05-recursive-resolver/08-ecs.md`). One predicate, `edns_required`, holds the
 four cases: DO, validation, a client subnet option and an encrypted transport.
 
+**A server that refused the record is remembered for five minutes.** Where the
+query without the record answered, the server is marked, per address and per
+transport, and the next queries over that transport go without the record at
+once. RFC 6891 section 6.2.2 lets a requestor "cache this knowledge for a brief
+time", and five minutes is this server's reading of brief. A server that was
+fixed is noticed within five minutes. A forged refusal costs at most five minutes
+of plain queries, which never carry a DO bit or an option a request needed,
+because `edns_required` gates every read and write of a mark. A plain query that
+failed as well marks nothing: that server dislikes the question. A datagram and
+the stream after it are two transports, so a server that refuses the record over
+the stream alone keeps it on the datagram. The walk keeps no such memory, because
+its servers come from the namespace and validation is on by default.
+
 The RFC words this as a server that "does not support EDNS(0)". Section 7 says
 such a responder answers FORMERR with no OPT record. That NOTIMP with no OPT
 record counts too is this server's choice.
