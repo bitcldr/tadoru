@@ -16,15 +16,20 @@
 //! the one before: up to four keys of 32 octets for the certificate. A ticketer starts with no
 //! key, and the first ticket it seals makes one.
 //!
-//! Every call drops the generations that ended before it seals or opens, so no call uses one. A
-//! quiet endpoint keeps an ended key in memory until its next call. A dropped key is freed. ring
-//! does not promise to wipe the memory of a key, so nothing here promises it either.
+//! Every call drops the generations that ended before it seals or opens, so no call uses one, and
+//! so does a task once a minute, so a quiet endpoint holds no ended key for more than a minute.
+//! The first generation starts the task, from the runtime that seals it, so a ticketer built
+//! outside a runtime gets its task too. A dropped key is freed. ring does not promise to wipe the
+//! memory of a key, so nothing here promises it either.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
+use metrics::counter;
 use rustls::server::ProducesTickets;
 use tokio::time::Instant;
+use tracing::warn;
 
 /// How long a generation seals new tickets, from the moment it was made.
 const SEALS: Duration = Duration::from_secs(6 * 60 * 60);
@@ -35,6 +40,12 @@ const OPENS: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// How many generations live at once at most.
 const LIVE: usize = 2;
+
+/// How often the task drops the generations that ended.
+const PURGE: Duration = Duration::from_secs(60);
+
+/// How often the log says, at most, that no new key could be made.
+const WARN_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// A source of new keys: one ring ticketer of rustls in a server.
 type Source = fn() -> Result<Arc<dyn ProducesTickets>, rustls::Error>;
@@ -79,6 +90,12 @@ pub(crate) struct Tickets {
     /// Oldest first, [`LIVE`] at most.
     generations: Mutex<Vec<Arc<Generation>>>,
     source: Source,
+    /// This ticketer, for the task that drops its ended generations.
+    this: Weak<Tickets>,
+    /// Whether that task runs.
+    purging: AtomicBool,
+    /// When the log last said that no key could be made.
+    warned: Mutex<Option<Instant>>,
     /// How far a test moved both clocks.
     #[cfg(test)]
     ahead: Mutex<Duration>,
@@ -103,9 +120,12 @@ impl Tickets {
     }
 
     fn with_source(source: Source) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|this| Self {
             generations: Mutex::new(Vec::new()),
             source,
+            this: this.clone(),
+            purging: AtomicBool::new(false),
+            warned: Mutex::new(None),
             #[cfg(test)]
             ahead: Mutex::new(Duration::ZERO),
         })
@@ -170,7 +190,14 @@ impl Tickets {
         if let Some(newest) = sealing(&generations) {
             return Some(newest);
         }
-        let keys = made.ok()?;
+        let keys = match made {
+            Ok(keys) => keys,
+            Err(error) => {
+                drop(generations);
+                self.failed(&error);
+                return None;
+            }
+        };
         let generation = Arc::new(Generation { born: now, keys });
         generations.push(Arc::clone(&generation));
         // A wall clock that jumps can leave an older one young. The oldest goes, so its tickets
@@ -178,7 +205,42 @@ impl Tickets {
         while generations.len() > LIVE {
             generations.remove(0);
         }
+        drop(generations);
+        self.purge_later();
         Some(generation)
+    }
+
+    /// Start the task that drops ended generations, once, from the runtime that runs this call.
+    /// Where none runs, as in a test, the next generation tries again.
+    fn purge_later(&self) {
+        if self.purging.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && !self.purging.swap(true, Ordering::AcqRel)
+        {
+            runtime.spawn(purge_while_alive(self.this.clone()));
+        }
+    }
+
+    /// Drop every generation that ended at `now`.
+    fn purge_at(&self, now: Now) {
+        self.generations()
+            .retain(|generation| generation.age(now) < OPENS);
+    }
+
+    /// Count a key that could not be made, and say so at most once an hour.
+    fn failed(&self, error: &rustls::Error) {
+        counter!(crate::telemetry::QUIC_TICKET_KEY_FAILURES).increment(1);
+        let now = Instant::now();
+        let mut warned = self.warned.lock().unwrap_or_else(PoisonError::into_inner);
+        if warned.is_none_or(|last| now.saturating_duration_since(last) >= WARN_EVERY) {
+            *warned = Some(now);
+            warn!(
+                %error,
+                "cannot make a new ticket key, so new QUIC connections get no ticket to resume"
+            );
+        }
     }
 
     /// Open `cipher` at `now` with a generation that still opens, the newest first.
@@ -190,6 +252,19 @@ impl Tickets {
         };
         live.iter()
             .find_map(|generation| generation.keys.decrypt(cipher))
+    }
+}
+
+/// Drop the ended generations of `tickets` once a minute, until the ticketer is gone.
+async fn purge_while_alive(tickets: Weak<Tickets>) {
+    let mut every = tokio::time::interval(PURGE);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let Some(tickets) = tickets.upgrade() else {
+            return;
+        };
+        tickets.purge_at(tickets.now());
     }
 }
 

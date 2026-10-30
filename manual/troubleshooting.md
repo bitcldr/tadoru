@@ -1579,6 +1579,22 @@ The three numbers are refused outside their ranges, as any setting is. For examp
 node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seconds
 ```
 
+## A QUIC client that never resumes
+
+A DoQ or DoH3 client resumes from a ticket. The server seals tickets with a key that it makes
+every 6 hours from random octets of the system. Where the system gives none, the log says, at most
+once an hour:
+
+```
+cannot make a new ticket key, so new QUIC connections get no ticket to resume
+```
+
+`dns_quic_ticket_key_failures_total` counts each try. DoQ and DoH3 share their keys. Clients still
+connect, and each connection makes a full handshake. The server tries again at the next
+connection, and resumes once the system gives random octets again. On Linux, `getrandom` waits for
+the pool of the kernel at boot, so a count that keeps rising is a machine whose kernel refuses
+the call.
+
 ## A door of the API the server will not take
 
 `api_listen` and `console_listen` are refused for these reasons, and the message names the setting:

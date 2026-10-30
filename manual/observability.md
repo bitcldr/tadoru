@@ -391,6 +391,7 @@ revision removes its address, loses what the kernel dropped since the last read,
 | `dns_quic_connections_open`           | gauge   | `protocol`          | QUIC connections served now: `doq` or `h3`                    |
 | `dns_quic_connections_refused_total`  | counter | `reason`            | QUIC connections refused: `budget` for a full listener, `client` for a client at its cap |
 | `dns_quic_retries_total`              | counter |                     | QUIC connections asked to prove their address first           |
+| `dns_quic_ticket_key_failures_total`  | counter |                     | New ticket keys of DoQ and DoH3, which share them, that the server could not make. Until one is made, connections get no ticket to resume |
 | `dns_quic_handshake_failures_total`   | counter | `reason`            | QUIC handshakes that did not finish: `timeout` or `protocol`  |
 | `dns_quic_protocol_errors_total`      | counter | `reason`            | Broken rules of DNS over QUIC, each of which closes its connection |
 | `dns_padded_responses_total`          | counter | `transport`         | Encrypted answers sent with padding                           |
