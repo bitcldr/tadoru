@@ -119,11 +119,11 @@ pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 /// TLS sessions of DoT and DoH that the store pushed out before their 12 hours ended, by
 /// `transport`, `tls` or `https`, and by `reason`: `capacity_new` where a full store dropped a new
 /// session, `capacity_resumed` where it dropped a resumed one, `address` where an address that
-/// held its limit dropped a new one, and `address_resumed` where it held resumed ones alone and
-/// dropped one of them (ADR-305). It counts these evictions alone. A session that it counts may be
-/// one its client had already left, so it costs a full handshake only where the client comes back.
-/// A restart and a new certificate drop every session and count nothing
-/// (`08-encrypted-transports/01-dot.md`).
+/// held its limit dropped a new one, `address_resumed` where it held resumed ones alone and
+/// dropped one of them, and `prefix` and `prefix_resumed` the same for a prefix (ADR-305). It
+/// counts these evictions alone. A session that it counts may be one its client had already left,
+/// so it costs a full handshake only where the client comes back. A restart and a new certificate
+/// drop every session and count nothing (`08-encrypted-transports/01-dot.md`).
 pub const TLS_SESSIONS_EVICTED: &str = "dns_tls_sessions_evicted_total";
 
 /// Responses of the DNS over HTTPS listeners, by HTTP `status` and by `version`: `1.1`, `2` or `3`.

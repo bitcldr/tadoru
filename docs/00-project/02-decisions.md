@@ -7544,6 +7544,11 @@ pass of Codex (TS-001 to TS-010).
      themselves, no other address loses a session through this limit, and no put is refused. A
      TLS 1.2 session that a client resumes from another address moves to that address, by the
      same rule, under the one lock, so the session counts where its client is.
+  8. One prefix, a `/24` of IPv4 or a `/56` of IPv6, holds 256 sessions at most by the rule of
+     point 7, counted as `prefix` and `prefix_resumed`. These are the prefixes and the eight times
+     of the rate limits of `pipeline::rate`, so an operator learns one rule. Both limits choose
+     what goes before anything goes, and an entry of the address that goes makes room in the
+     prefix too. A list of an address or a prefix gives its room back as it empties.
 - **Why not a time inside the session data:** the store would have to read the private format
   of rustls to find it, as ADR-175 says of a ticketer of our own.
 - **Why not a fixed part for new sessions:** after a start, a new certificate or a quiet night,
@@ -7561,6 +7566,7 @@ pass of Codex (TS-001 to TS-010).
   - A client that resumed once is safe from a flood of new clients. One that has not resumed
     yet is not, and pays one full handshake more after a flood.
   - Many addresses that each make a full handshake and a resumption still fill the resumed part,
-    at two handshakes an entry, as ADR-175 says of a flood. A limit per prefix is still open.
+    at two handshakes an entry, as ADR-175 says of a flood. It takes 12 prefixes, and a holder
+    of a large IPv6 network has them.
   - Behind a load balancer that relays TLS without a PROXY header, every client is the address
     of the load balancer, and all of them share 32 sessions.
