@@ -50,6 +50,15 @@ pub(crate) mod gate {
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
+
+    /// No test gives the free space, so it comes from the file system.
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the same shape as the gate of the tests, which gives a value"
+    )]
+    pub(crate) fn reported(_: &std::path::Path) -> Option<std::io::Result<u64>> {
+        None
+    }
 }
 
 /// The file name inside the state root.

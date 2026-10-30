@@ -1,13 +1,13 @@
 //! Migration 10 of the query log (`10-web-console/06-query-log.md`, "The identifier of a row"):
 //! `queries` copied into a table with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with each row under
 //! its old rowid and its name in lower case, the sequence above the watermark, and the repair of a
-//! watermark past every row, and the prepare of the step: the objects that depend on `queries`.
-//! Each test builds a file at version 9 through the migrations of that version, and writes its
-//! rows by SQL, with the rowids it names.
+//! watermark past every row, and the prepare of the step: the objects that depend on `queries`,
+//! and the free space of the copy. Each test builds a file at version 9 through the migrations of that
+//! version, and writes its rows by SQL, with the rowids it names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::gate::{self, Gate, Point};
+use super::gate::{self, Gate, Point, Reported, Room};
 use super::*;
 
 /// How long a test waits for a signal. Only a hung test meets it.
@@ -607,6 +607,36 @@ fn at_nine_with_rows(state_root: &Path, count: i64) {
     }
 }
 
+/// The bytes of `queries` and its three indexes, read by the test from `dbstat` itself.
+fn table_and_indexes(connection: &Connection) -> u64 {
+    connection
+        .query_row(
+            "SELECT SUM(pgsize) FROM dbstat WHERE aggregate = 1 AND name IN
+                 ('queries', 'queries_by_time', 'queries_by_client', 'queries_by_name')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(i64::unsigned_abs)
+        .unwrap()
+}
+
+/// The size of the file and its write-ahead log.
+fn on_disk(state_root: &Path) -> u64 {
+    file_bytes(&state_root.join(FILE))
+}
+
+/// The room that a refusal names, with `Free(0)` reported.
+fn needed(state_root: &Path) -> u64 {
+    let _room = Room::report(state_root, Reported::Free(0)).unwrap();
+    match TelemetryStore::open(state_root, Retention::default()) {
+        Err(StoreError::NoRoom { needed, free, .. }) => {
+            assert_eq!(free, 0);
+            needed
+        }
+        other => panic!("not a refusal of room: {:?}", other.map(|_| ())),
+    }
+}
+
 /// An object that depends on `queries`, other than the three indexes of every build, stops the
 /// copy before it begins, and the refusal names it. The file stays at version 9 with its rows and
 /// the object. Control: the same file with no such object upgrades. Break: leave the views and
@@ -684,6 +714,183 @@ fn an_object_that_depends_on_the_log_stops_the_upgrade() {
     assert_eq!(gate::version(dir.path()).unwrap(), 10);
 }
 
+/// Too little free space stops the copy before it begins: the log is off for the run, the file is
+/// at version 9 with its rows, and it is no larger. The refusal names twice the table and its
+/// indexes at least. Control: room enough, and the file upgrades. Break: the comparison turned
+/// around, and the short space upgrades.
+#[test]
+fn short_room_leaves_the_log_at_its_old_version() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 500);
+    let before = on_disk(dir.path());
+    let measured = table_and_indexes(&raw(dir.path()));
+
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let telemetry = TelemetryStore::start(dir.path(), Retention::default());
+        assert_eq!(
+            telemetry.store.stage.wait_while_opening(OUTER),
+            Lifecycle::Failed
+        );
+        drop(telemetry);
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 9);
+    let connection = raw(dir.path());
+    assert!(!has_table(&connection, "queries_new"));
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 500);
+    drop(connection);
+    let page = 4096;
+    assert!(on_disk(dir.path()) <= before + page, "{before}");
+
+    let asked = needed(dir.path());
+    assert!(asked > 2 * measured, "{asked} for {measured}");
+
+    let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+}
+
+/// The room that a refusal names is enough, and one byte less is not. Break: `>=` for `>` in the
+/// comparison, and the room it names refuses.
+#[test]
+fn the_room_needed_is_enough_and_one_byte_less_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 500);
+    let asked = needed(dir.path());
+
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked - 1)).unwrap();
+        let refused = TelemetryStore::open(dir.path(), Retention::default()).map(|_| ());
+        assert!(
+            matches!(refused, Err(StoreError::NoRoom { needed, .. }) if needed == asked),
+            "{refused:?}"
+        );
+    }
+    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+}
+
+/// Statistics much larger than the log do not refuse a copy that fits: past the bound of the whole
+/// file, the check measures the table and its indexes alone. Break: no exact measure after the
+/// bound, and it refuses.
+#[test]
+fn large_statistics_do_not_refuse_a_copy_that_fits() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 20);
+    {
+        let connection = raw(dir.path());
+        connection
+            .execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+                 INSERT INTO stats_domains (hour, name, queries, blocked)
+                 SELECT i, 'a-name-that-fills-the-statistics-' || i || '.example.', i, 0 FROM n",
+            )
+            .unwrap();
+    }
+    let connection = raw(dir.path());
+    let measured = table_and_indexes(&connection);
+    let page_size = pragma_number(&connection, "page_size");
+    let whole = (pragma_number(&connection, "page_count")
+        - pragma_number(&connection, "freelist_count"))
+        * page_size;
+    drop(connection);
+    // Room for the table twice and the margin, and far less than the whole file twice.
+    let free = 2 * measured + room::ROOM_MARGIN;
+    assert!(2 * whole + room::ROOM_MARGIN > free, "{whole} {measured}");
+
+    let _room = Room::report(dir.path(), Reported::Free(free)).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+}
+
+/// A log with no row copies in no time, so it is not measured, and no free space refuses it.
+/// Break: no skip of an empty table, and a new file is refused.
+#[test]
+fn a_log_with_no_row_is_not_measured() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(at_nine(dir.path()));
+    let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+
+    let new = tempfile::tempdir().unwrap();
+    let _room = Room::report(new.path(), Reported::Free(0)).unwrap();
+    upgrade(new.path());
+    assert_eq!(gate::version(new.path()).unwrap(), 10);
+}
+
+/// A reader that holds the write-ahead log keeps the checkpoint from cutting it. The checkpoint
+/// does not wait for it, says the log is held with its size, and the room that the copy needs does
+/// not shrink by it. Break: the checkpoint with the wait of the step, and it waits 600 s for the
+/// reader. A second break: a busy checkpoint read as `Truncated`.
+#[test]
+fn a_held_write_ahead_log_gets_no_credit_and_no_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 200);
+    let path = dir.path().join(FILE);
+    let writer = raw(dir.path());
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint = 0; UPDATE queries SET qtype = 28")
+        .unwrap();
+    // Measured after the change to `queries`, so the two measures see the same table (BA-03).
+    let without = needed(dir.path());
+    // Frames in the write-ahead log for the reader to hold, in a table that the measure of the
+    // copy does not count.
+    writer
+        .execute(
+            "INSERT INTO drops (first_at, last_at, lost) VALUES (1, 2, 3)",
+            [],
+        )
+        .unwrap();
+    let reader =
+        Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+        .unwrap();
+
+    writer.busy_timeout(crate::open::MIGRATION_WAIT).unwrap();
+    let began = Instant::now();
+    let checkpointed = room::checkpoint_now(&writer, &path);
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    match checkpointed {
+        room::Checkpointed::Held { wal_bytes } => assert!(wal_bytes > 0),
+        other => panic!("{other:?}"),
+    }
+    let wait: u64 = writer
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(wait, 600_000, "the wait is set back");
+
+    let began = Instant::now();
+    assert_eq!(needed(dir.path()), without);
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    drop(reader);
+}
+
+/// Free space that cannot be read does not stop the copy: it runs with a warning, and a disk that
+/// fills rolls it back. Break: refuse on the failure, and the log stays at version 9.
+#[test]
+fn free_space_that_cannot_be_read_does_not_stop_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 50);
+    let _room = Room::report(dir.path(), Reported::Failed).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+}
+
 /// A prune by size that removes the row with the largest identifier, because its time is the
 /// oldest, as after the clock stepped back, does not let the next row take it again. Rows 1 to
 /// 3000 have times that grow, and row 3001 has the oldest. A limit of one byte under the live
@@ -720,35 +927,30 @@ fn a_prune_by_size_gives_no_identifier_again() {
 
 /// A prepare that refuses reads the version again first. A file that another opener took to
 /// version 10 meanwhile is not refused: the prepare answers `Ok`, and the open goes on. Here the
-/// file is at 10 already and holds a trigger on `queries`, so the check refuses and the read of
-/// the version turns it into `Ok`. Control: the same trigger on a file at 9 refuses. Break: no
-/// read of the version before the refusal, and the file at 10 answers `MigrationFailed` (MB-01).
+/// file is at 10 already and the room is short, so the check refuses and the read of the version
+/// turns it into `Ok`. Control: the same room on a file at 9 refuses. Break: no read of the version
+/// before the refusal, and the file at 10 answers `NoRoom` (MB-01).
 #[test]
 fn a_prepare_that_finds_the_copy_done_does_not_refuse() {
-    const TRIGGER: &str =
-        "CREATE TRIGGER t_count AFTER INSERT ON queries BEGIN DELETE FROM drops WHERE 0; END";
     let dir = tempfile::tempdir().unwrap();
-    at_nine_with_rows(dir.path(), 5);
+    at_nine_with_rows(dir.path(), 50);
     let path = dir.path().join(FILE);
+    let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
     {
         let connection = raw(dir.path());
-        connection.execute_batch(TRIGGER).unwrap();
         let refused = room::prepare(&connection, &path, 10, &|| false);
         assert!(
-            matches!(
-                refused,
-                Err(StoreError::MigrationFailed { version: 10, .. })
-            ),
+            matches!(refused, Err(StoreError::NoRoom { .. })),
             "{refused:?}"
         );
     }
 
     let upgraded = tempfile::tempdir().unwrap();
-    at_nine_with_rows(upgraded.path(), 5);
+    at_nine_with_rows(upgraded.path(), 50);
     upgrade(upgraded.path());
     let path = upgraded.path().join(FILE);
+    let _short = Room::report(upgraded.path(), Reported::Free(0)).unwrap();
     let connection = raw(upgraded.path());
-    connection.execute_batch(TRIGGER).unwrap();
     let found = room::prepare(&connection, &path, 10, &|| false);
     assert!(found.is_ok(), "{found:?}");
     let stopped = room::prepare(&connection, &path, 10, &|| true);

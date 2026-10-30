@@ -1,11 +1,16 @@
 //! What migration 10 of the query log checks before it copies `queries`
 //! (`10-web-console/06-query-log.md`, "The identifier of a row").
 //!
-//! The copy drops the old table, so an object that depends on it stops the step first. The step
-//! does not begin, nothing is written, and the log is off for this run. The next start checks
-//! again.
+//! The copy drops the old table, so an object that depends on it stops the step first. The copy
+//! needs about twice the table in free space, so too little stops it too. Either way the step does
+//! not begin, nothing is written, and the log is off for this run. The next start checks again.
+//!
+//! The check does not cover the temporary files that the sort of an index can write past the page
+//! cache. SQLite puts them in `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp` or `/tmp`, which
+//! can be another file system. The manual says so, and how to move them.
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension as _};
 
@@ -13,6 +18,10 @@ use crate::error::StoreError;
 
 /// The migration that copies `queries`.
 pub(super) const COPY: u32 = 10;
+
+/// Free space past twice the table and its indexes: the schema, the pointer map, the sequence and
+/// rounding.
+pub(super) const ROOM_MARGIN: u64 = 8 * 1024 * 1024;
 
 /// The indexes of `queries` that every build makes, and that the copy makes again.
 const OWN_INDEXES: [&str; 3] = ["queries_by_time", "queries_by_client", "queries_by_name"];
@@ -40,7 +49,7 @@ pub(super) fn prepare(
             path,
             String::from("the stop gave up on the open, so the copy does not begin"),
         )),
-        false => dependents(connection, path),
+        false => dependents(connection, path).and_then(|()| room(connection, path)),
     };
     match checked {
         Err(_) if applied(connection) => Ok(()),
@@ -107,5 +116,169 @@ fn dependents(connection: &Connection, path: &Path) -> Result<(), StoreError> {
                  it. Remove it, and start the server again"
             ),
         )),
+    }
+}
+
+/// Refuse the copy where the file system of the database has less free space than it needs.
+fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    let any: bool = connection
+        .query_row("SELECT EXISTS (SELECT 1 FROM queries)", [], |row| {
+            row.get(0)
+        })
+        .map_err(|error| refused(path, format!("reading queries: {error}")))?;
+    // A table with no row copies in milliseconds. A new file and almost every test end here.
+    if !any {
+        return Ok(());
+    }
+
+    // The write-ahead log first, so a log left by a crash in an earlier copy gives its space
+    // back before the measure. A log that stays gets no credit: the copy can append to it.
+    if let Checkpointed::Held { wal_bytes } = checkpoint_now(connection, path) {
+        tracing::debug!(
+            wal_bytes,
+            "the query log's write-ahead log is held, so its space does not count as free"
+        );
+    }
+    let free = match free_bytes(path) {
+        Ok(free) => free,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "could not read the free space of the state root, so the upgrade of the query log \
+                 runs without the check"
+            );
+            return Ok(());
+        }
+    };
+
+    // The live pages of the whole file first, a bound that reads no row. The statistics can be
+    // large, so where that bound does not fit, the exact size of the table and its indexes.
+    let bound = live_bound(
+        pragma(connection, path, "page_count")?,
+        pragma(connection, path, "freelist_count")?,
+        pragma(connection, path, "page_size")?,
+    );
+    let mut needed = bound.map_or(u64::MAX, needed_for);
+    if needed > free {
+        needed = needed_for(table_bytes(connection, path)?);
+    }
+    tracing::info!(
+        needed,
+        free,
+        "the query log copies its rows once, to give each one an identifier"
+    );
+    if needed > free {
+        return Err(StoreError::NoRoom {
+            path: path.to_path_buf(),
+            needed,
+            free,
+        });
+    }
+    Ok(())
+}
+
+/// The free space that a copy of `size` bytes needs. The copy writes its pages to the write-ahead
+/// log, and the checkpoint after it grows the file by them while the log still holds them.
+fn needed_for(size: u64) -> u64 {
+    size.saturating_mul(2).saturating_add(ROOM_MARGIN)
+}
+
+/// A number from a pragma, or the refusal of the copy where it cannot be read. Read as 0, a failed
+/// pragma made the bound 0, and the copy went on unchecked. Review found it (BA-01).
+fn pragma(connection: &Connection, path: &Path, name: &str) -> Result<u64, StoreError> {
+    connection
+        .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
+        .map(i64::unsigned_abs)
+        .map_err(|error| refused(path, format!("reading {name}: {error}")))
+}
+
+/// The pages of the file that hold data, in bytes: a bound on the table and its indexes that reads
+/// no row. `None` where the numbers cannot be a file that holds the table, so the exact size is
+/// read instead.
+fn live_bound(page_count: u64, freelist_count: u64, page_size: u64) -> Option<u64> {
+    if page_count == 0 || page_size == 0 || freelist_count >= page_count {
+        return None;
+    }
+    Some((page_count - freelist_count).saturating_mul(page_size))
+}
+
+/// The bytes of `queries` and its three indexes. It reads every page of the four trees.
+fn table_bytes(connection: &Connection, path: &Path) -> Result<u64, StoreError> {
+    connection
+        .query_row(
+            "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat
+              WHERE aggregate = 1 AND name IN ('queries', ?1, ?2, ?3)",
+            OWN_INDEXES,
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|bytes| u64::try_from(bytes).unwrap_or(0))
+        .map_err(|error| refused(path, format!("measuring queries: {error}")))
+}
+
+/// The free space of the file system that holds the database, for the service account. A test
+/// can give it instead (`gate::Room`).
+fn free_bytes(path: &Path) -> std::io::Result<u64> {
+    if let Some(reported) = super::gate::reported(path) {
+        return reported;
+    }
+    let resolved = crate::open::resolved(path).map_err(std::io::Error::other)?;
+    let directory = resolved.parent().unwrap_or_else(|| Path::new("."));
+    let measured = rustix::fs::statvfs(directory)
+        .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))?;
+    Ok(measured.f_bavail.saturating_mul(measured.f_frsize))
+}
+
+/// What a checkpoint with no wait did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Checkpointed {
+    /// Every frame went into the file, and the write-ahead log was cut to nothing.
+    Truncated,
+    /// A reader or a writer held the log, or the checkpoint failed. The log keeps this many bytes.
+    Held { wal_bytes: u64 },
+}
+
+/// Fold the write-ahead log into the file and cut it, without waiting for a reader.
+///
+/// The busy wait goes to 0 for the checkpoint and back after it. While migrations run it is
+/// `MIGRATION_WAIT`, and a checkpoint in `TRUNCATE` mode waits that long for a reader to end.
+pub(super) fn checkpoint_now(connection: &Connection, path: &Path) -> Checkpointed {
+    let held = || Checkpointed::Held {
+        wal_bytes: super::wal_bytes(path),
+    };
+    // A wait that cannot be read cannot be set back, so there is no checkpoint, and the log
+    // counts as held. Setting it to 0 left the connection with no wait. Review found it (BA-09).
+    let Ok(wait) = connection.query_row("PRAGMA busy_timeout", [], |row| row.get::<_, u64>(0))
+    else {
+        return held();
+    };
+    let _ = connection.busy_timeout(Duration::ZERO);
+    let outcome: rusqlite::Result<(i64, i64, i64)> =
+        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        });
+    let _ = connection.busy_timeout(Duration::from_millis(wait));
+    match outcome {
+        // Not busy, and a write-ahead log at all: `log` is -1 for a file that has none.
+        Ok((0, log, _)) if log >= 0 => Checkpointed::Truncated,
+        _ => held(),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// The bound is the pages that hold data, and numbers that cannot be a file holding the table
+    /// give no bound, so the exact size is read. Break: a page size or a count of 0 read as a
+    /// bound of 0, and the copy goes on unchecked.
+    #[test]
+    fn the_bound_of_the_live_pages_needs_numbers_of_a_file() {
+        assert_eq!(live_bound(100, 20, 4096), Some(80 * 4096));
+        assert_eq!(live_bound(100, 0, 1024), Some(100 * 1024));
+        assert_eq!(live_bound(0, 0, 4096), None);
+        assert_eq!(live_bound(100, 20, 0), None);
+        assert_eq!(live_bound(100, 100, 4096), None);
+        assert_eq!(live_bound(100, 120, 4096), None);
     }
 }
