@@ -489,6 +489,12 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       the configuration of the handshake, so what one handshake takes and stores passes through
       one view. The template keeps no session, so no handshake can skip the view. A client sees
       no change. The copy costs a few counts of shared pointers and three small lists.
+- [x] Order the store of sessions by the time the chain of each entry began, the second step of
+      the next task. Each entry holds that time, and a full store drops the entry that ends first.
+      A key of 32 octets is held in place rather than in an allocation of its own, and each entry
+      has a serial that later indexes can point at. For now every chain begins at the put, so the
+      entry that ends first is the oldest, and a client sees no change. A test holds an entry of
+      an old chain to the end of its chain, and holds that a full store drops it first.
 - [ ] Bound the whole life of a chain of TLS 1.3 resumptions of DoT and DoH. Each ticket ends 12
       hours after its handshake, but a client that resumes inside every 12 hours never makes a
       full handshake, and RFC 8446 section 4.6.1 recommends a limit on the chain. Each resumption
