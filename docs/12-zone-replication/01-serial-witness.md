@@ -643,6 +643,11 @@ The row is ahead of the source between steps 3 and 4. A crash there leaves a row
 no client saw. The next start then finds the zone behind its row, and moves it once more. That costs
 one extra serial, and never a serial that goes back.
 
+A `SerialMove` swaps steps 3 and 4 (ADR-198, decided on 2026-10-30). Its zone stays stopped from
+before the move until its publish, so it commits its journal first, then writes the row, then
+publishes. A crash between the two leaves the source ahead of the row, which the next start covers
+before it serves ("How a serial moves").
+
 A publish that changes no content writes no row: a freeze, a thaw that keeps the records, a
 checkpoint, a prune of a journal, and a generation that changes another file.
 
@@ -670,6 +675,26 @@ nobody judged (SWA-04). Its callers:
 `Same` and `Ahead` publish. `MovePast` in a generation moves the staged text. `MovePast` anywhere
 else publishes the zone stopped with the reason `witness`, and queues a `SerialMove`. `Stop`
 publishes the zone stopped with the reason of the stop.
+
+Each path that brings a zone to serve, and the task that holds it to the gate (W8-007). The plan
+pass of task 8 found that neither the settle of an owed result nor a stop of ADR-170 or ADR-172
+publishes a zone or lifts a stop by itself: each stop lasts until the process ends, or until a
+generation deletes the zone. So the settle wakes a waiting move, and no lift of a stop exists to
+hold.
+
+| Path                                                                  | Task |
+| --------------------------------------------------------------------- | ---- |
+| The start, for each zone after its replay                             | 8b   |
+| A `SerialMove` that lands, and the wake of a move after an owed settle | 8c, 8d |
+| A generation that publishes a zone that waits for its move            | 8b   |
+| A hand edit, `tadoru config edit` or `apply`                          | 9    |
+| `PATCH /api/zones/{id}`, `POST /api/zones`, an import                 | 9    |
+| A zone made again under an id or an apex, and a zone turned on        | 9    |
+| The revision of a restore                                             | 9, 17 |
+| A rollback                                                            | 10   |
+| A thaw, with or without `--serial-bump`                               | 10   |
+| The journal writers: an update, a change of records, ACME, aging      | 11   |
+| The start in its final order, and `freeze-uncertain`                  | 12   |
 
 ### Every writer of a serial
 
@@ -729,8 +754,9 @@ revision (ADR-075), as the ACME record is (ADR-082). It is a full journal writer
 2. Then it submits the `SerialMove` through the command applier, as any writer. The applier tries
    the owed result first (`tried_barrier`), and checks the lineage of the journal. It builds the
    difference, and refuses the move where any stop of the zone other than `witness` stands.
-3. The transaction removes the SOA and adds it with the moved serial. Steps 3 to 5 of the writers
-   apply, and the serve gate lifts the stop.
+3. The transaction removes the SOA and adds it with the moved serial. The move appends it and
+   syncs, then writes the row and syncs, then publishes, which lifts the stop (ADR-198). The zone
+   stays stopped through all three.
 
 A journal transaction must move from C to a serial ahead of C, because the replay refuses one that
 does not (`ReplayError::SerialNotAhead`). The target N is ahead of W, and C is behind W, so N is
@@ -738,20 +764,41 @@ ahead of C in most cases. It is not where C lies outside the arc from F to W: af
 after a reset of the history (SWA-01). Then the move writes up to three change transactions in its
 one command, each less than 2^31 ahead of the one before: C to M1, M1 to M2, M2 to N. They append
 together and sync once, and only N serves. Three steps always reach N, because three steps of up to
-2^31 - 1 cover the circle. `Witnessed::plan(&self, c, to) -> Option<MovePlan>` gives the steps
-from the row of the apex, and a property test holds every step ahead of the one before it and the
-last one equal to `to`. It gives `None` where C equals N, because nothing moves, and no judgment
-leads there: a `MovePast` never names its own candidate.
+2^31 - 1 cover the circle. `MovePlan::new(c, to) -> Option<MovePlan>` gives the steps, and a property
+test holds every step ahead of the one before it and the last one equal to `to`. It gives `None`
+where C equals N, because nothing moves, and no judgment leads there: a `MovePast` never names its
+own candidate.
 
-Only N serves, but an incremental transfer can read M1 and M2 from the journal. So the plan keeps
-each middle step off the arc from F to W, which holds every serial that the apex served (RWA-004).
-It takes the fewest steps that do so: one step where N is ahead of C, else a last step that jumps
-the arc, else an earlier step that lands on W plus 1. For an N that a `MovePast` gives, ahead of W
-inside the bound, one case alone has no room: W is F + 2^31 - 2 and N is W + 1. The arc then holds
-2^31 - 1 serials, no step of up to 2^31 - 1 crosses it, and a middle step lands on it. The plan then
-splits the distance evenly. A search of every plan on a circle of 128 serials found no other case,
-and a property test holds the rule on seeded rows. `03-ixfr.md` owns what an incremental answer
-does with a middle step, that case included.
+The plan (decided with task 8, W8-001). With L = 2^31 - 1, the longest step, and D the distance from
+C to N along the circle:
+
+- one step, N, where D is at most L, so N is ahead of C;
+- two steps, C + L and N, where D is at most 2L;
+- else three steps, N + 2^31, N - 1 and N. That is D = 2^32 - 1 alone, where C is N + 1.
+
+The steps append in one write and one sync, but a crash can still leave a whole prefix of them on
+the disk, and the journal keeps every whole frame (ADR-079, ADR-151). The move writes the row only
+after the append (ADR-198), so the next start judges the last whole step against the row as it was
+before the move, before it serves. C is the candidate that the gate judged `MovePast`. The middle
+step of two steps, C + L, lies behind N by at most L, so it is behind W, or between W and N, where
+it is ahead of W inside the bound. A move of three steps has C = N + 1, which holds only where W = F
+and N is F + 2^31 - 1: its first middle step, N + 2^31, is F - 1, behind W, and its second, N - 1,
+is ahead of W inside the bound. The whole group is N, ahead of W inside the bound. So each state
+that a crash leaves is a move past the row or a serial ahead of it, which the serve gate covers
+with a row before the publish, and never a stop at the bound. The plan keeps each step before the
+last behind N, or exactly 2^31 from it, too, so a prefix is never a serial ahead of N. This rule is
+part of the design of ADR-194, and needs no decision of its own.
+
+A recovered prefix counts as done (W8-010): the recovery of the start finds the frames of the command
+in the journal and settles it `activated`, though it did not reach N. The next judgment then serves
+the prefix where it is ahead of the row, or moves the zone again by a new `SerialMove`. Neither
+costs a serial past N.
+
+A middle step can name a serial that the apex served, with other content. Task 3 kept the middle
+steps off the arc from F to W for that reason (RWA-004), and the rule above gives that up: every
+`SerialMove` empties the list of differences of its zone (ADR-195), so no incremental answer starts
+at, ends at or crosses a middle step. A secondary that holds the serial of a middle step holds no
+`from` of the list, and gets the whole zone.
 
 **A journal writer** already writes a transaction with a new serial. It counts from the row, so it
 never needs a move of its own.
@@ -1244,12 +1291,14 @@ Task 6 built the merge in `state`, and settled these points:
 | After the rows of another generation, before its flip     | The old generation, rows ahead of its zones | `MovePast` by a `SerialMove`: one extra serial |
 | After the flip of a moved generation, before its projection | The record of the replaced text           | The start finishes the projection        |
 | After the journal append or the flip, before the publish  | The new source, the row equal to it         | `Same`, and the zone serves              |
-| During a `SerialMove`                                     | Its own steps, as any journal writer        | As the rows above                        |
+| During a `SerialMove`, before its append                  | The old source, the old row                 | `MovePast` again: one move, no extra serial |
+| During the append of a `SerialMove`, or after it and before its row | A prefix of its steps, or all of them, and the old row | The gate judges what the disk holds against the old row: `Ahead` writes the row and serves, `MovePast` moves once more (ADR-198) |
+| After the row of a `SerialMove`, before its publish       | The source at N, the row at N               | `Same`, and the zone serves              |
 | During the merge of a restore                             | The restore holds its mark (`restore-unfinished`) | The restore runs again, with the result of "Backup and restore" |
 | Before the mark of a first start                          | A file with no mark                         | The start reconciles the file, and writes the mark |
 
 No crash leaves a zone that serves a serial behind its row. A crash can only make one extra serial,
-never a lost one.
+never a lost one, and a crash of a `SerialMove` makes none.
 
 ### What an operator sees
 
@@ -1335,9 +1384,8 @@ of the state root:
   transfer half of the test of Decision 12.
 - **IXFR (`03-ixfr.md`).** A journal never holds a serial that went back while the zone served, so
   an incremental answer never names two contents with one serial. A `SerialMove` writes change
-  transactions, and only its last step serves. Its middle steps lie off the arc from F to W, so
-  none of them names a serial that the apex served, save in the one case with no room ("How a
-  serial moves"). There a middle step can equal a served serial. `03-ixfr.md` decided on 2026-10-28
+  transactions, and only its last step serves. A middle step can equal a served serial ("How a
+  serial moves"). `03-ixfr.md` decided on 2026-10-28
   that every `SerialMove` empties the list of differences of its zone (ADR-195). So no incremental
   answer starts from a middle step or crosses one. After a new history, IXFR waits for the
   deadline of the quarantine row.
@@ -1436,6 +1484,8 @@ sees. Its line says so with "(ADR-194)".
       - A property test over seeded pairs of C and N, with the cases where one step cannot work:
         every step is ahead of the one before it, and the last one is N. Its control is a plan of
         one step, which the property must refuse for those cases.
+      - Task 8a replaced the rule, as "How a serial moves" says (W8-001): `MovePlan::new(c, to)`
+        keeps each step before the last behind N, and no longer keeps it off the arc.
 - [x] 4. `state`: the store `SerialWitness` (ADR-194).
       - The tables `witness` and `store` with the lineage, the first migration, `read_all`, and
         `record` for a batch in one transaction.
@@ -1552,17 +1602,74 @@ sees. Its line says so with "(ADR-194)".
         lowers a row. A deleted file stops every zone. A crash after step 1 of an `accept`, then a
         loss of the file, settles `unknown` with its log line. Its control, with the same file,
         settles `failed`.
-- [ ] 8. `config`: the serve gate and `Payload::SerialMove` (ADR-194).
-      - `ConfigManager::serve_gate` and its callers. `SerialMove` as a full journal writer: the owed
-        result first, the lineage, the difference, the stop checks, and up to three transactions.
-      - Tests: a pending row of a change of records holds the move until it settles, and the settle
-        then moves the zone with no unjudged answer. A stop of every zone holds it. A cut and a
-        remake before the start each lead to one move. A crash in the move gives one extra serial.
+- [ ] 8. `config`: the serve gate and `Payload::SerialMove` (ADR-194). The plan pass of Codex
+      (W8-001 to W8-010) split it into 8a to 8d, about 400 lines each, and the review of the code
+      (R-W8-001 to R-W8-006, R-W8A-001 to R-W8A-011) split the writer into 8c and 8d.
       - Two tests of task 7 hold what the serve gate does not do yet, and this task turns them
         (RW7-001): in `config/src/command/witness/tests.rs`, the test of a fault at each step of
         the first start asserts that a kept row of `lab.test` stays while the zone serves serial 0
         with other records, and that a marked store gives `other.test` no row. The serve gate moves
         the first zone past its row and writes the row of the second.
+- [ ] 8a. `zone`, `core`, `state` and `config`: the plan of a move, the origin `witness`, and the
+      append of a group.
+      - `MovePlan::new`, as "How a serial moves" says (W8-001), with a test of each prefix whose
+        judgment against the row before the move is written by hand (ADR-198).
+      - `ChangeOrigin::Witness { zone }`, label `witness`: the ledger records it with no revision,
+        the prune of the ledger deletes a finished row of it by its origin (ADR-157), through
+        migration 18 of `control.sqlite` (R-W8-006), the audit list shows it (W8-008), and a
+        journal command refuses it.
+      - The append of a group of change transactions: every sequence reserved and every frame
+        encoded before anything is written, then one write and one sync (W8-005). Tests: a group
+        cut at each byte reads back as its whole frames and a torn tail. A finished `witness` row
+        is in the audit before its cutoff, and the prune deletes it after.
+- [ ] 8b. `config`: the serve gate at the start, and the waits.
+      - The judgment of each zone after the replay: `Ahead` rows in one batch before the publish,
+        and a failed write refuses the start. `MovePast` gives a wait, `Move` or `Frozen`. A
+        candidate past the bound stops. A zone that another stop holds is not judged (W8-006).
+      - A generation keeps each wait, and its zone stays stopped. The wait takes its candidate from
+        the snapshot of the generation, and the move judges the zone again (R-W8A-009). A freeze
+        refuses a waiting zone in both phases of its check, and the prune of a journal in both
+        checks of its plans (W8-004).
+      - Tests, each with its control: nothing changed writes no row, a failed batch refuses the
+        start, a frozen zone behind its row queues no move, another stop holds the judgment, a
+        marked store gives `other.test` its row (RW7-001), a freeze refuses a waiting zone, and the
+        prune of a journal leaves a waiting zone held (R-W8A-010).
+- [ ] 8c. `config`: `Payload::SerialMove`, its checks, its lift and its wake.
+      - Under one hold of the lock: the owed result first, the stop checks before and after the
+        repair of a missing journal, so no stopped zone gets a journal made again (R-W8A-002), the
+        candidate rebuilt where the head or the revision moved, then the checks again (Q8), and the
+        judgment again. `Same` and `Ahead` lift the wait. `Stop(Bound)` takes the stop of the gate
+        with its way out (R-W8A-006). A row of a change of records that a start leaves for a later
+        start stops the zone with a reason that names it and its way out (R-W8A-004).
+      - The kinds of a wait: `Move`, `Frozen`, `Owed`, `Off`, `Refused` and `Failed`. A generation
+        that turns a waiting zone off makes it `Off`, which the queue skips, and one that turns it
+        on makes it `Move` (R-W8-005). A thaw that lands turns `Frozen` into `Move` (R-W8A-007). A
+        generation turns `Refused` into `Move` (R-W8-004). The settle of an owed result wakes the
+        wait that names its command, and the move judges again (R-W8-003). The queue runs at the
+        end of the start and at each tick of the checkpoints, never inside the lock (Q6).
+      - Tests: a zone at its row lifts its wait with no frame. A waiting zone turned off takes no
+        work of the queue, and turned on it moves. A thaw of a frozen waiting zone moves it at the
+        next run. A stopped zone with no journal gets none made again. A row held for a later start
+        stops the zone and names the way out.
+- [ ] 8d. `config`: the write of a move.
+      - The plan, the row of the ledger, the first journal of a zone that has none, the encode of
+        the group, its append, the row of the witness, the publish and the finish of the ledger, in
+        that order (ADR-198). The room counts the change from C to N (R-W8-002). The held zones of
+        the checks replay (R-W8A-003). A refusal before any write of the source makes the wait
+        `Refused`, and an unclear write `Failed`, which waits for a restart (Q4, R-W8-004).
+      - Tests: `lab.test` moves past its row (RW7-001). A static zone gets its first journal. A
+        plan of three steps serves N alone, and the next start judges `Same`. A failed write of the
+        row stops the zone. A move whose serial grows by nine digits is held to the room of that
+        change. No room, then a generation that makes room, then the next run moves with no
+        restart. A held zone counts in the checks. A generation while a zone waits, then its move,
+        which reads the zone again (R-W8A-010).
+- [ ] 8e. `config`: the crashes and the interactions of a move.
+      - Tests: each crash point of a move, and a cut at every byte of its group, for two steps
+        with C = 2^31 + 1000 and for three steps: each restart reaches a zone that serves with no
+        reset of the witness, at one extra serial at most (ADR-198). An owed result holds the move
+        until it settles, also with a generation between, and the settle then moves the zone with
+        no unjudged answer (R-W8-003). A stop of every zone holds it. A cut and a remake before the
+        start each lead to one move.
 - [ ] 9. `config`: the generation path (ADR-194).
       - Each zone whose content changed is judged in the staging. A move goes in the staged text
         through `serial_moved`, the rows are written before the flip in one batch, and the record of
