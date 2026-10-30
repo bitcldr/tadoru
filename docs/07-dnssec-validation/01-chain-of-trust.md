@@ -1733,9 +1733,9 @@ The order is the build order. Each line is one commit.
       crossings answer with AD; a silent later half that its own deadline ends is a failure of the
       name, with its entry and its sample; a resolution with an upper bound ends there; and only the
       chase makes a later half.
-- [ ] The first half, and the chases that ADR-179 does not start, keep their own clocks: a slow
+- [x] The first half, and the chases that ADR-179 does not start, keep their own clocks: a slow
       chase out of a stub with validation off answers as before, and a refresh behind a stale answer
-      keeps its failure entry (ADR-179 points 5 and 7).
+      keeps its failure entry (ADR-179 points 5 and 7). Two tests hold it.
 - [ ] A later half that fails because of what is left of the budget fails for its question alone
       (ADR-179 point 6): SERVFAIL, costly, no failure entry, no hold and no hold-off of the prefix,
       a crypto budget that ends Bogus included. A client that waited on such a half asks again on
