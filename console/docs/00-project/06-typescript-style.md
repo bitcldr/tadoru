@@ -166,7 +166,7 @@ do not.
   file. A scan finds a name, so it cannot find `fetch` that a variable holds under another name.
   A review checks that.
 - A function that reads the outside world takes it as a parameter with a default. Example:
-  `buildId(readCommit)` in `scripts/build-id.ts`.
+  `apiBase(env)` in `scripts/serve-csp.ts`.
 
 ## Code that Node runs
 

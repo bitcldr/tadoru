@@ -49,27 +49,38 @@ The server pins the SHA-256 of the zip file, so two builds of one commit must gi
 
 ## The content security policy
 
-Tadoru sends `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. The build
-writes the SHA-256 of each inline script of `out/` to a file beside the pages, and the server adds
-the hashes to `script-src`. The Vite build has no inline script, so the list is empty. Sonner adds one `<style>`
-element with fixed CSS text. The build writes its SHA-256 to the same file, and the server adds it
+Tadoru sends `Content-Security-Policy: default-src 'self'`, then `script-src 'self'`, then
+`style-src 'self'` with the hashes of the build. `object-src 'none'`, `base-uri 'none'`,
+`form-action 'self'` and `frame-ancestors 'none'` end it. The console has no inline script
+(ADR-045). `pnpm build` reads each `.html` file of `out/`, without its HTML comments. Three
+finds stop the build: a `<script>` with no attribute named `src`, an attribute whose name is `on`
+and letters, such as `onload`, and a `javascript:` address in `href`, `src` or `action`. The
+message names the file and the first 80 characters of each find. Before it reads an address, the
+check decodes each numeric character reference, such as `&#106;`, and the named ones that can
+spell `javascript:`, such as `&colon;`. It then drops each space and control character. Another
+named reference stays as it is. So `script-src` holds no hash, and the policy does not grow with
+a page. Sonner adds one `<style>` element with fixed CSS
+text. The build writes its SHA-256 to the same file, and the server adds it
 to `style-src` (ADR-017). The file also holds the SHA-256 of the empty string, because Sonner adds
 the element empty and adds the text after. The file is `out/csp-hashes.json`, with the keys
 `script-src` and `style-src`, and `pnpm build` writes it after `vite build`. The console never
 writes a `style` attribute or a `<style>` element itself. It never uses `'unsafe-inline'`,
 `'unsafe-hashes'` or `'unsafe-eval'`, and it loads no script, style or font from another origin.
 
-Recharts writes style attributes, and the policy refuses a style attribute in the HTML of a page.
-The policy allows a style that a script sets through the DOM. So a chart draws only in the
-browser, after its data arrives, and never in the prerendered HTML. `pnpm build` runs
-`scripts/inline-styles.ts` after the hashes. It reads each page of `out/`, and it stops the build
-on a style attribute outside the shadcn sidebar. A size that only the browser knows, such as a
+Recharts sets its styles through the DOM, which the policy allows. `out/index.html` holds no page,
+so no style attribute of a page reaches the HTML. The source scan
+`tests/components/inline-style.test.ts` finds a `style` attribute or a `<style>` element that the
+console writes itself. A size that only the browser knows, such as a
 spacer row of a virtual table, goes through `useDomHeight` in `hooks/use-dom-height.ts`. That
 hook sets the height through the DOM, never through a `style` prop.
 
-`pnpm serve:csp` (`scripts/serve-csp.ts`) serves `out/` with this policy and the hashes. If
-`TADORU_API_URL` is set, it forwards `/api` to that address, so a person can test the export
-against a live Tadoru. A path in that address, such as `http://host/prefix`, goes in front of the
+`pnpm serve:csp` (`scripts/serve-csp.ts`) serves `out/` with this policy and the hashes. It reads
+the path of each request as the client sent it, and finds the file as the server does: in a
+table of the files of `out/`, with the case of each letter. A file of the build gives that file.
+A path with a `.` in its last part, no last `/` and no file gives `404.html` with the status 404.
+Any other path gives `index.html` with 200, so a deep link opens its page. A path that the
+server refuses, such as one with a `..` segment, gives 400. If `TADORU_API_URL` is set, it
+forwards `/api` to that address, so a person can test the build against a live Tadoru. A path in that address, such as `http://host/prefix`, goes in front of the
 path of each request. A server that does not answer gives 502. A server that fails in the middle
 of an answer cuts the answer to the browser too. A browser that goes away stops the request to the
 server. A value that is not an `http` URL stops the script.

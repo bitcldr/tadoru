@@ -5,7 +5,6 @@ import { join } from "node:path"
 import { after, test } from "node:test"
 import { crc32, inflateRawSync } from "node:zlib"
 
-import { FALLBACK_BUILD_ID, buildId } from "../../scripts/build-id.ts"
 import { folderFiles, release, sha256Hex, sha256Line, zip } from "../../scripts/release.ts"
 
 const TEMP = mkdtempSync(join(tmpdir(), "tadoru-release-"))
@@ -14,7 +13,7 @@ after(() => rmSync(TEMP, { recursive: true, force: true }))
 const FILES: Record<string, string> = {
   "index.html": "<!doctype html><title>Tadoru</title>",
   "login/index.html": "<!doctype html><title>Log in</title>".repeat(20),
-  "_next/static/chunks/a.js": "console.log(1)",
+  "assets/index-a1b2.js": "console.log(1)",
   "csp-hashes.json": '{ "script-src": [] }\n',
 }
 
@@ -136,31 +135,4 @@ test("an empty folder gives an empty zip", () => {
   const data = zip([])
   assert.equal(data.length, 22)
   assert.deepEqual(readZip(data), [])
-})
-
-test("the build ID is the git commit", () => {
-  const commit = "ae4492dfa1660706a22ce03c02a4baac1bc2093d"
-  assert.equal(
-    buildId(() => `${commit}\n`),
-    commit,
-  )
-})
-
-test("the build ID falls back to a fixed value without git", () => {
-  const warn = console.warn
-  console.warn = () => {}
-  try {
-    assert.equal(
-      buildId(() => {
-        throw new Error("git: command not found")
-      }),
-      FALLBACK_BUILD_ID,
-    )
-    assert.equal(
-      buildId(() => "not a commit"),
-      FALLBACK_BUILD_ID,
-    )
-  } finally {
-    console.warn = warn
-  }
 })

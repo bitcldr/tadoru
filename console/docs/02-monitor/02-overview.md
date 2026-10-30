@@ -191,8 +191,8 @@ would do nothing.
   The queries are the count of the server, as on the cards. A cached failure is in two parts, so
   the parts can add up to more.
 - A range with no query shows "No queries in this range" in place of the chart.
-- `pnpm build` runs `scripts/inline-styles.ts` after `next build`. A page in `out/` with a style
-  attribute outside the sidebar stops the build.
+- Recharts sets its styles through the DOM, which the policy allows. The build has one
+  `index.html` with no page in it, so no style attribute of a page reaches the HTML (ADR-045).
 
 The page map says "resolved" for a part of the bars and of the donut. The console says
 "Answered", because the server cannot split resolved from forwarded yet.
@@ -345,9 +345,6 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
   point still meet the buckets of the server. It sets the old zone back at the end.
 - `tests/components/inline-style.test.ts`: no `style=` and no `<style` in `app/`, `components/`
   and `hooks/`, outside `components/ui/`.
-- After `pnpm build`, a search of `out/**/*.html` finds `style=` only in the markup of the
-  sidebar. `scripts/inline-styles.ts` does this search, and `tests/scripts/inline-styles.test.ts`
-  tests it.
 - By hand: the page at 360 px and wide, in both themes, with an empty range and with data, and
   with the keyboard only. Check the loading and error state of each panel.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh

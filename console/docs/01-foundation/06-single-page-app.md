@@ -304,9 +304,10 @@ hashes, and `style-src 'self'` with the style hashes. Only the content of `csp-h
 changes.
 
 - `script-src` is an empty list. Vite writes `<script type="module" src>` and no inline script.
-  `scripts/csp-hashes.ts` keeps its scan of the HTML of `out/`. An inline script now stops the
-  build, and the message names its file and its first 80 characters. The script gets no hash. So
-  the policy never grows with a page.
+  `scripts/csp-hashes.ts` keeps its scan of the HTML of `out/`, without its comments. An inline
+  script, an event handler attribute or a `javascript:` address now stops the build, and the
+  message names its file and its first 80 characters. The script gets no hash. So the policy
+  never grows with a page.
 - `style-src` keeps the SHA-256 of the CSS text of Sonner and of the empty string (ADR-017).
 - `index.html` loads `/theme.js` with a plain `<script src>`, which `'self'` allows.
 - `scripts/inline-styles.ts` goes. It read the prerendered HTML of each page, and the one
@@ -394,12 +395,19 @@ with `server.proxy`. The browser sees one origin, as on `console_listen`. The va
 | `pnpm type-check`, `lint`, `format:check`, `test:run` | The same                                          | The same                                                      |
 
 `pnpm build` runs `tsc` first, because Vite does not check types. `fileFor` of
-`scripts/serve-csp.ts` copies the lookup of the server:
+`scripts/serve-csp.ts` copies the lookup of the server. It takes the path of the request as the
+client sent it, cut at `?` or `#`, with no normalization, and uses it for the `/api` check too. It
+finds a name in a table of the files of `out/`, with the case of each letter:
 
 - A path that names a file gives the file.
 - A path that ends in `/` and names no file gives `index.html`, also with a `.`, such as `/x.js/`.
 - A path with a `.` in its last part, no last `/` and no file gives `404.html`, with the status 404.
 - Any other path gives `index.html`.
+- A path that the server refuses gives 400, such as `/a/../b`, `/a/%2e/b`, `/a\b` or `/a%2Fb`.
+
+So `/x/../api/health` gives 400, and goes to no API. It also sends the policy as the server
+writes it, with `object-src`, `base-uri` and `form-action`. A folder without its last `/` gets no
+redirect, because `out/` has no folder with an `index.html`.
 
 The release zip stays the same in form. Vite names each chunk by a hash of its content. So two
 builds of one commit give the same `out/`, and the test of `scripts/release.ts` still holds. The

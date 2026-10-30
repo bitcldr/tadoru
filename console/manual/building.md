@@ -34,15 +34,17 @@ pnpm build
 - `pnpm format` writes the format of every file.
 - `pnpm test:run` runs the tests in Node with the time zone set to UTC.
 
-## Build the static pages
+## Build the console
 
 ```bash
 pnpm build
 ```
 
-The build writes the static pages to `out/`. It also writes `out/csp-hashes.json`, which holds the
-SHA-256 hashes of the inline scripts and styles. The server needs them for its content security
-policy. At the end, the build makes sure that no page holds an inline style that the policy refuses.
+The build checks the types, and writes the console to `out/`: one page, `index.html`, its copy
+`404.html`, and the files of `assets/`. It also writes `out/csp-hashes.json`, which holds the
+SHA-256 hashes of the styles that the server allows in its content security policy. If a page of
+`out/` holds an inline script, an event handler attribute such as `onload`, or a `javascript:`
+link, the build stops. The policy of the server refuses each of them.
 
 To open the build with the policy of the server, run this command. Set `TADORU_API_URL` to the
 address of a server, as on [Running the Console from Its Source](local-development.md):
@@ -51,7 +53,9 @@ address of a server, as on [Running the Console from Its Source](local-developme
 TADORU_API_URL=http://127.0.0.1:8080 pnpm serve:csp
 ```
 
-The pages are then at `http://127.0.0.1:3100/`. Set `PORT` to use another port.
+The console is then at `http://127.0.0.1:3100/`. Set `PORT` to use another port. Each address
+of a page, such as `http://127.0.0.1:3100/settings/dns/`, opens that page, as on the server. A
+missing file, such as `/nothing.txt`, gets the status 404.
 
 ## Make a release
 

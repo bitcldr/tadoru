@@ -13,8 +13,8 @@ release of the console is a zip file that the server can embed.
 - [x] The API client sends every request through one function, with the types generated from the
       OpenAPI document.
 - [x] The console reads the contract number of the API at start, and shows a mismatch.
-- [x] The build writes the SHA-256 of each inline script, and the pages load under the content
-      security policy of `01-architecture.md`.
+- [x] The build stops on an inline script, writes the SHA-256 of the styles of Sonner, and the
+      pages load under the content security policy of `01-architecture.md`.
 - [ ] A release workflow publishes the zip file and its SHA-256.
 - [ ] The console is a Vite single-page app with TanStack Router. `out/` holds `index.html`,
       `404.html` and `csp-hashes.json`, and `script-src` has no hash (ADR-045).
