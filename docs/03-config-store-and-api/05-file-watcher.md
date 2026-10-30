@@ -461,9 +461,25 @@ timing, and a failure in one file would reject the other.
       `overwritten` directory puts the copy outside the runtime root, and `unique_name` picks a
       name before the write, so two writers can take one name. Found by the review of the walk
       through held directories.
-- [ ] The same for the files of a generation: `generation::verify`, `link_unchanged`,
-      `zone_unchanged`, `running_anchors`, `read_recorded` and `zone_files_in`. `verify` and
-      `link_unchanged` read with no bound after their look.
+- [x] The same for the files of a generation: `generation::verify`, `Generations::rollback`,
+      `link_unchanged`, `zone_unchanged`, `running_anchors`, `read_recorded`, `zone_files_in`,
+      `Waiting::sources` and the list of the zones of the running generation that a blind
+      rollback checks. `verify` and `link_unchanged` read with no bound after their look, and the
+      others read by path. Each now opens the files through held directories and reads them to
+      a bound. `verify` reads each file once, in one walk, and holds it to its entry as it reads
+      it: a check of the entries and then a walk of the names read two different moments. It
+      refuses a manifest that names one path twice. It reads a name that the walk skips, which an
+      older build recorded, from a directory held from before the walk, and looks at the times of
+      those directories and of the root once all is read. The readers
+      of one zone look at the names of `zones` and of the zone again once they have read
+      them. The hard link of an unchanged master file names the file again, so it is checked to
+      be the inode that was read, and the ACL comes from the descriptor. `no_links_below` is gone.
+- [ ] The same for the stage of a generation: `Generations::stage` makes directories, creates
+      files and links master files under the staging directory by path (`make_directory`,
+      `write_and_flush`, and the target of `link_unchanged`). A directory there swapped for a link
+      after its `mkdir` takes the write outside the state root. Only the account of the server
+      writes there, and that account reads every secret already. Found by the review of the walk
+      through held directories.
 - [ ] The same for the zones of the config root that `tadoru zone import` and
       `tadoru zone check` read: `zones::parts_in_root`, `parts_under`, `parts_of` and `text_of`.
       A swap there can hide an edit that the import then writes over.

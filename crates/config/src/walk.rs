@@ -653,6 +653,30 @@ mod os {
             rustix::fs::unlinkat(&self.held, name, AtFlags::empty())
                 .map_err(|errno| io(&shown, errno))
         }
+
+        /// Make `target` a hard link to `name` in this directory, without following a link at
+        /// `name`, and only where the link names `file`: the name is looked up again by the link,
+        /// so a file swapped in since `file` opened is unlinked again and refused.
+        pub(crate) fn link_to(
+            &self,
+            name: &OsStr,
+            file: &std::fs::File,
+            target: &Path,
+        ) -> Result<(), Refused> {
+            let shown = self.shown.join(name);
+            reached(&shown, Point::File);
+            rustix::fs::linkat(&self.held, name, rustix::fs::CWD, target, AtFlags::empty())
+                .map_err(|errno| io(&shown, errno))?;
+            let linked = rustix::fs::statat(rustix::fs::CWD, target, AtFlags::SYMLINK_NOFOLLOW);
+            let opened = rustix::fs::fstat(file);
+            match (linked, opened) {
+                (Ok(linked), Ok(opened)) if id(&linked) == id(&opened) => Ok(()),
+                _ => {
+                    let _ = rustix::fs::unlinkat(rustix::fs::CWD, target, AtFlags::empty());
+                    Err(Refused::Changed(shown))
+                }
+            }
+        }
     }
 
     /// The names of one held directory, as [`Directory::names`] lists them.
@@ -811,6 +835,18 @@ mod fallback {
             let path = self.shown.join(name);
             reached(&path, Point::File);
             std::fs::remove_file(&path).map_err(|error| io(&path, error))
+        }
+
+        /// Without a descriptor to compare, the link is made by the path.
+        pub(crate) fn link_to(
+            &self,
+            name: &OsStr,
+            _file: &std::fs::File,
+            target: &Path,
+        ) -> Result<(), Refused> {
+            let path = self.shown.join(name);
+            reached(&path, Point::File);
+            std::fs::hard_link(&path, target).map_err(|error| io(&path, error))
         }
     }
 
@@ -1151,5 +1187,36 @@ mod tests {
             std::fs::read(outside.join("records.zone")).unwrap(),
             b"outside\n"
         );
+    }
+
+    /// A hard link to a file whose name was given to another file after the open is refused and
+    /// taken away again, so the target never names an inode that nobody read. The file that came
+    /// in keeps its one name.
+    #[test]
+    fn a_link_to_a_file_replaced_after_its_open_is_refused() {
+        use std::os::unix::fs::MetadataExt as _;
+        let (dir, root, _) = tree();
+        let (held, name) = parent_of(&root, Path::new("zones/home/records.zone")).unwrap();
+        let file = held.open_file(&name).unwrap();
+        let source = root.join("zones/home/records.zone");
+        let _hooked = {
+            let source = source.clone();
+            hook(move |path, point| {
+                if point == Point::File && path == source {
+                    std::fs::remove_file(&source).unwrap();
+                    std::fs::write(&source, "inside\n").unwrap();
+                }
+            })
+        };
+        let target = dir.path().join("linked.zone");
+        match held.link_to(&name, &file, &target) {
+            Err(Refused::Changed(path)) => assert_eq!(path, source),
+            other => panic!("the link to another inode stood: {other:?}"),
+        }
+        assert!(
+            std::fs::symlink_metadata(&target).is_err(),
+            "the link is still there"
+        );
+        assert_eq!(std::fs::metadata(&source).unwrap().nlink(), 1);
     }
 }
