@@ -249,9 +249,11 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
   ask, because the App Router gives no hook for it.
 - Setup starts no session. The server sends no cookie and no forgery token after setup, so the
   setup page opens the login page.
-- `localStorage` holds one preference: the theme, which `next-themes` writes. The pause of polling
-  is in memory only, because ADR-003 and the storage scan keep the code of the console away from
-  web storage. A reload, a new range or a new device filter resumes the poll.
+- `localStorage` holds one preference: the theme, in the key `theme`. `themeStore` in `lib/theme.ts`
+  writes it, and `public/theme.js` reads it before the first paint. The storage scan allows that one
+  key in that one file (ADR-045). The pause of polling is in memory only, because ADR-003 and the
+  storage scan keep the rest of the console away from web storage. A reload, a new range or a new
+  device filter resumes the poll.
 
 ## Clusters
 

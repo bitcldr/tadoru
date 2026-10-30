@@ -1,7 +1,6 @@
 "use client"
 
 import { RiExpandUpDownLine, RiLogoutBoxRLine, RiPaletteLine, RiUserLine } from "@remixicon/react"
-import { useTheme } from "next-themes"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -22,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
+import { useTheme } from "@/contexts/theme"
 import { useLeaveGuard } from "@/contexts/unsaved"
 import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { logOut } from "@/lib/api/session"
@@ -29,6 +29,7 @@ import { failed } from "@/lib/feedback/toast"
 import { ACCOUNT_PATH } from "@/lib/navigation"
 import { sessionEnd } from "@/lib/session/end"
 import type { Session } from "@/lib/session/store"
+import { parseTheme } from "@/lib/theme"
 
 const THEMES = [
   { value: "light", label: "userMenu.themeLight" },
@@ -63,7 +64,7 @@ export function UserMenu({ session }: { session: Session }) {
   }
 
   const themeChoice = (
-    <DropdownMenuRadioGroup value={theme ?? "system"} onValueChange={(value: string) => setTheme(value)}>
+    <DropdownMenuRadioGroup value={theme} onValueChange={(value: string) => setTheme(parseTheme(value))}>
       {THEMES.map((item) => (
         <DropdownMenuRadioItem key={item.value} value={item.value}>
           {t(item.label)}

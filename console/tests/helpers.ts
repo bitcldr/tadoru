@@ -63,6 +63,25 @@ export function sourceFiles(folder: string = ROOT): string[] {
   })
 }
 
+// The one file that may use web storage, and its one use: the key "theme" of
+// localStorage (ADR-045.6). The file also names the type of the stand-in of
+// localStorage, which a test passes. The words can stand in a comment, so the
+// check skips comment lines and looks for code that reads them as names.
+const THEME_FILE = join("lib", "theme.ts")
+const THEME_KEY_USE = /\blocalStorage\.(getItem|setItem)\("theme"[,)]/g
+const THEME_STORAGE_TYPE = 'localStorage: Pick<Storage, "getItem" | "setItem">'
+
+// Whether the file at path, relative to the repository, uses
+// localStorage, sessionStorage or indexedDB against ADR-003.
+export function usesWebStorage(path: string, source: string): boolean {
+  let code = source
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("//"))
+    .join("\n")
+  if (path === THEME_FILE) code = code.replace(THEME_KEY_USE, "").replace(THEME_STORAGE_TYPE, "")
+  return /\b(localStorage|sessionStorage|indexedDB)\b/.test(code)
+}
+
 // A stub of fetch that answers only when the test calls answer. It keeps the
 // options of each call, so a test can read the abort signal.
 export function heldFetch(): { calls: Call[]; send: typeof fetch; answer: (response: Response) => void } {

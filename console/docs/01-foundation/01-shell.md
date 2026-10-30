@@ -129,8 +129,8 @@ blocks:
 
 - When its code loads, Sonner adds a `<style>` element with the styles of its toasts. This happens
   on every page, so toasts show without their styles.
-- `next-themes` adds a `<style>` element that stops transitions while the theme changes. The
-  provider asks for it with `disableTransitionOnChange`.
+- The theme library of that time added a `<style>` element that stops transitions while the theme
+  changes, when the provider asked for it with `disableTransitionOnChange`.
 - The default "not found" page of Next.js (`out/404.html` and `out/_not-found/index.html`) has a
   `<style>` element and four `style` attributes.
 - When the console fails, the default error page of Next.js adds a `<style>` element.
@@ -141,13 +141,15 @@ The maintainer chose the fix (ADR-017, ADR stands for architecture decision reco
   `out/csp-hashes.json` (task 12). The server adds it to the policy. The list also holds the
   SHA-256 of the empty string. Sonner adds its `<style>` element empty first, and adds the CSS text
   after, so the browser checks the empty element once.
-- The theme provider does not set `disableTransitionOnChange`.
+- The theme provider does not stop transitions during a switch. Since task 2 of
+  `06-single-page-app.md`, the provider is the console's own, in `contexts/theme.tsx`, and it adds
+  no `<style>` element.
 - `app/not-found.tsx`, `app/error.tsx` and `app/global-error.tsx` replace the default pages. They
   use Tailwind classes and i18next strings, with no inline style.
 
 A new scan of `out/` found no `<style>` element and no `style` attribute in the HTML. In the script
-files, only the `<style>` element of Sonner remains. The code of `next-themes` and React that can
-add a `<style>` element is still in the files, but the console does not call it.
+files, only the `<style>` element of Sonner remains. The code of React that can add a `<style>`
+element is still in the files, but the console does not call it.
 
 The sidebar sets its style properties from script after the page loads. The policy does not block
 a style that script sets this way, so the sidebar is not on the list.

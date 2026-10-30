@@ -17,7 +17,7 @@ import {
   subscribe,
   unreachable,
 } from "../../../lib/session/store.ts"
-import { ROOT, sourceFiles } from "../../helpers.ts"
+import { ROOT, sourceFiles, usesWebStorage } from "../../helpers.ts"
 
 const SESSION: Session = {
   identity: { id: "u-1", user: "alice", role: "admin" },
@@ -209,18 +209,11 @@ test("clear with an older generation keeps the newer session", () => {
 
 // ADR-003: the session lives in memory only. The scan covers the same tree
 // as the scan for fetch, because the session also reaches contexts/ and
-// components/. The words can stand in a comment, so the check looks for code
-// that reads them as names.
+// components/. The one exception is the key "theme" in lib/theme.ts.
 test("no code of the console uses localStorage, sessionStorage or indexedDB", () => {
   const files = sourceFiles().filter((path) => !path.endsWith(".d.ts"))
   assert.ok(files.length > 0, "the scan found no source files")
-  const users = files.filter((path) => {
-    const code = readFileSync(path, "utf8")
-      .split("\n")
-      .filter((line) => !line.trim().startsWith("//"))
-      .join("\n")
-    return /\b(localStorage|sessionStorage|indexedDB)\b/.test(code)
-  })
+  const users = files.filter((path) => usesWebStorage(relative(ROOT, path), readFileSync(path, "utf8")))
   assert.deepEqual(
     users.map((path) => relative(ROOT, path)),
     [],

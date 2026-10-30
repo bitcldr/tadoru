@@ -289,13 +289,17 @@ moment. The console replaces the library in a task on Next.js, before the router
   `@next/next/no-sync-scripts` refuses a script that blocks the page. One scoped
   `eslint-disable-next-line` turns it off for that line, with the reason "the theme must apply
   before the first paint". The line goes with Next.js.
-- `contexts/theme.tsx` (about 60 lines) gives `useTheme()` with `theme` and `setTheme`, for the
-  user menu. It writes the key, sets the class, and follows a change of the system theme. The
-  rules, such as which class a choice gives, are in `lib/theme.ts`, with a test.
+- `lib/theme.ts` holds the rules, such as which class a choice gives, and `themeStore`. The store
+  reads and writes the key, keeps in memory a choice that the browser refuses to store, sets the
+  class, and tells its listeners after a choice, a choice in another tab, or a change of the
+  system theme. It takes the parts of `window` that it uses, so a test in Node stands in for them.
+- `contexts/theme.tsx` is a thin hook over the store. `useTheme()` gives `theme` and `setTheme`,
+  for the user menu. The provider sets the class only after a change, because `public/theme.js`
+  has set it before the first paint. It does not stop transitions during a switch.
 - The theme is a preference, not a secret, so ADR-003 allows it in `localStorage`, as now. The scan
-  for web storage gets one exception: the exact path `contexts/theme.tsx`, and in it only the key
-  `theme`. A test of the scan fails on another key in that file, or on web storage in any other
-  file. `public/` is outside the scan.
+  for web storage gets one exception: the exact path `lib/theme.ts`. In it, only the key `theme`
+  and the type of the stand-in of `localStorage` are allowed. A test of the scan fails on another
+  key in that file, or on web storage in any other file. `public/` is outside the scan.
 - The provider adds no `<style>` element, so ADR-017.3 holds.
 
 ### Fonts
@@ -388,7 +392,7 @@ numbers in parentheses are the estimated changed lines, tests included.
 
 - [x] Wrap the navigation of Next.js in `components/nav/link.tsx` and `hooks/use-nav.ts`, and move
       the 29 files onto them. No change of behavior. (about 200)
-- [ ] Replace `next-themes` with `contexts/theme.tsx`, `lib/theme.ts` and `public/theme.js`, still
+- [x] Replace `next-themes` with `contexts/theme.tsx`, `lib/theme.ts` and `public/theme.js`, still
       on Next.js, with the scoped exception of the storage scan and its test. (about 220)
 - [ ] Move the two layouts, the "not found" page and the error page into `components/`, still on
       Next.js. The page files of `app/` render them. No change of behavior. (about 200)
