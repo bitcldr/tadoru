@@ -76,6 +76,22 @@ pub(super) fn waiting() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     (dir, manager, live)
 }
 
+/// Turn `lab.test` off or on through a generation, as an edit of its `zone.toml` does.
+pub(super) fn switch_lab(manager: &ConfigManager, enabled: bool, now: i64) {
+    generation(
+        manager,
+        &format!("switch-lab-{enabled}-{now}"),
+        Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/lab-test/zone.toml"),
+            content: format!(
+                "name = \"lab.test\"\nkind = \"primary\"\nserial = \"increment\"\n\
+                 enabled = {enabled}\n"
+            ),
+        },
+        now,
+    );
+}
+
 /// A start of `example.test`, which has a journal from an update, with its row moved ahead of it
 /// by hand, so the start makes it wait. Where `frozen`, the zone is frozen before the start.
 pub(super) fn example_waiting(frozen: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
@@ -170,6 +186,69 @@ fn a_move_whose_zone_is_at_its_row_lifts_its_wait() {
             assert_eq!(stop_in(&live, "lab-test"), Some(None));
             assert_eq!(lab_transactions(&dir), []);
         }
+    }
+}
+
+/// A waiting zone that a generation turns off waits `Off`, and the queue does no work for it,
+/// tick after tick (R-W8-005). The control: the generation that turns it on again makes the queue
+/// take it at its next run.
+#[test]
+fn a_waiting_zone_turned_off_takes_no_work_of_the_queue() {
+    let (_dir, manager, _live) = waiting();
+    switch_lab(&manager, false, NOW + 120);
+    for at in 0..3 {
+        assert_eq!(manager.run_serial_moves(NOW + 130 + at), [], "tick {at}");
+    }
+    assert!(manager.witness_wait_of(&lab()).is_some());
+    switch_lab(&manager, true, NOW + 140);
+    let moved = manager.run_serial_moves(NOW + 150);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+}
+
+/// A frozen zone behind its row waits `Frozen`, which the queue skips. A thaw that lands turns the
+/// wait into a move, and the zone stays stopped through the publish of the thaw, so no answer comes
+/// from it unjudged (R-W8A-007). The control: before the thaw, the queue takes nothing.
+#[test]
+fn a_thaw_of_a_frozen_waiting_zone_wakes_its_move() {
+    let (_dir, manager, live) = example_waiting(true);
+    assert_eq!(manager.run_serial_moves(NOW + 110), []);
+    manager
+        .thaw(
+            &example(),
+            crate::command::tests::id("thaw-1"),
+            crate::command::tests::by_hand(),
+            NOW + 120,
+            crate::command::ThawSerial::AsWritten,
+        )
+        .unwrap();
+    assert!(stop_in(&live, "example-test").unwrap().is_some());
+    let moved = manager.run_serial_moves(NOW + 150);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(
+        !matches!(&moved[0].1, MoveOutcome::Waits(reason) if reason.contains("frozen")),
+        "{moved:?}"
+    );
+}
+
+/// A waiting zone that another stop of this process holds gets no journal made again: the checks
+/// come before the repair of a missing journal (R-W8A-002). The control: the same zone with no
+/// other stop gets its missing journal made again before its move.
+#[test]
+fn a_stopped_waiting_zone_gets_no_journal_made_again() {
+    for stopped in [true, false] {
+        let (dir, manager, _live) = example_waiting_with(false, true);
+        if stopped {
+            manager.stop_zone(&example(), "a test stops the zone");
+        }
+        let path = journal(&dir);
+        std::fs::remove_file(&path).unwrap();
+        let moved = manager.run_serial_moves(NOW + 150);
+        assert_eq!(
+            matches!(moved[0].1, MoveOutcome::Stopped(_)),
+            stopped,
+            "{moved:?}"
+        );
+        assert_eq!(path.exists(), !stopped, "{moved:?}");
     }
 }
 
