@@ -17,6 +17,11 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" suppressHydrationWarning className={cn(atkinson.variable, atkinsonMono.variable)}>
+      <head>
+        {/* public/theme.js sets the theme class on <html>. It is a file, so the policy needs no hash. */}
+        {/* eslint-disable-next-line @next/next/no-sync-scripts -- the theme must apply before the first paint */}
+        <script src="/theme.js" />
+      </head>
       <body>
         <Providers>{children}</Providers>
       </body>
