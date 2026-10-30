@@ -321,8 +321,9 @@ impl ConfigManager {
                      tadoru zone thaw {id}, then roll back"
                 )
             };
-            let running = self.generations.directory(current).join(crate::zones::DIR);
-            let unlisted = |error: std::io::Error| {
+            let generation = self.generations.directory(current);
+            let running = generation.join(crate::zones::DIR);
+            let unlisted = |error: ConfigError| {
                 CommandError::Invalid(ConfigError::invalid(
                     &running,
                     "zones",
@@ -335,21 +336,27 @@ impl ConfigManager {
             };
             let mut ids: std::collections::BTreeSet<zone::ZoneId> =
                 files.keys().filter_map(|path| zone_of(path)).collect();
-            match std::fs::read_dir(&running) {
-                Ok(entries) => {
-                    for entry in entries {
-                        let entry = entry.map_err(unlisted)?;
-                        if let Some(id) = entry
-                            .file_name()
+            // Through held directories, and `zones` looked at again once listed, so a link or a
+            // directory swapped in at `zones` cannot hide a frozen zone of the running revision.
+            // Found by review of the walk through held directories.
+            let listed = |refused: crate::walk::Refused| unlisted(refused.into_config("zones"));
+            let zones_name = std::ffi::OsStr::new(crate::zones::DIR);
+            let top = crate::walk::Directory::root(&generation).map_err(listed)?;
+            match top.open(zones_name) {
+                Ok(zones) => {
+                    for name in zones.names().map_err(listed)? {
+                        if let Some(id) = name
+                            .map_err(listed)?
                             .to_str()
                             .and_then(|name| zone::ZoneId::new(name).ok())
                         {
                             ids.insert(id);
                         }
                     }
+                    zones.still_named(&top, zones_name).map_err(listed)?;
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(unlisted(error)),
+                Err(crate::walk::Refused::Missing(_)) => {}
+                Err(refused) => return Err(listed(refused)),
             }
             for id in ids {
                 match self.files_held(&id) {
@@ -876,5 +883,29 @@ mod held_tests {
             };
             assert!(error.contains(said), "{point:?}: {error}");
         }
+    }
+
+    /// A rollback with no record of the running revision lists the zones of the running
+    /// generation through held directories, so its `zones` swapped for a link to an empty
+    /// directory refuses the rollback rather than hide a frozen zone. The listing by path followed
+    /// the link, found no zone and let the rollback through. Without the link the same check
+    /// passes, for no zone of this revision is frozen.
+    #[test]
+    fn a_blind_rollback_refuses_a_zones_directory_that_is_a_link() {
+        let (dir, manager, _id) = with_a_zone();
+        let current = manager.generations.current().unwrap().unwrap();
+        let none = crate::generation::FileSet::new();
+        manager.check_rollback(None, current, &none).unwrap();
+
+        let zones = manager.generations.directory(current).join("zones");
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        std::fs::rename(&zones, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&empty, &zones).unwrap();
+        let error = manager
+            .check_rollback(None, current, &none)
+            .expect_err("a link hid the zones")
+            .to_string();
+        assert!(error.contains("symbolic link"), "{error}");
     }
 }

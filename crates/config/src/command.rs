@@ -428,6 +428,9 @@ mod freeze;
 pub(crate) mod hand_edit;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod held_generation;
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_projection;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1047,29 +1050,26 @@ impl ConfigManager {
     ) -> Result<FileSet, CommandError> {
         let directory = self.generations.directory(record.revision);
         let inside = Path::new(crate::zones::DIR).join(id.as_str());
-        // Each directory on the way, before anything is read: a link in place of `zones` or of
-        // the zone's own directory would be followed by the reads below, and the walk of the
-        // whole set refuses one. Review found the reader following it.
-        for step in [Path::new(crate::zones::DIR), inside.as_path()] {
-            let path = directory.join(step);
-            match std::fs::symlink_metadata(&path) {
-                Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(CommandError::Invalid(ConfigError::invalid(
-                        &path,
-                        "configuration",
-                        "is a symbolic link. A configuration file is one this server \
-                         wrote or a person edited in place, not a pointer somewhere else",
-                    )));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(error) => {
-                    return Err(CommandError::Invalid(ConfigError::unreadable(
-                        &path, &error,
-                    )));
-                }
+        // The directory of the zone, each step opened relative to the one before it with no link
+        // followed. A link in place of `zones` or of the zone's own directory would be followed by
+        // reads by the path, and the walk of the whole set refuses one. Review found the reader
+        // following it, and the plan pass of the walk through held directories the window
+        // between a look at each step and the reads by path.
+        let zones_name = std::ffi::OsStr::new(crate::zones::DIR);
+        let zone_name = std::ffi::OsStr::new(id.as_str());
+        let opened = crate::walk::Directory::root(&directory).and_then(|top| {
+            let zones = top.open(zones_name)?;
+            let zone = zones.open(zone_name)?;
+            Ok((top, zones, zone))
+        });
+        let chain = match opened {
+            Ok(chain) => Some(chain),
+            Err(crate::walk::Refused::Missing(_)) => None,
+            Err(refused) => {
+                return Err(CommandError::Invalid(refused.into_config("configuration")));
             }
-        }
+        };
+        let held = chain.as_ref().map(|(_, _, zone)| zone);
         let mut files = FileSet::new();
         for entry in &record.manifest {
             let path: PathBuf = entry.path.components().collect();
@@ -1078,27 +1078,27 @@ impl ConfigManager {
             if !of_this_zone || crate::watcher::skipped(&path).is_some() {
                 continue;
             }
-            let contents = read_recorded(&directory, entry).map_err(CommandError::Invalid)?;
+            let read = match (&held, path.file_name()) {
+                (Some(held), Some(name)) => held
+                    .read_file(name, max_bytes_of(&path))
+                    .map_err(|refused| refused.into_config("configuration"))
+                    .and_then(|contents| held_to_record(&directory.join(&path), contents, entry)),
+                _ => read_recorded(&directory, entry),
+            };
+            let contents = read.map_err(CommandError::Invalid)?;
             let scope = scope_of(&path);
             files.insert(path, (contents, scope));
         }
         // The directory once, for a file that is there and not recorded: a generation nobody
         // recorded, which `verify` refuses as well.
-        let on_disk = directory.join(&inside);
-        let entries = match std::fs::read_dir(&on_disk) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(files),
-            Err(error) => {
-                return Err(CommandError::Invalid(ConfigError::unreadable(
-                    &on_disk, &error,
-                )));
-            }
+        let Some((top, zones, held)) = &chain else {
+            return Ok(files);
         };
-        for entry in entries {
-            let entry = entry.map_err(|error| {
-                CommandError::Invalid(ConfigError::unreadable(&on_disk, &error))
-            })?;
-            let path = inside.join(entry.file_name());
+        let unlisted = |refused: crate::walk::Refused| {
+            CommandError::Invalid(refused.into_config("generation"))
+        };
+        for name in held.names().map_err(unlisted)? {
+            let path = inside.join(name.map_err(unlisted)?);
             if crate::watcher::skipped(&path).is_some() || files.contains_key(&path) {
                 continue;
             }
@@ -1108,6 +1108,11 @@ impl ConfigManager {
                 "is in the generation and not in what was recorded for it",
             )));
         }
+        // The names still name the directories that were read: a zone directory replaced after
+        // its open was answered from the one moved away. Found by review of the walk through held
+        // directories.
+        held.still_named(zones, zone_name).map_err(unlisted)?;
+        zones.still_named(top, zones_name).map_err(unlisted)?;
         Ok(files)
     }
 
@@ -2408,7 +2413,8 @@ impl ConfigManager {
         // The parent's apex comes from its generation, because the config root can already hold
         // the edit. Only bytes with the digest of its manifest count. Review found a file
         // rewritten on the disk that hid a new apex.
-        let path = self.generations.directory(parent.revision).join(&meta);
+        let generation = self.generations.directory(parent.revision);
+        let path = generation.join(&meta);
         let unverified = |problem: String| {
             UnverifiedParent(CommandError::Invalid(ConfigError::invalid(
                 &path,
@@ -2416,7 +2422,10 @@ impl ConfigManager {
                 problem,
             )))
         };
-        let bytes = std::fs::read(&path).map_err(|error| {
+        // Through held directories, bounded, and without waiting on a pipe.
+        let read = crate::walk::read_below(&generation, &meta, max_bytes_of(&meta));
+        let bytes = read.map_err(|refused| {
+            let error = refused.into_config("generation").problem;
             unverified(format!(
                 "the zone.toml of the running generation of zone {zone} cannot be read: {error}. \
                  Give the server read access to it, or look at the disk, then submit the change \
@@ -2600,12 +2609,12 @@ impl ConfigManager {
         let Some(revision) = current else {
             return tadoru_core::NegativeAnchors::default();
         };
-        let path = self
-            .generations
-            .directory(revision)
-            .join(crate::server::FILE);
-        std::fs::read_to_string(&path)
+        let generation = self.generations.directory(revision);
+        let path = generation.join(crate::server::FILE);
+        let file = std::path::Path::new(crate::server::FILE);
+        crate::walk::read_below(&generation, file, max_bytes_of(file))
             .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| toml::from_str::<crate::raw::Server>(&text).ok())
             .and_then(|raw| crate::server::Server::validate(raw, &path).ok())
             .map(|server| server.negative_anchors().clone())
@@ -3034,10 +3043,20 @@ fn read_recorded(
     entry: &crate::generation::FileEntry,
 ) -> Result<Vec<u8>, ConfigError> {
     let path = source.join(&entry.path);
-    let contents = read_regular(&path, max_bytes_of(&entry.path))?;
+    let contents = crate::walk::read_below(source, &entry.path, max_bytes_of(&entry.path))
+        .map_err(|refused| refused.into_config("configuration"))?;
+    held_to_record(&path, contents, entry)
+}
+
+/// `contents`, read from `path`, where they are the bytes that `entry` records.
+fn held_to_record(
+    path: &std::path::Path,
+    contents: Vec<u8>,
+    entry: &crate::generation::FileEntry,
+) -> Result<Vec<u8>, ConfigError> {
     if crate::generation::digest_of(&contents) != entry.digest {
         return Err(ConfigError::invalid(
-            &path,
+            path,
             "generation",
             "does not match what was recorded for it",
         ));
