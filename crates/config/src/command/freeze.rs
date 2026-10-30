@@ -1035,12 +1035,16 @@ impl<'m> Waiting<'m> {
                     frozen.files.insert(inside.to_path_buf(), *digest);
                 }
                 let meta = directory.join(crate::zones::META);
-                frozen.apex = std::fs::read(self.directory.join(&meta))
-                    .ok()
-                    .filter(|bytes| {
-                        self.files.get(&meta) == Some(&crate::generation::digest_of(bytes))
-                    })
-                    .and_then(|bytes| apex_of(&bytes));
+                // Through held directories and bounded, so a pipe in the generation cannot hold
+                // the pass and a link there leads nowhere. Found by review of the walk through held
+                // directories.
+                frozen.apex =
+                    crate::walk::read_below(&self.directory, &meta, crate::max_bytes_of(&meta))
+                        .ok()
+                        .filter(|bytes| {
+                            self.files.get(&meta) == Some(&crate::generation::digest_of(bytes))
+                        })
+                        .and_then(|bytes| apex_of(&bytes));
                 sources.push(frozen);
             }
             self.sources = Some(sources);

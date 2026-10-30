@@ -11403,6 +11403,52 @@ pub(super) mod tests {
         assert!(error.contains("symbolic link"), "{error}");
     }
 
+    /// A pass that asks where a new zone came from reads the `zone.toml` of each frozen zone of
+    /// the running generation through held directories and to its bound, so a pipe in its place
+    /// does not hold the pass. The read by the path waited on the pipe for a writer, holding the
+    /// lock of the applier. The new zone names the apex of the frozen one, so with the
+    /// `zone.toml` read it waits as that zone moved there and makes no command, and with a pipe
+    /// there nothing names that apex, so it is a command: the answer comes from the read.
+    #[test]
+    fn a_pass_does_not_wait_on_a_pipe_for_the_zone_toml_of_a_frozen_zone() {
+        for piped in [false, true] {
+            let (dir, manager, _live, _frozen) = frozen_serving();
+            let revision = manager.generations.current().unwrap().unwrap();
+            let meta = manager
+                .generations
+                .directory(revision)
+                .join("zones/example-test/zone.toml");
+            if piped {
+                std::fs::remove_file(&meta).unwrap();
+                let made = std::process::Command::new("mkfifo")
+                    .arg(&meta)
+                    .status()
+                    .expect("mkfifo runs on every Unix");
+                assert!(made.success(), "mkfifo said {made}");
+            }
+            let new = dir.path().join("config/zones/new-test");
+            std::fs::create_dir(&new).unwrap();
+            std::fs::write(new.join("zone.toml"), "name = \"example.test\"\n").unwrap();
+            std::fs::write(new.join("records.zone"), records_at(1, "; new\n")).unwrap();
+
+            let (sent, got) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let reconciler = crate::watcher::Reconciler::new(Arc::new(manager));
+                let done = reconciler.reconcile(500).map_err(|error| error.to_string());
+                let _ = sent.send(done);
+                drop(dir);
+            });
+            let done = got
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("the pass waited on the pipe")
+                .expect("the pass ends");
+            // A new zone that waits makes no command. One that does not is a command, applied or
+            // refused.
+            let commands = done.applied.len() + done.refused.len();
+            assert_eq!(commands > 0, piped, "piped {piped}: {done:?}");
+        }
+    }
+
     /// The `records.zone` of `example-test` in the config root.
     fn root_records(dir: &tempfile::TempDir) -> std::path::PathBuf {
         dir.path().join("config/zones/example-test/records.zone")

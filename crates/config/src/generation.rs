@@ -599,10 +599,29 @@ impl Generations {
 
         let directory = self.directory(restoring.revision);
         let mut files = FileSet::new();
+        // Read again through held directories, each file to its recorded length and held to its
+        // recorded hash, because the check above read the files once and they can change before
+        // this reads them. A read by the path followed a link swapped in since and waited on a
+        // pipe. Found by review of the walk through held directories.
         for entry in &restoring.manifest {
             let path = directory.join(&entry.path);
-            let contents =
-                std::fs::read(&path).map_err(|error| ConfigError::unreadable(&path, &error))?;
+            let contents = crate::walk::read_below(&directory, &entry.path, entry.bytes).map_err(
+                |refused| match refused {
+                    crate::walk::Refused::TooLarge { path, limit } => ConfigError::invalid(
+                        &path,
+                        "generation",
+                        format!("is longer than the {limit} bytes the generation says"),
+                    ),
+                    other => other.into_config("generation"),
+                },
+            )?;
+            if digest_of(&contents) != entry.digest {
+                return Err(ConfigError::invalid(
+                    &path,
+                    "generation",
+                    "does not match the hash the generation recorded",
+                ));
+            }
             files.insert(entry.path.clone(), (contents, entry.scope));
         }
 
@@ -994,74 +1013,116 @@ fn usable_directory(path: &Path) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Refuse a link at any level between a generation's directory and one of its
-/// files.
+/// Check every file in a generation against its manifest.
 ///
-/// Checking only the last component leaves the levels above it. A generation
-/// whose `zones` is a link into another revision verifies, and then pruning
-/// deletes the revision the files are really in, because a link is not counted
-/// as a revision.
-fn no_links_below(directory: &Path, relative: &Path) -> Result<(), ConfigError> {
-    let mut level = directory.to_path_buf();
-    // The last component is the file, which the caller checks itself.
-    let mut components: Vec<_> = relative.components().collect();
-    components.pop();
-
-    for component in components {
-        level.push(component);
-        let metadata = std::fs::symlink_metadata(&level)
-            .map_err(|error| ConfigError::unreadable(&level, &error))?;
-        if metadata.file_type().is_symlink() {
+/// One walk of the directory, the walk the loader uses, through held directories with no link
+/// followed at any step. Each file it reads is held to its entry as it is read: the length, then
+/// the hash, because a file that is the right length and the wrong content is the failure that
+/// matters. So what is checked is what was read, once. A check of each entry first and a walk of
+/// the names after it read two snapshots, and a directory replaced between them by one with the
+/// same names and other bytes passed both. Found by review of the walk through held directories.
+fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigError> {
+    // One entry for each path. A map of them took the last of two entries for one path, so a
+    // wrong entry followed by a right one verified. Found by review of the walk through held
+    // directories.
+    let mut recorded: BTreeMap<&Path, (usize, &FileEntry)> = BTreeMap::new();
+    for (index, entry) in generation.manifest.iter().enumerate() {
+        if recorded
+            .insert(entry.path.as_path(), (index, entry))
+            .is_some()
+        {
             return Err(ConfigError::invalid(
-                &level,
+                &directory.join(&entry.path),
                 "generation",
-                "is a symbolic link, so what is under it is not this generation's",
+                "is recorded twice in what was recorded for the generation",
             ));
         }
     }
-    Ok(())
-}
-
-/// Check every file in a generation against its manifest.
-///
-/// The length first, because it is one `stat` and it catches the common
-/// failure. Then the hash, because a file that is the right length and the
-/// wrong content is the failure that matters.
-fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigError> {
-    for entry in &generation.manifest {
-        let path = directory.join(&entry.path);
-        // Every component below the generation's own directory, not only the
-        // last one. A `zones` that is a link to another revision's `zones`
-        // verifies perfectly and leaves `prune` free to delete the revision the
-        // files actually live in, because `revisions` never saw a link.
-        // Found by review.
-        no_links_below(directory, &entry.path)?;
-
-        // `symlink_metadata`, so a link standing where a file should be is
-        // caught rather than followed to something the right length elsewhere.
-        let metadata = std::fs::symlink_metadata(&path)
-            .map_err(|error| ConfigError::unreadable(&path, &error))?;
-        if !metadata.is_file() {
-            return Err(ConfigError::invalid(
-                &path,
-                "generation",
-                "is not a regular file",
-            ));
+    let into = |refused: crate::walk::Refused| match refused {
+        crate::walk::Refused::TooLarge { path, limit } => ConfigError::invalid(
+            &path,
+            "generation",
+            format!("is longer than the {limit} bytes the generation says"),
+        ),
+        other => other.into_config("generation"),
+    };
+    // The entries under a name that the walk skips, which an older build recorded
+    // (`04-command-write-path.md`). The walk never reads them, so their directories are held, and
+    // their times taken, before the walk, and each is read from its held directory after it. The
+    // times of those directories and of the root are looked at once all is read, so a file
+    // renamed over another in them between the walk and these reads stops the check: the bytes
+    // it holds must have stood together. Found by review of the walk through held directories.
+    let top = crate::walk::Directory::root(directory).map_err(into)?;
+    drop(top.names().map_err(into)?);
+    let mut skipped = Vec::new();
+    for entry in generation
+        .manifest
+        .iter()
+        .filter(|entry| crate::watcher::skipped(&entry.path).is_some())
+    {
+        match crate::walk::parent_of(directory, &entry.path) {
+            Ok((held, name)) => {
+                drop(held.names().map_err(into)?);
+                skipped.push((held, name, entry));
+            }
+            Err(crate::walk::Refused::Missing(_)) => {}
+            Err(refused) => return Err(into(refused)),
         }
-        if metadata.len() != entry.bytes {
+    }
+    let mut seen = BTreeSet::new();
+    let mut wrong: Option<(usize, ConfigError)> = None;
+    // A file the manifest does not name. In order, as the set had them, so the refusal names the
+    // lowest path rather than the first the directory happened to list. Review found the order
+    // lost. Checking only the entries said nothing about a file somebody added, while what the
+    // server loads is the whole directory, so an extra file makes it a set nobody recorded.
+    let mut extra = BTreeSet::new();
+    // The names alone are kept, one file held at a time, so the check of a generation at
+    // `MAX_TOTAL_BYTES` does not hold the generation whole.
+    crate::command::walk_set(directory, |path, contents, _| {
+        let Some(&(index, entry)) = recorded.get(path.as_path()) else {
+            extra.insert(path);
+            return Ok(());
+        };
+        let at = directory.join(&path);
+        let problem = if contents.len() as u64 != entry.bytes {
+            Some(format!(
+                "is {} bytes and the generation says {}",
+                contents.len(),
+                entry.bytes
+            ))
+        } else if digest_of(&contents) != entry.digest {
+            Some(String::from(
+                "does not match the hash the generation recorded",
+            ))
+        } else {
+            None
+        };
+        // The first entry of the manifest that is wrong, as the check entry by entry named it.
+        if let Some(problem) = problem
+            && wrong.as_ref().is_none_or(|(first, _)| index < *first)
+        {
+            wrong = Some((index, ConfigError::invalid(&at, "generation", problem)));
+        }
+        seen.insert(path);
+        Ok(())
+    })?;
+    if let Some((_, error)) = wrong {
+        return Err(error);
+    }
+    for (held, name, entry) in &skipped {
+        let path = directory.join(&entry.path);
+        let contents = held.read_file(name, entry.bytes).map_err(into)?;
+        if contents.len() as u64 != entry.bytes {
             return Err(ConfigError::invalid(
                 &path,
                 "generation",
                 format!(
                     "is {} bytes and the generation says {}",
-                    metadata.len(),
+                    contents.len(),
                     entry.bytes
                 ),
             ));
         }
-
-        let contents =
-            std::fs::read(&path).map_err(|error| ConfigError::unreadable(&path, &error))?;
         if digest_of(&contents) != entry.digest {
             return Err(ConfigError::invalid(
                 &path,
@@ -1069,36 +1130,30 @@ fn verify(directory: &Path, generation: &ConfigGeneration) -> Result<(), ConfigE
                 "does not match the hash the generation recorded",
             ));
         }
+        seen.insert(entry.path.clone());
     }
-
-    // And nothing the manifest does not name. Checking only the entries said nothing
-    // about a file somebody added, while what the server loads is the whole directory:
-    // a file that means nothing to this build and something to the next one could
-    // become configuration without any command adopting it. A generation is the whole
-    // file set, so an extra file makes it a set nobody recorded. Found by review.
-    let recorded: std::collections::BTreeSet<&Path> = generation
+    for (held, _, _) in &skipped {
+        held.still_listed().map_err(into)?;
+    }
+    top.still_listed().map_err(into)?;
+    // An entry that nothing met is a file that is gone.
+    if let Some(entry) = generation
         .manifest
         .iter()
-        .map(|entry| entry.path.as_path())
-        .collect();
-    // The same walk the loader uses, so what this checks and what the server reads are
-    // the same set of files. The names alone are kept, one file read at a time, so the check
-    // of a generation at `MAX_TOTAL_BYTES` does not hold the generation whole. In order, as the
-    // set had them, so the refusal names the lowest path rather than the first the directory
-    // happened to list. Review found the order lost.
-    let mut paths = std::collections::BTreeSet::new();
-    crate::command::walk_set(directory, |path, _, _| {
-        paths.insert(path);
-        Ok(())
-    })?;
-    for path in &paths {
-        if !recorded.contains(path.as_path()) {
-            return Err(ConfigError::invalid(
-                &directory.join(path),
-                "generation",
-                "is in the generation and not in what was recorded for it",
-            ));
-        }
+        .find(|entry| !seen.contains(&entry.path))
+    {
+        return Err(ConfigError::invalid(
+            &directory.join(&entry.path),
+            "generation",
+            "is in what was recorded for the generation and not in the generation",
+        ));
+    }
+    if let Some(path) = extra.first() {
+        return Err(ConfigError::invalid(
+            &directory.join(path),
+            "generation",
+            "is in the generation and not in what was recorded for it",
+        ));
     }
     Ok(())
 }
@@ -1125,36 +1180,42 @@ fn links_between_generations(path: &Path) -> bool {
 /// read-back of the stage checks every file either way.
 fn link_unchanged(parent: &Path, path: &Path, target: &Path, contents: &[u8]) -> bool {
     // The directory of the parent and every level below it must be a plain directory, or the link
-    // would reach a file outside the store, as `verify` refuses for a generation of its own. The
-    // stage holds the lock of the state root, in directories this server made, so a swap between
-    // this look and the link is a second writer with the server's own user, as the walk of a config
-    // root takes it.
-    let is_directory = std::fs::symlink_metadata(parent).is_ok_and(|found| found.is_dir());
-    if !is_directory || no_links_below(parent, path).is_err() {
-        return false;
-    }
-    let source = parent.join(path);
-    let Ok(metadata) = std::fs::symlink_metadata(&source) else {
+    // would reach a file outside the store, as `verify` refuses for a generation of its own. Each
+    // level opens relative to the one before it with no link followed, and the file opens without
+    // waiting on a pipe, so no swap between a look and the open is followed. The link names the
+    // file again, so it is checked to be the file that was opened and read.
+    let Ok((held, name)) = crate::walk::parent_of(parent, path) else {
         return false;
     };
-    if !metadata.is_file()
-        || metadata.len() != contents.len() as u64
+    let Ok(file) = held.open_file(&name) else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if metadata.len() != contents.len() as u64
         || !as_a_copy_would_be(&metadata, target)
-        || has_access_acl(&source)
+        || has_access_acl(&file)
         || target.parent().is_none_or(has_default_acl)
     {
         return false;
     }
-    match std::fs::read(&source) {
-        Ok(held) if held == contents => match std::fs::hard_link(&source, target) {
-            Ok(()) => true,
-            // A store on a filesystem that takes no link copies every time, and this says why.
-            Err(error) => {
-                tracing::debug!(path = %source.display(), "a copy rather than a link: {error}");
-                false
-            }
-        },
-        _ => false,
+    let source = parent.join(path);
+    let Ok(read) = file.try_clone().map_err(|_| ()).and_then(|copy| {
+        crate::walk::read_bounded(copy, &source, contents.len() as u64).map_err(|_| ())
+    }) else {
+        return false;
+    };
+    if read != contents {
+        return false;
+    }
+    match held.link_to(&name, &file, target) {
+        Ok(()) => true,
+        // A store on a filesystem that takes no link copies every time, and this says why.
+        Err(refused) => {
+            tracing::debug!(path = %source.display(), "a copy rather than a link: {refused:?}");
+            false
+        }
     }
 }
 
@@ -1186,8 +1247,8 @@ fn as_a_copy_would_be(_: &std::fs::Metadata, _: &Path) -> bool {
 /// do not show its named entries, and a link would carry them into the next generation, where a
 /// copy gets the ACL of its directory. So a file with one is copied. Review found the ACL carried
 /// by a link.
-fn has_access_acl(path: &Path) -> bool {
-    has_acl(path, "system.posix_acl_access")
+fn has_access_acl(file: &std::fs::File) -> bool {
+    has_acl_of(file, "system.posix_acl_access")
 }
 
 /// Whether a directory has a default ACL, which a file copied into it takes and a link does not.
@@ -1197,8 +1258,23 @@ fn has_default_acl(directory: &Path) -> bool {
     has_acl(directory, "system.posix_acl_default")
 }
 
-/// Whether `path` holds the ACL attribute `name`. An error other than "no such attribute" or "not
-/// supported here" counts as one, so a doubt is a copy.
+/// Whether the open `file` holds the ACL attribute `name`. An error other than "no such attribute"
+/// or "not supported here" counts as one, so a doubt is a copy.
+#[cfg(target_os = "linux")]
+fn has_acl_of(file: &std::fs::File, name: &str) -> bool {
+    !matches!(
+        rustix::fs::fgetxattr(file, name, &mut [0_u8; 0][..]),
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP)
+    )
+}
+
+/// [`has_acl_of`] where the ACL is not read ([`has_acl`]).
+#[cfg(not(target_os = "linux"))]
+fn has_acl_of(_: &std::fs::File, _: &str) -> bool {
+    false
+}
+
+/// Whether `path` holds the ACL attribute `name`, by the path, for a directory this process made.
 #[cfg(target_os = "linux")]
 fn has_acl(path: &Path, name: &str) -> bool {
     !matches!(
@@ -1657,7 +1733,8 @@ mod tests {
     /// Whether a store links nothing here, by design: its directory gives each file an ACL. Said on
     /// standard error, so a test that stops for it is not silent.
     fn links_nothing(store: &Generations) -> bool {
-        let gives_an_acl = has_access_acl(&store.directory(1).join(ZONE));
+        let gives_an_acl =
+            has_access_acl(&std::fs::File::open(store.directory(1).join(ZONE)).unwrap());
         if gives_an_acl {
             eprintln!("the temporary directory gives each file an ACL, so nothing links here");
         }
@@ -1799,7 +1876,7 @@ mod tests {
             }
             other => other.unwrap(),
         }
-        assert!(has_access_acl(&granted));
+        assert!(has_access_acl(&std::fs::File::open(&granted).unwrap()));
 
         staged(&store, 2, Some(1), &with_zone("2", &zone));
         // A copy, and not what ACL it has: a default ACL on the temporary directory gives the copy
@@ -2321,6 +2398,102 @@ mod tests {
         assert_eq!(staged.generation().parent_revision, Some(2));
     }
 
+    /// A rollback reads the old generation again after its check through held directories, so a
+    /// file swapped for a pipe between the check and the read is refused at once. The read by the
+    /// path waited on the pipe for a writer. The pipe comes at the second open of the file, which
+    /// is the read of the rollback: the first is the check.
+    #[cfg(unix)]
+    #[test]
+    fn a_rollback_does_not_wait_on_a_pipe_swapped_in_after_its_check() {
+        let (dir, store) = store();
+        let recorded = make(&store, 2);
+        let file = store.directory(1).join("node.toml");
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut opens = 0;
+            let _hooked = crate::walk::hook(move |path, point| {
+                if point == crate::walk::Point::File && path == file {
+                    opens += 1;
+                    if opens == 2 {
+                        std::fs::remove_file(&file).unwrap();
+                        let made = std::process::Command::new("mkfifo")
+                            .arg(&file)
+                            .status()
+                            .expect("mkfifo runs on every Unix");
+                        assert!(made.success(), "mkfifo said {made}");
+                    }
+                }
+            });
+            let done = store.rollback(3, &recorded[1], &recorded[0]);
+            let _ = sent.send(done.map(|_| ()).map_err(|error| error.to_string()));
+            drop(dir);
+        });
+        let done = got
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the rollback waited on the pipe");
+        let error = done.expect_err("a pipe is no file to roll back to");
+        assert!(
+            error.contains("node.toml") && error.contains("not a regular file"),
+            "{error}"
+        );
+    }
+
+    /// A file of the old generation that grows between the check of a rollback and its read is
+    /// refused by its recorded length, and the message says so.
+    #[cfg(unix)]
+    #[test]
+    fn a_rollback_refuses_a_file_that_grew_after_its_check() {
+        let (_dir, store) = store();
+        let recorded = make(&store, 2);
+        let file = store.directory(1).join("node.toml");
+        let mut opens = 0;
+        let _hooked = crate::walk::hook(move |path, point| {
+            if point == crate::walk::Point::File && path == file {
+                opens += 1;
+                if opens == 2 {
+                    use std::io::Write as _;
+                    let mut grown = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&file)
+                        .unwrap();
+                    grown.write_all(b"# more\n").unwrap();
+                }
+            }
+        });
+        let error = store
+            .rollback(3, &recorded[1], &recorded[0])
+            .map(|_| ())
+            .expect_err("a file past its recorded length was taken")
+            .to_string();
+        assert!(error.contains("is longer than the"), "{error}");
+    }
+
+    /// A manifest that names one path twice does not verify, whichever of the two entries is the
+    /// wrong one. A map of the entries kept the last, so a wrong entry before a right one passed.
+    #[test]
+    fn a_manifest_with_one_path_twice_does_not_verify() {
+        let (_dir, store) = store();
+        let recorded = make(&store, 1);
+        let right = recorded[0].manifest[0].clone();
+        let wrong = FileEntry {
+            digest: [0; 32],
+            ..right.clone()
+        };
+        for twice in [
+            vec![wrong.clone(), right.clone()],
+            vec![right.clone(), wrong.clone()],
+        ] {
+            let mut generation = recorded[0].clone();
+            generation.manifest.retain(|entry| entry.path != right.path);
+            generation.manifest.extend(twice);
+            let error = store
+                .verify(&generation)
+                .expect_err("one path twice verified")
+                .to_string();
+            assert!(error.contains("recorded twice"), "{error}");
+        }
+    }
+
     /// A rollback to a damaged generation is refused rather than copying the
     /// damage into a new revision and calling it a restore.
     #[test]
@@ -2588,7 +2761,7 @@ mod tests {
         let error = store
             .verify(&recorded[0])
             .expect_err("a link is not a regular file");
-        assert!(error.to_string().contains("regular file"), "{error}");
+        assert!(error.to_string().contains("symbolic link"), "{error}");
     }
 
     /// `make_directory` reports every level it made, because every level has to
