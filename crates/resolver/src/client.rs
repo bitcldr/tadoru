@@ -8,7 +8,7 @@
 //! See `docs/02-forwarder-and-cache/01-upstream-client.md`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::Duration;
 
 use dns_proto::{
@@ -64,6 +64,13 @@ pub struct Exchange {
     /// address and question (RFC 9520 section 3.1). An attempt that sent nothing is not here.
     pub used: Used,
     pub reply: Result<Message<'static>, UpstreamError>,
+    /// Whether a DNS message from the server was read as the reply to a query of this exchange:
+    /// an answer, a failure code, a reply in another case, a stream reply cut short, or a datagram
+    /// with TC before the stream that followed it. The rest of an upstream reads it, because a
+    /// server that replied is there, whatever the exchange ended in. A truncated datagram followed
+    /// by a stream that timed out is such an exchange, and its last error alone said silence
+    /// (`02-forwarder-and-cache/05-latency-based-selection.md`).
+    pub replied: bool,
 }
 
 impl Exchange {
@@ -81,6 +88,7 @@ impl Exchange {
             queries,
             used: Used::default(),
             reply,
+            replied: false,
         }
     }
 
@@ -126,9 +134,10 @@ impl Exchange {
         }
     }
 
-    /// The same, with what `sends` counted as left.
+    /// The same, with what `sends` counted as left, and whether it heard a reply.
     fn counted(mut self, sends: &Sends) -> Self {
         self.used = sends.used();
+        self.replied = sends.heard();
         self
     }
 }
@@ -160,6 +169,8 @@ pub struct Sends {
     budget: Option<Budget>,
     /// The step the first query of the exchange is counted under where the bound withholds it.
     opening: BoundStep,
+    /// A reply of the server was read, which [`Exchange::replied`] reports.
+    heard: AtomicBool,
 }
 
 impl Default for Sends {
@@ -177,6 +188,7 @@ impl Sends {
             allowance,
             budget: None,
             opening: BoundStep::Initial,
+            heard: AtomicBool::new(false),
         }
     }
 
@@ -298,6 +310,18 @@ impl Sends {
     /// The step a refusal of the first query is counted under.
     fn opening_step(&self) -> BoundStep {
         self.opening
+    }
+
+    /// Note that `reply`, what one query of the exchange came back with, is a reply of the server.
+    fn hear(&self, reply: &Result<Message<'static>, UpstreamError>) {
+        if is_reply(reply) {
+            self.heard.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a query of the exchange got a reply of the server.
+    pub fn heard(&self) -> bool {
+        self.heard.load(Ordering::Relaxed)
     }
 }
 
@@ -1099,6 +1123,7 @@ impl UpstreamClient {
                     .query_udp(request, address, deadline, sending, randomise, &mut permit)
                     .await;
                 permit.done();
+                sends.hear(&reply);
                 match reply {
                     Err(error) => Exchange::of(Err(error)),
                     Ok(answer) if !answer.flags.truncated() => Exchange::of(Ok(answer)),
@@ -1121,6 +1146,7 @@ impl UpstreamClient {
                             .query_tcp(request, address, deadline, sending, randomise, &mut permit)
                             .await;
                         permit.done();
+                        sends.hear(&reply);
                         Exchange::new(2, reply)
                     }
                 }
@@ -1134,6 +1160,7 @@ impl UpstreamClient {
                     .query_tcp(request, address, deadline, sending, randomise, &mut permit)
                     .await;
                 permit.done();
+                sends.hear(&reply);
                 Exchange::of(reply)
             }
             UpstreamProtocol::Tls => match &self.encrypted {
@@ -1150,6 +1177,7 @@ impl UpstreamClient {
                             sends,
                         )
                         .await;
+                    sends.hear(&reply);
                     Exchange::sent(reply, sends, before)
                 }
                 None => Exchange::refused(UpstreamError::no_transport(protocol)),
@@ -1168,6 +1196,7 @@ impl UpstreamClient {
                             sends,
                         )
                         .await;
+                    sends.hear(&reply);
                     Exchange::sent(reply, sends, before)
                 }
                 None => Exchange::refused(UpstreamError::no_transport(protocol)),
@@ -1186,6 +1215,7 @@ impl UpstreamClient {
                             sends,
                         )
                         .await;
+                    sends.hear(&reply);
                     Exchange::sent(reply, sends, before)
                 }
                 None => Exchange::refused(UpstreamError::no_transport(protocol)),
@@ -1718,6 +1748,17 @@ fn refuses_edns(outcome: &Result<Message<'static>, UpstreamError>) -> bool {
         Ok(reply)
             if reply.edns.is_none()
                 && matches!(reply.rcode(), Rcode::FORMERR | Rcode::NOTIMP)
+    )
+}
+
+/// Whether what one query came back with is a reply of its server: an answer, a failure code, a
+/// truncated datagram, a reply in another case, or a stream reply that set TC. Each passed the
+/// match of RFC 5452 section 9.1 but the case, so it came from the server or from somebody who
+/// guessed as much as a forged answer needs.
+fn is_reply(reply: &Result<Message<'static>, UpstreamError>) -> bool {
+    matches!(
+        reply,
+        Ok(_) | Err(UpstreamError::CaseMismatch { .. } | UpstreamError::TruncatedOverStream { .. })
     )
 }
 
@@ -2484,6 +2525,82 @@ mod tests {
         let reply = exchange.reply.expect("the stream reply answers it");
         assert_eq!(reply.answers[0].rdata, RData::A(REAL.into()));
         assert_eq!(exchange.queries, 2, "the pair charged as one query");
+    }
+
+    /// One exchange with `upstream`, cut at 300 milliseconds, as the resolution sends it.
+    async fn heard_within(upstream: &Upstream) -> Exchange {
+        let address = upstream.addresses().first().expect("the fake bound one");
+        UpstreamClient::new()
+            .exchange_counted(
+                &Request::new(question()),
+                upstream.protocol(),
+                address,
+                Instant::now() + Duration::from_millis(300),
+                Recursion::Desired,
+                OnMismatch::Escalate,
+                &Sends::default(),
+            )
+            .await
+    }
+
+    /// A datagram with TC and then a stream that never answers is an exchange whose server
+    /// replied, though its last error is a timeout. The rest of an upstream reads silence from an
+    /// exchange that heard nothing, and that last error alone would have rested a server that
+    /// answers every small question (`05-latency-based-selection.md`).
+    ///
+    /// The control is a server that answers nothing at all: the same timeout, and no reply. Break:
+    /// drop `sends.hear` after the datagram, and the first assertion fails.
+    #[tokio::test]
+    async fn a_truncated_datagram_is_a_reply_whatever_the_stream_after_it_did() {
+        let datagram = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let shared = datagram.local_addr().unwrap();
+        // A stream that is taken and never answered.
+        let listener = tokio::net::TcpListener::bind(shared).await.unwrap();
+        tokio::spawn(async move {
+            let Ok((held, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(held);
+        });
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            let (len, from) = datagram.recv_from(&mut buffer).await.unwrap();
+            let query = Message::parse(&buffer[..len]).unwrap();
+            let mut reply = answer_with(&query, POISON);
+            reply.flags = reply.flags.with_truncated(true);
+            datagram.send_to(&encode(&reply), from).await.unwrap();
+        });
+
+        let cut = heard_within(&Upstream::udp([shared])).await;
+        assert!(
+            matches!(cut.reply, Err(UpstreamError::TimedOut { .. })),
+            "got {:?}",
+            cut.reply
+        );
+        assert!(cut.replied, "the datagram was a reply of the server");
+
+        let silent = FakeUpstream::bind().await;
+        let nothing = heard_within(&silent.upstream()).await;
+        assert!(matches!(nothing.reply, Err(UpstreamError::TimedOut { .. })));
+        assert!(!nothing.replied, "nothing came back");
+    }
+
+    /// A reply with a failure code is a reply of the server too: the server is there and said no.
+    /// Break: count only `Ok` replies that are not failure codes, and this fails.
+    #[tokio::test]
+    async fn a_failure_code_is_a_reply() {
+        let upstream = FakeUpstream::bind().await;
+        upstream.answer_once(|query| {
+            let mut reply = Message::response_to(&query, 1232).into_owned();
+            reply.set_rcode(Rcode::SERVFAIL);
+            Some(encode(&reply))
+        });
+
+        let exchange = heard_within(&upstream.upstream()).await;
+        let reply = exchange.reply.expect("a reply came");
+        assert_eq!(reply.rcode(), Rcode::SERVFAIL);
+        assert!(exchange.replied);
     }
 
     /// The retry without an OPT record is a second query as well.
