@@ -1649,7 +1649,7 @@ sees. Its line says so with "(ADR-194)".
         task 9, a generation of the reconcile of the start can publish a zone of a marked store
         unjudged before the replay. The test of the first fault turns its second half here, and
         its first half holds `lab.test` stopped by its wait, until task 8d moves it.
-- [ ] 8c. `config`: `Payload::SerialMove`, its checks, its lift and its wake.
+- [x] 8c. `config`: `Payload::SerialMove`, its checks, its lift and its wake.
       - Under one hold of the lock: the owed result first, the stop checks before and after the
         repair of a missing journal, so no stopped zone gets a journal made again (R-W8A-002), the
         candidate rebuilt where the head or the revision moved, then the checks again (Q8), and the
@@ -1666,6 +1666,21 @@ sees. Its line says so with "(ADR-194)".
         work of the queue, and turned on it moves. A thaw of a frozen waiting zone moves it at the
         next run. A stopped zone with no journal gets none made again. A row held for a later start
         stops the zone and names the way out.
+      - What it built, beyond the line. `ConfigManager::submit_serial_move` moves one zone, and
+        `ConfigManager::run_serial_moves` runs each wait of the kind `Move`. Their calls in the
+        binary, at the end of the start and at each tick of the checkpoints, land with the call of
+        task 13 that opens the witness. The wait keeps the candidate that the replay built, with
+        its head and its revision. A generation takes the candidate of its own snapshot and clears
+        the head, so a move of a zone with a journal reads the zone again (`zone_as_read`). A move
+        that cannot be made, because the zone does not read or another check stops it, turns its
+        wait into a stop that lasts until the process ends, so no later publish serves the zone
+        unjudged. The repair of a missing journal skips only the stop of the wait itself. The
+        thaw wakes its move in `finish_thaw`, once its frame is in the journal. A row that a start
+        left for a start, a command that it could not tell and a row that does not read never
+        settle in the process, so the move stops the zone with the reason of `owed_barrier`. A
+        wake after a generation queues the move, which then meets the head that the generation
+        left unsettled for the zone that owed a result, as every writer of its journal does, and
+        stops the zone until a start (ADR-095 Decision 6).
 - [ ] 8d. `config`: the write of a move.
       - The plan, the row of the ledger, the first journal of a zone that has none, the encode of
         the group, its append, the row of the witness, the publish and the finish of the ledger, in
