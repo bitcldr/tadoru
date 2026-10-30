@@ -847,24 +847,27 @@ impl<'m> Waiting<'m> {
         }
     }
 
-    /// Note each directory under `zones/` of the configuration root `root` as seen by the walk of
-    /// the pass, an empty one too, which the walk of the files does not meet. A listing that fails
-    /// notes nothing, so the frozen zones count as gone and their new zones wait.
-    pub(crate) fn saw_directories(&mut self, root: &std::path::Path) {
+    /// Note the directory at `relative` in the configuration root as seen by the walk of the pass,
+    /// where it is the directory of a zone, an empty one too, which the files of the walk do not
+    /// name. It comes from the same walk as the files ([`crate::command::walk_set_seeing`]): a
+    /// listing of its own before the walk saw a frozen zone renamed in between under both names,
+    /// so the zone was not gone and its new name did not wait. Found by review of the walk through
+    /// held directories.
+    pub(crate) fn saw_directory(&mut self, relative: &std::path::Path) {
         let (seen, _) = self.walk.get_or_insert_with(Default::default);
-        let Ok(entries) = std::fs::read_dir(root.join(crate::zones::DIR)) else {
+        let mut steps = relative.components();
+        let (Some(first), Some(second), None) = (steps.next(), steps.next(), steps.next()) else {
             return;
         };
-        for entry in entries.flatten() {
-            let directory = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            if let Some(zone) = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| zone::ZoneId::new(name).ok())
-                .filter(|_| directory)
-            {
-                seen.insert(zone);
-            }
+        if first.as_os_str() != std::ffi::OsStr::new(crate::zones::DIR) {
+            return;
+        }
+        if let Some(zone) = second
+            .as_os_str()
+            .to_str()
+            .and_then(|name| zone::ZoneId::new(name).ok())
+        {
+            seen.insert(zone);
         }
     }
 
@@ -1052,11 +1055,12 @@ pub(crate) fn directory_there(
     root: &std::path::Path,
     zone: &zone::ZoneId,
 ) -> std::io::Result<bool> {
-    match std::fs::symlink_metadata(root.join(crate::zones::DIR).join(zone.as_str())) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
+    // Through held directories, so a link at `zones` is no look into another tree.
+    let relative = std::path::Path::new(crate::zones::DIR).join(zone.as_str());
+    crate::walk::there_below(root, &relative).map_err(|refused| match refused {
+        crate::walk::Refused::Io(_, error) => error,
+        other => std::io::Error::other(other.into_config("zones").to_string()),
+    })
 }
 
 /// The apex that the text of a `zone.toml` names, where it reads.

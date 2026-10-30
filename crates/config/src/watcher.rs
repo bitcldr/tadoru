@@ -583,11 +583,14 @@ fn changes(
     let mut seen = std::collections::BTreeSet::new();
     // The files that are not text, with whether they are edited, said once the walk is done.
     let mut not_text: Vec<(PathBuf, bool)> = Vec::new();
-    // The directories of zones, an empty one too, for the rule of a frozen zone moved away.
-    waiting.saw_directories(root);
+    // The directories of zones, an empty one too, for the rule of a frozen zone moved away, from
+    // the same walk as the files. They are noted once the walk is done, which is before anything
+    // decides that a frozen zone is gone (`Waiting::walked`).
+    let mut directories: Vec<PathBuf> = Vec::new();
+    let saw = |seen: &Path| directories.push(seen.to_path_buf());
     // One file of the config root at a time. The bytes of a file that is what is running go as soon
     // as its digest says so, and only the text of a file a person changed stays.
-    crate::command::walk_set(root, |path, contents, _| {
+    crate::command::walk_set_seeing(root, saw, |path, contents, _| {
         // The walk says which directories of zones are there, for the rule of a frozen zone moved
         // away (`Waiting::saw`).
         waiting.saw(&path);
@@ -631,6 +634,9 @@ fn changes(
         Ok(())
     })
     .map_err(CommandError::Invalid)?;
+    for directory in &directories {
+        waiting.saw_directory(directory);
+    }
     waiting.walked();
     // A zone that came from a frozen one waits as a whole, whichever of its files said so.
     found.retain(|path, _| waiting.waits(path).is_none());
@@ -1503,6 +1509,29 @@ mod tests {
         std::fs::write(zone.join("zone.toml"), format!("name = \"{apex}\"\n")).unwrap();
         std::fs::write(zone.join("records.zone"), zone_records(apex, 1)).unwrap();
         zone
+    }
+
+    /// A pass lists `zones/` once: the directories of zones that the rule of a frozen zone moved
+    /// away needs come from the walk of the files. A listing of its own before the walk left a
+    /// window between the two, where a frozen zone renamed and edited was seen under both names,
+    /// so it was not gone and its new name did not wait. Two listings are that window, and one
+    /// is none. Putting the listing before the walk back counts two.
+    #[test]
+    fn a_pass_lists_the_zones_directory_once() {
+        let (dir, _manager, reconciler, _home) = frozen_beside_thawed();
+        let zones = config(&dir).join("zones");
+        let opens = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _hooked = {
+            let opens = std::rc::Rc::clone(&opens);
+            crate::walk::hook(move |path, point| {
+                if point == crate::walk::Point::Directory && path == zones {
+                    opens.set(opens.get() + 1);
+                }
+            })
+        };
+        let done = reconciler.reconcile(400).unwrap();
+        assert!(done.applied.is_empty(), "{done:?}");
+        assert_eq!(opens.get(), 1);
     }
 
     /// Zones `home-arpa`, frozen, and `lab-arpa`, not frozen, both in the running revision.
