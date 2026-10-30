@@ -85,6 +85,13 @@ impl Config {
         (Arc::new(config), view)
     }
 
+    /// Make this configuration the one that serves its listener for the gauge of stored sessions,
+    /// and show its counts (ADR-305). The binary calls it when it puts the configuration in its
+    /// slot, and again once the recorder of metrics runs.
+    pub fn serve(&self) {
+        self.sessions.serve();
+    }
+
     /// The application protocols the listener offers, in its order.
     #[must_use]
     pub fn alpn_protocols(&self) -> &[Vec<u8>] {
@@ -136,6 +143,13 @@ pub fn challenge_config(
     config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
     Ok(config)
+}
+
+/// Show no stored session of DoT and DoH, where no configuration serves them any longer: the
+/// gauges go to 0, and no store sets them until one serves.
+pub fn clear_sessions() {
+    crate::sessions::clear("tls");
+    crate::sessions::clear("https");
 }
 
 /// Build the TLS configuration of a DoT listener from a certificate and its key.

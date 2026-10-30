@@ -237,6 +237,8 @@ Four metrics:
   `address` a new session of an address that held its 32, and `address_resumed` a resumed one of
   an address that held 32 resumed ones, and `prefix` and `prefix_resumed` the same for a prefix
   that held 256 (ADR-305).
+- `dns_tls_sessions_stored`, a gauge, with a `transport` label and a `part` label, `new` or
+  `resumed`: the sessions that the store of the configuration that serves holds (ADR-305).
 - `dns_tcp_connections_open` gains a `transport` label, `tcp` or `tls`. The name stays, because a
   dashboard reads it.
 
@@ -581,8 +583,24 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       room for both limits, a move inside a prefix that pushes out nothing beside a move out of
       it, a list that gives its room back, and a seeded run of four profiles that reaches every
       reason and checks what each put and each move dropped, by reason and by part.
-- [ ] Count the stored sessions by part in a gauge, and measure the memory and the lock of the
-      store with every index (ADR-305).
+- [x] Count the stored sessions by part in a gauge, and measure the memory and the lock of the
+      store with every index (ADR-305). `dns_tls_sessions_stored` is new, in
+      `server::telemetry`, the first metric name of this crate, so `server` stops naming
+      `pipeline::telemetry` as `telemetry` in `lib.rs`. It follows the store that serves: the
+      binary calls `tls::Config::serve` when it puts a configuration in its slot and again once
+      its recorder of metrics runs, which comes after the first commit, so a quiet start still
+      shows 0. A store that a preflight built or a reload replaced sets nothing, and a clear of
+      the certificate, or a revision that drops it, sets 0 (`tls::clear_sessions`). The store
+      takes its two handles at `serve` and sets them only where a count changed, and it checks
+      that it serves and sets them under one lock, so a store that lost its place sets nothing
+      after the one that took it. Tests hold a store that does not serve, the two parts through
+      a resumption, a newer store that takes over, a clear, a store held in the middle of its
+      publish while another takes over, and a revision that drops the certificate. The
+      measure (`docs/99-reference/benchmarks.md`) found about 6 MB a full store at worst, 512
+      octets a session with an address and a prefix each whose lists once held their limits,
+      and about 3 MB for sessions of 200 octets, against the 3 MB at worst that ADR-175
+      estimated. ADR-305 records the new bound. A put that evicts costs about 3 microseconds
+      with eight threads on the lock, and the expiry of a whole store about 1.5 milliseconds.
 - [ ] For the machine of phase 10 (ADR-100): the ring ticketer of the doors of the API changes its
       key only when a ticket is used, so after a quiet stretch an old key still opens a TLS 1.3
       ticket of any age, against the rule of RFC 9325 section 3.4 that old ticket keys are
