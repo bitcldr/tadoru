@@ -4770,6 +4770,14 @@ pub(super) struct Held {
     stops: Vec<(zone::ZoneId, Arc<str>)>,
 }
 
+impl Held {
+    /// How many held zones replay, and how many stop, for a test.
+    #[cfg(test)]
+    pub(super) fn counts_for_tests(&self) -> (usize, usize) {
+        (self.replays.len(), self.stops.len())
+    }
+}
+
 /// Why the start stops a zone (`ConfigManager::replay_one`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Stop {
