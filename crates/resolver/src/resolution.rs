@@ -138,8 +138,14 @@ impl Resolution {
     /// One place, called twice: once before waiting out a backoff and once
     /// before an attempt. A second copy of this arithmetic is how a deadline
     /// quietly stops being enforced.
-    fn remaining(&self, started: Instant) -> Option<Duration> {
-        let left = self.policy.deadline.checked_sub(started.elapsed())?;
+    ///
+    /// `until` is an upper bound of the caller's: a resolution that answers a later part of a client
+    /// question ends at the deadline of that question at the latest (ADR-179).
+    fn remaining(&self, started: Instant, until: Option<Instant>) -> Option<Duration> {
+        let mut left = self.policy.deadline.checked_sub(started.elapsed())?;
+        if let Some(until) = until {
+            left = left.min(until.checked_duration_since(Instant::now())?);
+        }
         (!left.is_zero()).then_some(left)
     }
 
@@ -168,6 +174,20 @@ impl Resolution {
             .await
     }
 
+    /// The same, ending at `until` at the latest, where that comes before the deadline. An attempt
+    /// that `until` cuts short ends as any attempt that its deadline cuts short does, with its
+    /// error and its sample (ADR-179).
+    pub async fn resolve_before(
+        &self,
+        request: &Request<'_>,
+        upstreams: &[Upstream],
+        health: &UpstreamHealth,
+        until: Instant,
+    ) -> Result<Message<'static>, UpstreamError> {
+        self.resolve_within(request, upstreams, health, None, Some(until))
+            .await
+    }
+
     /// The same, counting each query in `budget` before it leaves, where there is one. The walk asks
     /// a stub's forwarders through this, with its own budget, so the forwarders spend from the
     /// bound of the walk query by query, and a lookup the deadline cut short leaves counted what it
@@ -180,6 +200,19 @@ impl Resolution {
         upstreams: &[Upstream],
         health: &UpstreamHealth,
         budget: Option<&Budget>,
+    ) -> Result<Message<'static>, UpstreamError> {
+        self.resolve_within(request, upstreams, health, budget, None)
+            .await
+    }
+
+    /// [`Resolution::resolve_spending`], ending at `until` at the latest where there is one.
+    async fn resolve_within(
+        &self,
+        request: &Request<'_>,
+        upstreams: &[Upstream],
+        health: &UpstreamHealth,
+        budget: Option<&Budget>,
+        until: Option<Instant>,
     ) -> Result<Message<'static>, UpstreamError> {
         if upstreams.is_empty() {
             return Err(UpstreamError::NoAddresses);
@@ -254,7 +287,7 @@ impl Resolution {
 
             // A move to an open connection waits for no backoff: the last attempt asked nobody.
             if attempt > 0 && !moving {
-                let Some(left) = self.remaining(started) else {
+                let Some(left) = self.remaining(started, until) else {
                     break;
                 };
                 // Never past what is left. A backoff that outlasts the deadline
@@ -266,7 +299,7 @@ impl Resolution {
             // The attempt gets the smaller of its own timeout and what is left
             // of the whole deadline, so a slow first attempt shortens the
             // second rather than overrunning the budget.
-            let Some(left) = self.remaining(started) else {
+            let Some(left) = self.remaining(started, until) else {
                 break;
             };
             let deadline = Instant::now() + left.min(self.client.timeout());
@@ -642,6 +675,69 @@ pub(crate) mod tests {
                 backoff: Duration::from_millis(10),
             },
         )
+    }
+
+    /// A resolution given an upper bound ends there, before its own deadline, with the error of
+    /// an attempt that timed out and a sample of the upstream, and one with a bound past its own
+    /// deadline ends at that deadline (ADR-179).
+    #[tokio::test]
+    async fn a_bound_before_the_deadline_ends_the_resolution() {
+        let silent = Counting::bind(Reply::Silence).await;
+        let measured = UpstreamHealth::new(&[silent.upstream()]);
+        let slow = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_secs(5)),
+            RetryPolicy {
+                deadline: Duration::from_secs(5),
+                max_retries: 0,
+                backoff: Duration::from_millis(10),
+            },
+        );
+        let started = Instant::now();
+        let ended = slow
+            .resolve_before(
+                &Request::new(question()),
+                &[silent.upstream()],
+                &measured,
+                started + Duration::from_millis(100),
+            )
+            .await;
+        assert!(
+            matches!(ended, Err(UpstreamError::TimedOut { .. })),
+            "{ended:?}"
+        );
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(90), "ended early: {took:?}");
+        assert!(took < Duration::from_secs(1), "the bound held: {took:?}");
+        assert!(measured.smoothed(0).is_some(), "no sample");
+        assert_eq!(silent.asked(), 1);
+        // A bound past the deadline leaves the deadline in charge: the attempt ends at it, with
+        // its error and its sample, and not at the bound.
+        let short = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_secs(5)),
+            RetryPolicy {
+                deadline: Duration::from_millis(300),
+                max_retries: 0,
+                backoff: Duration::from_millis(10),
+            },
+        );
+        let fresh = UpstreamHealth::new(&[silent.upstream()]);
+        let started = Instant::now();
+        let late = short
+            .resolve_before(
+                &Request::new(question()),
+                &[silent.upstream()],
+                &fresh,
+                started + Duration::from_secs(30),
+            )
+            .await;
+        let took = started.elapsed();
+        assert!(
+            matches!(late, Err(UpstreamError::TimedOut { .. })),
+            "{late:?}"
+        );
+        assert!(took >= Duration::from_millis(250), "ended early: {took:?}");
+        assert!(took < Duration::from_secs(1), "the deadline held: {took:?}");
+        assert!(fresh.smoothed(0).is_some(), "no sample");
     }
 
     /// An upstream whose answer cannot be walked is a failed reply, and the next upstream answers.
