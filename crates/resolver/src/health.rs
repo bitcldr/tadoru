@@ -516,6 +516,15 @@ impl UpstreamHealth {
         self.rest(upstream).resting(self.seconds(now))
     }
 
+    /// Whether every one of `upstreams` rests at `now`, for a health built for that list. A route
+    /// at rest sends nothing but its probe.
+    pub fn every_upstream_rests(&self, upstreams: &[Upstream], now: Instant) -> bool {
+        let at = self.seconds(now);
+        upstreams.len() == self.len()
+            && !upstreams.is_empty()
+            && (0..self.len()).all(|index| self.rest(index).resting(at))
+    }
+
     /// Whether three silent attempts in a row made `upstream` suspect, and no probe settled it yet.
     pub fn suspect(&self, upstream: usize) -> bool {
         self.rest(upstream).suspect()
