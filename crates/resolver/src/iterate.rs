@@ -2181,6 +2181,7 @@ impl Iteration {
                 queries: exchange.queries + retry.queries,
                 used: exchange.used.and(retry.used),
                 reply: retry.reply,
+                replied: exchange.replied || retry.replied,
             });
         }
         match reply.edns.as_ref().and_then(dns_proto::Edns::client_subnet) {
@@ -2203,6 +2204,7 @@ impl Iteration {
                     reply: Err(UpstreamError::SubnetMismatch {
                         address: self.socket(address),
                     }),
+                    replied: exchange.replied,
                 })
             }
         }
@@ -5084,6 +5086,7 @@ mod tests {
         let address = SocketAddr::from((ip(3), 53));
         let bounded = |replied, queries| Exchange {
             queries,
+            replied,
             used: crate::allowance::Used::default(),
             reply: Err(UpstreamError::Bounded {
                 address,

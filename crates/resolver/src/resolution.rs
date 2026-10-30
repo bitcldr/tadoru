@@ -426,6 +426,20 @@ impl Resolution {
                     rotated.protocol().label(),
                     self.client.timeout(),
                 ),
+                // A socket error after a query left is the network saying the server is not there,
+                // such as an ICMP port unreachable on the connected datagram socket (RFC 9520
+                // section 2.3). It sinks the upstream as a timeout does. Without it, a router whose
+                // DNS port closed kept its last average and took the first attempt of every
+                // resolution. A socket error before anything left, such as a bind that failed, is
+                // this machine's own and records nothing. Found by review of the plan.
+                Err(UpstreamError::Socket { .. }) if outcome.used.total() > 0 => health
+                    .record_unanswered(
+                        chosen,
+                        address,
+                        target,
+                        rotated.protocol().label(),
+                        self.client.timeout(),
+                    ),
                 // Everything else says nothing about how fast this upstream is.
                 Err(_) => {}
             }
@@ -1008,6 +1022,50 @@ pub(crate) mod tests {
             silence > answers * 4,
             "silence measured {silence:?} against {answers:?}"
         );
+    }
+
+    /// A port that nothing listens on answers a datagram with an ICMP port unreachable, which the
+    /// connected socket reports as an error after the query left. That is a sample at the timeout,
+    /// as silence is (RFC 9520 section 2.3). A socket that could not even be bound sent nothing,
+    /// and records nothing: the fault is this machine's.
+    ///
+    /// Break: drop the `used.total() > 0` guard, and the bind failure takes a sample. Drop the arm,
+    /// and the closed port keeps none.
+    #[tokio::test]
+    async fn a_refused_port_lowers_the_average_and_a_failed_bind_records_nothing() {
+        let closed = {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            socket.local_addr().unwrap()
+        };
+        let upstreams = [Upstream::udp([closed])];
+
+        let health = UpstreamHealth::new(&upstreams);
+        let error = quick()
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await
+            .expect_err("nothing listens");
+        assert_eq!(error.label(), "socket", "got {error}");
+        assert_eq!(
+            health.smoothed(0),
+            Some(Duration::from_millis(60)),
+            "a sample at the timeout"
+        );
+
+        // Every port excluded, so no socket can be bound and no query leaves.
+        let every_port = vec![0..=u16::MAX / 2, u16::MAX / 2 + 1..=u16::MAX];
+        let unbindable = Resolution::new(
+            UpstreamClient::new()
+                .with_timeout(Duration::from_millis(60))
+                .with_excluded_ports(every_port.as_slice()),
+            RetryPolicy::default(),
+        );
+        let health = UpstreamHealth::new(&upstreams);
+        let error = unbindable
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await
+            .expect_err("no socket");
+        assert_eq!(error.label(), "socket", "got {error}");
+        assert_eq!(health.smoothed(0), None, "this machine's own failure");
     }
 
     /// Attempts stop when the budget is gone, whatever number they reached.
