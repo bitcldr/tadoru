@@ -884,7 +884,8 @@ Nothing of the reply goes in the cache. The answer keeps the aliases before that
 NOERROR and no authority section, for every client, and `Answer::exit` marks the name.
 `DnsService::ask_elsewhere` follows the mark and gives the answer to `continue_chain`, which asks
 the target on its own route and joins the two halves (ADR-179). A mark that no route takes, under
-the policy in force, gives SERVFAIL. A zone of this server does not count as another route here,
+the policy in force, gives SERVFAIL. Where the joined answer failed, `ChaseHolds` holds the
+client's own question for `failure_ttl`, until an epoch of any route moves or a flush runs. A zone of this server does not count as another route here,
 as in `continue_chain`. A question of type CNAME, ANY or RRSIG never starts it. With validation off
 the answer is the alias alone, as before.
 
@@ -1672,12 +1673,22 @@ The order is the build order. Each line is one commit.
       its counts stay as they were. Its twin on a validating server asks the ordinary route again
       on the second question, because the half that leaves is not cached, and the target itself
       reads the forward's part.
-- [ ] The final failure of a chase across routes is held for the client's own question for
+- [x] The final failure of a chase across routes is held for the client's own question for
       `failure_ttl` (ADR-179 point 4): a target that failed, a loop, a chain past the bound, with
       the joined data for a client with CD. The hold records the trust epoch of every route and the
       count of flushes, so a move of an epoch or a flush drops it. A chase out of a stub that
       validates holds its failure too. A second question sends nothing upstream. RFC 9520 section
-      3.2 asks for it.
+      3.2 asks for it. What was built: `ChaseHolds`, a table of 4,096 holds at most beside the
+      cache, keyed by the part of the route that gave the alias and the question. Each hold keeps
+      its end, the count of flushes, `Policy::trust_epochs` and, for a Bogus failure, the fault
+      and the joined chain. `ask_elsewhere` and `ask_stub` read it before they ask, on a route that
+      validates, and `hold_failed_chase` writes it after the chase. A failure that this server
+      caused, a refusal and a limit hold nothing. A loop and a chain past the bound now come back
+      `failed`, and so does an answer read from a failure entry. Six tests hold it: a Bogus target
+      and a loop each send nothing upstream on the second question, the client with CD reads the
+      alias and the target from the hold, a target that the check of rebinding refuses asks both
+      routes again, a new epoch of the target and a flush each drop the hold, and a loop out of a
+      stub that validates asks neither stub again.
 - [ ] A full table of holds first drops every hold that no longer stands, and a hold is keyed by the
       client subnet option that a walk from the root sends for the client (ADR-179 point 4).
 - [ ] One client question on a validating route spends one deadline and one work budget across all
