@@ -278,7 +278,10 @@ to check that no other call made one first. DoQ and DoH3 of one certificate shar
 `server::quic::TicketKeys`, so the two hold two generations in all, and a ticket of one opens in
 the other. A ticketer starts with no key, and the first ticket it seals makes the first, so a key
 that ring cannot draw costs the tickets of that moment and not the configuration of the
-certificate.
+certificate. `dns_quic_ticket_key_failures_total` counts such a key, and a warning says so at most
+once an hour. The first key starts a task that drops ended generations once a minute, from the
+runtime that seals it, so a quiet endpoint holds no ended key for more than a minute. The task
+holds the ticketer weakly and ends with it.
 
 Rejected: a `tokio::sync::watch` channel to a task in `quic.rs`. A send wakes the receiver and
 does not wait for it (`tokio` 1.53.1, `sync/watch.rs`). A slow receiver then keeps the old
@@ -631,9 +634,17 @@ The RFC index carries the status alone. This part says what each `partial` holds
       server opens a ticket before rustls can still refuse it, which a control holds. A failed
       handshake checks no certificate either, so the resumed connection must also answer a
       query, and a control holds a second handshake that fails.
-- [ ] Drop an ended ticket key of DoQ and DoH3 on a timer, and count a key that cannot be made.
-      A quiet endpoint still keeps an ended key in memory until its next handshake, and a key
-      that ring cannot draw stops every new ticket with no sign (ADR-305).
+- [x] Drop an ended ticket key of DoQ and DoH3 on a timer, and count a key that cannot be made.
+      A quiet endpoint kept an ended key in memory until its next handshake, and a key that ring
+      could not draw stopped every new ticket with no sign (ADR-305). A task of each ticketer
+      drops ended keys once a minute. The first key starts it, from the runtime of the endpoint
+      that seals the first ticket, because the binary builds the configuration of a certificate
+      outside the runtime. The task holds the ticketer weakly. `dns_quic_ticket_key_failures_total`
+      counts a key that cannot be made, with no label because DoQ and DoH3 share their keys, a
+      warning says so at most once an hour, and `manual/troubleshooting.md` names it. Tests hold
+      a key that the task of a ticketer built on a plain thread drops at 12 hours with no
+      handshake beside one it keeps at 11, and a source that fails, two counts, one warning, an
+      old key that still opens, and a new key once the source works.
 - [ ] Bound the whole life of a chain of TLS 1.3 resumptions of DoQ and DoH3, as ADR-305 does
       for DoT and DoH. A ticket of a resumption opens 12 hours after its own key was made, so a
       client that resumes inside every 6 hours never makes a full handshake. A ticketer sees no

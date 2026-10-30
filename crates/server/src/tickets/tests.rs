@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rustls::{ClientConnection, HandshakeKind, ServerConnection};
 
 use crate::quic::Protocol;
-use crate::testing::{another_certified, client_of_versions, server_name};
+use crate::testing::{Tally, another_certified, client_of_versions, server_name};
 
 /// `now`, with the wall clock moved by `wall` seconds and the monotonic clock by `monotonic`,
 /// both of which can be negative for the wall clock alone.
@@ -216,6 +216,9 @@ fn threads_at_the_boundary_make_one_new_key() {
 /// Whether the source of the failing tests makes keys.
 static MAKES: AtomicBool = AtomicBool::new(true);
 
+/// Held by each test that moves [`MAKES`], so two of them never run at once.
+static FAILING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn sometimes() -> Result<Arc<dyn ProducesTickets>, rustls::Error> {
     if MAKES.load(Ordering::SeqCst) {
         ring()
@@ -229,6 +232,7 @@ fn sometimes() -> Result<Arc<dyn ProducesTickets>, rustls::Error> {
 /// the first key (ADR-305).
 #[test]
 fn a_first_key_that_cannot_be_made_costs_the_tickets_alone() {
+    let _alone = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
     MAKES.store(false, Ordering::SeqCst);
     let tickets = Tickets::with_source(sometimes);
     let now = Now::read();
@@ -264,6 +268,55 @@ fn doq_and_doh3_of_one_certificate_share_their_keys() {
             assert!(doq.ticketer.encrypt(b"later").is_some());
             assert_eq!(keys.tickets().generations().len(), 2);
         }
+    }
+}
+
+/// A key that cannot be made seals no ticket and is counted, and the log says so once for two
+/// failures inside the hour. The old key still opens its tickets, and once keys can be made again
+/// a seal makes one.
+#[test]
+fn a_key_that_cannot_be_made_counts_and_seals_nothing() {
+    let _alone = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+    let tally = Arc::new(Tally::default());
+    MAKES.store(true, Ordering::SeqCst);
+    let tickets = Tickets::with_source(sometimes);
+    let start = Now::read();
+    let old = tickets.seal_at(start, b"old").unwrap();
+    let at = moved(start, i64::try_from(6 * HOUR).unwrap(), 6 * HOUR);
+    MAKES.store(false, Ordering::SeqCst);
+    metrics::with_local_recorder(&*tally, || {
+        assert_eq!(tickets.seal_at(at, b"new"), None);
+        let warned = *tickets.warned.lock().unwrap();
+        assert!(warned.is_some());
+        assert_eq!(tickets.seal_at(at, b"new"), None);
+        assert_eq!(*tickets.warned.lock().unwrap(), warned, "a second warning");
+    });
+    assert_eq!(
+        tally.unlabelled(crate::telemetry::QUIC_TICKET_KEY_FAILURES),
+        2
+    );
+    assert!(tickets.open_at(at, &old).is_some());
+    MAKES.store(true, Ordering::SeqCst);
+    assert!(tickets.seal_at(at, b"new").is_some());
+}
+
+/// A ticketer built outside a runtime, as the binary builds the configuration of a certificate,
+/// still gets the task that drops its keys: its first key starts it from the runtime that seals.
+/// The task then drops the key 12 hours after it was made with no call to seal or open, so a quiet
+/// endpoint keeps no old key. The control waits 11 hours, and the key stays.
+#[tokio::test(start_paused = true)]
+async fn the_task_drops_an_ended_key_with_no_handshake() {
+    for (hours, kept) in [(11, 1), (12, 0)] {
+        let tickets = std::thread::spawn(Tickets::new).join().unwrap();
+        assert!(tickets.seal_at(Now::read(), b"first").is_some());
+        tickets.advance(Duration::from_secs(hours * HOUR));
+        // The task reads the clock of the ticketer, which the test moved; a tick of the task
+        // follows the paused clock of the runtime.
+        tokio::time::sleep(PURGE + Duration::from_secs(1)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(tickets.generations().len(), kept, "{hours}");
     }
 }
 

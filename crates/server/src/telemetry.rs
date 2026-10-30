@@ -12,3 +12,9 @@
 /// The store sets it at each call that changes a count, so a quiet store shows what it held at its
 /// last call, entries that ended since included.
 pub const TLS_SESSIONS_STORED: &str = "dns_tls_sessions_stored";
+
+/// New ticket keys of DoQ and DoH3 that could not be made (ADR-305). DoQ and DoH3 of one
+/// certificate share their keys, so the count has no label. Until a key is made, new connections
+/// get no ticket and the next connection of each client makes a full handshake. A key needs random
+/// octets from the system, so a count here is a machine that cannot give them.
+pub const QUIC_TICKET_KEY_FAILURES: &str = "dns_quic_ticket_key_failures_total";

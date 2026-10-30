@@ -7559,6 +7559,11 @@ pass of Codex (TS-001 to TS-010).
      ticketer starts with no key, and its first seal makes one, so a key that ring cannot draw
      costs the tickets of that moment and not the configuration of the certificate. The ticket
      says 12 hours, as the ring ticketer said.
+  10. The first key of a ticketer starts a task that drops the ended generations once a minute,
+      from the runtime that seals it, so a quiet endpoint keeps no ended key for more than a
+      minute, and a ticketer that the binary built outside the runtime gets its task too. A key
+      that ring cannot make leaves rustls with no ticket to send, and
+      `dns_quic_ticket_key_failures_total` counts it, with a warning at most once an hour.
 - **Why not a time inside the session data:** the store would have to read the private format
   of rustls to find it, as ADR-175 says of a ticketer of our own.
 - **Why not a ticketer of our own for DoQ and DoH3 (ADR-175):** both reasons of ADR-175 hold
@@ -7593,7 +7598,7 @@ pass of Codex (TS-001 to TS-010).
     together. This amends the bound of ADR-175, which estimated about 3 MB per configuration at
     worst: the maintainer accepted the measured figure. The lists of an address and a prefix give
     their room back as they empty, or the same worst case held 14 MB a store.
-  - A quiet DoQ or DoH3 endpoint keeps an ended key in memory until its next handshake. A task of
-    `03-doq.md` drops it on a timer. ring does not promise to wipe a key it drops.
+  - An ended key of DoQ or DoH3 stays in memory for a minute at most. ring does not promise to
+    wipe a key it drops, so nothing here promises it.
   - A chain of TLS 1.3 resumptions of DoQ and DoH3 still has no bound as a whole. A task of
     `03-doq.md` takes it.
