@@ -182,7 +182,9 @@ How the order reads it:
   the cached failure, keyed by the destination, and an entry for the question would outlive a
   probe that answers by up to `failure_ttl`. A question with stale data behind it gets the stale
   answer, and the failed refresh writes the recheck entry of ADR-038, as any refresh that failed
-  does.
+  does. At the end of a chase across routes (ADR-179), the hold of the alias question keeps it as
+  it keeps a target that timed out, so the alias is not asked again on each client question. Found
+  by review (R-UF-003).
 - The rests are read again before each send. Where every upstream of the route rests by then,
   because another resolution's probe heard nothing after this one read the order, no question goes
   out but a probe (R-UF-001).
@@ -190,6 +192,9 @@ How the order reads it:
   from where the attempt stands, and the attempts after it go on from where it moved to. The numbers
   of the list took a resting upstream ahead of one that answers, found by the plan pass. Going on
   from the number of the attempt asked the moved-to upstream twice, found by review (R-UF-002).
+- A reload keeps the health of a route, rests included, only where the upstreams, the alpha, the
+  timeout and the deadline stay the same. The deadline decides which attempts had their whole
+  timeout, so a rest learned under one is not one under another (R-UFA-002).
 
 These are Tadoru's rules. RFC 9520 section 3.2 asks a resolver to cache resolution failures and
 leaves the key to the implementation. Its own example keys an unresponsive server by its address
