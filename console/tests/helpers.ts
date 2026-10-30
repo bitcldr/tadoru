@@ -8,14 +8,87 @@ import type { OpenApiDocument } from "../lib/api/openapi.ts"
 
 export type Call = { url: string; init: RequestInit }
 
-// A stub of fetch that keeps each call and gives back one answer.
-export function stubFetch(answer: () => Response): { calls: Call[]; send: typeof fetch } {
+type Recorder = {
+  calls: Call[]
+  // Gives a promise only for a Request, so a call of the first form keeps
+  // its timing: the stub answers it in the same tick, as before.
+  record: (input: RequestInfo | URL, init: RequestInit | undefined) => Promise<void> | undefined
+  nextCall: () => Promise<Call>
+}
+
+// Keeps the calls of a stub of fetch in one shape for the two forms of a
+// call. The form fetch(path, init) of request in lib/api/client.ts gives the
+// path and the init as they are, at once. The form fetch(request) of the
+// client of Hey API gives the path and the query of the request, with no
+// origin, and its method, headers, body and signal. nextCall gives each call
+// once, in order, and waits for a call that is not there yet.
+function recorder(): Recorder {
   const calls: Call[] = []
-  const send = async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    calls.push({ url: String(input), init })
+  const waiting = new Map<number, (call: Call) => void>()
+  let given = 0
+  const keep = (call: Call) => {
+    calls.push(call)
+    waiting.get(calls.length - 1)?.(call)
+    waiting.delete(calls.length - 1)
+  }
+  // The signal of a Request follows the signal of the call only while the
+  // Request lives, so the recorder keeps each Request as long as its calls.
+  const requests: Request[] = []
+  // The body of each Request is read in turn, so the calls keep the order in
+  // which fetch got them. A body that fails rejects its own call only: the
+  // queue waits for it to settle, and never rejects.
+  let queue: Promise<void> | undefined
+  const record = (input: RequestInfo | URL, init: RequestInit = {}) => {
+    if (input instanceof Request) requests.push(input)
+    const call = callOf(input, init)
+    if (!(call instanceof Promise) && !queue) {
+      keep(call)
+      return undefined
+    }
+    const kept = Promise.all([queue, call]).then(([, next]) => keep(next))
+    const settled = kept.then(
+      () => {},
+      () => {},
+    )
+    queue = settled
+    void settled.then(() => {
+      if (queue === settled) queue = undefined
+    })
+    return kept
+  }
+  const nextCall = () => {
+    const index = given++
+    const call = calls[index]
+    if (call) return Promise.resolve(call)
+    return new Promise<Call>((resolve) => waiting.set(index, resolve))
+  }
+  return { calls, record, nextCall }
+}
+
+// The call as a test reads it. The body of a Request is a stream, so this
+// reads it as text from a clone, and gives a promise. A Request with no body
+// gives an undefined body, as the first form does.
+function callOf(input: RequestInfo | URL, init: RequestInit): Call | Promise<Call> {
+  if (!(input instanceof Request)) return { url: String(input), init }
+  const { pathname, search } = new URL(input.url)
+  const { method, headers, signal } = input
+  const body = input.body === null ? Promise.resolve(undefined) : input.clone().text()
+  return body.then((text) => ({ url: pathname + search, init: { method, headers, body: text, signal } }))
+}
+
+// A stub of fetch that keeps each call and gives back one answer.
+export function stubFetch(answer: () => Response): {
+  calls: Call[]
+  send: typeof fetch
+  nextCall: () => Promise<Call>
+} {
+  const { calls, record, nextCall } = recorder()
+  const send = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const kept = record(input, init)
+    if (kept) await kept
     return answer()
   }
-  return { calls, send: send as typeof fetch }
+  return { calls, send: send as typeof fetch, nextCall }
 }
 
 export function json(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -85,17 +158,34 @@ export function usesWebStorage(path: string, source: string): boolean {
 
 // A stub of fetch that answers only when the test calls answer. It keeps the
 // options of each call, so a test can read the abort signal.
-export function heldFetch(): { calls: Call[]; send: typeof fetch; answer: (response: Response) => void } {
-  const calls: Call[] = []
+export function heldFetch(): {
+  calls: Call[]
+  send: typeof fetch
+  nextCall: () => Promise<Call>
+  answer: (response: Response) => void
+} {
+  const { calls, record, nextCall } = recorder()
   let answer: (response: Response) => void = () => {}
   const held = new Promise<Response>((resolve) => {
     answer = resolve
   })
-  const send = async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    calls.push({ url: String(input), init })
+  const send = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const kept = record(input, init)
+    if (kept) await kept
     return held
   }
-  return { calls, send: send as typeof fetch, answer }
+  return { calls, send: send as typeof fetch, nextCall, answer }
+}
+
+// Whether the call stops when the controller aborts. The signal of a Request
+// is a new object that follows the signal of the call, so a test cannot
+// compare the two signals. This aborts the controller and reads the signal
+// of the call. A signal that was aborted before does not count.
+export function followsSignal(call: Call | undefined, controller: AbortController): boolean {
+  const signal = call?.init.signal
+  if (!signal || signal.aborted) return false
+  controller.abort()
+  return signal.aborted
 }
 
 // The OpenAPI document of the server that the tests read. Each call gives a

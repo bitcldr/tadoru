@@ -138,7 +138,9 @@ passes.
 - Only `lib/api/` calls `fetch`. The fetch client of Hey API is in `lib/api/gen/client/`, so the
   rule holds as it is. A new source scan refuses an import of `lib/api/gen/` outside `lib/api/`. So
   a component never calls the SDK, and every call gets the headers and the problem rules of
-  `lib/api/client.ts`.
+  `lib/api/client.ts`. The scan skips two tests that load the output on purpose:
+  `tests/lib/api/gen.test.ts`, which proves that Node runs it, and `tests/helpers.test.ts`, which
+  sends calls through the generated client.
 - API types come from the OpenAPI document. They now come from `lib/api/gen/types.gen.ts`, and
   `lib/api/<domain>.ts` gives them the names of the console, as now: `export type ZoneRow = ...`.
 - `Problem` in `lib/api/problem.ts` stays written by hand, for the same reason as now: a body that
@@ -195,16 +197,32 @@ The client of Hey API calls `fetch(request)` with one `Request`. The stubs of `t
 25 files read them. A task before the client changes the helpers, so those assertions stay:
 
 - A call with a `Request` gives `url` as the path and the query, with no origin. It gives `init`
-  as `{ method, headers, body, signal }` of the `Request`. The stub reads the body as text with
-  `await request.clone().text()` before it records the call. A call with a string and an `init`
-  stays as it is now.
-- A test that reads a call before the answer awaits `nextCall()` of the stub. The body is read
-  before the call is recorded, so a call can show one tick later than now.
+  as `{ method, headers, body, signal }` of the `Request`. `headers` is the `Headers` of the
+  `Request`, so `headersOf` reads it as now. The `credentials` of a `Request` are not kept, and no
+  test reads them.
+- The stub reads the body as text with `await request.clone().text()`, before it keeps the call
+  and before it answers. So `JSON.parse(String(call.init.body))` works with no new `await`. A
+  `Request` with no body keeps an undefined body, as `request` does now.
+- A call with a string and an `init` stays as it is now. The stub keeps it and answers it in the
+  same tick, so a test that reads `calls[0]` after one `await Promise.resolve()` does not change.
+- The stub reads the bodies in turn, in a queue. So the calls keep the order in which `fetch` got
+  them, even where a call with no body is read faster than the call before it. While a `Request`
+  is in the queue, a later call with a string waits in it too. A body that fails to read rejects
+  its own call only, and the queue goes on with the next call.
+- A test that reads a `Request` call before the answer awaits `nextCall()` of the stub. It gives
+  each call once, in order, and waits for a call that is not there yet.
 - The `signal` of a `Request` is a new object that follows the signal of the call. About 23
   assertions compare the signal itself. They change to `followsSignal(call, controller)`, which
-  aborts the controller and checks that `init.signal` aborts too.
-- `tests/helpers.test.ts` sends the same requests through `request` of today and through the new
-  client. It checks that the helper records the same `url`, method, headers and body for each.
+  aborts the controller and checks that `init.signal` aborts too. It is false for no call, for a
+  call with no signal, and for a signal that was aborted before. In Node, the signal of a
+  `Request` follows the signal of the call only while the `Request` lives. So the stub keeps each
+  `Request` as long as its calls, and a collection of garbage does not break `followsSignal`.
+- The generated client writes a space in a query as `%20`, where `URLSearchParams` wrote `+`. A
+  route test that expects such a query changes its expected `url` when its route moves.
+- `tests/helpers.test.ts` sends the same requests through `request` of today and through the
+  generated client: a read with a query, a JSON body with `If-Match`, a text body, and no body. It
+  checks that the helper keeps the same `url`, method, headers and body for each. It is the one
+  test outside `lib/api/` that loads the generated client, with `tests/lib/api/gen.test.ts`.
 
 ### Queries
 
@@ -431,7 +449,7 @@ count the generated files.
       `types.gen.ts`. Add the ignores of Prettier and ESLint, the test that Node loads the output,
       and `tests/scripts/api-types.test.ts`. Remove `openapi-typescript` and `schema.d.ts`.
       (about 230)
-- [ ] Teach the helpers of `tests/helpers.ts` a `Request`: `url`, `init`, `nextCall` and
+- [x] Teach the helpers of `tests/helpers.ts` a `Request`: `url`, `init`, `nextCall` and
       `followsSignal`, with `tests/helpers.test.ts`. No test of a page changes yet. (about 160)
 - [ ] Configure the client: the interceptors, `call`, `problemOf`, and the move of the session,
       setup, OpenAPI, health and info routes to the SDK. Rewrite `tests/lib/api/client.test.ts`.
