@@ -1736,10 +1736,21 @@ The order is the build order. Each line is one commit.
 - [x] The first half, and the chases that ADR-179 does not start, keep their own clocks: a slow
       chase out of a stub with validation off answers as before, and a refresh behind a stale answer
       keeps its failure entry (ADR-179 points 5 and 7). Two tests hold it.
-- [ ] A later half that fails because of what is left of the budget fails for its question alone
+- [x] A later half that fails because of what is left of the budget fails for its question alone
       (ADR-179 point 6): SERVFAIL, costly, no failure entry, no hold and no hold-off of the prefix,
       a crypto budget that ends Bogus included. A client that waited on such a half asks again on
-      its own budget, once.
+      its own budget, once, after that leader left. A later half whose share no earlier half reduced
+      spends a whole budget, so it fails as any question does. What was built: `Answer::spent` marks
+      such a failure, which `Forwarder::forward` and `Forwarder::recurse` give where a later half
+      ran out of its deadline, or of a share that `Spend::reduced` says an earlier half reduced: its
+      chain questions, or its crypto budget with `Fault::Budget`. No prefix is held off for it in
+      `resolve`, in the leader's task or in `race`, and `resolve_new` asks again once where it
+      waited on it, after `Waiting::ended`. Four tests hold it: a target that the shared crypto
+      budget ends Bogus is not held, and its own question then answers with AD; a client that asks
+      the target while a spent later half leads its flight gets the answer, with neither prefix held
+      off; a waiter on a spent leader that the hook of the flights holds after its send waits for it
+      to leave and then gets the answer; and a later half on a whole budget, whose question waited
+      on the first half of another client, leaves the failure entry of its target.
 - [ ] The walk from the root spends the count of chain questions and the crypto budget of the
       question where it answers a later half, and gives back the rest. It keeps its own bound of 64
       queries.
