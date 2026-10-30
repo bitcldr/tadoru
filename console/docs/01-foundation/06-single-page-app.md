@@ -217,7 +217,9 @@ default of the browser.
 In the task of the router, the wrapper switches to TanStack Router, and `useNavSearch()` reads the
 search of the router and can join `useNav()`, so each of those files stays as it is. The wrapper
 then calls `onNavigate` only for a click of button 0 with no modifier key, on a link with no
-`target`. A pure filter in `lib/` decides this, with a test. No link of the console has
+`target`. A pure filter in `lib/` decided this, with a test. The task of the leave guard
+removed the filter and `onNavigate`, because the router leaves such a click to the browser and
+the blocker asks for every other one. No link of the console has
 `download`, so `NavLinkProps` leaves it out. The wrapper turns the string `href` into a target with
 `new URL(href, window.location.href)`, so an address with only a query string, such as `?tab=dns`,
 stays on its page. `to` is its `pathname`, and `search` is `Object.fromEntries(searchParams)`, read
@@ -246,9 +248,16 @@ In the task of the path addresses, the files take the typed
 It moves from the `onNavigate` of the Next.js `Link` to `useBlocker` of the router, with
 `withResolver: true`. The move is a task of its own, after the task of the router.
 
-- `shouldBlockFn` blocks a move only while the count is not 0 and the path changes. A move to
-  another tab or another filter of the same page changes only the query string, so it does not
-  ask. That is the behavior of today.
+- `shouldBlockFn` blocks a move only while the count is not 0, and the path or a key that names
+  what the page edits changes. Until the task of the path addresses, the page of a zone is
+  `/zones/zone/?id=<id>`, so a move to another zone asks. The view keys `tab`, `range`, `device`,
+  `name`, `server` and `revision` only change the view. A move that changes only them, such as
+  another tab or another filter of the same page, does not ask. That is the behavior of today.
+- A second Back or Forward can come while the question of the first is open. When it brings the
+  address back to the page that shows, the first move ends with no move, and the history stays in
+  step with the page.
+- A Back that comes while the question of "Log out" is open does not win: "Leave" logs out, and
+  the Back does not move.
 - The Back and Forward buttons of the browser now ask too. Today they do not, because the App
   Router gives no hook for them. The maintainer approved this on 2026-10-30.
 - `enableBeforeUnload: () => countRef.current > 0` asks before a reload or a close, in place of the
@@ -259,23 +268,34 @@ It moves from the `onNavigate` of the Next.js `Link` to `useBlocker` of the rout
 - A move that code starts after an action, with nothing left to save, passes
   `ignoreBlocker: true`. The audit of the moves of today:
 
-  | Place                                     | Move                                    | After the move                         |
-  | ----------------------------------------- | --------------------------------------- | -------------------------------------- |
-  | `hooks/use-records-save.ts:56`            | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
-  | `hooks/use-zone-change.ts:110` and `:142` | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
-  | `hooks/use-zone-change.ts:138`            | "Show in History" of a toast            | With a changed draft, the blocker asks |
-  | `components/settings/form.tsx:70`         | `leave(() => router.push(historyHref))` | No `leave`: the blocker asks once      |
-  | `components/blocklists/page.tsx:263`      | The same                                | No `leave`: the blocker asks once      |
-  | `components/rules/page.tsx:202`           | The same                                | No `leave`: the blocker asks once      |
-  | The frame, after a 401 or a log out       | To the login page                       | `ignoreBlocker: true`                  |
-  | The login page, after a login             | To `next`                               | `ignoreBlocker: true`                  |
+  | Place                                      | Move                                    | After the move                         |
+  | ------------------------------------------ | --------------------------------------- | -------------------------------------- |
+  | `hooks/use-records-save.ts:56`             | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
+  | `hooks/use-zone-change.ts:110` and `:142`  | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
+  | `hooks/use-zone-change.ts:139`             | "Show in History" of a toast            | With a changed draft, the blocker asks |
+  | `components/settings/form.tsx:68`          | `leave(() => router.push(historyHref))` | No `leave`: the blocker asks once      |
+  | `components/blocklists/page.tsx:261`       | The same                                | No `leave`: the blocker asks once      |
+  | `components/rules/page.tsx:197`            | The same                                | No `leave`: the blocker asks once      |
+  | `hooks/use-remove-zone.ts:26`              | "Show in History" of a toast            | Blocker asks, no draft on the list     |
+  | `components/cache/page.tsx:75` and `:79`   | A name to look up                       | Blocker asks, no draft on the page     |
+  | `components/queries/filters.tsx:91`        | A device filter                         | Blocker asks, no draft on the page     |
+  | `useOpenTab` of `hooks/use-address-tab.ts` | Another tab, a view key                 | Does not ask: a view key               |
+  | `components/session/setup-page.tsx:65`     | To the login page                       | No blocker: no dashboard frame         |
+  | The frame, after a 401 or a log out        | To the login page                       | `ignoreBlocker: true`                  |
+  | The login page, after a login              | To `next`                               | `ignoreBlocker: true`                  |
 
   With the blocker, `leave` and a push of the router ask twice. So the three toasts of "Show in
   History" drop `leave`, and the blocker asks once. `guardLink` goes, because every link now goes
   through the blocker.
 
-- On a phone, the handler of a link no longer closes the sidebar. The frame closes it after each
-  change of the path. So the sidebar closes only after the move goes ahead.
+- On a phone, the handler of a link no longer closes the sidebar after the move. The sidebar of
+  the frame closes itself on the `onResolved` event of the router, when the address changed. So it
+  closes only after the move goes ahead, and a stopped Back keeps it open. A tap on the page that
+  shows makes no move, so its link closes the sheet itself.
+- `Ask` closes the question before it runs its action. So "Cancel" calls `reset` of the blocker in
+  a microtask, and after "Leave" that call does nothing.
+- The pure rules are in `lib/leave-guard.ts`, with a test: `asksBeforeMove`, `samePlace` and
+  `asksBeforeUnload`.
 
 ### The content security policy
 
@@ -396,7 +416,8 @@ build ID of git goes with `scripts/build-id.ts`.
 - `tests/scripts/inline-styles.test.ts` and the test of `build-id.ts` go with their scripts.
 - The source scans keep their folders, with `app` as it is now. A new scan finds an import of
   `next` or `next/` anywhere, so the old framework does not come back by mistake.
-- The leave guard is checked by hand, as "Testing" says.
+- The rules of the leave guard have `tests/lib/leave-guard.test.ts`. The rest is checked by hand,
+  as "Testing" says.
 
 ### Steering files
 
@@ -433,7 +454,7 @@ numbers in parentheses are the estimated changed lines, tests included.
       `build` scripts, `tsconfig.json` and `components.json`. `eslint-config-next` stays until a
       later task. Update "The build" of `01-architecture.md` and `01-shell.md`, and list the
       steering edits for Zeus. (about 450)
-- [ ] Move the leave guard to `useBlocker`, with the audit of the moves, `enableBeforeUnload` and
+- [x] Move the leave guard to `useBlocker`, with the audit of the moves, `enableBeforeUnload` and
       the close of the sidebar on a phone. Update "State" of `01-architecture.md`. (about 180)
 - [ ] Refuse an inline script in `scripts/csp-hashes.ts`, copy the lookup of the server into
       `scripts/serve-csp.ts`, and remove `scripts/inline-styles.ts` and `scripts/build-id.ts` with
@@ -463,7 +484,11 @@ The checks by hand run against a live server, in both themes and at 360 px. They
 - The leave guard, with a change in a settings form and in the draft of a zone: a link of the
   sidebar, the logo, the user menu, "Log out", the Back button, the Forward button, a reload and a
   close each ask once. "Show in History" asks once. A change of tab on the same page does not ask.
-  "Leave" goes on, and "Stay" keeps the page and the address.
+  "Leave" goes on, and "Cancel" keeps the page, the address and the field. With no change, nothing
+  asks, a reload too. A move after a save does not ask. A 401 and "Log out" open the login page
+  with no question. On a phone, the sidebar closes after a move, and stays open after "Cancel". Back
+  from one zone to another with a draft asks. A Forward while the question of a Back is open
+  keeps the address and the page in step, and the next Back still asks.
 - The theme: a reload in the dark theme shows no light frame first. The choice of a user from
   before the move stays. A browser that refuses web storage shows the theme of the system.
 - A switch of tab, and a refusal in another tab, keep the place of the page on a long settings

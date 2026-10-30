@@ -61,8 +61,10 @@ do not.
   `useDomHeight` in `hooks/use-dom-height.ts` (`01-architecture.md`).
 - A chart draws only after its data arrives, so the prerendered HTML holds no chart.
 - A form that can hold changes tells the leave guard its count with `useUnsaved(count)` of
-  `contexts/unsaved.tsx`. A link or a button of the shell that leaves the page asks first through
-  `guardLink` or `leave` of `useLeaveGuard()`.
+  `contexts/unsaved.tsx`. The blocker of the router asks before each move to another path. A
+  button that leaves the page with no move of the router, such as "Log out", asks first through
+  `leave` of `useLeaveGuard()`. A move that code starts with nothing left to save passes
+  `{ ignoreBlocker: true }` to `push` or `replace` of `useNav()`.
 
 ## Types
 

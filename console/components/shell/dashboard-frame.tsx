@@ -18,7 +18,7 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 // The frame of every page but login and setup: the sidebar, the top bar and the contract line.
 // BlockingProvider holds the state of the blocking switch, so the top bar
 // and the page share one copy of it. UnsavedProvider is the leave guard of
-// the links of the shell and of "Log out".
+// every move of the router and of "Log out".
 // A visitor without a session goes to the login page, with this page and its
 // query string in next. After a reload, the frame waits for the read of the
 // session, and shows gray bars until it comes back. A read that did not reach
@@ -37,7 +37,7 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
     // when the effect runs. The router can hold the next path before the
     // window shows it, and the two would then not match.
     const { pathname, search } = window.location
-    replace(loginAddress(`${pathname}${search}`, state.reason))
+    replace(loginAddress(`${pathname}${search}`, state.reason), { ignoreBlocker: true })
   }, [state, replace])
 
   if (state.kind === "unreachable") return <SessionUnreachable problem={state.problem} />

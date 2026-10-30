@@ -53,7 +53,7 @@ function LoginForm() {
       fields={FIELDS}
       submit="login.submit"
       send={(value) => logIn({ user: value("user"), password: value("password") })}
-      onDone={() => nav.replace(nextPath(searchParams.get("next")))}
+      onDone={() => nav.replace(nextPath(searchParams.get("next")), { ignoreBlocker: true })}
     />
   )
 }

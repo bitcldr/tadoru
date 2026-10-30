@@ -127,9 +127,10 @@ The form then goes back to the values of the server.
 
 To save your changes, see "Review and save".
 
-Do you have changes and click a link in the sidebar or the user menu? Then the console asks
-"Leave this page?". Click "Leave" to go and lose the changes. "Log out" asks the same question. A reload or a
-close of the browser tab gets the question of the browser. The Back button of the browser does not ask.
+Do you have changes and click a link in the sidebar or the user menu, or the Back or Forward button
+of the browser? Then the console asks "Leave this page?". Click "Leave" to go and lose the changes.
+"Log out" asks the same question. A reload or a close of the browser tab gets the question of the
+browser. A move to another tab of the same page does not ask.
 
 ### Review and save
 

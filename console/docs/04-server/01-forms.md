@@ -344,13 +344,13 @@ at the side.
 
 - `contexts/unsaved.tsx` holds whether the page has changes. `UnsavedProvider` sits in the
   dashboard layout, and `useUnsaved` tells it the count of changes.
-- The links of the sidebar, the logo and the user menu use `onNavigate` of `next/link`. With
-  changes, they stop the move and ask with `Ask`: "Leave this page?" The description says "Your 2
-  changes are not saved."
+- With changes, `useBlocker` of the router stops a move to another path, and asks with `Ask`:
+  "Leave this page?" The description says "Your 2 changes are not saved." A link, a move of code,
+  and the Back and Forward buttons of the browser all ask
+  (`docs/01-foundation/06-single-page-app.md`).
 - "Log out" in the user menu is a button, not a `Link`. With changes, it asks first with the same
   words. The logout runs only after "Leave".
-- A `beforeunload` handler asks before a reload or a close. The Back button of the browser does
-  not ask, because the App Router gives no hook for it.
+- The browser asks before a reload or a close, through `enableBeforeUnload` of the blocker.
 
 ### Review and save
 

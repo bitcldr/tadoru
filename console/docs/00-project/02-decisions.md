@@ -1177,8 +1177,9 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
      on the root route, with Tailwind classes and i18next strings. They replace
      `app/not-found.tsx`, `app/error.tsx` and `app/global-error.tsx`. This supersedes ADR-017.4.
      The rule of ADR-017 stays: the console writes no `style` attribute and no `<style>` element.
-  9. The leave guard uses the blocker of the router. It asks on a change of the path, also on the
-     Back and Forward buttons, and not on a change of the query string alone. A move that code
+  9. The leave guard uses the blocker of the router. It asks on a change of the path or of a key
+     that names what the page edits, such as `id`, also on the Back and Forward buttons. It does
+     not ask on a change of a view key alone, such as a tab or a filter. A move that code
      starts after an action, with nothing left to save, does not ask.
   10. React 19, TypeScript 6, Tailwind CSS 4, shadcn/ui on Base UI, TanStack Table and Virtual,
       Recharts, Sonner, i18next, `date-fns`, pnpm, Node 24 and the test runner of Node stay, as

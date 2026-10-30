@@ -1,14 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import {
-  hrefTarget,
-  type Click,
-  movesInConsole,
-  parseSearch,
-  stringifySearch,
-  withLastSlash,
-} from "../../lib/nav-target.ts"
+import { hrefTarget, parseSearch, stringifySearch, withLastSlash } from "../../lib/nav-target.ts"
 
 const BASE = "http://127.0.0.1:3100/settings/dns/?tab=cache"
 
@@ -49,22 +42,6 @@ test("a change of the query string alone keeps the place of the page", () => {
   })
   assert.equal(hrefTarget("/settings/dns/", BASE).resetScroll, false)
   assert.equal(hrefTarget("/settings/node/?tab=cache", BASE).resetScroll, true)
-})
-
-const PLAIN: Click = { button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false }
-
-test("a plain click moves inside the console", () => {
-  assert.ok(movesInConsole(PLAIN, {}))
-  assert.ok(movesInConsole(PLAIN, { target: "_self" }))
-  assert.ok(movesInConsole(PLAIN, { target: "" }))
-})
-
-test("a click with a modifier, another button or a target leaves it to the browser", () => {
-  for (const key of ["ctrlKey", "metaKey", "shiftKey", "altKey"] as const) {
-    assert.ok(!movesInConsole({ ...PLAIN, [key]: true }, {}), key)
-  }
-  assert.ok(!movesInConsole({ ...PLAIN, button: 1 }, {}))
-  assert.ok(!movesInConsole(PLAIN, { target: "_blank" }))
 })
 
 test("a path without its last slash takes it", () => {

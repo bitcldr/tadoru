@@ -244,11 +244,15 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
   of the `PUT` as the new state, with no second read.
 - `UnsavedProvider` in `contexts/unsaved.tsx` is the leave guard. It sits in the dashboard layout
   and holds the count of changes that a form has not saved. A form tells it the count with
-  `useUnsaved`. With changes, a link of the sidebar, the logo or the user menu stops the move in
-  `onNavigate`. Then it asks "Leave this page?" with `Ask`. The shell gets `leave` and `guardLink`
-  from `useLeaveGuard`. "Log out" asks the same, and the logout runs only after "Leave". A
-  `beforeunload` handler asks before a reload or a close. The Back button of the browser does not
-  ask, because the App Router gives no hook for it.
+  `useUnsaved`. With changes, `useBlocker` of the router stops each move to another path: a link,
+  a move of code, and the Back and Forward buttons of the browser. Then it asks "Leave this page?"
+  with `Ask`. A move to another object on the same path, such as another zone, asks too. A move
+  that changes only a view key of the query string, such as a tab or a filter, does not ask. "Log out" is no move
+  of the router, so it asks through `leave` of `useLeaveGuard`, and the logout runs only after
+  "Leave". The browser asks before a reload or a close while the count is not 0. A move that code
+  starts with nothing left to save, such as the move to the login page or to the list of zones
+  after a zone is gone, passes `ignoreBlocker`. `lib/leave-guard.ts` holds the rules
+  (docs/01-foundation/06-single-page-app.md).
 - Setup starts no session. The server sends no cookie and no forgery token after setup, so the
   setup page opens the login page.
 - `localStorage` holds one preference: the theme, in the key `theme`. `themeStore` in `lib/theme.ts`

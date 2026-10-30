@@ -12,7 +12,6 @@ import { NavLink } from "@/components/nav/link"
 import { ListsReview } from "@/components/settings/list-parts"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
-import { useLeaveGuard } from "@/contexts/unsaved"
 import { useSession } from "@/contexts/session"
 import { useNav } from "@/hooks/use-nav"
 import { useRead } from "@/hooks/use-read"
@@ -40,7 +39,6 @@ const SOURCES = [SOURCE]
 export function Blocklists() {
   const { t } = useTranslation()
   const nav = useNav()
-  const { leave } = useLeaveGuard()
   const session = useSession()
   // A failed read keeps the sources that the page had, with its problem.
   const { panel, setPanel, reading, readAgain } = useRead(readBlocklists)
@@ -260,7 +258,7 @@ export function Blocklists() {
                 onSave={() =>
                   edit.save((revision) => ({
                     label: t("settings.showInHistory"),
-                    onClick: () => leave(() => nav.push(historyHref(revision))),
+                    onClick: () => nav.push(historyHref(revision)),
                   }))
                 }
               />

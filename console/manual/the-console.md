@@ -19,8 +19,9 @@ The pages are in four groups:
 
 The sidebar marks the page that is open. Only an administrator sees Accounts.
 
-A settings form can hold changes that you did not save. Then the links of the sidebar and
-"Your account" in the user menu ask "Leave this page?" first. Click "Leave" to go and lose the
+A settings form can hold changes that you did not save. Then the links of the sidebar,
+"Your account" in the user menu, and the Back and Forward buttons of the browser ask "Leave this
+page?" first. Click "Leave" to go and lose the
 changes. On a phone, the sidebar stays open after "Cancel". [The Settings](settings.md) tells more.
 
 ## Fold the sidebar

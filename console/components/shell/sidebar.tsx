@@ -15,6 +15,8 @@ import {
   RiTeamLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
+import { useRouter } from "@tanstack/react-router"
+import { useEffect } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
@@ -32,7 +34,6 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
-import { useLeaveGuard } from "@/contexts/unsaved"
 import { useNav } from "@/hooks/use-nav"
 import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
@@ -62,19 +63,29 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
 // The sidebar: the name of the console and its tagline at the top, the
 // groups and pages that the role can see, and the user menu at the bottom. On a wide screen it
 // folds to a row of icons, and each icon shows its page name on hover. On a
-// narrow screen it opens as a sheet, and a click on a page closes the sheet.
-// Each link asks first while the page holds changes that are not saved.
+// narrow screen it opens as a sheet, and a move to a page closes the sheet.
+// The leave guard asks before a move while the page holds changes that are
+// not saved.
 export function ShellSidebar({ session }: { session: Session }) {
   const { identity } = session
   const { t } = useTranslation()
   const { pathname } = useNav()
   const { isMobile, setOpenMobile } = useSidebar()
-  const { guardLink } = useLeaveGuard()
+  const router = useRouter()
 
-  // On a phone the sidebar is a sheet. It closes when the move goes ahead,
-  // so "Cancel" in the leave question keeps it open.
-  function closeOnMobile() {
-    if (isMobile) setOpenMobile(false)
+  // On a phone the sidebar is a sheet. It closes after each move of the
+  // router to another address. A move that the leave guard stops does not
+  // change the address, so "Cancel" in the question keeps the sheet open.
+  useEffect(() => {
+    if (!isMobile) return
+    return router.subscribe("onResolved", (event) => {
+      if (event.hrefChanged) setOpenMobile(false)
+    })
+  }, [router, isMobile, setOpenMobile])
+
+  // A tap on the page that shows makes no move, so it closes the sheet itself.
+  function closeOnSamePage(path: string) {
+    if (isMobile && isCurrentPage(path, pathname)) setOpenMobile(false)
   }
 
   return (
@@ -82,7 +93,7 @@ export function ShellSidebar({ session }: { session: Session }) {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" render={<NavLink href="/" onNavigate={guardLink("/", closeOnMobile)} />}>
+            <SidebarMenuButton size="lg" render={<NavLink href="/" onClick={() => closeOnSamePage("/")} />}>
               <span className="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
                 <LogoMark className="size-6!" />
               </span>
@@ -116,8 +127,8 @@ export function ShellSidebar({ session }: { session: Session }) {
                         render={
                           <NavLink
                             href={item.path}
+                            onClick={() => closeOnSamePage(item.path)}
                             aria-current={current ? (isCurrentPage(item.path, pathname) ? "page" : "true") : undefined}
-                            onNavigate={guardLink(item.path, closeOnMobile)}
                           />
                         }
                       >

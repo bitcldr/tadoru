@@ -3,11 +3,16 @@ import { useCallback, useMemo } from "react"
 
 import { hrefTarget } from "@/lib/nav-target"
 
+// A move that code starts after an action, with nothing left to save, such
+// as the move to the zones list after the zone is gone, passes
+// ignoreBlocker, so the leave guard does not ask (contexts/unsaved.tsx).
+export type Move = { ignoreBlocker?: boolean }
+
 export type Nav = {
   // Opens the address, and adds it to the history of the browser.
-  push: (href: string) => void
+  push: (href: string, move?: Move) => void
   // Opens the address in place of the current one in the history.
-  replace: (href: string) => void
+  replace: (href: string, move?: Move) => void
   // The path of the current address, such as "/settings/dns/".
   pathname: string
 }
@@ -21,9 +26,12 @@ export type Nav = {
 export function useNav(): Nav {
   const navigate = useNavigate()
   const pathname = useLocation({ select: (location) => location.pathname })
-  const push = useCallback((href: string) => void navigate(hrefTarget(href, window.location.href)), [navigate])
+  const push = useCallback(
+    (href: string, move?: Move) => void navigate({ ...hrefTarget(href, window.location.href), ...move }),
+    [navigate],
+  )
   const replace = useCallback(
-    (href: string) => void navigate({ ...hrefTarget(href, window.location.href), replace: true }),
+    (href: string, move?: Move) => void navigate({ ...hrefTarget(href, window.location.href), ...move, replace: true }),
     [navigate],
   )
   return { push, replace, pathname }

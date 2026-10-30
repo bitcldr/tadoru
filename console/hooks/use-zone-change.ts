@@ -107,7 +107,7 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
         break
       case "toast":
         notify([step.notice], t)
-        if (step.leave) nav.push("/zones/")
+        if (step.leave) nav.push("/zones/", { ignoreBlocker: true })
         else if (step.reload) reload()
         break
       case "failed":
@@ -139,7 +139,7 @@ export function useZoneChange({ id, name, tag, pendingRef, reload }: Options) {
         onClick: () => nav.push(historyHref(revision)),
       })
       // The zone is gone, so the page goes back to the list and reads nothing.
-      nav.push("/zones/")
+      nav.push("/zones/", { ignoreBlocker: true })
       return
     }
     show(pageStep("remove", outcome, name))
