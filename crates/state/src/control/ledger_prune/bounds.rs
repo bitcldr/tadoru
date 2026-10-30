@@ -378,3 +378,44 @@ fn the_three_queries_read_their_indexes() {
         }
     }
 }
+
+/// A finished move of the serial witness shows in the audit, and the prune deletes it once its
+/// stamp is before the cutoff, as it deletes an update (R-W8-006). The control: a move stamped at
+/// the cutoff stays, and stays in the audit. Break: the queries of the prune without `witness`.
+#[test]
+fn a_finished_move_of_the_witness_is_audited_and_then_pruned() {
+    use tadoru_core::{ChangeOrigin, CommandId, CommandState};
+    let (_dir, store) = fresh();
+    let start = Instant::now();
+    let (at, time) = past_hold(start);
+    let cutoff = time - KEEP;
+    let origin = ChangeOrigin::Witness {
+        zone: "a-test".into(),
+    };
+    for (name, kept) in [("witness:old", cutoff - 1), ("witness:at", cutoff)] {
+        let id = CommandId::new(name).unwrap();
+        store
+            .record_without_revision(&id, &origin, "move the serial", &["a-test"], 1)
+            .unwrap();
+        store
+            .set_state(&id, CommandState::Activated, None, 2)
+            .unwrap();
+        stamp(&store, name, Some(kept));
+    }
+    let audited = |store: &ControlStore| -> Vec<String> {
+        let mut ids: Vec<String> = store
+            .audit(0, 10)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id.to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(audited(&store), ["witness:at", "witness:old"]);
+    let counts = store.ledger_batch(frame(start), &|| at).unwrap();
+    assert_eq!(counts.deleted, 1);
+    assert!(!present(&store, "witness:old"));
+    assert!(present(&store, "witness:at"));
+    assert_eq!(audited(&store), ["witness:at"]);
+}
