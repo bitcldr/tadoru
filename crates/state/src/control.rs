@@ -360,6 +360,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 17,
         statements: witness_commands::MIGRATION_17,
     },
+    // The prune of the ledger takes the finished moves of the serial witness too (R-W8-006).
+    Migration {
+        version: 18,
+        statements: ledger_prune::MIGRATION_18,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -660,7 +665,8 @@ impl ControlStore {
             ChangeOrigin::Api { .. }
             | ChangeOrigin::Filesystem
             | ChangeOrigin::Cluster { .. }
-            | ChangeOrigin::DynamicUpdate { .. } => {}
+            | ChangeOrigin::DynamicUpdate { .. }
+            | ChangeOrigin::Witness { .. } => {}
         }
         self.record_change(id, origin, summary, zones, None, now)
     }
@@ -1454,13 +1460,18 @@ impl ControlStore {
             )));
         }
         // An update and an ACME record are commands of their own, whose ids are random and which
-        // the prune of the ledger deletes by their origin (ADR-157 point 1, review L2R-002). The
-        // match names every origin, so a new one does not compile until it is placed (L2F-001).
+        // the prune of the ledger deletes by their origin (ADR-157 point 1, review L2R-002). A move
+        // of the serial witness is a writer of the server, and no command of an operator (ADR-194).
+        // The match names every origin, so a new one does not compile until it is placed (L2F-001).
         match command.map(|command| command.origin) {
-            Some(ChangeOrigin::DynamicUpdate { .. } | ChangeOrigin::Acme { .. }) => {
+            Some(
+                ChangeOrigin::DynamicUpdate { .. }
+                | ChangeOrigin::Acme { .. }
+                | ChangeOrigin::Witness { .. },
+            ) => {
                 return Err(StoreError::refused(
-                    &"a journal command is no dynamic update and no ACME record, which the audit \
-                      leaves out and the prune of the ledger deletes",
+                    &"a journal command is no dynamic update, no ACME record and no move of the \
+                      serial witness, which the server writes for itself",
                 ));
             }
             Some(
@@ -2968,8 +2979,9 @@ mod tests {
         let row = store.get(&id("u1")).unwrap().unwrap();
         assert_eq!((row.revision, row.state), (None, CommandState::Activated));
 
-        // The audit leaves out an RFC 2136 update and keeps a change of records through the API.
-        // The last failure is a change of the configuration, so it is neither.
+        // The audit leaves out an RFC 2136 update and keeps a change of records through the API,
+        // and a move of the serial witness, which the operator reads as the history of a serial
+        // (W8-008). The last failure is a change of the configuration, so it is none of them.
         store
             .record_without_revision(&id("u2"), &update, "refused", &["example-test"], 150)
             .unwrap();
@@ -2981,6 +2993,12 @@ mod tests {
             .unwrap();
         store
             .set_state(&id("a1"), CommandState::Failed, Some("refused"), 180)
+            .unwrap();
+        let moved = ChangeOrigin::Witness {
+            zone: "example-test".into(),
+        };
+        store
+            .record_without_revision(&id("w1"), &moved, "move the serial", &["example-test"], 175)
             .unwrap();
         // A command of the origin of an update that makes a revision, as the checkpoint of a zone
         // does, is a change of the configuration, and the audit keeps it.
@@ -2998,6 +3016,7 @@ mod tests {
             audit,
             [
                 (id("k1"), Some(3)),
+                (id("w1"), None),
                 (id("a1"), None),
                 (id("c2"), Some(2)),
                 (id("c1"), Some(1))
@@ -4218,29 +4237,41 @@ mod tests {
         assert!(store.journal([4; 16]).unwrap().is_none());
         assert_eq!(store.successor([2; 16]).unwrap(), None);
 
-        let update = ChangeOrigin::DynamicUpdate {
-            zone: "a-test".into(),
-        };
-        let hidden = id("remake-3");
-        let error = store
-            .record_journal_command(
-                &JournalCommand {
-                    id: &hidden,
-                    origin: &update,
-                    summary: "zone journal remake a-test",
-                    now: 400,
-                },
-                [5; 16],
-                "a-test",
-                0,
-                [0; 32],
-                1,
-                again,
-            )
-            .expect_err("a journal command is no dynamic update");
-        assert!(error.to_string().contains("no dynamic update"), "{error}");
-        assert!(store.get(&hidden).unwrap().is_none());
-        assert!(store.journal([5; 16]).unwrap().is_none());
+        // A journal command is no writer that the server runs for itself: neither an update nor a
+        // move of the serial witness.
+        let origins = [
+            ChangeOrigin::DynamicUpdate {
+                zone: "a-test".into(),
+            },
+            ChangeOrigin::Witness {
+                zone: "a-test".into(),
+            },
+        ];
+        for origin in &origins {
+            let hidden = id(&format!("remake-{}", origin.label()));
+            let error = store
+                .record_journal_command(
+                    &JournalCommand {
+                        id: &hidden,
+                        origin,
+                        summary: "zone journal remake a-test",
+                        now: 400,
+                    },
+                    [5; 16],
+                    "a-test",
+                    0,
+                    [0; 32],
+                    1,
+                    again,
+                )
+                .expect_err("a journal command is no writer of the server");
+            assert!(
+                error.to_string().contains("the server writes for itself"),
+                "{error}"
+            );
+            assert!(store.get(&hidden).unwrap().is_none());
+            assert!(store.journal([5; 16]).unwrap().is_none());
+        }
     }
 
     /// A cut, a remake of the cut, and a remake with no journal to replace record their journals
