@@ -1,7 +1,7 @@
 //! Answers that are true for part of the internet only (RFC 7871 section 7.3).
 //!
 //! The plain cache is keyed by name and type inside a part of a generation: the shared part, or the
-//! part of a stub or a validating forward at its trust epoch. A tailored answer is kept in the same
+//! part of a stub or a forward at its trust epoch. A tailored answer is kept in the same
 //! part, and needs a third dimension, the network it answers. Putting that on every entry costs memory and a comparison
 //! for a feature that is off by default, so tailored answers live here, beside the plain cache.
 //! See `docs/05-recursive-resolver/08-ecs.md`.

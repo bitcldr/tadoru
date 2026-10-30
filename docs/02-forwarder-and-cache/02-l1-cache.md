@@ -190,6 +190,12 @@ does. The other half is phase 05's, where a query is sent with a spelling of thi
 server's choosing (`05-recursive-resolver/04-case-randomization.md`). So the RFC
 index reads `partial` for it rather than `planned`.
 
+Later phases added two fields: `route`, the part of the cache an entry is in, and `epoch`, the
+trust epoch of that part. The shared part holds the ordinary route, the walk from the root and the
+zones of this server. Each stub zone and each `[[forward]]` has a part of its own, so no route
+reads what another said about a name (ADR-153, ADR-178,
+`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+
 **The key has no record type.** Every type for one name lives in one value, so a
 name-wide denial and a per-type answer cannot be written independently and
 cannot disagree. `03-negative-caching.md` has the interleaving that forced this.

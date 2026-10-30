@@ -3415,7 +3415,7 @@ One value the cache holds at the name, for one type.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `forward` | string | no | The suffix of the validating `[[forward]]` whose part of the cache holds this value, at the trust epoch of the forward. Absent for every other part, and where `store_names` is off. |
+| `forward` | string | no | The suffix of the `[[forward]]` whose part of the cache holds this value, at the trust epoch of the forward. Absent for every other part, and where `store_names` is off. |
 | `kind` | [`EntryKind`](#schema-entrykind) | yes |  |
 | `records` | array of string | no | The records, one master file line each, with the time to live that is left. Only for `records`. |
 | `soa` | string | no | The SOA the denial came with, as one master file line. Only for `no-records` and `no-name`. |
@@ -3461,7 +3461,7 @@ What the cache holds at one name, and which labels below it hold something.
 | `denied_by` | string | no | The closest name above that holds a denial of the whole name, which answers this name too. |
 | `does_not_exist` | [`NameDenied`](#schema-namedenied) | no |  |
 | `entries` | array of [`CacheEntry`](#schema-cacheentry) | yes | One per type. |
-| `forward` | string | no | The suffix of the validating `[[forward]]` whose part of the cache holds the name, where one routes it, at the trust epoch of the forward. Absent for every other part, and where `store_names` is off. |
+| `forward` | string | no | The suffix of the `[[forward]]` whose part of the cache holds the name, where one routes it, at the trust epoch of the forward. Absent for every other part, and where `store_names` is off. |
 | `more` | string | no | The `after` of the next page, or `null` on the last page. |
 | `name` | string | yes |  |
 | `names_hidden` | boolean | yes | `true` where `store_names` is off. Then `below` lists nothing, so the answer names no name the caller did not send. |

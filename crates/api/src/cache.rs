@@ -170,8 +170,8 @@ pub struct CacheEntry {
     /// for the shared part, and where `store_names` is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stub: Option<String>,
-    /// The suffix of the validating `[[forward]]` whose part of the cache holds this value, at the
-    /// trust epoch of the forward. Absent for every other part, and where `store_names` is off.
+    /// The suffix of the `[[forward]]` whose part of the cache holds this value, at the trust epoch
+    /// of the forward. Absent for every other part, and where `store_names` is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forward: Option<String>,
 }
@@ -291,9 +291,9 @@ pub struct CacheView {
     /// because it is a name the caller did not send.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stub: Option<String>,
-    /// The suffix of the validating `[[forward]]` whose part of the cache holds the name, where one
-    /// routes it, at the trust epoch of the forward. Absent for every other part, and where
-    /// `store_names` is off.
+    /// The suffix of the `[[forward]]` whose part of the cache holds the name, where one routes it,
+    /// at the trust epoch of the forward. Absent for every other part, and where `store_names` is
+    /// off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forward: Option<String>,
     /// One per type.

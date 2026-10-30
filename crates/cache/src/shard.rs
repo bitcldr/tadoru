@@ -514,7 +514,7 @@ impl Shard {
         tick: u64,
     ) {
         for (key, held) in &self.names {
-            // The shared part, and the part of each validating forward of `forwards` at its trust
+            // The shared part, and the part of each forward of `forwards` at its trust
             // epoch: what a query reads now. The snapshot form has no place for the route of a
             // stub, so its entries stay out, and come back after a restart through the walk of the
             // stub (`09-authoritative-zones/07-zone-types.md`).

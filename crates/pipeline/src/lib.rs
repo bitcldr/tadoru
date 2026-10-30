@@ -1328,7 +1328,7 @@ impl Policy {
     }
 
     /// The part of the cache that a query of `qtype` for `name` reads, as the query path routes it:
-    /// the part of its stub, or of its validating `[[forward]]`, at the trust epoch of the route,
+    /// the part of its stub, or of its `[[forward]]`, at the trust epoch of the route,
     /// and the shared part for every other route. A name at or below a cut of a zone of this server
     /// goes on past the cut, as [`Policy::stub_of`] reads it.
     fn part_of(&self, name: &Name<'_>, qtype: RecordType) -> tadoru_core::Partition {
@@ -1989,7 +1989,7 @@ impl Policy {
         above
     }
 
-    /// The part of the cache of each validating `[[forward]]`, at its trust epoch: what a snapshot
+    /// The part of the cache of each `[[forward]]`, at its trust epoch: what a snapshot
     /// holds beside the shared part, and where a load files the names of each forward
     /// (`06-advanced-cache/03-persistent-cache.md`).
     fn forward_parts(&self) -> Vec<tadoru_core::Partition> {
@@ -2234,12 +2234,12 @@ fn build_suffix_forwarders(
 }
 
 /// The trust epoch of the forward of `suffix` built with `validator` over the policy `running`. A
-/// forward that does not validate has none, so its part is the shared part. One that keeps the
-/// chain store of the forward of `running` keeps its epoch, and one with a new store takes a new
-/// one from `epochs` ([`Epochs::next`]), as a stub does, so no answer that the old store proved
-/// is read under the new one, nor one that another service over the cache proved under its own new
-/// store. A forward that `running` does not hold starts at 0: its suffix moved the cache
-/// generation, because the forwards are in `AnswerIdentity`
+/// forward that does not validate has none, so its part is the part of its suffix at epoch 0. One
+/// that keeps the chain store of the forward of `running` keeps its epoch, and one with a new store
+/// takes a new one from `epochs` ([`Epochs::next`]), as a stub does, so no answer that the old
+/// store proved is read under the new one, nor one that another service over the cache proved under
+/// its own new store. A forward that `running` does not hold starts at 0: its suffix moved the
+/// cache generation, because the forwards are in `AnswerIdentity`
 /// (`09-authoritative-zones/07-zone-types.md`).
 fn forward_epoch(
     running: Option<&Policy>,
@@ -4317,10 +4317,10 @@ impl DnsService {
     /// The name is read in the part of the cache of its route, as a query reads it, and a name at
     /// or below a cut of a zone of this server is routed past the cut, as `route_kind` does. Each
     /// entry names its part: the part of a stub where a stub routes the name, the part of a
-    /// validating forward where one forwards it, and for DS the part of the route of a DS
+    /// forward where one forwards it, and for DS the part of the route of a DS
     /// question, which at the apex of a stub is the route above it. The cut comes from the store of
     /// the walk of the route of the name. The names below and the totals read the shared part and
-    /// the part of each stub and of each validating forward at its trust epoch, and the cuts of
+    /// the part of each stub and of each forward at its trust epoch, and the cuts of
     /// every walk, each owner and each cut name counted once
     /// (`09-authoritative-zones/07-zone-types.md`).
     /// With `store_names` off, the apex of the stub and the servers of the cut are left out too,
@@ -7741,9 +7741,9 @@ impl DnsService {
         // asked still get it, and the SCOPE they are told is the same either way.
         // Asked again before each write, so the time between two writes is not a window as well.
         let unflushed = || !self.flushes.since(seen);
-        // The part of the cache of the route that answered: the route of a stub or a validating
-        // forward keeps its answers apart, so a lookup of another route never reads them, and a new
-        // trust epoch of the route leaves them unread (`09-authoritative-zones/07-zone-types.md`).
+        // The part of the cache of the route that answered: the route of a stub or a forward keeps
+        // its answers apart, so a lookup of another route never reads them, and a new trust epoch
+        // of the route leaves them unread (`09-authoritative-zones/07-zone-types.md`).
         // The spans of a proof are kept apart by `Forwarder::via` instead, which names the route
         // and its epoch, `Via::Stub` and `Via::Forward`.
         let partition = forwarder.partition(policy.cache_generation);
@@ -8079,19 +8079,27 @@ impl DnsService {
 
 impl Forwarder {
     /// The part of the cache this route reads and writes under `generation`: the part of its stub
-    /// for the route of a stub, the part of its suffix for a validating `[[forward]]`, each at the
-    /// trust epoch of the route, and the shared part for every other route. A private answer under
-    /// a stub and a public one for the same name are two entries, and neither route reads the
-    /// other. The answers of a validating forward rest on the DS set of the route above it, so a
-    /// new chain store moves its epoch, and the rest of the cache stays
+    /// for the route of a stub, the part of its suffix for every `[[forward]]`, each at the trust
+    /// epoch of the route, and the shared part for the ordinary route. A private answer under a
+    /// stub and a public one for the same name are two entries, and neither route reads the other.
+    /// The answers of a validating forward rest on the DS set of the route above it, so a new chain
+    /// store moves its epoch, and the rest of the cache stays
     /// (`09-authoritative-zones/07-zone-types.md`).
+    ///
+    /// A forward that does not validate has its part too, at epoch 0. A router answers for its
+    /// suffix, and its answer can hold an alias to a public name and an address there, or a denial
+    /// of it. In the shared part that answer answered every client of the ordinary route, and the
+    /// ordinary route's view of a name under the suffix answered the forward. Where the ordinary
+    /// route validates, it served the router's set as it was, unchecked. The stub arm stays first,
+    /// because the walk of a stub has a suffix of its own (`12-reverse-forwarding.md`). Found by
+    /// review.
     fn partition(&self, generation: Generation) -> tadoru_core::Partition {
-        match (&self.walk, &self.suffix, &self.validator) {
-            (Some(RouteWalk::Stub(walk)), _, _) => {
+        match (&self.walk, &self.suffix) {
+            (Some(RouteWalk::Stub(walk)), _) => {
                 tadoru_core::Partition::in_stub(generation, walk.start().apex().clone())
                     .at_epoch(self.epoch)
             }
-            (None, Some(suffix), Some(_)) => {
+            (None, Some(suffix)) => {
                 tadoru_core::Partition::in_forward(generation, suffix.clone()).at_epoch(self.epoch)
             }
             _ => generation.into(),
@@ -23272,6 +23280,179 @@ mod tests {
             ..settings_of(&service)
         };
         service.built_with(settings)
+    }
+
+    /// The part of the cache of each route
+    /// (`04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+    mod route_parts {
+        use super::*;
+
+        /// The address a router behind `home.lan` gives `www.example`, which the signed public
+        /// zone does not.
+        const FORGED: [u8; 4] = [192, 0, 2, 66];
+        /// The address of `www.example` in the signed public zone.
+        const REAL: [u8; 4] = [192, 0, 2, 7];
+
+        /// The address in the first address record of `message`.
+        fn address_in(message: &Message<'_>) -> Option<[u8; 4]> {
+            message
+                .answers
+                .iter()
+                .find_map(|record| match &record.rdata {
+                    RData::A(address) => Some(address.octets()),
+                    _ => None,
+                })
+        }
+
+        /// How often `log` heard a question for `name` of `qtype`.
+        fn heard_in(
+            log: &Mutex<Vec<(String, RecordType)>>,
+            name: &str,
+            qtype: RecordType,
+        ) -> usize {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|(asked, rtype)| asked == name && *rtype == qtype)
+                .count()
+        }
+
+        /// A server that validates, whose ordinary upstream serves the signed public zone
+        /// `example`, and a `[[forward]]` for `home.lan` with `dnssec = "insecure"` to a router.
+        /// The router answers `x.home.lan` with an alias to `www.example` and a forged address
+        /// there, unsigned. With the logs of the upstream and the router.
+        #[allow(clippy::type_complexity)]
+        async fn behind_a_router() -> (
+            Settings,
+            Arc<Mutex<Vec<(String, RecordType)>>>,
+            Arc<Mutex<Vec<(String, RecordType)>>>,
+        ) {
+            let root = resolver::testing::Signed::around_now(".");
+            let example = resolver::testing::Signed::around_now("example");
+            let mut table = std::collections::HashMap::new();
+            table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+            table.insert(
+                ("example.".to_string(), RecordType::DS),
+                root.sign(vec![example.ds()]),
+            );
+            table.insert(
+                ("example.".to_string(), RecordType::DNSKEY),
+                example.key_set(),
+            );
+            table.insert(
+                ("www.example.".to_string(), RecordType::A),
+                example.sign(vec![address_of("www.example", REAL)]),
+            );
+            let (public, public_log) = scripted_upstream(table).await;
+            let mut routed = std::collections::HashMap::new();
+            routed.insert(
+                ("x.home.lan.".to_string(), RecordType::A),
+                vec![
+                    alias("x.home.lan", "www.example"),
+                    address_of("www.example", FORGED),
+                ],
+            );
+            let (router, router_log) = scripted_upstream(routed).await;
+            let settings = Settings {
+                forwarding: Forwarding::to(vec![public]),
+                forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
+                    name_of("home.lan"),
+                    tadoru_core::Forwarder::Plain(router.addresses()[0].socket()),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    false,
+                )]),
+                recursion: everybody(),
+                dnssec: Some(validating(root.anchor())),
+                ..settings()
+            };
+            (settings, public_log, router_log)
+        }
+
+        /// `bytes`, a snapshot of version 5, as the build before wrote it: version 4, with the
+        /// names of each forward in the shared part, which is where a forward that did not validate
+        /// kept them, and sealed again.
+        fn as_version_4(bytes: &[u8]) -> Vec<u8> {
+            let mut read = cache::snapshot::decode(bytes).expect("a snapshot");
+            for block in &mut read.blocks {
+                block.forward = None;
+            }
+            let mut body = cache::snapshot::encode(&read);
+            body.truncate(body.len() - 32);
+            body[4..6].copy_from_slice(&4u16.to_le_bytes());
+            let checksum = blake3::hash(&body);
+            body.extend_from_slice(checksum.as_bytes());
+            body
+        }
+
+        /// A router behind a forward that does not validate answers a name of its suffix with an
+        /// alias to a name of a signed public zone and a forged address there. That answer stays in
+        /// the part of the forward. A client of the ordinary route that asks for the public name
+        /// gets the validated address with AD, from the upstream, and not the router's address,
+        /// unchecked, from the cache. The same holds after a restart that loads the snapshot, in
+        /// which the names of the forward sit in its part, and the router's own name answers from
+        /// it. A file of version 4, which kept those names in the shared part, is refused, and the
+        /// public name is validated again. The first version gave the forward the shared part, so
+        /// the router's address answered every client, a validating server served it unchecked, and
+        /// a snapshot kept it across a restart. Found by review (CR-001 to CR-003).
+        #[tokio::test]
+        async fn a_routers_answer_never_answers_the_ordinary_route() {
+            let (settings, public_log, router_log) = behind_a_router().await;
+            let service = DnsService::new().built_with(settings);
+            // Without DO: a route that does not validate stores nothing for a query with DO or CD
+            // (`07-dnssec-validation/01-chain-of-trust.md`).
+            let inside = query_for(&wire_of("x.home.lan"), RecordType::A);
+            let public = query_with_dnssec_ok(&wire_of("www.example"), RecordType::A);
+            let routed = answer_from(&service, &inside).await;
+            assert_eq!(address_in(&routed), Some(FORGED), "the router's own answer");
+            let bytes = service.cache_snapshot().expect("store_names is on");
+            let read = cache::snapshot::decode(&bytes).expect("a snapshot");
+            let forwards: Vec<_> = read
+                .blocks
+                .iter()
+                .filter(|block| block.name == name_of("www.example"))
+                .map(|block| block.forward.clone())
+                .collect();
+            assert_eq!(
+                forwards,
+                [Some(name_of("home.lan"))],
+                "the part of the router's answer"
+            );
+
+            let checked = |message: &Message<'_>, at: &str| {
+                assert_eq!(address_in(message), Some(REAL), "{at}");
+                assert!(message.flags.authentic_data(), "{at}: no AD");
+            };
+            checked(&answer_from(&service, &public).await, "live");
+            assert_eq!(heard_in(&public_log, "www.example.", RecordType::A), 1);
+
+            let loaded = DnsService::new().built_with(service.settings());
+            loaded
+                .restore_cache(bytes.clone(), || true)
+                .expect("a load");
+            assert_eq!(
+                address_in(&answer_from(&loaded, &inside).await),
+                Some(FORGED)
+            );
+            assert_eq!(
+                heard_in(&router_log, "x.home.lan.", RecordType::A),
+                1,
+                "the router's name from the snapshot"
+            );
+            checked(&answer_from(&loaded, &public).await, "after a load");
+
+            let old = DnsService::new().built_with(service.settings());
+            assert!(matches!(
+                old.restore_cache(as_version_4(&bytes), || true),
+                Err(RestoreProblem::Unreadable(
+                    cache::snapshot::SnapshotProblem::Version { found: 4 }
+                ))
+            ));
+            checked(
+                &answer_from(&old, &public).await,
+                "after a file of version 4",
+            );
+        }
     }
 
     /// A zone turned off answers nothing. A name of it goes to the upstream, and a name of
@@ -39042,11 +39223,13 @@ mod tests {
                 );
             }
 
-            /// A forward that does not validate has no part of its own and no trust epoch: its
-            /// answers are in the shared part, and a zone put over its suffix leaves them, so the
-            /// next question is answered from the cache.
+            /// A forward that does not validate has a part of its own at epoch 0, and no trust
+            /// epoch that moves: its answers are in the part of its suffix, a snapshot names that
+            /// part, and a zone put over its suffix leaves them, so the next question is answered
+            /// from the cache. The first version kept them in the shared part, where the ordinary
+            /// route read them (ADR-178).
             #[tokio::test]
-            async fn a_forward_that_does_not_validate_keeps_its_answers_in_the_shared_part() {
+            async fn a_forward_that_does_not_validate_keeps_its_answers_in_its_part() {
                 let (_, dc, service) =
                     corp_forward(tadoru_core::Dnssec::Insecure { note: None }).await;
                 let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
@@ -39054,6 +39237,15 @@ mod tests {
                 assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 1, "cached");
                 assert_eq!(forward_epoch_of(&service, "corp.test"), 0);
+                let bytes = service.cache_snapshot().expect("store_names is on");
+                let parts: Vec<_> = cache::snapshot::decode(&bytes)
+                    .expect("a snapshot")
+                    .blocks
+                    .into_iter()
+                    .filter(|block| block.name == name("www.corp.test"))
+                    .map(|block| block.forward)
+                    .collect();
+                assert_eq!(parts, [Some(name("corp.test"))]);
                 let generation = service.cache_generation();
                 service.reload(
                     2,

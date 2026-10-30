@@ -7195,3 +7195,58 @@ AL-009), and the review of the code added the gate of point 3 (RAL-001) and the 
     beside the lock. Deleting it costs nothing.
   - A retry of a restore needs the passphrase file of the first run where the first run had one.
   - The fix of points 4 and 5 is older than this decision: the plan pass found both.
+
+## ADR-178: Every `[[forward]]` has a part of the cache of its own, and the snapshot holds each one in version 5 (supersedes part of ADR-153)
+
+Decided 2026-10-29 by the maintainer, with the open line of
+`04-blocking-and-first-deploy/12-reverse-forwarding.md` for an answer cached under a forwarded
+suffix by another route.
+
+- **Context:**
+  - ADR-153 gives a validating `[[forward]]` a part of the cache. A forward that does not validate,
+    with `dnssec = "insecure"` or on a server with validation off, kept its answers in the shared
+    part, beside the ordinary route.
+  - A router behind such a forward answers a name of its suffix with an alias to a public name and
+    an address or a denial there. That set answered every client of the ordinary route. A validating
+    server stored it unchecked, and a hit on an unchecked set is served with no verdict, so a
+    forged address for a signed public zone went out with no SERVFAIL. The reverse held too: the
+    ordinary route's chain into the suffix answered the forward's own questions, the router never
+    asked. Review of the recursive mode found the leak, and the plan pass confirmed the downgrade.
+  - A snapshot of version 4 holds the shared part, so the leak survived a restart.
+  - This decision reverses two points of ADR-153. Decision 2 of ADR-153 leaves out at a load a name
+    of a forward that does not validate there; now such a name is filed in the part of its forward.
+    And its consequence "A forward that does not validate keeps its answers in the shared part, as
+    before" no longer holds. Decision 1 of ADR-153 widens from each validating forward to every
+    forward. The rest of ADR-153 stands.
+- **Decision:**
+  1. `Forwarder::partition` gives every `[[forward]]` the part of its suffix: at its trust epoch
+     where it validates, and at epoch 0 where it does not. The stub arm stays first. The ordinary
+     route, the walk from the root and the zones of this server keep the shared part.
+  2. The snapshot holds the shared part and the part of every forward. The form of a name block
+     is the same: route 1 and the suffix. A load files a name of a suffix where a forward runs at
+     that suffix, at the epoch that runs.
+  3. The version goes to 5. A file of version 4 is refused with `Version`, because its shared part
+     holds what each forward that did not validate answered.
+  4. Each route reads only what it wrote, so no validator change is needed: the unchecked sets of a
+     forward answer only that forward.
+- **Why not a cache per route:** the byte bound, the shards, the flush, the browse, the snapshot
+  and the generation all assume one cache. A bound per route also stops a router from using memory
+  that the public route leaves free.
+- **Why not a forward that keeps only the names of its suffix, as a stub does:** the cached chain
+  of a name of the suffix then lacks its target, and every hit asks again, unless the fresh answer
+  is cut at the edge of the suffix too, which changes what the clients of a forward get.
+- **Why not keep version 4 and drop at load the shared names that a forward routes:** the poisoned
+  name is the public target, which no forward routes.
+- **Consequences:**
+  - After the upgrade, each start refuses the old file and starts cold until the server writes a
+    snapshot of version 5. A stop before that write refuses it again at the next start.
+  - Each entry of a forward holds the suffix in its key, up to 255 bytes and the allocation beside
+    them, and a public name that a router's alias and the ordinary route both reach is held in two
+    parts. The byte bound holds the whole cache, so memory does not grow, but the cache holds
+    fewer names on a server whose forwards answer many.
+  - A forward's cached chain whose target the ordinary route holds no longer joins that target. A
+    router that answers an alias to a public name with no data at the target, as a router can, then
+    misses in the cache on each later question, and the router is asked again. Before, the target
+    came from the shared part, which the ordinary route had filled.
+  - The browse names the forward for the names of every forward, and its totals count every part.
+  - A query with DO or CD on a route that does not validate still stores nothing, as before.
