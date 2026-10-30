@@ -484,10 +484,9 @@ impl ConfigManager {
         let path = Path::new(crate::zones::DIR)
             .join(zone.as_str())
             .join(crate::zones::RECORDS);
-        // Read as the projection reads it, with no link on the way and no file that is not regular,
-        // so a pipe cannot hold the applier.
-        let read = super::safe_to_write(root, &path)
-            .and_then(|()| super::read_regular(&root.join(&path), crate::max_bytes_of(&path)));
+        // Read as the projection reads it, through held directories, with no link at any step and
+        // no file that is not regular, so a pipe cannot hold the applier.
+        let read = crate::walk::read_below(root, &path, crate::max_bytes_of(&path));
         let Some(text) = read.ok().filter(|bytes| {
             <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(bytes)) == replaced
         }) else {

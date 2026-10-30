@@ -428,6 +428,9 @@ mod freeze;
 pub(crate) mod hand_edit;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod held_projection;
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_walk;
 mod journal_prune;
 mod ledger_prune;
@@ -1402,8 +1405,9 @@ impl ConfigManager {
             if !wanted.contains(path) {
                 continue;
             }
-            let target = root.join(path);
-            if target.exists() {
+            // Through held directories, so a link on the way is neither followed nor taken for the
+            // file. A step that cannot be looked at puts nothing back.
+            if crate::walk::there_below(root, path).map_err(in_root)? {
                 continue;
             }
             if waiting.waits(path).is_some() {
@@ -1417,11 +1421,7 @@ impl ConfigManager {
                     continue;
                 }
             };
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| ConfigError::unwritable(parent, &error))?;
-            }
-            atomic::write_bytes(&target, &contents, crate::CONFIG_FILE_MODE)?;
+            write_in_root(root, path, &contents)?;
             if let Some(written) = &mut written {
                 written.set(path, &contents);
             }
@@ -6086,13 +6086,11 @@ impl ConfigManager {
         let root = &self.roots.config.path;
         let source = self.generations.directory(generation.revision);
         for (path, replaced) in bound_by_thaws(generation, None) {
-            let target = root.join(&path);
-            // As every write into the root: no link on the way and no file that is not regular,
-            // read without following a link and with its bound, so a link cannot take the read and
+            // As every write into the root: through held directories, no link at any step and no
+            // file that is not regular, read with its bound, so a link cannot take the read and
             // the write out of the root, and a pipe cannot hold the start. Review found the path
             // read and written as it stood.
-            let bytes = safe_to_write(root, &path)
-                .and_then(|()| read_regular(&target, max_bytes_of(&path)));
+            let bytes = crate::walk::read_below(root, &path, max_bytes_of(&path)).map_err(in_root);
             let bytes = match bytes {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -6111,7 +6109,7 @@ impl ConfigManager {
                 continue;
             };
             let written = read_recorded(&source, entry)
-                .and_then(|contents| atomic::write_bytes(&target, &contents, mode_for(&target)));
+                .and_then(|contents| write_in_root(root, &path, &contents));
             match written {
                 Ok(()) => tracing::info!(
                     file = %path.display(),
@@ -12044,13 +12042,7 @@ impl ConfigManager {
         let mut edits = Vec::new();
         for entry in &generation.manifest {
             wanted.insert(entry.path.clone());
-            safe_to_write(root, &entry.path)?;
-            let target = root.join(&entry.path);
-            let existing = match std::fs::read(&target) {
-                Ok(bytes) => Some(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(ConfigError::unreadable(&target, &error)),
-            };
+            let existing = read_in_root(root, &entry.path)?;
             let digest = existing
                 .as_deref()
                 .map(|bytes| <[u8; 32]>::from(sha2::Sha256::digest(bytes)));
@@ -12161,25 +12153,16 @@ impl ConfigManager {
         let mut waiting = Waiting::new(self, &digests, generation.revision);
         for entry in &generation.manifest {
             wanted.insert(entry.path.clone());
-            let target = root.join(&entry.path);
 
-            // What kind of thing is standing there, before anything reads it.
-            // Reading a pipe blocks for as long as nobody writes to it, and this
-            // runs holding the one lock there is, so it would stop every
-            // command. A link would be followed out of the config root and then
-            // written through. Found by review.
-            safe_to_write(root, &entry.path)?;
-
-            // What is there already. Equal means nothing to do, which is the
-            // ordinary case and the reason this is cheap to run often.
+            // What is there already, through held directories, before anything is written.
+            // Reading a pipe blocks for as long as nobody writes to it, and this runs holding the
+            // one lock there is, so it would stop every command. A link would be followed out of
+            // the config root and then written through. Found by review. Equal means nothing to
+            // do, which is the ordinary case and the reason this is cheap to run often.
             // Not `.ok()`. Treating a permission error as "nothing is there"
             // replaced an unreadable file without keeping a copy of it, which
             // is the one thing this is for. Only absence is absence.
-            let existing = match std::fs::read(&target) {
-                Ok(bytes) => Some(bytes),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(ConfigError::unreadable(&target, &error)),
-            };
+            let existing = read_in_root(root, &entry.path)?;
             if let Some(bytes) = existing.as_deref()
                 && <[u8; 32]>::from(sha2::Sha256::digest(bytes)) == entry.digest
             {
@@ -12256,16 +12239,12 @@ impl ConfigManager {
                 projected.rescued.push((entry.path.clone(), kept));
             }
 
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| ConfigError::unwritable(parent, &error))?;
-            }
-            // The mode it already has, narrowed to what the layout allows,
-            // rather than the layout's mode outright. A file somebody made
-            // 0600 stays 0600: the storage layout says to preserve a
-            // restrictive mode on rewrite, and writing 0640 over one widens it.
-            // Found by review.
-            atomic::write_bytes(&target, &contents, mode_for(&target))?;
+            // Through held directories, so a directory swapped for a link between the read above
+            // and this write takes nothing out of the config root. The mode it already has,
+            // narrowed to what the layout allows, rather than the layout's mode outright. A file
+            // somebody made 0600 stays 0600: the storage layout says to preserve a restrictive
+            // mode on rewrite, and writing 0640 over one widens it. Found by review.
+            write_in_root(root, &entry.path, &contents)?;
 
             // Recorded as each file lands, not once at the end. A projection
             // that stops half way has written half the files, and the record
@@ -12328,9 +12307,7 @@ impl ConfigManager {
                 projected.rescued.push((path.clone(), kept));
             }
 
-            let target = root.join(&path);
-            std::fs::remove_file(&target)
-                .map_err(|error| ConfigError::unwritable(&target, &error))?;
+            crate::walk::remove_below(root, &path).map_err(in_root)?;
             if recording {
                 written.remove(&path);
                 written.write(state)?;
@@ -12346,7 +12323,10 @@ impl ConfigManager {
         // The record of a file of a frozen zone stays, as the file does, until the thaw.
         let stale: Vec<PathBuf> = written
             .paths()
-            .filter(|path| !wanted.contains(path) && !root.join(path).exists())
+            .filter(|path| {
+                // A path that cannot be looked at keeps its record, which forgets nothing.
+                !wanted.contains(path) && !crate::walk::there_below(root, path).unwrap_or(true)
+            })
             .collect::<Vec<_>>()
             .into_iter()
             .filter(|path| waiting.waits(path).is_none())
@@ -12408,81 +12388,55 @@ impl ConfigManager {
     }
 }
 
-/// The mode to write a config file with: the layout's, or stricter if it is
-/// already stricter.
-#[cfg(unix)]
-fn mode_for(path: &std::path::Path) -> u32 {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::metadata(path)
-        .map(|metadata| metadata.permissions().mode() & 0o777 & crate::CONFIG_FILE_MODE)
-        .unwrap_or(crate::CONFIG_FILE_MODE)
-}
-
-#[cfg(not(unix))]
-fn mode_for(_path: &std::path::Path) -> u32 {
-    crate::CONFIG_FILE_MODE
-}
-
-/// Refuse to read or write a path in the config root that is not a plain file
-/// in plain directories.
+/// The bytes of `relative` in the config root, or `None` where nothing is there.
 ///
-/// Every level between the root and the file, and the file itself. A link
-/// anywhere along the way leads out of the root, and writing through it puts the
-/// configuration somewhere nobody named. Anything that is not a regular file is
-/// refused rather than read, because a pipe blocks the writer for as long as
-/// nobody writes to it, and this holds the one lock there is.
-fn safe_to_write(root: &std::path::Path, relative: &std::path::Path) -> Result<(), ConfigError> {
-    // The root itself, which the first version skipped.
-    let root_kind =
-        std::fs::symlink_metadata(root).map_err(|error| ConfigError::unreadable(root, &error))?;
-    if root_kind.file_type().is_symlink() || !root_kind.is_dir() {
-        return Err(ConfigError::invalid(
-            root,
+/// Read through held directories, with no link followed at any step, without waiting on a pipe,
+/// and refused past the bound of its kind. A projection runs holding the one lock there is, so a
+/// pipe here would stop every command, and a link would be followed out of the root. The look at
+/// each step by its path that came before left the window between the look and the open.
+fn read_in_root(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+) -> Result<Option<Vec<u8>>, ConfigError> {
+    match crate::walk::read_below(root, relative, max_bytes_of(relative)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(crate::walk::Refused::Missing(_)) => Ok(None),
+        Err(refused) => Err(in_root(refused)),
+    }
+}
+
+/// Write `contents` to `relative` in the config root through held directories, with the mode of
+/// the layout narrowed to the mode the file already has.
+fn write_in_root(
+    root: &std::path::Path,
+    relative: &std::path::Path,
+    contents: &[u8],
+) -> Result<(), ConfigError> {
+    crate::walk::write_below(root, relative, contents, crate::CONFIG_FILE_MODE).map_err(in_root)
+}
+
+/// What a projection says about a step of the config root that it will not read or write.
+fn in_root(refused: crate::walk::Refused) -> ConfigError {
+    use crate::walk::Refused;
+    match refused {
+        Refused::Link(path) => ConfigError::invalid(
+            &path,
             "configuration",
-            "is not a directory this server will write into",
-        ));
+            "is a symbolic link, and writing through one puts the configuration somewhere other \
+             than the config root",
+        ),
+        Refused::NotRegular(path) => ConfigError::invalid(
+            &path,
+            "configuration",
+            "is not a regular file, and this will not read or write it",
+        ),
+        Refused::NotDirectory(path) => ConfigError::invalid(
+            &path,
+            "configuration",
+            "is not a directory, and a configuration file lives under it",
+        ),
+        other => other.into_config("configuration"),
     }
-
-    let mut level = root.to_path_buf();
-    let components: Vec<_> = relative.components().collect();
-
-    for (index, component) in components.iter().enumerate() {
-        level.push(component);
-        let metadata = match std::fs::symlink_metadata(&level) {
-            Ok(metadata) => metadata,
-            // Not there yet, which is the ordinary case for a file or a
-            // directory this projection is about to make.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            // Anything else is a thing that is there and cannot be looked at,
-            // which the first version read as absence.
-            Err(error) => return Err(ConfigError::unreadable(&level, &error)),
-        };
-        if metadata.file_type().is_symlink() {
-            return Err(ConfigError::invalid(
-                &level,
-                "configuration",
-                "is a symbolic link, and writing through one puts the \
-                 configuration somewhere other than the config root",
-            ));
-        }
-        let last = index + 1 == components.len();
-        if last && !metadata.is_file() {
-            return Err(ConfigError::invalid(
-                &level,
-                "configuration",
-                "is not a regular file, and this will not read or write it",
-            ));
-        }
-        if !last && !metadata.is_dir() {
-            return Err(ConfigError::invalid(
-                &level,
-                "configuration",
-                "is not a directory, and a configuration file lives under it",
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// A name in `directory` that is not taken.
