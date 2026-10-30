@@ -47,7 +47,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use metrics::counter;
+use metrics::{Gauge, counter, gauge};
 use pipeline::telemetry;
 use rustls::{HandshakeKind, ProtocolVersion};
 use tokio::time::Instant;
@@ -118,8 +118,9 @@ pub(crate) const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 /// How many sessions one configuration keeps.
 ///
 /// A client that keeps resuming holds one entry, because a TLS 1.3 resumption takes one ticket and
-/// gets one, and a TLS 1.2 resumption stores nothing. Every full handshake stores one more. At
-/// most about 3 MB (ADR-175).
+/// gets one, and a TLS 1.2 resumption stores nothing. Every full handshake stores one more. A full
+/// store holds about 6 MB at worst and about 3 MB for sessions of a usual size, measured with
+/// every index (`docs/99-reference/benchmarks.md`, ADR-305).
 const CAPACITY: usize = 4096;
 
 /// How many resumed sessions a new one cannot push out from a store of `capacity`: three
@@ -181,6 +182,14 @@ enum Part {
 }
 
 impl Part {
+    /// The `part` label of the gauge of stored sessions.
+    fn label(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Resumed => "resumed",
+        }
+    }
+
     fn index(self) -> usize {
         match self {
             Self::New => 0,
@@ -265,6 +274,93 @@ pub(crate) struct Sessions {
     transport: &'static str,
     /// The marker of the next handshake. It names a handshake inside this store alone.
     markers: AtomicU64,
+    /// The number of this store among all stores of the process, which [`SERVING`] names.
+    number: u64,
+    /// The gauges of the stored sessions, where this store serves.
+    gauges: Mutex<Option<Gauges>>,
+}
+
+/// The store that serves each transport, by its number, so the gauges show that store alone: a
+/// store that a preflight built, or one that a reload replaced, sets nothing (ADR-305).
+///
+/// A gauge is set with this lock held, by the store that serves, by a store that starts to serve,
+/// and by a clear. So a store that loses its place cannot set a gauge after the store that took it,
+/// or after a clear. A store takes its own lock before this one.
+static SERVING: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
+
+/// The numbers of stores, from 1.
+static NUMBERS: AtomicU64 = AtomicU64::new(1);
+
+/// The gauges of one serving store, and the counts they show, so a call that changed no count
+/// sets nothing.
+struct Gauges {
+    handles: [Gauge; 2],
+    shown: [usize; 2],
+}
+
+/// The list of serving stores, locked. Each write of it is one change of a list, so a poisoned
+/// lock still holds a whole list.
+fn serving() -> MutexGuard<'static, Vec<(&'static str, u64)>> {
+    SERVING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Make the store numbered `number` the one that serves `transport` in `serving`, or none where
+/// it is `None`.
+fn mark_serving(
+    serving: &mut Vec<(&'static str, u64)>,
+    transport: &'static str,
+    number: Option<u64>,
+) {
+    serving.retain(|&(other, _)| other != transport);
+    if let Some(number) = number {
+        serving.push((transport, number));
+    }
+}
+
+/// The gauges of `transport`, from the recorder that runs now.
+fn handles(transport: &'static str) -> [Gauge; 2] {
+    [Part::New, Part::Resumed].map(|part| {
+        gauge!(
+            crate::telemetry::TLS_SESSIONS_STORED,
+            "transport" => transport,
+            "part" => part.label()
+        )
+    })
+}
+
+/// Stop the gauges of `transport` and set them to 0, where no store serves it any longer.
+pub(crate) fn clear(transport: &'static str) {
+    let mut serving = serving();
+    mark_serving(&mut serving, transport, None);
+    for handle in handles(transport) {
+        handle.set(0.0);
+    }
+}
+
+/// A test holds here the publish of the store it names, after the check of the store that serves,
+/// until it lets the publish go or a second has passed.
+#[cfg(test)]
+static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
+
+/// The store whose next publish waits, and the two signals of the wait.
+#[cfg(test)]
+struct Pause {
+    number: u64,
+    reached: std::sync::mpsc::Sender<()>,
+    go: std::sync::mpsc::Receiver<()>,
+}
+
+/// Wait here where a test named the store numbered `number`, once.
+#[cfg(test)]
+fn pause(number: u64) {
+    let taken = {
+        let mut held = PAUSE.lock().unwrap_or_else(PoisonError::into_inner);
+        held.take_if(|pause| pause.number == number)
+    };
+    if let Some(pause) = taken {
+        let _ = pause.reached.send(());
+        let _ = pause.go.recv_timeout(Duration::from_secs(1));
+    }
 }
 
 impl Sessions {
@@ -278,7 +374,54 @@ impl Sessions {
             store: Mutex::new(Store::new(capacity)),
             transport,
             markers: AtomicU64::new(1),
+            number: NUMBERS.fetch_add(1, Ordering::Relaxed),
+            gauges: Mutex::new(None),
         }
+    }
+
+    /// Make this store the one that serves its transport, and show its counts. The binary calls it
+    /// when it puts the configuration of this store in its slot, and again once its recorder of
+    /// metrics runs, so the gauges take their handles from that recorder.
+    pub(crate) fn serve(&self) {
+        let store = self.locked();
+        let mut serving = serving();
+        mark_serving(&mut serving, self.transport, Some(self.number));
+        let shown = store.held();
+        let handles = handles(self.transport);
+        for (handle, held) in handles.iter().zip(shown) {
+            handle.set(f64::from(u32::try_from(held).unwrap_or(u32::MAX)));
+        }
+        *self.gauges.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Gauges { handles, shown });
+    }
+
+    /// Show the counts of `store` where this store serves and a count changed. Called with the
+    /// lock of the store held, so the counts it shows are the ones of the last call. The check and
+    /// the set run under one lock of [`SERVING`], so no store that took over meanwhile is
+    /// overwritten.
+    fn publish(&self, store: &Store) {
+        let serving = serving();
+        if !serving
+            .iter()
+            .any(|&(transport, number)| transport == self.transport && number == self.number)
+        {
+            return;
+        }
+        #[cfg(test)]
+        pause(self.number);
+        let mut gauges = self.gauges.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(gauges) = gauges.as_mut() else {
+            return;
+        };
+        let held = store.held();
+        if held == gauges.shown {
+            return;
+        }
+        for (handle, count) in gauges.handles.iter().zip(held) {
+            handle.set(f64::from(u32::try_from(count).unwrap_or(u32::MAX)));
+        }
+        gauges.shown = held;
+        drop(serving);
     }
 
     /// The store, locked. No code that holds the lock panics, so a poisoned lock still holds a
@@ -341,6 +484,7 @@ impl Sessions {
                 address,
             };
             let (serial, evicted) = store.put(now, put);
+            self.publish(&store);
             (Stored { serial, at: now }, evicted)
         };
         self.count(evicted);
@@ -508,7 +652,9 @@ impl Handshake {
             for (serial, chain, part) in settled {
                 store.settle(serial, chain, part);
             }
-            promoted.map(|serial| store.promote(serial, self.address))
+            let evicted = promoted.map(|serial| store.promote(serial, self.address));
+            self.sessions.publish(&store);
+            evicted
         };
         if let Some(evicted) = evicted {
             self.sessions.count(evicted);
@@ -543,14 +689,24 @@ impl rustls::server::StoresServerSessions for Handshake {
 
     fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
         let key = Key::try_from(key).ok()?;
-        let (value, serial) = self.sessions.locked().get(Moment::now(), &key)?;
+        let (value, serial) = {
+            let mut store = self.sessions.locked();
+            let read = store.get(Moment::now(), &key);
+            self.sessions.publish(&store);
+            read?
+        };
         self.seen().read = Some(serial);
         Some(value)
     }
 
     fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
         let key = Key::try_from(key).ok()?;
-        let found = self.sessions.locked().take(Moment::now(), &key)?;
+        let found = {
+            let mut store = self.sessions.locked();
+            let taken = store.take(Moment::now(), &key);
+            self.sessions.publish(&store);
+            taken?
+        };
         self.seen().candidates.push(Candidate {
             chain: found.chain,
             marker: found.marker,
@@ -847,6 +1003,11 @@ impl Store {
                 self.drop_serial(serial);
             }
         }
+    }
+
+    /// How many entries each part holds, new first.
+    fn held(&self) -> [usize; 2] {
+        [Part::New, Part::Resumed].map(|part| self.ends[part.index()].len())
     }
 
     #[cfg(test)]

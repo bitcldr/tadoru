@@ -2384,6 +2384,8 @@ impl Reload {
                 tracing::error!(%address, %error, "could not serve /metrics");
             } else {
                 let _ = self.metrics.set(address);
+                // The stores of sessions served before the recorder ran, so they show again.
+                self.listeners.publish_sessions();
             }
         }
 

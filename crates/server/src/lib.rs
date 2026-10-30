@@ -16,7 +16,6 @@ use std::io;
 use std::time::Duration;
 
 use metrics::counter;
-use pipeline::telemetry;
 use tracing::{debug, warn};
 
 pub mod doq;
@@ -26,6 +25,7 @@ pub mod proxy;
 pub mod quic;
 mod sessions;
 pub mod tcp;
+pub mod telemetry;
 #[cfg(test)]
 mod testing;
 pub mod tls;
@@ -50,14 +50,14 @@ pub(crate) fn listening_socket(
 /// The peer a socket of `transport` reported, or `None` where its address is in the IPv4-mapped
 /// form. No socket of [`listening_socket`] gives a real client in that form, so such a peer is a
 /// forged IPv6 source. The caller drops what it sent, and this counts it in
-/// [`telemetry::FORGED_PEERS`] (`04-blocking-and-first-deploy/05-client-identity.md`).
+/// [`pipeline::telemetry::FORGED_PEERS`] (`04-blocking-and-first-deploy/05-client-identity.md`).
 pub(crate) fn peer_of(
     reported: std::net::SocketAddr,
     transport: &'static str,
 ) -> Option<pipeline::PeerAddress> {
     let peer = pipeline::PeerAddress::new(reported);
     if peer.is_none() {
-        counter!(telemetry::FORGED_PEERS, "transport" => transport).increment(1);
+        counter!(pipeline::telemetry::FORGED_PEERS, "transport" => transport).increment(1);
         debug!(%reported, transport, "dropped a peer in the IPv4-mapped form");
     }
     peer
@@ -146,7 +146,7 @@ impl Failures {
     ///
     /// `transport` names the caller in the log line and in the metric label.
     async fn absorb(&mut self, transport: &'static str, error: &io::Error) {
-        counter!(telemetry::LISTENER_ERRORS, "transport" => transport).increment(1);
+        counter!(pipeline::telemetry::LISTENER_ERRORS, "transport" => transport).increment(1);
         if is_peer_error(error) {
             debug!(transport, %error, "a listener ignored an error about one peer");
             return;
