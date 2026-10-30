@@ -2151,8 +2151,21 @@ impl Iteration {
                 counter!(ECS_UNSUPPORTED).increment(1);
             }
         };
-        if reply.rcode() == Rcode::REFUSED {
-            unsupported(walk);
+        // A FORMERR or NOTIMP with no OPT record is a server that refused the record, which the
+        // client no longer drops for a query with the option (`UpstreamClient::edns_required`).
+        // So the question goes again without the option, as for REFUSED, and that exchange may
+        // drop the record. Before, the client dropped the record and the option with it.
+        //
+        // Such a server is marked as not taking the option only after the question without it
+        // answered. A refusal of the record is no proof about the option: the same refusal of the
+        // retry, a retry the allowance withheld, or a forged datagram would otherwise turn the
+        // option off for that server for a day (R-UF-005).
+        let refused_edns =
+            matches!(reply.rcode(), Rcode::FORMERR | Rcode::NOTIMP) && reply.edns.is_none();
+        if reply.rcode() == Rcode::REFUSED || refused_edns {
+            if !refused_edns {
+                unsupported(walk);
+            }
             // The same question again, so it spends from what the first exchange left. Without
             // that, the retry took a full allowance of its own, and one address could receive ten
             // queries for one question. Found while planning the allowance.
@@ -2177,6 +2190,14 @@ impl Iteration {
                     &sends,
                 )
                 .await;
+            if refused_edns
+                && retry
+                    .reply
+                    .as_ref()
+                    .is_ok_and(|reply| !crate::is_failure_code(reply.rcode()))
+            {
+                unsupported(walk);
+            }
             return Ok(Exchange {
                 queries: exchange.queries + retry.queries,
                 used: exchange.used.and(retry.used),
@@ -8471,13 +8492,119 @@ mod tests {
             assert!(sent[0].is_some() && sent[1].is_none());
         }
 
+        /// The zone server of `namespace` refuses the OPT record, and the question without the
+        /// option answers where `plain_answers`. Only then is the server marked as not taking the
+        /// option, so the next walk asks it without one. Where the question without the option is
+        /// refused too, the next walk still carries the option (R-UF-005). Break: mark the server
+        /// before the retry, as the first version did, and the second case drops the option.
+        #[tokio::test]
+        async fn a_refused_record_marks_no_server_until_the_plain_question_answers() {
+            for plain_answers in [true, false] {
+                let (namespace, [_, _, at_zone], _servers) = namespace(move |query| {
+                    Some(match query.edns.is_none() && plain_answers {
+                        true => tailored(query, 0),
+                        false => {
+                            let mut refused = reply(query, false);
+                            refused.set_rcode(Rcode::FORMERR);
+                            refused.edns = None;
+                            refused
+                        }
+                    })
+                })
+                .await;
+                let first = walked(&namespace).await;
+                assert_eq!(first.is_ok(), plain_answers, "{first:?}");
+                let marked = namespace
+                    .iteration
+                    .health
+                    .subnet_unsupported(IpAddr::V4(ip(3)), std::time::Instant::now());
+                assert_eq!(marked, plain_answers, "plain answers {plain_answers}");
+                at_zone.lock().unwrap().clear();
+                let _ = walked(&namespace).await;
+                assert!(
+                    !at_zone.lock().unwrap().is_empty(),
+                    "the zone was asked again"
+                );
+                let carried = at_zone.lock().unwrap().first().copied().flatten().is_some();
+                assert_eq!(carried, !plain_answers, "plain answers {plain_answers}");
+            }
+        }
+
+        /// A refusal of the record whose retry without the option the allowance withholds marks
+        /// nothing: the server said nothing about the option. Break: mark the server before the
+        /// retry, and it is marked.
+        #[tokio::test]
+        async fn a_withheld_retry_marks_no_server() {
+            let (namespace, _, _servers) = namespace(|query| Some(tailored(query, 0))).await;
+            let iteration = &namespace.iteration;
+            let mut walk = Walk::new(Limits::default());
+            let question = Question {
+                name: name("www.example.co.uk"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            };
+            let plain = Request::new(question.clone());
+            let sent = Request {
+                client_subnet: Some(ClientSubnet::new(CLIENT.parse().unwrap(), 24)),
+                ..plain.clone()
+            };
+            let mut refusal = reply(
+                &sent.to_query(
+                    1,
+                    crate::request::Sending {
+                        payload_size: 1232,
+                        edns: true,
+                        dnssec: false,
+                        recursion: Recursion::Clear,
+                    },
+                ),
+                false,
+            );
+            refusal.set_rcode(Rcode::FORMERR);
+            refusal.edns = None;
+            // Three datagrams spent, so none is left for the retry.
+            let exchange = Exchange {
+                queries: 3,
+                used: crate::allowance::Used::from_counts([3, 0, 0, 0, 0]),
+                reply: Ok(refusal),
+                replied: true,
+            };
+            let kept = iteration
+                .checked_subnet(
+                    &mut walk,
+                    &sent,
+                    &plain,
+                    IpAddr::V4(ip(3)),
+                    exchange,
+                    Instant::now() + Duration::from_secs(1),
+                    OnMismatch::MoveOn,
+                    Allowance::FULL,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                kept.reply.unwrap().rcode(),
+                Rcode::FORMERR,
+                "the refusal stands"
+            );
+            assert!(
+                !iteration
+                    .health
+                    .subnet_unsupported(IpAddr::V4(ip(3)), std::time::Instant::now()),
+                "no proof about the option"
+            );
+        }
+
         /// The question again without the option spends from what the first exchange left of the
         /// address. Here the server truncates every datagram, refuses the OPT record over the
-        /// stream, rewrites the case of the stream without it, and refuses the option in the
-        /// caller's case. The first exchange spends two datagrams and three streams and ends
-        /// REFUSED. The retry has one datagram left, which comes back truncated, and no stream. So
-        /// the address receives three of each, the bound of RFC 9520 section 3.1. With an
-        /// allowance of its own the retry sent a fourth stream and more.
+        /// first two streams and rewrites the case of the third. The first exchange carries the
+        /// option, so it keeps its OPT record: one datagram and one stream, and the refusal stands
+        /// (`UpstreamClient::edns_required`). The retry without the option spends a datagram and a
+        /// stream, drops the record, and spends the last datagram and the last stream, which comes
+        /// back in another case. The stream in the caller's case is withheld. So the address
+        /// receives three of each, the bound of RFC 9520 section 3.1. With an allowance of its own
+        /// the retry sent a fourth stream. Rewritten on 2026-10-30, when the option began to keep
+        /// its record.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn the_retry_without_the_option_spends_what_the_first_exchange_left() {
             use crate::scripted::{Act, Over, Scripted};
@@ -8492,14 +8619,13 @@ mod tests {
                 ))
             })
             .await;
-            // In the order the queries arrive: U1 with the option, truncated. T1, FORMERR. U2
-            // without the OPT record, truncated. T2, in another case. T3 in the caller's case,
-            // REFUSED. Then the retry: U3, truncated, and the stream after it is withheld.
+            // In the order the queries arrive: U1 with the option, truncated. T1, FORMERR, which
+            // stands. Then the retry without the option: U2, truncated. T2, FORMERR. U3 without the
+            // OPT record, truncated. T3, in another case. T4 in the caller's case is withheld.
             let zone = Scripted::serve(Box::new(|over, at, _| match (over, at) {
                 (Over::Udp, _) => Act::Truncate,
-                (Over::Tcp, 1) => Act::Code(Rcode::FORMERR),
-                (Over::Tcp, 2) => Act::Flipped([203, 0, 113, 1]),
-                (Over::Tcp, 3) => Act::Code(Rcode::REFUSED),
+                (Over::Tcp, 1 | 2) => Act::Code(Rcode::FORMERR),
+                (Over::Tcp, 3) => Act::Flipped([203, 0, 113, 1]),
                 (Over::Tcp, _) => Act::Answer([203, 0, 113, 1]),
             }))
             .await;
