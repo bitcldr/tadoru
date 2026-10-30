@@ -104,6 +104,8 @@ impl SerialWitness {
     /// The union of the quarantine rows by apex, after the count of the witness rows: the later
     /// `until` and the larger `max_expire` stay. The passed local rows go first, a passed row of
     /// the copy stays out, and the union holds at most [`super::MAX_QUARANTINE_ROWS`] (ADR-177).
+    /// A row of the copy whose `until` lies past `now` plus 2^32 - 1 seconds, which no write makes,
+    /// refuses the merge before the transaction.
     ///
     /// The union of `applied` by id: each entry of this witness stays, and each entry of the copy
     /// comes in. Then the prune, and the settle of each open entry of the copy for good: the
@@ -119,8 +121,9 @@ impl SerialWitness {
     ///
     /// [`StoreError::WitnessFull`] for a union past the limit, [`StoreError::QuarantineUnionFull`]
     /// for a union of the quarantine rows past theirs, [`StoreError::WitnessCopyPastBound`]
-    /// for a row of the copy at or past the bound, and [`StoreError::WitnessPastBound`] for a row
-    /// of this witness past the bound that a row of the copy meets.
+    /// for a row of the copy at or past the bound, [`StoreError::QuarantineCopyPastBound`] for a
+    /// quarantine row of the copy past the latest deadline, and [`StoreError::WitnessPastBound`]
+    /// for a row of this witness past the bound that a row of the copy meets.
     /// [`StoreError::WitnessCommandOpen`] for an open entry of this witness, and for an audit row
     /// of `ledger` at `received`: each settle comes first. [`StoreError::WitnessCommandConflict`]
     /// for an id that both hold with two fingerprints, and [`StoreError::WitnessAppliedFull`] for
@@ -176,6 +179,7 @@ impl SerialWitness {
                 serial: row.serial,
             });
         }
+        quarantine::check_copy(&archive.quarantine, now)?;
         // A merge is a write, so it spends an armed seam as a batch does (RSA-009).
         #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
         let fail = run == Run::Commit

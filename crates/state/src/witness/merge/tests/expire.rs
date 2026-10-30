@@ -279,3 +279,132 @@ fn an_apex_with_a_quarantine_row_and_no_witness_row_on_one_side() {
     );
     assert_eq!(deadline_of(&local, "w.test"), None);
 }
+
+/// Write `writes` as one audited command at `now` into `store`, with the intent that the store
+/// gives for them, settle its entry, and give its id.
+fn command_at(store: &SerialWitness, writes: &[WitnessWrite], now: i64) -> [u8; 16] {
+    let kind = writes[0].command_kind().unwrap();
+    let file = store.file().unwrap();
+    let command = AppliedCommand {
+        command: crate::witness::new_command_id(),
+        kind,
+        lineage: file.lineage,
+        history_lost: file.history_lost,
+        fingerprint: store.intent_of(kind, writes, now).unwrap().fingerprint(),
+    };
+    store.record_command(&command, writes, now).unwrap();
+    store
+        .settle_applied(command.command, AppliedState::Applied, now)
+        .unwrap();
+    command.command
+}
+
+/// A quarantine row of the copy whose deadline lies past the time of the merge plus 2^32 - 1
+/// seconds, which no write makes, is damage of the copy. The merge and its preview refuse it,
+/// name the apex, the deadline and the bound, and change nothing: no witness row, no quarantine
+/// row, no entry of `applied` and no mark of a lost history. The control: a deadline at the bound
+/// itself comes in, with the rest of the merge.
+#[test]
+fn a_quarantine_row_of_the_copy_past_the_latest_deadline_fails_the_merge() {
+    let latest = NOW + i64::from(u32::MAX);
+    for (until, refused) in [(latest + 1, true), (i64::MAX, true), (latest, false)] {
+        let (dir, local) = store();
+        let (copy_dir, copy) = copy_of(&local);
+        hold(&local, &[served("a.test", 1, 5)]);
+        hold(&copy, &[served("a.test", 1, 9)]);
+        lose_history(&copy_dir);
+        busy(&dir, &copy_dir);
+        put_deadlines(&dir, &[deadline("b.test", NOW + 100, Some(10), 1)]);
+        put_deadlines(
+            &copy_dir,
+            &[
+                deadline("b.test", NOW + 200, Some(20), 2),
+                deadline("c.test", until, Some(7), 2),
+            ],
+        );
+        let before = (rows(&local), deadlines(&local), settles(&local));
+        for result in [preview(&local, &copy), merge(&local, &copy)] {
+            let message = result.as_ref().err().map(ToString::to_string);
+            match (refused, result) {
+                (
+                    true,
+                    Err(StoreError::QuarantineCopyPastBound {
+                        apex,
+                        until: found,
+                        bound,
+                    }),
+                ) => {
+                    assert_eq!((apex.as_str(), found, bound), ("c.test.", until, latest));
+                    if until == latest + 1 {
+                        assert_eq!(
+                            message.unwrap(),
+                            "the copy of the serial witness in the archive holds a quarantine \
+                             row of c.test. with the deadline 6088156096, past 6088156095, the \
+                             latest that a write of this server makes by now, in seconds since \
+                             1970. The copy is damaged, and the restore merges nothing of it. \
+                             Restore another archive"
+                        );
+                    }
+                }
+                (false, Ok(_)) => {}
+                (_, other) => panic!("until {until}: {other:?}"),
+            }
+        }
+        if refused {
+            assert_eq!(
+                (rows(&local), deadlines(&local), settles(&local)),
+                before,
+                "until {until}"
+            );
+            assert_eq!(local.file().unwrap().history_lost, None);
+        } else {
+            assert_eq!(
+                deadline_of(&local, "c.test"),
+                Some(deadline("c.test", latest, Some(7), 2))
+            );
+            assert_eq!(local.file().unwrap().history_lost, Some(NOW));
+        }
+    }
+}
+
+/// The commands of a server can write a quarantine row whose deadline lies past its time plus its
+/// own EXPIRE: a reset of a row with no EXPIRE counts 2^32 - 1 seconds, and a later accept with a
+/// stated EXPIRE raises the EXPIRE of the row and leaves its deadline, with the id of the reset.
+/// Such a copy merges whole, because the bound of a copy is the time of the merge plus
+/// 2^32 - 1 seconds, and no smaller one. The test holds that the row is that case: its deadline
+/// lies past the time of the merge plus its EXPIRE.
+#[test]
+fn a_copy_row_whose_deadline_passes_its_own_expire_merges() {
+    let (_dir, local) = store();
+    let (_copy_dir, copy) = copy_of(&local);
+    hold(&copy, &[expiring(served("a.test", 1, 5), None)]);
+    let reset = command_at(
+        &copy,
+        &[WitnessWrite::Reset {
+            apex: apex("a.test"),
+        }],
+        NOW - 100,
+    );
+    command_at(
+        &copy,
+        &[WitnessWrite::Accept {
+            row: expiring(served("a.test", 5, 6), None),
+            head: FreezeHead::NotFrozen,
+            stated_expire: Some(1_000),
+        }],
+        NOW - 50,
+    );
+    let written = deadline_of(&copy, "a.test").unwrap();
+    let held = QuarantineRow {
+        apex: apex("a.test"),
+        until: NOW - 100 + i64::from(UNKNOWN_EXPIRE),
+        max_expire: Some(1_000),
+        command: reset,
+    };
+    assert_eq!(written, held);
+    assert!(held.until > NOW + 1_000);
+
+    merge(&local, &copy).unwrap();
+    assert_eq!(deadline_of(&local, "a.test"), Some(held));
+    assert_eq!(rows(&local), [expiring(served("a.test", 5, 6), None)]);
+}
