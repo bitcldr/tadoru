@@ -13,21 +13,36 @@ fn key(mark: u8) -> Vec<u8> {
     vec![mark; KEY_LENGTH]
 }
 
-/// A full store evicts its oldest entry, keeps the rest, and counts each eviction.
+/// The same key, as the store holds it.
+fn id(mark: u8) -> Key {
+    [mark; KEY_LENGTH]
+}
+
+/// A view of `sessions`, as one handshake has it.
+fn view(sessions: &Arc<Sessions>) -> Handshake {
+    Handshake::new(Arc::clone(sessions))
+}
+
+/// Put `value` under `mark` at `at`, as the first session of a chain.
+fn put(store: &mut Store, at: Instant, mark: u8, value: Vec<u8>) {
+    store.put(at, id(mark), value, at);
+}
+
+/// A full store evicts the entry that ends first, keeps the rest, and counts each eviction.
 #[test]
 fn a_full_store_evicts_its_oldest_entry_and_counts_it() {
     let tally = Arc::new(Tally::default());
-    let sessions = Sessions::with_capacity("https", 3);
+    let sessions = Arc::new(Sessions::with_capacity("https", 3));
     metrics::with_local_recorder(&*tally, || {
         for mark in 1..=3 {
-            assert!(sessions.put(key(mark), vec![mark]));
+            assert!(view(&sessions).put(key(mark), vec![mark]));
         }
         assert_eq!(tally.total(telemetry::TLS_SESSIONS_EVICTED), 0);
-        assert!(sessions.put(key(4), vec![4]));
+        assert!(view(&sessions).put(key(4), vec![4]));
     });
-    assert_eq!(sessions.get(&key(1)), None, "the oldest stayed");
-    assert_eq!(sessions.get(&key(2)), Some(vec![2]));
-    assert_eq!(sessions.get(&key(4)), Some(vec![4]));
+    assert_eq!(view(&sessions).get(&key(1)), None, "the oldest stayed");
+    assert_eq!(view(&sessions).get(&key(2)), Some(vec![2]));
+    assert_eq!(view(&sessions).get(&key(4)), Some(vec![4]));
     assert_eq!(
         tally.of(telemetry::TLS_SESSIONS_EVICTED, "transport", "https"),
         1
@@ -44,12 +59,12 @@ fn start() -> Instant {
 fn a_second_put_of_a_key_replaces_it_and_makes_it_the_newest() {
     let at = start();
     let mut store = Store::new(2);
-    store.put(at, key(1), vec![1]);
-    store.put(at, key(2), vec![2]);
-    store.put(at, key(1), vec![11]);
-    store.put(at, key(3), vec![3]);
-    assert_eq!(store.get(at, &key(1)), Some(vec![11]));
-    assert_eq!(store.get(at, &key(2)), None, "the older key stayed");
+    put(&mut store, at, 1, vec![1]);
+    put(&mut store, at, 2, vec![2]);
+    put(&mut store, at, 1, vec![11]);
+    put(&mut store, at, 3, vec![3]);
+    assert_eq!(store.get(at, &id(1)), Some(vec![11]));
+    assert_eq!(store.get(at, &id(2)), None, "the older key stayed");
     assert_eq!(store.len(), 2);
 }
 
@@ -58,12 +73,12 @@ fn a_second_put_of_a_key_replaces_it_and_makes_it_the_newest() {
 fn a_get_keeps_the_entry_and_a_take_removes_it() {
     let at = start();
     let mut store = Store::new(4);
-    store.put(at, key(1), vec![1]);
-    assert_eq!(store.get(at, &key(1)), Some(vec![1]));
-    assert_eq!(store.get(at, &key(1)), Some(vec![1]));
-    assert_eq!(store.take(at, &key(1)), Some(vec![1]));
-    assert_eq!(store.take(at, &key(1)), None);
-    assert_eq!(store.get(at, &key(1)), None);
+    put(&mut store, at, 1, vec![1]);
+    assert_eq!(store.get(at, &id(1)), Some(vec![1]));
+    assert_eq!(store.get(at, &id(1)), Some(vec![1]));
+    assert_eq!(store.take(at, &id(1)), Some(vec![1]));
+    assert_eq!(store.take(at, &id(1)), None);
+    assert_eq!(store.get(at, &id(1)), None);
 }
 
 /// An entry is fresh until the instant its 12 hours end, and stale from it, for a read and a
@@ -72,39 +87,61 @@ fn a_get_keeps_the_entry_and_a_take_removes_it() {
 fn an_entry_ends_at_12_hours_to_the_instant() {
     let at = start();
     let mut store = Store::new(4);
-    store.put(at, key(1), vec![1]);
-    store.put(at, key(2), vec![2]);
+    put(&mut store, at, 1, vec![1]);
+    put(&mut store, at, 2, vec![2]);
     let last = at + LIFETIME - Duration::from_nanos(1);
-    assert_eq!(store.get(last, &key(1)), Some(vec![1]));
-    assert_eq!(store.take(last, &key(2)), Some(vec![2]));
-    store.put(at, key(2), vec![2]);
-    assert_eq!(store.get(at + LIFETIME, &key(1)), None);
-    assert_eq!(store.take(at + LIFETIME, &key(2)), None);
-    store.put(at, key(3), vec![3]);
-    store.put(at + LIFETIME, key(4), vec![4]);
+    assert_eq!(store.get(last, &id(1)), Some(vec![1]));
+    assert_eq!(store.take(last, &id(2)), Some(vec![2]));
+    put(&mut store, at, 2, vec![2]);
+    assert_eq!(store.get(at + LIFETIME, &id(1)), None);
+    assert_eq!(store.take(at + LIFETIME, &id(2)), None);
+    put(&mut store, at, 3, vec![3]);
+    put(&mut store, at + LIFETIME, 4, vec![4]);
     assert_eq!(store.len(), 1, "the put left a stale entry");
+}
+
+/// An entry of an old chain ends 12 hours after its chain began, however late it was stored,
+/// and a full store drops it before an older put of a younger chain.
+#[test]
+fn an_entry_ends_with_its_chain_and_not_with_its_put() {
+    let at = start();
+    let mut store = Store::new(2);
+    let later = at + Duration::from_secs(3600);
+    store.put(later, id(1), vec![1], later);
+    store.put(later, id(2), vec![2], at);
+    let last = at + LIFETIME - Duration::from_nanos(1);
+    assert_eq!(store.get(last, &id(2)), Some(vec![2]));
+    assert_eq!(store.get(at + LIFETIME, &id(2)), None);
+    assert_eq!(store.get(at + LIFETIME, &id(1)), Some(vec![1]));
+
+    let mut store = Store::new(2);
+    store.put(at, id(1), vec![1], at);
+    store.put(later, id(2), vec![2], at - Duration::from_secs(1));
+    put(&mut store, later, 3, vec![3]);
+    assert_eq!(store.get(later, &id(2)), None, "the old chain stayed");
+    assert_eq!(store.get(later, &id(1)), Some(vec![1]));
 }
 
 /// A key that this server did not draw, and a value larger than any session of these
 /// listeners, are refused, and nothing stored changes.
 #[test]
 fn a_key_of_another_length_and_a_large_value_are_refused() {
-    let sessions = Sessions::with_capacity("tls", 1);
-    assert!(sessions.put(key(1), vec![1]));
+    let sessions = Arc::new(Sessions::with_capacity("tls", 1));
+    assert!(view(&sessions).put(key(1), vec![1]));
     for length in [0, 1, KEY_LENGTH - 1, KEY_LENGTH + 1, 65535] {
         let other = vec![1; length];
-        assert!(!sessions.put(other.clone(), vec![2]), "{length}");
-        assert_eq!(sessions.get(&other), None, "{length}");
-        assert_eq!(sessions.take(&other), None, "{length}");
+        assert!(!view(&sessions).put(other.clone(), vec![2]), "{length}");
+        assert_eq!(view(&sessions).get(&other), None, "{length}");
+        assert_eq!(view(&sessions).take(&other), None, "{length}");
     }
-    assert!(!sessions.put(key(2), vec![2; VALUE_MAX + 1]));
+    assert!(!view(&sessions).put(key(2), vec![2; VALUE_MAX + 1]));
     assert_eq!(
-        sessions.get(&key(1)),
+        view(&sessions).get(&key(1)),
         Some(vec![1]),
         "a refusal evicted the entry"
     );
-    assert!(sessions.put(key(2), vec![2; VALUE_MAX]));
-    assert_eq!(sessions.get(&key(2)), Some(vec![2; VALUE_MAX]));
+    assert!(view(&sessions).put(key(2), vec![2; VALUE_MAX]));
+    assert_eq!(view(&sessions).get(&key(2)), Some(vec![2; VALUE_MAX]));
 }
 
 /// A builder of the configuration of a listener.
@@ -317,7 +354,7 @@ async fn new_clients_past_the_capacity_push_out_a_resuming_client() {
         for turn in 0..u32::try_from(others).unwrap() {
             let mut id = vec![255; KEY_LENGTH];
             id[..4].copy_from_slice(&turn.to_be_bytes());
-            assert!(sessions.put(id, vec![0; 200]));
+            assert!(view(&sessions).put(id, vec![0; 200]));
         }
         assert_eq!(connect(&served, &new_client()), HandshakeKind::Full);
         assert_eq!(sessions.locked().len(), 4096, "over: {over}");
@@ -440,15 +477,15 @@ fn a_key_of_another_length_is_refused_without_the_lock() {
     let other = Arc::clone(&sessions);
     std::thread::spawn(move || {
         let _ = refused.send(
-            other.take(&[1; 60000]).is_none()
-                && other.get(&[1; KEY_LENGTH - 1]).is_none()
-                && !other.put(vec![1; KEY_LENGTH + 1], vec![1]),
+            view(&other).take(&[1; 60000]).is_none()
+                && view(&other).get(&[1; KEY_LENGTH - 1]).is_none()
+                && !view(&other).put(vec![1; KEY_LENGTH + 1], vec![1]),
         );
     });
     let (looked, lookup) = std::sync::mpsc::channel();
     let other = Arc::clone(&sessions);
     std::thread::spawn(move || {
-        let _ = looked.send(other.take(&key(1)).is_none());
+        let _ = looked.send(view(&other).take(&key(1)).is_none());
     });
     assert_eq!(
         refusal.recv_timeout(Duration::from_secs(10)),
@@ -539,19 +576,19 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
         let mark = u8::try_from(below(16)).unwrap();
         let found = match below(4) {
             0 => {
-                let put = value(mark, now);
-                store.put(now, key(mark), put.clone());
+                let stored = value(mark, now);
+                put(&mut store, now, mark, stored.clone());
                 assert_eq!(
-                    store.get(now, &key(mark)).as_ref(),
-                    Some(&put),
+                    store.get(now, &id(mark)).as_ref(),
+                    Some(&stored),
                     "step {step}"
                 );
-                last.insert(mark, put);
+                last.insert(mark, stored);
                 None
             }
-            1 => store.get(now, &key(mark)),
+            1 => store.get(now, &id(mark)),
             2 => {
-                let taken = store.take(now, &key(mark));
+                let taken = store.take(now, &id(mark));
                 if let Some(taken) = &taken {
                     assert_eq!(
                         last.get(&mark),
@@ -622,7 +659,7 @@ fn measure_the_store() {
     for turn in 0..u32::try_from(CAPACITY).unwrap() {
         let mut id = vec![255; KEY_LENGTH];
         id[..4].copy_from_slice(&turn.to_be_bytes());
-        assert!(sessions.put(id, vec![0; 200]));
+        assert!(view(&sessions).put(id, vec![0; 200]));
     }
     let per_thread = 100_000_u32;
     let started = std::time::Instant::now();
@@ -633,7 +670,7 @@ fn measure_the_store() {
                 for turn in 0..per_thread {
                     let mut id = vec![thread; KEY_LENGTH];
                     id[..4].copy_from_slice(&turn.to_be_bytes());
-                    sessions.put(id, vec![0; 200]);
+                    view(&sessions).put(id, vec![0; 200]);
                 }
             })
         })
@@ -655,12 +692,12 @@ fn measure_the_store() {
         let at = start();
         let mut store = Store::new(CAPACITY);
         for turn in 0..u32::try_from(CAPACITY).unwrap() {
-            let mut id = vec![0; KEY_LENGTH];
+            let mut id = [0; KEY_LENGTH];
             id[..4].copy_from_slice(&turn.to_be_bytes());
-            store.put(at, id, vec![0; 200]);
+            store.put(at, id, vec![0; 200], at);
         }
         let started = std::time::Instant::now();
-        assert_eq!(store.get(at + LIFETIME, &key(1)), None);
+        assert_eq!(store.get(at + LIFETIME, &id(1)), None);
         expiries.push(started.elapsed());
         assert_eq!(store.len(), 0);
     }
