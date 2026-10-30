@@ -1779,3 +1779,45 @@ session in about a second, and a larger store only delays that. An eviction adds
 handshake: about 1.5 µs a put with eight threads on the lock, against about 330 µs for a
 handshake. The handshake that drops a whole store at once waits about 1 ms, once per 12 hours at
 most.
+
+## The store of TLS sessions with its parts and its limits
+
+Measured 2026-10-30 in release mode, on the machine of the sections above: an AMD EPYC 9R14
+virtual machine with 16 cores and Linux 5.10, at a load average of 2 to 3. The source measured is
+that of this commit. The store is `server::sessions::Sessions` of ADR-305: two parts, a limit per
+address and per prefix, and an index of the serials of each address and each prefix, whose lists
+give their room back as they empty. The measurements are the ignored tests `measure_the_store`,
+`measure_the_memory_of_the_worst_store` and `measure_the_memory_of_a_usual_store` in
+`crates/server/src/sessions/tests.rs`, each run as
+`cargo test --release -p server --lib NAME -- --ignored --nocapture`.
+
+The memory is the growth of the resident size while eight full stores of 4096 sessions are built,
+half of them resumed, divided by eight. The worst case gives each session 512 octets, the largest
+the store takes, and an address and a prefix of its own, and the lists of 3840 of those addresses
+and prefixes first held 32 and 256 sessions, which the store then took back. That is the most an
+attacker gets from many prefixes. The usual case gives each session 200 octets, from 256 addresses
+in 16 prefixes, so each address holds 16 sessions and each prefix 256. The lock is eight threads
+that each put 100,000 sessions into a full store, from addresses of their own, so each put pushes
+out an entry of the full store, or from one address each, so each put pushes out an entry of that
+address.
+
+| Case                                       | Run 1    | Run 2    | Run 3    |
+| ------------------------------------------ | -------- | -------- | -------- |
+| Handshakes that fill the store, a second   | 3056     | 3050     | 3046     |
+| Handshakes that each evict, a second       | 3053     | 3051     | 3052     |
+| A put of a full store over 8 threads       | 2.81 µs  | 2.65 µs  | 2.54 µs  |
+| A put of a full address over 8 threads     | 3.01 µs  | 3.03 µs  | 2.90 µs  |
+| The expiry of 4096 entries in one call     | 1545 µs  | 1556 µs  | 1536 µs  |
+| A full store, worst case                   | 5.77 MB  | 5.75 MB  | 5.73 MB  |
+| A full store, usual case                   | 2.68 MB  | 2.69 MB  | 2.72 MB  |
+
+A full store holds about 6 MB at worst and about 3 MB for sessions of a usual size, so DoT and DoH
+hold about 12 MB at worst together. ADR-175 estimated 3 MB at worst for the store before, and
+ADR-305 records the new bound. The values are 2.1 MB of the worst case. Each map of 4096 entries
+takes 8192 slots, the map of entries about 0.9 MB of them, and the maps of 4096 addresses and 4096
+prefixes about 0.6 MB each. The resident size also keeps what the allocator held for the sessions
+that the store took back, and the smaller tables that each map left when it grew. Before the lists
+gave their room back, the same worst case held 14.3 MB a store, because each list kept the room of
+its 32 or 256 sessions. A put costs about twice what it cost before, 3 µs against about 330 µs for
+a handshake, and a put of a full address, which scans its 32 entries, costs the same. The expiry
+of a whole store takes about 1.5 ms, once per 12 hours at most.

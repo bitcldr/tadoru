@@ -695,6 +695,125 @@ fn a_prefix_list_gives_its_room_back() {
     store.check();
 }
 
+/// The gauge shows the store that serves its transport alone: a store that does not serve sets
+/// nothing, the store that serves shows its parts and follows a resumption into the resumed part,
+/// a store that a newer one replaced sets nothing more, and a clear sets 0. A test label of its
+/// own keeps the other tests out of it.
+#[test]
+fn the_gauge_follows_the_store_that_serves() {
+    let tally = Arc::new(Tally::default());
+    // The recorder of the test keys a series by its labels in order, so the second label rides in
+    // the value of the first.
+    let stored = |part: &str| {
+        tally.gauge(
+            crate::telemetry::TLS_SESSIONS_STORED,
+            "transport",
+            &format!("gauge-test,part={part}"),
+        )
+    };
+    metrics::with_local_recorder(&*tally, || {
+        let quiet = Arc::new(Sessions::new("gauge-test"));
+        assert!(view(&quiet).put(key(9), vec![9]));
+        assert_eq!(
+            (stored("new"), stored("resumed")),
+            (0.0, 0.0),
+            "a store that does not serve"
+        );
+        let sessions = Arc::new(Sessions::new("gauge-test"));
+        sessions.serve();
+        assert_eq!((stored("new"), stored("resumed")), (0.0, 0.0));
+        let first = view(&sessions);
+        assert!(first.put(key(1), vec![1]));
+        assert!(view(&sessions).put(key(2), vec![2]));
+        let resuming = view(&sessions);
+        assert!(resuming.take(&key(1)).is_some());
+        assert!(resuming.put(key(3), vec![3]));
+        assert_eq!((stored("new"), stored("resumed")), (2.0, 0.0));
+        resuming.settle(Outcome::Resumed(Some(first.marker)));
+        assert_eq!((stored("new"), stored("resumed")), (1.0, 1.0));
+        let newer = Arc::new(Sessions::new("gauge-test"));
+        newer.serve();
+        assert_eq!(
+            (stored("new"), stored("resumed")),
+            (0.0, 0.0),
+            "the newer store"
+        );
+        assert!(view(&sessions).put(key(4), vec![4]));
+        assert_eq!(
+            (stored("new"), stored("resumed")),
+            (0.0, 0.0),
+            "a replaced store set it"
+        );
+        assert!(view(&newer).put(key(5), vec![5]));
+        assert_eq!((stored("new"), stored("resumed")), (1.0, 0.0));
+        clear("gauge-test");
+        assert_eq!((stored("new"), stored("resumed")), (0.0, 0.0), "the clear");
+        assert!(view(&newer).put(key(6), vec![6]));
+        assert_eq!(
+            (stored("new"), stored("resumed")),
+            (0.0, 0.0),
+            "a cleared store set it"
+        );
+    });
+}
+
+/// A store that loses its place while it publishes never sets the gauge after the store that took
+/// its place, or after a clear: the check of the store that serves and the set run under one lock.
+/// The test holds the publish of the old store between the two, runs the takeover on a thread of
+/// its own, and then lets the publish go. A takeover that waits for the lock ends last, so the
+/// gauge shows 0.
+#[test]
+fn a_store_that_loses_its_place_never_sets_the_gauge_after() {
+    for takeover in ["serve", "clear"] {
+        let tally = Arc::new(Tally::default());
+        let stored = |part: &str| {
+            tally.gauge(
+                crate::telemetry::TLS_SESSIONS_STORED,
+                "transport",
+                &format!("gauge-race,part={part}"),
+            )
+        };
+        let old = Arc::new(Sessions::new("gauge-race"));
+        let newer = Arc::new(Sessions::new("gauge-race"));
+        metrics::with_local_recorder(&*tally, || old.serve());
+        let (reached, held) = std::sync::mpsc::channel();
+        let (go, waiting) = std::sync::mpsc::channel();
+        *PAUSE.lock().unwrap() = Some(Pause {
+            number: old.number,
+            reached,
+            go: waiting,
+        });
+        let putting = {
+            let old = Arc::clone(&old);
+            std::thread::spawn(move || assert!(view(&old).put(key(1), vec![1])))
+        };
+        held.recv_timeout(Duration::from_secs(5))
+            .expect("the publish never reached its set");
+        let taking = {
+            let tally = Arc::clone(&tally);
+            std::thread::spawn(move || {
+                metrics::with_local_recorder(&*tally, || {
+                    if takeover == "serve" {
+                        newer.serve();
+                    } else {
+                        clear("gauge-race");
+                    }
+                });
+            })
+        };
+        // Time for a takeover that does not wait for the lock to run before the publish goes on.
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = go.send(());
+        putting.join().unwrap();
+        taking.join().unwrap();
+        assert_eq!(
+            (stored("new"), stored("resumed")),
+            (0.0, 0.0),
+            "the old store set the gauge after the {takeover}"
+        );
+    }
+}
+
 /// A store that starts empty holds 4096 new sessions, and the 4097th pushes out the new one that
 /// ends first under `capacity_new`.
 #[test]
@@ -1756,6 +1875,90 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
     );
 }
 
+/// The memory of eight stores of 4096 sessions, from the resident size of the process, a store at
+/// a time, printed rather than held. Each case runs in a process of its own, because a freed store
+/// stays in the resident size.
+fn measure_the_memory(case: &str, build: fn(&mut Store, Moment)) {
+    fn resident() -> usize {
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+        let pages: usize = statm.split_whitespace().nth(1).unwrap().parse().unwrap();
+        pages * 4096
+    }
+    let before = resident();
+    let stores: Vec<Store> = (0..8)
+        .map(|_| {
+            let mut store = Store::new(CAPACITY);
+            build(&mut store, start());
+            assert_eq!(store.entries.len(), CAPACITY);
+            store
+        })
+        .collect();
+    let after = resident();
+    println!(
+        "{case}: {:.2} MB a store of {CAPACITY} sessions",
+        (after - before) as f64 / 8.0 / 1e6
+    );
+    drop(stores);
+}
+
+/// Put a session of `size` octets numbered `n` from `address`, half of them resumed.
+fn put_sized(store: &mut Store, at: Moment, n: u32, size: usize, address: IpAddr) -> u64 {
+    let put = Put {
+        key: numbered(n),
+        value: vec![7; size],
+        chain: at,
+        marker: 0,
+        address,
+    };
+    let serial = store.put(at, put).0;
+    if n.is_multiple_of(2) {
+        store.promote(serial, address);
+    }
+    serial
+}
+
+/// The worst case: each session holds 512 octets and has an address and a prefix of its own, and
+/// the lists of 3840 of those addresses and prefixes once held 32 and 256 sessions. Run with
+/// `cargo test --release -p server --lib measure_the_memory_of_the_worst_store -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_the_memory_of_the_worst_store() {
+    measure_the_memory("worst", |store, at| {
+        let mut n = 0;
+        for prefix in 0..3840_u32 {
+            // Fill the prefix to 256 from eight addresses, then take all but the first.
+            let first = n;
+            for host in 0..256_u32 {
+                let address = IpAddr::V4(Ipv4Addr::from(0x0c00_0000 | (prefix << 8) | (host / 32)));
+                put_sized(store, at, n, VALUE_MAX, address);
+                n += 1;
+            }
+            for taken in first + 1..n {
+                assert!(store.take(at, &numbered(taken)).is_some());
+            }
+        }
+        for rest in 0..256_u32 {
+            put_sized(store, at, n, VALUE_MAX, spread(rest));
+            n += 1;
+        }
+    });
+}
+
+/// A usual case: 200 octets a session, from 256 addresses in 16 prefixes, 16 sessions an
+/// address.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_the_memory_of_a_usual_store() {
+    measure_the_memory("usual", |store, at| {
+        for n in 0..u32::try_from(CAPACITY).unwrap() {
+            let host = u8::try_from(n / 16 % 16).unwrap();
+            let address = IpAddr::V4(Ipv4Addr::new(10, u8::try_from(n % 16).unwrap(), 0, host));
+            put_sized(store, at, n, 200, address);
+        }
+    });
+}
+
 /// What a flood costs, what the lock costs and what an expiry costs, printed rather than held,
 /// because the numbers belong to the machine (`docs/99-reference/benchmarks.md`). Run with
 /// `cargo test --release -p server --lib measure_the_store -- --ignored --nocapture`.
@@ -1791,37 +1994,47 @@ fn measure_the_store() {
         1000.0 / evicting.as_secs_f64()
     );
 
-    let sessions = Arc::new(Sessions::new("tls"));
-    for turn in 0..u32::try_from(CAPACITY).unwrap() {
-        let mut id = vec![255; KEY_LENGTH];
-        id[..4].copy_from_slice(&turn.to_be_bytes());
-        assert!(view(&sessions).put(id, vec![0; 200]));
-    }
-    let per_thread = 100_000_u32;
-    let started = std::time::Instant::now();
-    let threads: Vec<_> = (0..8_u8)
-        .map(|thread| {
-            let sessions = Arc::clone(&sessions);
-            std::thread::spawn(move || {
-                for turn in 0..per_thread {
-                    let mut id = vec![thread; KEY_LENGTH];
-                    id[..4].copy_from_slice(&turn.to_be_bytes());
-                    view(&sessions).put(id, vec![0; 200]);
-                }
+    // Each thread puts from addresses of their own, so every put pushes out an entry of a full
+    // store, or from one address of its own, so every put pushes out one of that address.
+    for spread in [true, false] {
+        let sessions = Arc::new(Sessions::new("tls"));
+        for turn in 0..u32::try_from(CAPACITY).unwrap() {
+            let mut id = vec![255; KEY_LENGTH];
+            id[..4].copy_from_slice(&turn.to_be_bytes());
+            assert!(view(&sessions).put(id, vec![0; 200]));
+        }
+        let per_thread = 100_000_u32;
+        let started = std::time::Instant::now();
+        let threads: Vec<_> = (0..8_u8)
+            .map(|thread| {
+                let sessions = Arc::clone(&sessions);
+                std::thread::spawn(move || {
+                    let own = format!("192.0.2.{thread}");
+                    for turn in 0..per_thread {
+                        let mut id = vec![thread; KEY_LENGTH];
+                        id[..4].copy_from_slice(&turn.to_be_bytes());
+                        let view = if spread {
+                            view(&sessions)
+                        } else {
+                            view_of(&sessions, &own)
+                        };
+                        view.put(id, vec![0; 200]);
+                    }
+                })
             })
-        })
-        .collect();
-    for thread in threads {
-        thread.join().unwrap();
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let elapsed = started.elapsed().as_secs_f64();
+        let puts = 8.0 * f64::from(per_thread);
+        println!(
+            "evicting puts, {}: {:.0} a second over 8 threads, {:.2} us each",
+            if spread { "store full" } else { "address full" },
+            puts / elapsed,
+            elapsed * 1e6 / puts
+        );
     }
-    let elapsed = started.elapsed().as_secs_f64();
-    assert_eq!(sessions.locked().len(), CAPACITY);
-    let puts = 8.0 * f64::from(per_thread);
-    println!(
-        "evicting puts: {:.0} a second over 8 threads, {:.2} us each",
-        puts / elapsed,
-        elapsed * 1e6 / puts
-    );
 
     let mut expiries = Vec::new();
     for _ in 0..20 {

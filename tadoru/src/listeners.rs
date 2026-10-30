@@ -340,6 +340,9 @@ impl Served {
     /// then each QUIC endpoint. No call here waits on another task, so a handshake that starts
     /// after this returns gets the new certificate on every listener.
     fn store(&mut self, configurations: Configurations) {
+        // The gauges of stored sessions follow the configurations that serve.
+        configurations.dot.serve();
+        configurations.doh.serve();
         self.lives.dot.store(Some(configurations.dot));
         self.lives.doh.store(Some(configurations.doh));
         self.lives.management.store(Some(configurations.management));
@@ -352,6 +355,7 @@ impl Served {
     fn clear(&mut self) {
         self.lives.dot.store(None);
         self.lives.doh.store(None);
+        server::tls::clear_sessions();
         self.lives.management.store(None);
         self.quic = None;
         self.current = None;
@@ -986,8 +990,13 @@ impl Listeners {
                 }
                 None => *served = Some(Served::empty(Some(entries))),
             },
-            // No TLS listener runs after this revision, so nothing reads the pointer.
-            (Certificate::Unnamed, _) | (_, None) => *served = None,
+            // No TLS listener runs after this revision, so nothing reads the pointer. The gauges
+            // of stored sessions go to 0, as after a clear, and no old store sets them again.
+            (Certificate::Unnamed, _) | (_, None) => {
+                if served.take().is_some() {
+                    server::tls::clear_sessions();
+                }
+            }
             (Certificate::Unread, Some(_)) => {}
             (Certificate::Same, Some(file)) => {
                 if let Some(current) = served.as_mut().and_then(|served| served.current.as_mut()) {
@@ -1392,6 +1401,18 @@ impl Listeners {
         let generation = self.source_generation();
         let stored = self.publish_issued(generation, loaded, ACME_CURRENT.into(), || Ok(()));
         assert_eq!(stored, Ok(true), "the test stores under the running source");
+    }
+
+    /// Show the stored TLS sessions of DoT and DoH from the recorder of metrics that runs now. The
+    /// binary calls it once it installed the recorder, which comes after the first commit.
+    pub fn publish_sessions(&self) {
+        if let Some(served) = self.slots().served.as_ref() {
+            for live in [&served.lives.dot, &served.lives.doh] {
+                if let Some(configuration) = live.load_full() {
+                    configuration.serve();
+                }
+            }
+        }
     }
 
     /// The TLS configuration served now, for a test that checks whether a revision replaced it.
@@ -2269,6 +2290,70 @@ pub(crate) mod tests {
             "the health report names a certificate nothing serves"
         );
         assert_eq!(listeners.addresses(), vec![plain]);
+    }
+
+    /// A revision that drops the files and the TLS addresses shows no stored session: the gauges
+    /// of DoT and DoH go to 0, as after a clear. Other tests of this binary serve stores of their
+    /// own at the same time and can take the place of this one, so the test puts a count in its
+    /// gauges by hand, as a stored session would, rather than through a handshake.
+    #[tokio::test]
+    async fn a_revision_without_files_shows_no_stored_session() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let stored = |transport: &str, part: &str| -> Option<f64> {
+            let series = [
+                format!("transport=\"{transport}\""),
+                format!("part=\"{part}\""),
+            ];
+            handle
+                .render()
+                .lines()
+                .find(|line| {
+                    line.starts_with(&format!("{}{{", server::telemetry::TLS_SESSIONS_STORED))
+                        && series.iter().all(|label| line.contains(label.as_str()))
+                })
+                .and_then(|line| line.rsplit(' ').next()?.parse().ok())
+        };
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+        );
+        let service = DnsService::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (chain, key) = placed_pair(dir.path(), 0);
+        let plain = free_address();
+        let encrypted = free_address();
+
+        let first = serving_tls(1, plain, &[encrypted], &chain, &key);
+        listeners.bind_for(&first, loaded(&first)).unwrap();
+        metrics::with_local_recorder(&recorder, || {
+            listeners.commit(&first, &service);
+            for transport in ["tls", "https"] {
+                metrics::gauge!(
+                    server::telemetry::TLS_SESSIONS_STORED,
+                    "transport" => transport,
+                    "part" => "new"
+                )
+                .set(3.0);
+            }
+        });
+        assert_eq!(stored("tls", "new"), Some(3.0));
+        assert_eq!(stored("https", "new"), Some(3.0));
+
+        let none = listening_on(2, &[plain]);
+        listeners.bind_for(&none, None).unwrap();
+        metrics::with_local_recorder(&recorder, || listeners.commit(&none, &service));
+        assert!(listeners.served_configuration().is_none());
+        for transport in ["tls", "https"] {
+            for part in ["new", "resumed"] {
+                assert_eq!(
+                    stored(transport, part),
+                    Some(0.0),
+                    "{transport} {part} after the files left"
+                );
+            }
+        }
     }
 
     /// The hourly reload serves a changed file from the next handshake. A broken file is refused,

@@ -7570,3 +7570,9 @@ pass of Codex (TS-001 to TS-010).
     of a large IPv6 network has them.
   - Behind a load balancer that relays TLS without a PROXY header, every client is the address
     of the load balancer, and all of them share 32 sessions.
+  - Memory: a full store holds about 6 MB at worst, 512 octets a session with an address and a
+    prefix of its own, whose lists once held 32 and 256 sessions, and about 3 MB for sessions of
+    200 octets (`docs/99-reference/benchmarks.md`). DoT and DoH hold about 12 MB at worst
+    together. This amends the bound of ADR-175, which estimated about 3 MB per configuration at
+    worst: the maintainer accepted the measured figure. The lists of an address and a prefix give
+    their room back as they empty, or the same worst case held 14 MB a store.

@@ -446,6 +446,9 @@ that the PROXY header names, so send the header: without it, every client counts
 of the load balancer and shares its 32 sessions. A restart and a new certificate drop them all, so each client makes one full
 handshake then.
 
+`dns_tls_sessions_stored` shows how many sessions each store holds, by `part`, `new` or
+`resumed`.
+
 `dns_tls_sessions_evicted_total` counts each session that the store dropped before its 12 hours,
 by `transport`, `tls` or `https`, and by `reason`. A restart and a new certificate count nothing.
 The count stays at 0 on a home network whose few clients resume as they normally do.
