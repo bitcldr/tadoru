@@ -29,7 +29,11 @@
 //! resumed part once a handshake has resumed from it: a TLS 1.3 ticket that a resumption stores,
 //! and a TLS 1.2 session that a client resumed. A new session pushes out a resumed one only where
 //! more than three quarters of the store are resumed, so a flood of full handshakes cannot push
-//! out the clients that come back (ADR-305).
+//! out the clients that come back. Each address holds [`PER_ADDRESS`] sessions at most, so one
+//! peer cannot fill the store. A session of an address that holds its limit pushes out the new
+//! session of that address that ends first, and where the address holds resumed ones alone, its
+//! resumed one that ends first: the clients behind one address compete among themselves, and no
+//! other address loses a session (ADR-305).
 //!
 //! The store wipes a session when it drops it, and drops an old session at its next call rather
 //! than on a timer. No call returns an old session, so a quiet store only holds old secrets in
@@ -38,6 +42,7 @@
 //! See `docs/08-encrypted-transports/01-dot.md`, "TLS settings".
 
 use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -127,6 +132,10 @@ const fn protected_of(capacity: usize) -> usize {
     capacity - capacity / 4
 }
 
+/// How many sessions one address holds. A household behind one address, with a phone or two each
+/// that resumes, holds one entry per device, and a probe that never resumes holds these alone.
+const PER_ADDRESS: usize = 32;
+
 /// The length of every key that rustls stores here: a TLS 1.2 session ID and the ID of a TLS 1.3
 /// ticket, both 32 random octets that this server drew.
 ///
@@ -169,6 +178,10 @@ impl Part {
 /// Why the store pushed out a fresh entry, the `reason` label of `dns_tls_sessions_evicted_total`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reason {
+    /// The address of the new session held [`PER_ADDRESS`], and a new session of it went.
+    Address,
+    /// The address held [`PER_ADDRESS`] resumed sessions alone, and the one that ends first went.
+    AddressResumed,
     /// The store was full, and a new session went.
     CapacityNew,
     /// The store was full with more than three quarters of it resumed, and a resumed session
@@ -177,10 +190,17 @@ enum Reason {
 }
 
 impl Reason {
-    const ALL: [Self; 2] = [Self::CapacityNew, Self::CapacityResumed];
+    const ALL: [Self; 4] = [
+        Self::Address,
+        Self::AddressResumed,
+        Self::CapacityNew,
+        Self::CapacityResumed,
+    ];
 
     fn label(self) -> &'static str {
         match self {
+            Self::Address => "address",
+            Self::AddressResumed => "address_resumed",
             Self::CapacityNew => "capacity_new",
             Self::CapacityResumed => "capacity_resumed",
         }
@@ -188,15 +208,17 @@ impl Reason {
 
     fn index(self) -> usize {
         match self {
-            Self::CapacityNew => 0,
-            Self::CapacityResumed => 1,
+            Self::Address => 0,
+            Self::AddressResumed => 1,
+            Self::CapacityNew => 2,
+            Self::CapacityResumed => 3,
         }
     }
 }
 
 /// How many fresh entries one put pushed out, by reason.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct Evicted([u64; 2]);
+struct Evicted([u64; 4]);
 
 impl Evicted {
     fn add(&mut self, reason: Reason) {
@@ -241,6 +263,12 @@ impl Sessions {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// How many sessions `address` holds, for a test of a listener.
+    #[cfg(test)]
+    pub(crate) fn held_by(&self, address: IpAddr) -> usize {
+        self.locked().addresses.get(&address).map_or(0, Vec::len)
+    }
+
     /// The chain of each entry on its two clocks, oldest put first, for a test of a listener.
     #[cfg(test)]
     pub(crate) fn chains(&self) -> Vec<(Instant, SystemTime)> {
@@ -268,9 +296,16 @@ impl Sessions {
             .collect()
     }
 
-    /// Store `value` under `key`, in the chain that began at `chain`, or in a new chain where it
-    /// is `None`, and count what it evicted.
-    fn put(&self, key: Key, value: Vec<u8>, chain: Option<Moment>, marker: u64) -> Stored {
+    /// Store `value` of `address` under `key`, in the chain that began at `chain`, or in a new
+    /// chain where it is `None`, and count what it evicted.
+    fn put(
+        &self,
+        key: Key,
+        value: Vec<u8>,
+        chain: Option<Moment>,
+        marker: u64,
+        address: IpAddr,
+    ) -> Stored {
         let (stored, evicted) = {
             let mut store = self.locked();
             let now = Moment::now();
@@ -279,10 +314,17 @@ impl Sessions {
                 value,
                 chain: chain.unwrap_or(now),
                 marker,
+                address,
             };
             let (serial, evicted) = store.put(now, put);
             (Stored { serial, at: now }, evicted)
         };
+        self.count(evicted);
+        stored
+    }
+
+    /// Count what one call of the store pushed out, by reason.
+    fn count(&self, evicted: Evicted) {
         for reason in Reason::ALL {
             let count = evicted.0[reason.index()];
             if count > 0 {
@@ -294,7 +336,6 @@ impl Sessions {
                 .increment(count);
             }
         }
-        stored
     }
 }
 
@@ -315,6 +356,9 @@ impl std::fmt::Debug for Sessions {
 #[derive(Debug)]
 pub(crate) struct Handshake {
     sessions: Arc<Sessions>,
+    /// The address whose sessions this handshake stores: the client a PROXY header named, or the
+    /// peer of the socket.
+    address: IpAddr,
     /// The marker of this handshake, in every session it stores.
     marker: u64,
     seen: Mutex<Seen>,
@@ -356,11 +400,12 @@ enum Outcome {
 }
 
 impl Handshake {
-    /// A view of `sessions` for one handshake.
-    pub(crate) fn new(sessions: Arc<Sessions>) -> Self {
+    /// A view of `sessions` for one handshake, whose sessions count against `address`.
+    pub(crate) fn new(sessions: Arc<Sessions>, address: IpAddr) -> Self {
         let marker = sessions.markers.fetch_add(1, Ordering::Relaxed);
         Self {
             sessions,
+            address,
             marker,
             seen: Mutex::new(Seen::default()),
         }
@@ -434,12 +479,15 @@ impl Handshake {
         if settled.is_empty() && promoted.is_none() {
             return;
         }
-        let mut store = self.sessions.locked();
-        for (serial, chain, part) in settled {
-            store.settle(serial, chain, part);
-        }
-        if let Some(serial) = promoted {
-            store.promote(serial);
+        let evicted = {
+            let mut store = self.sessions.locked();
+            for (serial, chain, part) in settled {
+                store.settle(serial, chain, part);
+            }
+            promoted.map(|serial| store.promote(serial, self.address))
+        };
+        if let Some(evicted) = evicted {
+            self.sessions.count(evicted);
         }
     }
 
@@ -462,7 +510,9 @@ impl rustls::server::StoresServerSessions for Handshake {
         if value.len() > VALUE_MAX {
             return false;
         }
-        let stored = self.sessions.put(key, value, self.chain(), self.marker);
+        let stored = self
+            .sessions
+            .put(key, value, self.chain(), self.marker, self.address);
         self.seen().stored.push(stored);
         true
     }
@@ -495,9 +545,10 @@ struct Put {
     value: Vec<u8>,
     chain: Moment,
     marker: u64,
+    address: IpAddr,
 }
 
-/// The entries, by serial, by key, and by the time their chain began in each part.
+/// The entries, by serial, by key, by the time their chain began in each part, and by address.
 ///
 /// `ends` holds the chain and the serial of every entry of a part, so its first is the entry of
 /// that part that ends first. Serials rise with each put, so of two entries of one chain the
@@ -506,6 +557,9 @@ struct Store {
     entries: HashMap<u64, Entry>,
     keys: HashMap<Key, u64>,
     ends: [BTreeSet<(Instant, u64)>; 2],
+    /// The serials of each address. At most [`PER_ADDRESS`] long, so a scan for the entry to push
+    /// out is short.
+    addresses: HashMap<IpAddr, Vec<u64>>,
     next: u64,
     capacity: usize,
     protected: usize,
@@ -518,6 +572,7 @@ struct Entry {
     /// The marker of the handshake that stored it.
     marker: u64,
     part: Part,
+    address: IpAddr,
     /// The session, with its master secret, wiped when the entry drops.
     value: Zeroizing<Vec<u8>>,
 }
@@ -537,12 +592,29 @@ struct Found {
     marker: u64,
 }
 
+/// Drop `serial` from the list of `owner`, and the list where it empties. A list that shrank to a
+/// quarter of its room gives the rest back, so a list that once held its limit and now holds one
+/// entry costs one entry, not the limit.
+fn unlist(lists: &mut HashMap<IpAddr, Vec<u64>>, owner: IpAddr, serial: u64) {
+    if let Some(list) = lists.get_mut(&owner) {
+        if let Some(at) = list.iter().position(|&listed| listed == serial) {
+            list.swap_remove(at);
+        }
+        if list.is_empty() {
+            lists.remove(&owner);
+        } else if list.capacity() > 4 * list.len() {
+            list.shrink_to(2 * list.len());
+        }
+    }
+}
+
 impl Store {
     fn new(capacity: usize) -> Self {
         Self {
             entries: HashMap::new(),
             keys: HashMap::new(),
             ends: [BTreeSet::new(), BTreeSet::new()],
+            addresses: HashMap::new(),
             next: 0,
             capacity,
             protected: protected_of(capacity),
@@ -555,6 +627,7 @@ impl Store {
         self.expire(now);
         self.remove(&put.key);
         let mut evicted = Evicted::default();
+        self.make_room(put.address, &mut evicted);
         while self.entries.len() >= self.capacity {
             let resumed = self.ends[Part::Resumed.index()].len();
             let (part, reason) =
@@ -573,6 +646,7 @@ impl Store {
         self.next += 1;
         self.keys.insert(put.key, serial);
         self.ends[Part::New.index()].insert((put.chain.monotonic, serial));
+        self.addresses.entry(put.address).or_default().push(serial);
         self.entries.insert(
             serial,
             Entry {
@@ -580,10 +654,52 @@ impl Store {
                 chain: put.chain,
                 marker: put.marker,
                 part: Part::New,
+                address: put.address,
                 value: Zeroizing::new(put.value),
             },
         );
         (serial, evicted)
+    }
+
+    /// Make room for one more entry of `address` where it holds its limit: its new entry that ends
+    /// first goes, and where it holds resumed ones alone, its resumed one that ends first.
+    fn make_room(&mut self, address: IpAddr, evicted: &mut Evicted) {
+        if let Some((serial, part)) =
+            self.first_over(self.addresses.get(&address), PER_ADDRESS, None)
+        {
+            self.drop_serial(serial);
+            evicted.add(match part {
+                Part::New => Reason::Address,
+                Part::Resumed => Reason::AddressResumed,
+            });
+        }
+    }
+
+    /// The entry that makes room in a list that may hold `limit`, where `going` goes first, and its
+    /// part: `None` where the list has room, its new entry that ends first, or, where the list
+    /// holds resumed entries alone, its resumed one that ends first.
+    fn first_over(
+        &self,
+        list: Option<&Vec<u64>>,
+        limit: usize,
+        going: Option<u64>,
+    ) -> Option<(u64, Part)> {
+        let list = list?;
+        let held = list.len() - usize::from(going.is_some_and(|going| list.contains(&going)));
+        if held < limit {
+            return None;
+        }
+        let first_of = |part: Part| {
+            list.iter()
+                .filter(|&&serial| Some(serial) != going)
+                .filter_map(|serial| {
+                    let entry = self.entries.get(serial)?;
+                    (entry.part == part).then_some((entry.chain.monotonic, *serial))
+                })
+                .min()
+                .map(|(_, serial)| (serial, part))
+        };
+        first_of(Part::New).or_else(|| first_of(Part::Resumed))
     }
 
     /// The value and the serial of the entry under `key`, where it is fresh at `now`. It stays, as
@@ -607,7 +723,7 @@ impl Store {
     }
 
     /// Move the entry `serial`, where it is still here, into the chain that began at `chain` and
-    /// into `part`.
+    /// into `part`. The count of its address does not change.
     fn settle(&mut self, serial: u64, chain: Moment, part: Part) {
         let Some(entry) = self.entries.get_mut(&serial) else {
             return;
@@ -618,11 +734,29 @@ impl Store {
         self.ends[part.index()].insert((chain.monotonic, serial));
     }
 
-    /// Move the entry `serial`, where it is still here, into the resumed part, in its own chain.
-    fn promote(&mut self, serial: u64) {
-        if let Some(chain) = self.entries.get(&serial).map(|entry| entry.chain) {
-            self.settle(serial, chain, Part::Resumed);
+    /// Move the entry `serial`, where it is still here, into the resumed part, in its own chain,
+    /// and to `address`, the address that resumed it. Where that address holds its limit, the
+    /// entry that makes room goes first, by the rule of a put, all under the one lock. Returns
+    /// what went.
+    fn promote(&mut self, serial: u64, address: IpAddr) -> Evicted {
+        let mut evicted = Evicted::default();
+        let Some((chain, from)) = self
+            .entries
+            .get(&serial)
+            .map(|entry| (entry.chain, entry.address))
+        else {
+            return evicted;
+        };
+        if from != address {
+            self.make_room(address, &mut evicted);
+            unlist(&mut self.addresses, from, serial);
+            self.addresses.entry(address).or_default().push(serial);
+            if let Some(entry) = self.entries.get_mut(&serial) {
+                entry.address = address;
+            }
         }
+        self.settle(serial, chain, Part::Resumed);
+        evicted
     }
 
     fn remove(&mut self, key: &Key) -> Option<Entry> {
@@ -635,6 +769,7 @@ impl Store {
         let entry = self.entries.remove(&serial)?;
         self.keys.remove(&entry.key);
         self.ends[entry.part.index()].remove(&(entry.chain.monotonic, serial));
+        unlist(&mut self.addresses, entry.address, serial);
         Some(entry)
     }
 
@@ -674,7 +809,17 @@ impl Store {
         for (serial, entry) in &self.entries {
             assert_eq!(self.keys.get(&entry.key), Some(serial));
             assert!(self.ends[entry.part.index()].contains(&(entry.chain.monotonic, *serial)));
+            assert!(self.addresses[&entry.address].contains(serial));
         }
+        assert_eq!(
+            self.addresses.values().map(Vec::len).sum::<usize>(),
+            self.entries.len()
+        );
+        assert!(
+            self.addresses
+                .values()
+                .all(|list| !list.is_empty() && list.len() <= PER_ADDRESS)
+        );
     }
 }
 

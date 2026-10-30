@@ -1,4 +1,5 @@
 use super::*;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use rustls::client::{ClientSessionMemoryCache, ClientSessionStore, Resumption};
@@ -20,9 +21,22 @@ fn id(mark: u8) -> Key {
     [mark; KEY_LENGTH]
 }
 
-/// A view of `sessions`, as one handshake has it.
+/// An address of its own, in a `/24` of its own, for each call, so the limit of an address stays
+/// out of a test that does not name it.
+fn stranger() -> IpAddr {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    IpAddr::V4(Ipv4Addr::from(0x0a00_0000 | ((n & 0xffff) << 8)))
+}
+
+/// A view of `sessions`, as one handshake of a stranger has it.
 fn view(sessions: &Arc<Sessions>) -> Handshake {
-    Handshake::new(Arc::clone(sessions))
+    Handshake::new(Arc::clone(sessions), stranger())
+}
+
+/// A view of `sessions` for a handshake of `address`.
+fn view_of(sessions: &Arc<Sessions>, address: &str) -> Handshake {
+    Handshake::new(Arc::clone(sessions), address.parse().unwrap())
 }
 
 /// Put `value` under `mark` at `at`, as the first session of a chain.
@@ -30,15 +44,21 @@ fn put(store: &mut Store, at: Moment, mark: u8, value: Vec<u8>) {
     put_in(store, at, mark, value, at);
 }
 
-/// Put `value` under `mark` at `at`, in the chain that began at `chain`.
+/// Put `value` under `mark` at `at`, in the chain that began at `chain`, from one address.
 fn put_in(store: &mut Store, at: Moment, mark: u8, value: Vec<u8>, chain: Moment) -> u64 {
     let put = Put {
         key: id(mark),
         value,
         chain,
         marker: 0,
+        address: "192.0.2.1".parse().unwrap(),
     };
     store.put(at, put).0
+}
+
+/// The value under `mark`, where the store holds a fresh one, without a take.
+fn value_of(sessions: &Arc<Sessions>, mark: u8) -> Option<Vec<u8>> {
+    view(sessions).get(&key(mark))
 }
 
 /// The value under `mark` at `at`, without a take.
@@ -292,13 +312,14 @@ async fn an_unfinished_handshake_keeps_the_earliest_chain_and_a_full_one_its_own
     }
 }
 
-/// Store a session under `key` at `at`, as a full handshake does.
-fn put_from(store: &mut Store, at: Moment, key: Key) -> (u64, Evicted) {
+/// Store a session under `key` of `address` at `at`, as a full handshake does.
+fn put_from(store: &mut Store, at: Moment, key: Key, address: IpAddr) -> (u64, Evicted) {
     let put = Put {
         key,
         value: vec![1],
         chain: at,
         marker: 0,
+        address,
     };
     store.put(at, put)
 }
@@ -308,6 +329,178 @@ fn numbered(n: u32) -> Key {
     let mut key = [0xee; KEY_LENGTH];
     key[..4].copy_from_slice(&n.to_be_bytes());
     key
+}
+
+/// An address of `n` in a `/24` of its own.
+fn spread(n: u32) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::from(0x0b00_0000 | (n << 8)))
+}
+
+/// An address that holds 32 sessions pushes out its own new session that ends first for a 33rd,
+/// and counts it under `address`. A resumed session of that address and the session of another
+/// address stay. The control holds 31, and the 32nd pushes out nothing.
+#[test]
+fn an_address_at_its_quota_pushes_out_its_own_new_session() {
+    for held in [31, 32] {
+        let at = start();
+        let mut store = Store::new(CAPACITY);
+        let home: IpAddr = "192.0.2.7".parse().unwrap();
+        let other: IpAddr = "192.0.2.8".parse().unwrap();
+        let (kept, _) = put_from(&mut store, at, numbered(0), home);
+        store.promote(kept, home);
+        for n in 1..held {
+            put_from(
+                &mut store,
+                at + Duration::from_secs(u64::from(n)),
+                numbered(n),
+                home,
+            );
+        }
+        put_from(&mut store, at, numbered(1000), other);
+        let (_, evicted) = put_from(
+            &mut store,
+            at + Duration::from_secs(99),
+            numbered(999),
+            home,
+        );
+        let expected = u64::from(held == 32);
+        assert_eq!(evicted.of(Reason::Address), expected, "{held}");
+        assert_eq!(evicted, {
+            let mut only = Evicted::default();
+            (0..expected).for_each(|_| only.add(Reason::Address));
+            only
+        });
+        let now = at + Duration::from_secs(100);
+        assert!(
+            store.get(now, &numbered(0)).is_some(),
+            "{held}: the resumed one went"
+        );
+        assert!(store.get(now, &numbered(1000)).is_some(), "{held}");
+        assert_eq!(store.get(now, &numbered(1)).is_none(), held == 32, "{held}");
+        assert!(store.get(now, &numbered(2)).is_some(), "{held}");
+        assert_eq!(store.addresses[&home].len(), 32, "{held}");
+        store.check();
+    }
+}
+
+/// A newcomer of an address whose 32 sessions are all resumed, as behind a NAT of many phones,
+/// still gets its session: the resumed session of that address that ends first goes, counted as
+/// `address_resumed`, and the session of another address stays (ADR-305). The control holds 31
+/// resumed sessions, and nothing goes.
+#[test]
+fn a_newcomer_of_an_address_of_resumed_sessions_gets_its_session() {
+    for held in [31, 32] {
+        let at = start();
+        let mut store = Store::new(CAPACITY);
+        let home: IpAddr = "192.0.2.7".parse().unwrap();
+        let other: IpAddr = "192.0.2.8".parse().unwrap();
+        let (stays, _) = put_from(&mut store, at, numbered(5000), other);
+        store.promote(stays, other);
+        for n in 0..held {
+            let (serial, _) = put_from(
+                &mut store,
+                at + Duration::from_secs(u64::from(n)),
+                numbered(n),
+                home,
+            );
+            store.promote(serial, home);
+        }
+        let (newcomer, evicted) = put_from(
+            &mut store,
+            at + Duration::from_secs(99),
+            numbered(999),
+            home,
+        );
+        let now = at + Duration::from_secs(100);
+        assert!(store.get(now, &numbered(999)).is_some(), "{held}");
+        assert_eq!(store.entries[&newcomer].part, Part::New);
+        assert_eq!(
+            evicted.of(Reason::AddressResumed),
+            u64::from(held == 32),
+            "{held}"
+        );
+        assert_eq!(store.get(now, &numbered(0)).is_none(), held == 32, "{held}");
+        assert!(store.get(now, &numbered(1)).is_some(), "{held}");
+        assert!(store.get(now, &numbered(5000)).is_some(), "{held}");
+        store.check();
+    }
+}
+
+/// A TLS 1.2 session that a client resumes from another address moves to that address, in the
+/// resumed part. Where the new address holds 32 sessions, its new one that ends first goes, and
+/// the old address holds nothing. The control resumes from the address of the full handshake.
+#[test]
+fn a_tls12_resumption_from_another_address_moves_its_session() {
+    for (from, crowded) in [
+        ("192.0.2.1", false),
+        ("192.0.2.2", false),
+        ("192.0.2.2", true),
+    ] {
+        let tally = Arc::new(Tally::default());
+        let sessions = Arc::new(Sessions::new("tls"));
+        assert!(view_of(&sessions, "192.0.2.1").put(key(1), vec![1]));
+        if crowded {
+            for mark in 10..42 {
+                assert!(view_of(&sessions, "192.0.2.2").put(key(mark), vec![mark]));
+            }
+        }
+        let resuming = view_of(&sessions, from);
+        metrics::with_local_recorder(&*tally, || {
+            assert_eq!(resuming.get(&key(1)), Some(vec![1]));
+            resuming.settle(Outcome::ResumedTls12);
+        });
+        let case = format!("{from} {crowded}");
+        let moved = from != "192.0.2.1";
+        assert_eq!(
+            sessions.held_by("192.0.2.1".parse().unwrap()),
+            usize::from(!moved),
+            "{case}"
+        );
+        let expected = if crowded { 32 } else { usize::from(moved) };
+        assert_eq!(
+            sessions.held_by("192.0.2.2".parse().unwrap()),
+            expected,
+            "{case}"
+        );
+        assert_eq!(value_of(&sessions, 1), Some(vec![1]), "{case}");
+        if crowded {
+            assert_eq!(
+                value_of(&sessions, 10),
+                None,
+                "{case}: the new session that ends first"
+            );
+            assert_eq!(value_of(&sessions, 11), Some(vec![11]), "{case}");
+        }
+        assert_eq!(
+            tally.of(telemetry::TLS_SESSIONS_EVICTED, "reason", "address"),
+            u64::from(crowded),
+            "{case}"
+        );
+        sessions.locked().check();
+    }
+}
+
+/// A list of an address gives its room back as it empties, so an address that once held 32 and
+/// now holds one costs one place, not 32.
+#[test]
+fn an_address_list_gives_its_room_back() {
+    let at = start();
+    let mut store = Store::new(CAPACITY);
+    let home: IpAddr = "192.0.2.7".parse().unwrap();
+    for n in 0..32 {
+        put_from(&mut store, at, numbered(n), home);
+    }
+    assert!(store.addresses[&home].capacity() >= 32);
+    for n in 1..32 {
+        assert!(store.take(at, &numbered(n)).is_some());
+    }
+    assert_eq!(store.addresses[&home].len(), 1);
+    assert!(
+        store.addresses[&home].capacity() <= 4,
+        "{}",
+        store.addresses[&home].capacity()
+    );
+    store.check();
 }
 
 /// A store that starts empty holds 4096 new sessions, and the 4097th pushes out the new one that
@@ -321,11 +514,17 @@ fn a_cold_store_holds_4096_new_sessions() {
             &mut store,
             at + Duration::from_secs(u64::from(n)),
             numbered(n),
+            spread(n),
         );
         assert_eq!(evicted, Evicted::default(), "{n}");
     }
     assert_eq!(store.entries.len(), 4096);
-    let (_, evicted) = put_from(&mut store, at + Duration::from_secs(5000), numbered(5000));
+    let (_, evicted) = put_from(
+        &mut store,
+        at + Duration::from_secs(5000),
+        numbered(5000),
+        spread(5000),
+    );
     assert_eq!(evicted.of(Reason::CapacityNew), 1);
     assert!(
         store
@@ -348,12 +547,18 @@ fn a_flood_leaves_the_protected_resumed_sessions() {
                 &mut store,
                 at + Duration::from_secs(u64::from(n)),
                 numbered(n),
+                spread(n),
             );
-            store.promote(serial);
+            store.promote(serial, spread(n));
         }
         let mut counted = [0; 4];
         for n in 10_000..15_000 {
-            let (_, evicted) = put_from(&mut store, at + Duration::from_secs(9000), numbered(n));
+            let (_, evicted) = put_from(
+                &mut store,
+                at + Duration::from_secs(9000),
+                numbered(n),
+                spread(n),
+            );
             for reason in Reason::ALL {
                 counted[reason.index()] += evicted.of(reason);
             }
@@ -375,24 +580,34 @@ fn a_flood_leaves_the_protected_resumed_sessions() {
 }
 
 /// The counter of evictions carries the reason. A full store of new sessions counts
-/// `capacity_new`.
+/// `capacity_new`, and an address at its quota counts `address`.
 #[test]
 fn an_eviction_counts_its_reason() {
     let tally = Arc::new(Tally::default());
-    let sessions = Arc::new(Sessions::with_capacity("tls", 4));
+    let small = Arc::new(Sessions::with_capacity("tls", 4));
+    let sessions = Arc::new(Sessions::new("https"));
     metrics::with_local_recorder(&*tally, || {
         for mark in 0..5 {
-            assert!(view(&sessions).put(key(mark), vec![1]));
+            assert!(view(&small).put(key(mark), vec![1]));
+        }
+        for n in 0..33 {
+            let mut key = key(1);
+            key[0] = u8::try_from(n).unwrap();
+            assert!(view_of(&sessions, "192.0.2.7").put(key, vec![1]));
         }
     });
-    assert_eq!(
-        tally.of(telemetry::TLS_SESSIONS_EVICTED, "reason", "capacity_new"),
-        1
-    );
-    assert_eq!(
-        tally.of(telemetry::TLS_SESSIONS_EVICTED, "transport", "tls"),
-        1
-    );
+    for (reason, transport) in [("capacity_new", "tls"), ("address", "https")] {
+        assert_eq!(
+            tally.of(telemetry::TLS_SESSIONS_EVICTED, "reason", reason),
+            1,
+            "{reason}"
+        );
+        assert_eq!(
+            tally.of(telemetry::TLS_SESSIONS_EVICTED, "transport", transport),
+            1,
+            "{transport}"
+        );
+    }
 }
 
 /// Eight threads put, take, read and finish through views of their own on one store, and every
@@ -405,7 +620,8 @@ fn views_on_many_threads_keep_the_store_whole() {
             let sessions = Arc::clone(&sessions);
             std::thread::spawn(move || {
                 for turn in 0..2000_u32 {
-                    let view = view(&sessions);
+                    let address = format!("192.0.{}.{}", thread, turn % 40);
+                    let view = view_of(&sessions, &address);
                     let mut key = vec![thread; KEY_LENGTH];
                     key[..4].copy_from_slice(&(turn % 700).to_be_bytes());
                     let mut other = key.clone();
@@ -483,7 +699,7 @@ fn connect_to(
     client: &Arc<ClientConfig>,
     name: ServerName<'static>,
 ) -> (HandshakeKind, bool) {
-    let (config, view) = served.handshake();
+    let (config, view) = served.handshake(stranger());
     let mut server = ServerConnection::new(config).unwrap();
     view.mark(&mut server);
     let mut client = ClientConnection::new(Arc::clone(client), name).unwrap();
@@ -513,7 +729,7 @@ fn hello(client: &Arc<ClientConfig>) -> Vec<u8> {
 
 /// The handshake a new server connection starts for the flight `hello`.
 fn answer(served: &Config, hello: &[u8]) -> HandshakeKind {
-    let (config, view) = served.handshake();
+    let (config, view) = served.handshake(stranger());
     let mut server = ServerConnection::new(config).unwrap();
     view.mark(&mut server);
     let mut rest = hello;
@@ -597,7 +813,7 @@ async fn a_resumption_hands_back_the_marker_of_the_handshake_that_stored_it() {
         let mut markers = Vec::new();
         let mut received = Vec::new();
         for _ in 0..2 {
-            let (config, view) = served.handshake();
+            let (config, view) = served.handshake(stranger());
             let mut server = ServerConnection::new(config).unwrap();
             view.mark(&mut server);
             let mut client = ClientConnection::new(Arc::clone(&client), server_name()).unwrap();
@@ -985,7 +1201,7 @@ async fn a_hello_with_many_or_long_identities_gets_a_full_handshake() {
             flood.len() > 50000,
             "{offer}: the hello is not the size the test means"
         );
-        let (config, view) = served.handshake();
+        let (config, view) = served.handshake(stranger());
         let mut server = ServerConnection::new(config).unwrap();
         view.mark(&mut server);
         let mut rest = &flood[..];
@@ -1047,7 +1263,7 @@ async fn a_hello_with_a_wrong_binder_stores_nothing() {
         let sessions = Arc::clone(served.sessions());
         assert_eq!(connect(&served, &client), HandshakeKind::Full);
         let ticket = sessions.locked().keys.keys().next().copied().unwrap();
-        let (config, view) = served.handshake();
+        let (config, view) = served.handshake(stranger());
         let mut server = ServerConnection::new(config).unwrap();
         view.mark(&mut server);
         let flood = hello_offering(&[ticket.to_vec()], name);
@@ -1114,7 +1330,7 @@ async fn a_resumed_session_takes_no_early_data() {
             let client = Arc::new(client);
             assert_eq!(connect(&served, &client), HandshakeKind::Full);
 
-            let (config, view) = served.handshake();
+            let (config, view) = served.handshake(stranger());
             let mut server = ServerConnection::new(config).unwrap();
             view.mark(&mut server);
             let mut resuming = ClientConnection::new(Arc::clone(&client), server_name()).unwrap();
@@ -1142,10 +1358,11 @@ async fn a_resumed_session_takes_no_early_data() {
     }
 }
 
-/// Over a seeded run of puts, reads, takes, moves of chains and parts, and steps of the clock, on
-/// a store of 600 with 800 keys: a value comes back only under its own key, as the last one put
-/// there and not taken, and under 12 hours after its chain began; a put is read back at once; and
-/// after every step each index agrees with the entries and the store holds no more than 600.
+/// Over a seeded run of puts from 30 addresses, reads, takes, moves of chains and parts, and steps
+/// of the clock, on a store of 600 with 800 keys: a value comes back only under its own key, as
+/// the last one put there and not taken, and under 12 hours after its chain began; a put is read
+/// back at once unless the store refused it; and after every step each index agrees with the
+/// entries and every bound holds, of the store and of an address.
 #[test]
 fn a_drawn_run_of_the_store_keeps_its_bounds() {
     let mut draw = 0x9e37_79b9_7f4a_7c15_u64;
@@ -1170,6 +1387,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
         let found = match below(6) {
             0 | 1 => {
                 let chain = now - Duration::from_secs(below(LIFETIME.as_secs()));
+                let address = IpAddr::V4(Ipv4Addr::new(198, 51, below(3) as u8, below(10) as u8));
                 let mut value = mark.to_be_bytes().to_vec();
                 value.extend_from_slice(&step.to_be_bytes());
                 let put = Put {
@@ -1177,6 +1395,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                     value: value.clone(),
                     chain,
                     marker: 0,
+                    address,
                 };
                 let serial = store.put(now, put).0;
                 assert_eq!(
@@ -1188,15 +1407,18 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                     "step {step}"
                 );
                 last.insert(mark, (value.clone(), chain));
-                // A settle into a chain no later than the put, as a finish does, or a promotion,
-                // as a TLS 1.2 resumption does.
+                // A settle into a chain no later than the put, as a finish does, or a promotion
+                // from another address, as a TLS 1.2 resumption does.
                 match below(3) {
                     0 => {
                         let moved = now - Duration::from_secs(below(LIFETIME.as_secs()));
                         store.settle(serial, moved, Part::Resumed);
                         last.insert(mark, (value, moved));
                     }
-                    1 => store.promote(serial),
+                    1 => {
+                        let to = IpAddr::V4(Ipv4Addr::new(198, 51, 0, below(30) as u8));
+                        store.promote(serial, to);
+                    }
                     _ => {}
                 }
                 None
@@ -1315,6 +1537,7 @@ fn measure_the_store() {
                 value: vec![0; 200],
                 chain: at,
                 marker: 0,
+                address: stranger(),
             };
             store.put(at, put);
         }

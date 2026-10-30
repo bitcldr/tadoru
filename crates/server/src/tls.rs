@@ -11,7 +11,7 @@
 //! See `docs/08-encrypted-transports/01-dot.md`.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,8 +77,9 @@ impl Config {
     /// The configuration of one handshake: this one, with a view of the store of its own, and
     /// the view. The caller marks the connection with [`Handshake::mark`] once the ClientHello is
     /// read and calls [`Handshake::finish`] once the handshake is done.
-    pub(crate) fn handshake(&self) -> (Arc<ServerConfig>, Arc<Handshake>) {
-        let view = Arc::new(Handshake::new(Arc::clone(&self.sessions)));
+    /// The sessions it stores count against `holder`, the address that runs the handshake.
+    pub(crate) fn handshake(&self, holder: IpAddr) -> (Arc<ServerConfig>, Arc<Handshake>) {
+        let view = Arc::new(Handshake::new(Arc::clone(&self.sessions), holder));
         let mut config = self.template.clone();
         config.session_storage = Arc::clone(&view) as Arc<dyn rustls::server::StoresServerSessions>;
         (Arc::new(config), view)
@@ -318,7 +319,11 @@ async fn serve_handshake<S>(
             relayed
         }
     };
-    let Some(handshaken) = accept_tls(stream, &certificate, &challenges, client, deadline).await
+    // The sessions of a relayed connection count against the client the header named, so the
+    // clients behind one load balancer do not share the quota of its address (ADR-305).
+    let holder = relayed.client_address.unwrap_or(client.ip());
+    let Some(handshaken) =
+        accept_tls(stream, &certificate, &challenges, client, holder, deadline).await
     else {
         return;
     };
@@ -343,17 +348,21 @@ async fn serve_handshake<S>(
 /// A handshake that answered a TLS-ALPN-01 challenge sends close-notify and closes, and returns
 /// `None`, so no DNS message is ever read from it. RFC 8737 section 4 has the authority close
 /// first, and this close only stops a peer that does not.
+///
+/// The sessions the handshake stores count against `holder`: the client a PROXY header named,
+/// or the peer of the socket.
 pub(crate) async fn accept_tls<S>(
     stream: S,
     certificate: &Live,
     challenges: &Challenges,
     client: pipeline::PeerAddress,
+    holder: IpAddr,
     deadline: tokio::time::Instant,
 ) -> Option<TlsStream<S>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    match handshake(stream, certificate, challenges, deadline).await {
+    match handshake(stream, certificate, challenges, holder, deadline).await {
         Ok(handshaken) if handshaken.get_ref().1.alpn_protocol() == Some(ACME_TLS_ALPN) => {
             debug!(%client, "answered a TLS-ALPN-01 challenge");
             close_in_order(handshaken).await;
@@ -410,6 +419,7 @@ async fn handshake<S>(
     stream: S,
     certificate: &Live,
     challenges: &Challenges,
+    holder: IpAddr,
     deadline: tokio::time::Instant,
 ) -> Result<TlsStream<S>, Failure>
 where
@@ -446,7 +456,7 @@ where
             let (configuration, view) = certificate
                 .load_full()
                 .ok_or(Failure::NoCertificate)?
-                .handshake();
+                .handshake(holder);
             (configuration, Some(view))
         }
         Challenge::Answer(configuration) => (configuration, None),
@@ -595,10 +605,18 @@ mod tests {
 
     /// A listener on a port the operating system chose, with the test zone behind it.
     fn listening(service: DnsService) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        listening_on(service, served())
+    }
+
+    /// The same, serving `certificate`, so a test can read its store of sessions.
+    fn listening_on(
+        service: DnsService,
+        certificate: Live,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
         let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = bound.address();
         let task = tokio::spawn(async move {
-            let _ = serve_bound(bound, served(), Challenges::default(), service, 1232).await;
+            let _ = serve_bound(bound, certificate, Challenges::default(), service, 1232).await;
         });
         (address, task)
     }
@@ -884,6 +902,61 @@ mod tests {
         listener.abort();
     }
 
+    /// The sessions of a connection behind a load balancer count against the client its PROXY
+    /// header names, not against the load balancer. Thirty-three clients of one named address
+    /// leave 32 sessions of it and count one eviction under `address`. The session of the load
+    /// balancer itself, behind a `LOCAL` header, stays (ADR-305).
+    #[tokio::test]
+    async fn a_relayed_client_holds_the_sessions_of_its_own_address() {
+        let tally = Arc::new(crate::testing::Tally::default());
+        let _recorder = metrics::set_default_local_recorder(&*tally);
+        let service = DnsService::new().with_zones(zones());
+        let running = service.settings();
+        service.reload(
+            1,
+            pipeline::Settings {
+                proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
+                ..running
+            },
+        );
+        let certificate = served();
+        let sessions = Arc::clone(certificate.load_full().unwrap().sessions());
+        let (address, listener) = listening_on(service, certificate);
+        let named = crate::proxy::Header::Proxied {
+            source: "198.51.100.7:4000".parse().unwrap(),
+            destination: "203.0.113.1:853".parse().unwrap(),
+        };
+        let mut headers = vec![crate::proxy::Header::Local];
+        headers.extend(std::iter::repeat_n(named, 33));
+        for header in headers {
+            let mut socket = TcpStream::connect(address).await.unwrap();
+            let header = crate::testing::proxy_v2(header, crate::proxy::Carrier::Stream, b"");
+            tokio::io::AsyncWriteExt::write_all(&mut socket, &header)
+                .await
+                .unwrap();
+            // A client of its own each time, so no handshake resumes.
+            let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+            let mut stream = connector.connect(server_name(), socket).await.unwrap();
+            write_message(
+                &mut stream,
+                &query_bytes(0x4242, b"\x07example\x04test\x00"),
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+                .await
+                .expect("answered")
+                .unwrap();
+        }
+        assert_eq!(sessions.held_by("198.51.100.7".parse().unwrap()), 32);
+        assert_eq!(sessions.held_by("127.0.0.1".parse().unwrap()), 1);
+        assert_eq!(
+            tally.of(telemetry::TLS_SESSIONS_EVICTED, "reason", "address"),
+            1
+        );
+        listener.abort();
+    }
+
     /// A query over TLS gets the answer a query over TCP gets, through a real handshake.
     #[tokio::test]
     async fn answers_a_query_over_tls() {
@@ -953,6 +1026,7 @@ mod tests {
             server,
             &served(),
             &Challenges::default(),
+            "192.0.2.1".parse().unwrap(),
             tokio::time::Instant::now() + HANDSHAKE_TIMEOUT,
         )
         .await
@@ -969,6 +1043,7 @@ mod tests {
                 server,
                 &served(),
                 &Challenges::default(),
+                "192.0.2.1".parse().unwrap(),
                 tokio::time::Instant::now() + HANDSHAKE_TIMEOUT
             )
             .await
@@ -988,6 +1063,7 @@ mod tests {
                 server,
                 &served(),
                 &Challenges::default(),
+                "192.0.2.1".parse().unwrap(),
                 tokio::time::Instant::now() + HANDSHAKE_TIMEOUT
             )
             .await
