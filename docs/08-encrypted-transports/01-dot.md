@@ -231,8 +231,10 @@ Four metrics:
 - `dns_tls_certificate_expiry_seconds`, a gauge, the Unix time at which the leaf expires.
 - `dns_tls_handshake_failures_total`, a counter, with a `reason` label: `timeout`, `protocol`
   and `eof`.
-- `dns_tls_sessions_evicted_total`, a counter, with a `transport` label, `tls` or `https`: the
-  sessions that a full store dropped before their 12 hours (ADR-175).
+- `dns_tls_sessions_evicted_total`, a counter, with a `transport` label, `tls` or `https`, and a
+  `reason` label: the sessions that the store dropped before their 12 hours (ADR-175).
+  `capacity_new` is a new session that a full store dropped, and `capacity_resumed` a resumed one
+  (ADR-305).
 - `dns_tcp_connections_open` gains a `transport` label, `tcp` or `tls`. The name stays, because a
   dashboard reads it.
 
@@ -359,12 +361,14 @@ holds that the answer arrives with no second query behind it.
   handshake at least once in 12 hours. A handshake stores its ticket in the earliest chain of
   the tickets it took, and a step after the handshake then moves it into the chain of the ticket
   that rustls resumed, or into a new chain for a full handshake. The store keeps 4096 entries at
-  most and drops the entry that ends first.
-  That counts sessions nobody resumed yet, not clients: every full handshake stores one, so one
-  peer that never resumes, such as a probe every 10 seconds, fills the store in 12 hours and
-  pushes out every other session. `dns_tls_sessions_evicted_total` counts each fresh entry that a
-  full store drops, and nothing else: a restart and a new certificate drop sessions without a
-  count, and an entry it counts may be one its client had left. The store wipes a session when it
+  most, in two parts (ADR-305). A session that a full handshake stored is new. It is resumed once
+  a client resumed from it: the ticket a TLS 1.3 resumption stores, and a TLS 1.2 session after
+  its first resumption. A full store drops a new session, the one that ends first, while 3072 or
+  fewer are resumed, and the resumed one that ends first while more are. So a flood of full
+  handshakes pushes out new sessions alone, and an empty store, after a start, holds 4096 new
+  ones. `dns_tls_sessions_evicted_total` counts each fresh entry that the store drops, by reason,
+  and nothing else: a restart and a new certificate drop sessions without a count, and an entry
+  it counts may be one its client had left. The store wipes a session when it
   drops it, and drops an old one at its next call rather than on a timer. It refuses a key that is not 32 octets before its lock,
   because a TLS 1.3 client chooses the identities it offers, and a session larger than 512
   octets. DoT and DoH have a store each. The sessions live in memory alone, so a restart costs
@@ -528,10 +532,27 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       ticket rustls chose among two, a handshake that never finishes, and on a DoT and a DoH
       listener a resumption through the callback and the step, whose ticket keeps the chain of
       the full handshake. The test certificate gains the name `other.test` for the first.
-- [ ] Limit the sessions that one peer, or one rate of full handshakes, can store in the store of
-      DoT and DoH. Each full handshake stores one session, so one peer that never resumes, or a
-      flood of new clients, pushes out every other session, and each client that returns pays one
-      full handshake (ADR-175). The counter `dns_tls_sessions_evicted_total` shows it.
+- [x] Keep the sessions that resumed out of reach of a flood of full handshakes, in DoT and DoH.
+      Each full handshake stored one session, so a flood of new clients pushed out every other
+      session, and each client that came back paid one full handshake (ADR-175). Built as
+      ADR-305: two parts, new and resumed. A full store drops a new session while 3072 or fewer
+      are resumed, so new sessions take any room the resumed ones leave and a cold store holds
+      4096 of them. The step after the handshake moves a TLS 1.3 ticket of a resumption into the
+      resumed part, and a TLS 1.2 session the first time a client resumed it, never at a mere
+      read. The counter gains the `reason` label, `capacity_new` and `capacity_resumed`. Tests
+      hold a cold store of 4096 new sessions, a flood of 5000 that leaves 3072 resumed ones, its
+      control of 3073, the part of a TLS 1.3 and of a TLS 1.2 resumption beside a refused one,
+      the resumed part of a resumption through a DoT and a DoH listener, the reason of a count,
+      eight threads on one store, and a seeded run of 20000 steps. The comment of the counter
+      in `pipeline::telemetry` names the reasons.
+- [ ] Limit the sessions that one address can store in the store of DoT and DoH, 32 at most
+      (ADR-305). One peer that never resumes, such as a probe every 10 seconds, still pushes out
+      the new sessions of others. A new session pushes out a new one of its own address, and an
+      address of resumed sessions alone refuses it. A PROXY header names the address.
+- [ ] Limit the sessions that one prefix, a `/24` or a `/56`, can store, 256 at most, by the same
+      rule (ADR-305).
+- [ ] Count the stored sessions by part in a gauge, and measure the memory and the lock of the
+      store with every index (ADR-305).
 - [ ] For the machine of phase 10 (ADR-100): the ring ticketer of the doors of the API changes its
       key only when a ticket is used, so after a quiet stretch an old key still opens a TLS 1.3
       ticket of any age, against the rule of RFC 9325 section 3.4 that old ticket keys are

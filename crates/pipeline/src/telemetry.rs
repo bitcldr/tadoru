@@ -116,12 +116,12 @@ pub const TCP_CONNECTIONS: &str = "dns_tcp_connections_open";
 /// `08-encrypted-transports/06-acme.md`).
 pub const TLS_HANDSHAKE_FAILURES: &str = "dns_tls_handshake_failures_total";
 
-/// TLS sessions of DoT and DoH that a full store pushed out before their 12 hours ended, by
-/// `transport`: `tls` or `https`. It counts these evictions alone. A session that it counts may be
-/// one its client had already left, so it costs a full handshake only where the client comes
-/// back. A restart and a new certificate drop every session and count nothing. A steady rise is a
-/// peer that never resumes, such as a probe, a flood of new clients, or more clients than one store
-/// holds (`08-encrypted-transports/01-dot.md`).
+/// TLS sessions of DoT and DoH that the store pushed out before their 12 hours ended, by
+/// `transport`, `tls` or `https`, and by `reason`: `capacity_new` where a full store dropped a new
+/// session, and `capacity_resumed` where it dropped a resumed one (ADR-305). It counts these
+/// evictions alone. A session that it counts may be one its client had already left, so it costs a
+/// full handshake only where the client comes back. A restart and a new certificate drop every
+/// session and count nothing (`08-encrypted-transports/01-dot.md`).
 pub const TLS_SESSIONS_EVICTED: &str = "dns_tls_sessions_evicted_total";
 
 /// Responses of the DNS over HTTPS listeners, by HTTP `status` and by `version`: `1.1`, `2` or `3`.

@@ -2748,8 +2748,8 @@ mod tests {
     }
 
     /// A resumption through the DoH listener, which runs the callback and the step after the
-    /// handshake, leaves one entry in the store, and its ticket keeps the chain of the full
-    /// handshake (ADR-305).
+    /// handshake, leaves one entry in the store, in the resumed part, and its ticket keeps the
+    /// chain of the full handshake (ADR-305).
     #[tokio::test]
     async fn a_resumption_through_the_listener_keeps_the_chain_of_the_full_handshake() {
         let certificate: Live = Arc::new(arc_swap::ArcSwapOption::from_pointee(
@@ -2800,6 +2800,11 @@ mod tests {
             sessions.chains(),
             first,
             "the ticket of the resumption left its chain"
+        );
+        assert_eq!(
+            sessions.resumed(),
+            [true],
+            "the ticket of the resumption is not resumed"
         );
     }
 

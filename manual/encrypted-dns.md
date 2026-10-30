@@ -428,19 +428,22 @@ counts too. Then the phone makes one full handshake, and resumes from it for the
 - A client that resumes TLS 1.2 by ticket alone, with no session ID, makes a full handshake every
   time.
 
-DNS over TLS and DNS over HTTPS keep 4096 sessions each, and drop the one that ends first. That counts
-sessions, not clients: a client that keeps resuming holds one, and every full handshake stores one
-more. A restart and a new certificate drop them all, so each client makes one full handshake then.
+DNS over TLS and DNS over HTTPS keep 4096 sessions each. A session is new until its client
+resumes from it once, and resumed after that. A client that keeps resuming holds one resumed
+session, and every full handshake stores one new session. A full store drops the new session that
+ends first, unless more than 3072 sessions are resumed: then it drops the resumed one that ends
+first. So a flood of new connections pushes out new sessions alone, and the clients that come
+back keep theirs. A restart and a new certificate drop them all, so each client makes one full
+handshake then.
 
-`dns_tls_sessions_evicted_total` counts each session that a full store dropped before its 12
-hours, by `transport`, `tls` or `https`. A restart and a new certificate count nothing. The count
-stays at 0 on a home network whose few clients resume as they normally do. A steady rise has
-three causes:
+`dns_tls_sessions_evicted_total` counts each session that the store dropped before its 12 hours,
+by `transport`, `tls` or `https`, and by `reason`. A restart and a new certificate count nothing.
+The count stays at 0 on a home network whose few clients resume as they normally do.
 
-- a peer that connects and never resumes, such as a monitoring probe every 10 seconds, which
-  fills a store in 12 hours;
-- a flood of new connections;
-- more clients than one store holds.
+- `capacity_new`: a full store dropped a new session. A steady rise is a peer that connects and
+  never resumes, such as a monitoring probe every 10 seconds, or a flood of new connections.
+- `capacity_resumed`: a full store with more than 3072 resumed sessions dropped one. There are
+  more clients that come back than one store holds.
 
 A session that went costs its client one full handshake when it comes back, and nothing breaks.
 
