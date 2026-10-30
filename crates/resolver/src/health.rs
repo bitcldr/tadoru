@@ -76,11 +76,26 @@ pub struct UpstreamHealth {
     /// compare-and-swap that retries until it wins, because a lost update here loses a rest or the
     /// answer that ended one.
     rests: Vec<AtomicU64>,
+    /// Until when, in seconds from `base`, the one probe of a route whose every upstream rests is
+    /// out. Claimed with a compare-and-swap before the probe's upstream is, so such a route sends
+    /// one probe at a time, not one per upstream.
+    probe_lease: AtomicU32,
     /// The instant the rests count their seconds from.
     base: Instant,
     /// The route these upstreams serve, for the log lines and the counter of a rest: `ordinary`, or
     /// the suffix of a `[[forward]]`. Two routes can list one address, and each keeps its own rest.
     route: std::sync::Arc<str>,
+}
+
+/// The order of the attempts of one resolution, and the probe it carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Order {
+    /// Positions in the upstream list for the client's question: the upstreams that do not rest,
+    /// then the ones that do. Empty where every upstream rests and this order carries a probe.
+    pub upstreams: Vec<usize>,
+    /// The probe this resolution claimed, a question of the server's own that goes out before the
+    /// client's.
+    pub probe: Option<Probe>,
 }
 
 impl UpstreamHealth {
@@ -101,6 +116,7 @@ impl UpstreamHealth {
             explores: AtomicU64::new(0),
             alpha: DEFAULT_ALPHA_PERCENT,
             rests: (0..upstreams.len()).map(|_| AtomicU64::new(0)).collect(),
+            probe_lease: AtomicU32::new(0),
             base: Instant::now(),
             route: std::sync::Arc::from("ordinary"),
         }
@@ -154,13 +170,26 @@ impl UpstreamHealth {
         if upstreams.len() <= 1 || upstreams.len() != self.len() {
             return 0;
         }
+        self.choose_among(&vec![true; self.len()])
+    }
 
-        if let Some(unknown) = (0..self.len()).find(|index| self.smoothed(*index).is_none()) {
+    /// [`Self::choose`] over the upstreams `open` holds true for, which are at least one.
+    fn choose_among(&self, open: &[bool]) -> usize {
+        let open_at = |index: usize| open.get(index).copied().unwrap_or(false);
+        let candidates = (0..self.len()).filter(|index| open_at(*index)).count();
+        let first_open = (0..self.len()).find(|index| open_at(*index)).unwrap_or(0);
+        if candidates <= 1 {
+            return first_open;
+        }
+
+        if let Some(unknown) =
+            (0..self.len()).find(|index| open_at(*index) && self.smoothed(*index).is_none())
+        {
             return unknown;
         }
 
-        let Some(fastest) = self.fastest() else {
-            return 0;
+        let Some(fastest) = self.fastest_among(open) else {
+            return first_open;
         };
 
         // A counter and not a random draw. The share is what matters, and a
@@ -173,11 +202,9 @@ impl UpstreamHealth {
             return fastest;
         }
 
-        // The rest, spread evenly over the upstreams that are not the fastest.
-        let others = self.len() - 1;
-        if others == 0 {
-            return fastest;
-        }
+        // The rest, spread evenly over the upstreams that are not the fastest. An upstream at
+        // rest takes no explore turn: that is the turn which cost a client a timeout.
+        let others = candidates - 1;
         // A counter of the exploring turns, so they go round the losers one after another and
         // each gets a turn once in every `others` of them. The block number sent every explore of
         // a block to one loser, and the position inside a block reached ten losers at most
@@ -185,9 +212,116 @@ impl UpstreamHealth {
         #[allow(clippy::cast_possible_truncation)]
         let nth = (self.explores.fetch_add(1, Ordering::Relaxed) % others as u64) as usize;
         (0..self.len())
-            .filter(|index| *index != fastest)
+            .filter(|index| *index != fastest && open_at(*index))
             .nth(nth)
             .unwrap_or(fastest)
+    }
+
+    /// The order of the attempts of one resolution over `upstreams` at `now`, and the probe it
+    /// sends first, or `None` where nothing may be asked.
+    ///
+    /// The upstreams that do not rest come first, the first of them by [`Self::choose`], and the
+    /// ones at rest after them, so a resting upstream is still asked where the others failed the
+    /// question. A suspect upstream does not rest, so it stays in the first group.
+    ///
+    /// Where `lease` is given, this call claims one probe: of a suspect upstream, or of one whose
+    /// rest is over, the one that waited longest. The probe is the server's own question, which the
+    /// resolution sends before the client's, and it is not in [`Order::upstreams`]. The probe goes
+    /// out whatever is left of the deadline: its reply ends the rest, and only its silence for a
+    /// whole timeout settles one (R-UFA-002). Where every upstream rests, the route sends that
+    /// probe alone, one at a time, with no attempt after it in this order, and otherwise nothing:
+    /// `None`.
+    pub fn order(
+        &self,
+        upstreams: &[Upstream],
+        now: Instant,
+        lease: Option<Duration>,
+    ) -> Option<Order> {
+        let seen = (0..self.len()).map(|index| self.rest(index)).collect();
+        self.order_seen(upstreams, now, lease, seen)
+    }
+
+    /// [`Self::order`] from the rests `seen`, read a moment before. Where the claim of a route at
+    /// rest then finds every upstream moved, a reply that cleared a rest among them, the rests are
+    /// read again rather than the question failed (R-UF-006). Split out so a test can put the reply
+    /// between the read and the claim.
+    fn order_seen(
+        &self,
+        upstreams: &[Upstream],
+        now: Instant,
+        lease: Option<Duration>,
+        mut seen: Vec<Rest>,
+    ) -> Option<Order> {
+        let count = upstreams.len();
+        let rotation = |first: usize| (0..count).map(move |step| (first + step) % count.max(1));
+        if count != self.len() || count == 0 {
+            return Some(Order {
+                upstreams: rotation(self.choose(upstreams)).collect(),
+                probe: None,
+            });
+        }
+        let at = self.seconds(now);
+        // Once per upstream at most: each turn that finds nothing to claim follows a change of
+        // some rest, and an upstream that was healthy at a read ends the loop.
+        for _ in 0..=count {
+            let open: Vec<bool> = seen.iter().map(|rest| rest.level() == 0).collect();
+            let mut due: Vec<usize> = (0..count).filter(|index| seen[*index].due(at)).collect();
+            due.sort_by_key(|index| seen[*index].until());
+
+            if open.contains(&true) {
+                let probe = lease.and_then(|lease| {
+                    due.into_iter()
+                        .find_map(|index| self.claim(index, now, lease))
+                });
+                let first = self.choose_among(&open);
+                let mut order: Vec<usize> = rotation(first).filter(|index| open[*index]).collect();
+                order.extend(rotation(first).filter(|index| !open[*index]));
+                return Some(Order {
+                    upstreams: order,
+                    probe,
+                });
+            }
+
+            let lease = lease?;
+            if due.is_empty() {
+                return None;
+            }
+            let held = self.lease_route(now, lease)?;
+            if let Some(probe) = due
+                .into_iter()
+                .find_map(|index| self.claim(index, now, lease))
+            {
+                return Some(Order {
+                    upstreams: Vec::new(),
+                    probe: Some(probe),
+                });
+            }
+            // Nothing was left to claim: the rests moved since they were read. The lease of the
+            // route goes back, and the rests are read again.
+            self.release_route(held);
+            seen = (0..count).map(|index| self.rest(index)).collect();
+        }
+        None
+    }
+
+    /// Take the one probe of a route whose every upstream rests, for `lease` from `now`. Answers
+    /// the lease taken, or `None` where another probe of the route is out.
+    fn lease_route(&self, now: Instant, lease: Duration) -> Option<(u32, u32)> {
+        let at = self.seconds(now);
+        let until = at.saturating_add(lease_seconds(lease));
+        self.probe_lease
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                (held <= at).then_some(until)
+            })
+            .ok()
+            .map(|was| (was, until))
+    }
+
+    /// Give back the lease `held`, which [`Self::lease_route`] took, where nobody took another.
+    fn release_route(&self, (was, until): (u32, u32)) {
+        let _ = self
+            .probe_lease
+            .compare_exchange(until, was, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     /// Record how long an answer took.
@@ -378,9 +512,8 @@ impl UpstreamHealth {
         let Some(cell) = self.rests.get(upstream) else {
             return Ok(None);
         };
-        // Whole seconds, rounded up, and one more, so a lease never ends while its attempt waits.
-        let lease = u32::try_from(lease.as_secs().saturating_add(2)).unwrap_or(u32::MAX);
-        let Some(claimed) = Rest::from_bits(seen).claimed(self.seconds(now), lease) else {
+        let Some(claimed) = Rest::from_bits(seen).claimed(self.seconds(now), lease_seconds(lease))
+        else {
             return Ok(None);
         };
         cell.compare_exchange(seen, claimed.bits(), Ordering::Relaxed, Ordering::Relaxed)
@@ -388,7 +521,7 @@ impl UpstreamHealth {
     }
 
     /// The rest of `upstream`, or a healthy one where it is out of range.
-    fn rest(&self, upstream: usize) -> Rest {
+    pub(crate) fn rest(&self, upstream: usize) -> Rest {
         self.rests.get(upstream).map_or_else(Rest::default, |cell| {
             Rest::from_bits(cell.load(Ordering::Relaxed))
         })
@@ -429,12 +562,25 @@ impl UpstreamHealth {
         Some((*self.starts.get(upstream)?, *self.starts.get(upstream + 1)?))
     }
 
+    #[cfg(test)]
     fn fastest(&self) -> Option<usize> {
+        self.fastest_among(&vec![true; self.len()])
+    }
+
+    /// The fastest of the upstreams `open` holds true for.
+    fn fastest_among(&self, open: &[bool]) -> Option<usize> {
         (0..self.len())
+            .filter(|index| open.get(*index).copied().unwrap_or(false))
             .filter_map(|index| Some((index, self.smoothed(index)?)))
             .min_by_key(|(_, latency)| *latency)
             .map(|(index, _)| index)
     }
+}
+
+/// A lease of `lease` in whole seconds, rounded up, and one more, so a lease never ends while its
+/// attempt still waits.
+fn lease_seconds(lease: Duration) -> u32 {
+    u32::try_from(lease.as_secs().saturating_add(2)).unwrap_or(u32::MAX)
 }
 
 /// One step of the exponentially weighted average.
@@ -875,6 +1021,172 @@ mod tests {
             !health.resting(5, at(&health, 0)),
             "out of range is healthy"
         );
+    }
+
+    /// Three silences for `upstream` at `seconds`, which make it suspect.
+    fn suspected(health: &UpstreamHealth, upstream: usize, seconds: u64) {
+        for _ in 0..3 {
+            health.heard(
+                upstream,
+                address(0),
+                "udp",
+                Heard::Silence(None),
+                at(health, seconds),
+            );
+        }
+    }
+
+    /// A suspect `upstream` whose probe got no answer at `seconds`, so it rests 60 seconds.
+    fn rested(health: &UpstreamHealth, upstream: usize, seconds: u64) {
+        suspected(health, upstream, seconds);
+        let probe = health.claim(upstream, at(health, seconds), Duration::from_secs(2));
+        assert!(probe.is_some(), "a suspect is due its probe");
+        health.heard(
+            upstream,
+            address(0),
+            "udp",
+            Heard::Silence(probe),
+            at(health, seconds),
+        );
+    }
+
+    const LEASE: Option<Duration> = Some(Duration::from_secs(2));
+
+    /// The upstreams at rest go after the others, and the first of the others is the fastest of
+    /// them. Break: give `choose_among` every upstream, and the resting one leads.
+    #[test]
+    fn the_upstreams_at_rest_go_after_the_others() {
+        let list = upstreams(3);
+        let health = UpstreamHealth::new(&list);
+        for (n, millis) in [(0u8, 1), (1, 5), (2, 9)] {
+            health.record(
+                usize::from(n),
+                0,
+                address(n),
+                "udp",
+                Duration::from_millis(millis),
+            );
+        }
+        let order = |health: &UpstreamHealth| health.order(&list, at(health, 1), LEASE).unwrap();
+        assert_eq!(order(&health).upstreams, [0, 1, 2], "the control");
+        rested(&health, 0, 1);
+        let rest = order(&health);
+        assert_eq!(rest.upstreams, [1, 2, 0]);
+        assert_eq!(rest.probe, None, "the rest is not over");
+    }
+
+    /// An upstream at rest takes no explore turn: that turn is the one that cost a client a
+    /// timeout. Break: explore over every upstream, and the resting one gets 50.
+    #[test]
+    fn the_explore_share_skips_an_upstream_at_rest() {
+        let list = upstreams(3);
+        let health = UpstreamHealth::new(&list);
+        for (n, millis) in [(0u8, 1), (1, 200), (2, 300)] {
+            health.record(
+                usize::from(n),
+                0,
+                address(n),
+                "udp",
+                Duration::from_millis(millis),
+            );
+        }
+        rested(&health, 2, 0);
+        let mut first = [0usize; 3];
+        for _ in 0..1_000 {
+            first[health
+                .order(&list, at(&health, 1), LEASE)
+                .unwrap()
+                .upstreams[0]] += 1;
+        }
+        assert_eq!(first, [900, 100, 0]);
+    }
+
+    /// A route of one upstream at rest sends nothing until the rest is over, and then one probe
+    /// alone. A call that may not claim one sends nothing. Break: give the rotation where every
+    /// upstream rests, and the first call asks.
+    #[test]
+    fn one_upstream_at_rest_sends_nothing_until_its_probe() {
+        let list = upstreams(1);
+        let health = UpstreamHealth::new(&list);
+        rested(&health, 0, 0);
+        assert_eq!(health.order(&list, at(&health, 10), LEASE), None, "at rest");
+        assert_eq!(health.order(&list, at(&health, 61), None), None, "no claim");
+        let probe = health
+            .order(&list, at(&health, 61), LEASE)
+            .expect("the probe");
+        assert_eq!(probe.upstreams, Vec::<usize>::new(), "the probe alone");
+        assert_eq!(probe.probe.map(|probe| probe.upstream), Some(0));
+        assert_eq!(
+            health.order(&list, at(&health, 61), LEASE),
+            None,
+            "it is out"
+        );
+    }
+
+    /// A route whose every upstream rests sends one probe at a time, not one per upstream.
+    /// Break: take the lease of the route with a store, and the second call probes the other.
+    #[test]
+    fn a_route_at_rest_sends_one_probe_at_a_time() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        rested(&health, 0, 0);
+        rested(&health, 1, 0);
+        assert!(
+            health.order(&list, at(&health, 61), LEASE).is_some(),
+            "one probe"
+        );
+        assert_eq!(
+            health.order(&list, at(&health, 61), LEASE),
+            None,
+            "and no second"
+        );
+        assert!(
+            health.order(&list, at(&health, 65), LEASE).is_some(),
+            "the lease ran out"
+        );
+    }
+
+    /// A suspect upstream stays in the order and gets its probe claimed once. So does one whose
+    /// rest is over, which goes after the others. Break: claim no probe of a suspect, and the
+    /// first order carries none.
+    #[test]
+    fn a_suspect_or_a_rest_that_is_over_gets_one_probe() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        suspected(&health, 0, 0);
+        let first = health.order(&list, at(&health, 0), LEASE).unwrap();
+        assert_eq!(first.probe.map(|probe| probe.upstream), Some(0));
+        assert_eq!(first.upstreams, [0, 1], "a suspect does not rest");
+        assert_eq!(
+            health.order(&list, at(&health, 0), LEASE).unwrap().probe,
+            None,
+            "out"
+        );
+
+        let health = UpstreamHealth::new(&list);
+        rested(&health, 0, 0);
+        let due = health.order(&list, at(&health, 61), LEASE).unwrap();
+        assert_eq!(
+            (due.upstreams, due.probe.map(|probe| probe.upstream)),
+            (vec![1, 0], Some(0))
+        );
+    }
+
+    /// A reply that clears the only rest between the read of the rests and the claim leaves the
+    /// claim with nothing to take. The order reads the rests again, and the upstream answers the
+    /// question. Break: give up where the claim finds nothing, and the question fails `resting`.
+    #[test]
+    fn a_reply_between_the_read_and_the_claim_fails_no_question() {
+        let list = upstreams(1);
+        let health = UpstreamHealth::new(&list);
+        rested(&health, 0, 0);
+        let now = at(&health, 61);
+        let seen = vec![health.rest(0)];
+        health.heard(0, address(0), "udp", Heard::Reply, now);
+        let order = health
+            .order_seen(&list, now, LEASE, seen)
+            .expect("an order");
+        assert_eq!((order.upstreams, order.probe), (vec![0], None));
     }
 
     /// A suspicion, the rest its probe starts and every failed probe after it are counted once
