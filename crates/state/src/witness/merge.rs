@@ -12,7 +12,7 @@
 //!
 //! The same transaction takes the union of the table `applied` by id, and settles for good each
 //! open entry of the copy, so no entry waits for an audit row of a ledger that the restore
-//! replaced (SWG-002).
+//! replaced (SWG-002). Each row keeps the larger EXPIRE of the two (ADR-195).
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
@@ -95,7 +95,9 @@ impl SerialWitness {
     /// of the copy then merges by the rules of [`MergeKind`]. A fence comes first: a fenced row on
     /// either side, or two first serials, give a fenced row (SWF-002). In a witness with a lost
     /// history, and for a copy of another lineage (SWC-002), a row that the merge adds or changes
-    /// comes in fenced, and a row that it leaves as it was keeps its state (RSA-005).
+    /// comes in fenced, and a row that it leaves as it was keeps its state (RSA-005). Whichever
+    /// row stays, it keeps the larger `max_expire` of the two, which changes no rule of a row and
+    /// fences nothing (R5AA-007).
     ///
     /// The union of `applied` by id: each entry of this witness stays, and each entry of the copy
     /// comes in. Then the prune, and the settle of each open entry of the copy for good: the
@@ -445,6 +447,9 @@ pub(super) fn merge_row(
     } else {
         local.clone()
     };
+    // The larger EXPIRE comes in whichever row stays, and it is no change of what the row says, so
+    // it fences nothing (R5AA-007).
+    row.max_expire = local.max_expire.max(archive.max_expire);
     let fenced = local.state == WitnessState::Fenced
         || archive.state == WitnessState::Fenced
         || kind != MergeKind::OneFirst
