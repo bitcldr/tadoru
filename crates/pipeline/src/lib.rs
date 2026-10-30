@@ -43360,6 +43360,104 @@ mod tests {
                     assert_eq!(dc.heard("www.corp.test", RecordType::A), asked, "no entry");
                 }
 
+                /// With validation off, a chase out of a stub whose stub and target are each slow
+                /// answers as before: each route has its own deadline, and no deadline of the
+                /// question cuts the target short. Review found the deadline of the question on
+                /// every chase.
+                #[tokio::test]
+                async fn a_slow_chase_out_of_a_stub_with_validation_off_answers_as_before() {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    let corp = delegated(&root, &public, "corp", &[&dc]);
+                    delegated(&root, &public, "example", &[&public]);
+                    dc.remove("www.corp", RecordType::A);
+                    dc.put(corp.sign(vec![record("www.corp", RData::Cname(name("www.example")))]));
+                    let settings = signed_settings(
+                        &root,
+                        &public,
+                        &[("corp", &[&dc])],
+                        Vec::new(),
+                        Arc::default(),
+                    )
+                    .await;
+                    let service = quick(DnsService::new().built_with(Settings {
+                        dnssec: None,
+                        ..settings
+                    }));
+                    let (stub_arrived, stub_release) = dc.hold("www.corp");
+                    let (target_arrived, target_release) = public.hold("www.example");
+                    tokio::spawn(async move {
+                        stub_arrived.notified().await;
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        let _ = stub_release.send(true);
+                        target_arrived.notified().await;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        let _ = target_release.send(true);
+                    });
+                    let message = answer_from(&service, &www_corp(false, false)).await;
+                    assert_eq!(message.rcode(), Rcode::NOERROR);
+                    assert_eq!(
+                        data_of(&message),
+                        [RData::Cname(name("www.example")), RData::A(GOOD)]
+                    );
+                }
+
+                /// A refresh that runs behind a stale answer is the first half of its question,
+                /// even where the stale answer goes out before the refresh starts. So a silent
+                /// validating forward is a failure of the name: its entry holds the next question,
+                /// which gets the stale answer again and asks nobody. Review found a stale answer
+                /// that made its own refresh a later half, whose timeout no entry held.
+                #[tokio::test]
+                async fn a_refresh_behind_a_stale_answer_keeps_its_failure_entry() {
+                    let (corp, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                    // One attempt, whose own timeout is longer than the deadline, so the deadline
+                    // ends it.
+                    let mut settings = service.settings();
+                    settings.forwarding.resolution = Resolution::new(
+                        resolver::UpstreamClient::new().with_timeout(Duration::from_secs(1)),
+                        resolver::RetryPolicy {
+                            deadline: Duration::from_millis(300),
+                            max_retries: 0,
+                            ..resolver::RetryPolicy::default()
+                        },
+                    );
+                    settings.stale_wait = Duration::ZERO;
+                    let service = DnsService::new().built_with(settings);
+                    let stale =
+                        cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap())
+                            .expect("limits");
+                    service
+                        .cache
+                        .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
+                    let short = Record::new(
+                        name("www.corp.test"),
+                        Class::IN,
+                        Ttl::new(1).unwrap(),
+                        RData::A(GOOD),
+                    );
+                    dc.put(corp.sign(vec![short]));
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    assert!(answer_from(&service, &www).await.flags.authentic_data());
+                    tokio::time::sleep(Duration::from_millis(1_100)).await;
+                    dc.silent.store(true, Ordering::SeqCst);
+                    let first = answer_from(&service, &www).await;
+                    assert_eq!(first.rcode(), Rcode::NOERROR, "the stale answer");
+                    // The refresh behind it gives up at its deadline of 300 milliseconds.
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let asked = dc.heard("www.corp.test", RecordType::A);
+                    assert_eq!(asked, 2, "the refresh asked once");
+                    // A client of another network, which no hold-off of a prefix reaches: only the
+                    // failure entry keeps it from asking.
+                    let again = answer_as(&service, &www, "198.51.100.10").await;
+                    assert_eq!(again.rcode(), Rcode::NOERROR, "the stale answer again");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    assert_eq!(
+                        dc.heard("www.corp.test", RecordType::A),
+                        asked,
+                        "no failure entry held the question"
+                    );
+                }
+
                 /// Only the chase makes a later half. A resolution under a spend that no chase
                 /// followed is the first half, so the spend's deadline does not bind it, even one
                 /// already past: a silent upstream is a failure of the name on its own clock. Once
