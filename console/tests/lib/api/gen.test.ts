@@ -28,13 +28,15 @@ test("Node loads the generated client and its SDK runs a call", async () => {
 // from lib/api/, "../api/gen/sdk.gen.ts", "@/lib/api/gen/client.gen" or "../api/./gen".
 const GEN_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*["'`](?:[^"'`]*\/)?api\/(?:\.\/)*gen(?:\/[^"'`]*)?["'`]/
 
-// This file loads the output to prove that Node runs it.
-const THIS_TEST = join("tests", "lib", "api", "gen.test.ts")
+// This file loads the output to prove that Node runs it. The test of the stubs of fetch sends
+// calls through the generated client, to prove that the stubs keep its calls as they keep those of
+// request.
+const LOADERS = [join("tests", "lib", "api", "gen.test.ts"), join("tests", "helpers.test.ts")]
 
 test("no file outside lib/api/ imports lib/api/gen/", () => {
   const files = [...sourceFiles(), ...sourceFiles(join(ROOT, "tests"))]
     .map((path) => relative(ROOT, path))
-    .filter((path) => !path.startsWith(`lib${sep}api${sep}`) && path !== THIS_TEST)
+    .filter((path) => !path.startsWith(`lib${sep}api${sep}`) && !LOADERS.includes(path))
   assert.ok(files.includes(join("lib", "zones", "stub.ts")), "the scan found no file of lib/")
   assert.ok(files.includes(join("tests", "lib", "zones", "stub.test.ts")), "the scan found no test")
   const importers = files.filter((path) => GEN_IMPORT.test(readFileSync(join(ROOT, path), "utf8")))
