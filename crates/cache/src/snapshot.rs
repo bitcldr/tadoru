@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! magic        4 bytes  "ARCS"
-//! version      u16      4
+//! version      u16      5
 //! written      i64      wall-clock seconds since the Unix epoch
 //! identity     u32 length, then that many bytes
 //! anchors      u32 length, then that many bytes
@@ -14,7 +14,7 @@
 //! name block, repeated:
 //!   name       the owner name in DNS wire form, uncompressed
 //!   class      u16
-//!   route      u8       0 the shared part, 1 the part of a validating `[[forward]]`
+//!   route      u8       0 the shared part, 1 the part of a `[[forward]]`
 //!   suffix     for route 1 alone: the suffix of the forward in DNS wire form, uncompressed.
 //!              The name need not be below it: the part of a forward holds the targets of
 //!              its aliases too
@@ -45,8 +45,12 @@ pub const MAGIC: [u8; 4] = *b"ARCS";
 /// one cold start. A scheme of fields a reader can skip has to decide, per field, that skipping it
 /// changes no answer, and one wrong decision serves a wrong answer. Version 4 gives each name the
 /// part of the cache it is in: the shared part, or the part of a validating `[[forward]]`
-/// (`09-authoritative-zones/07-zone-types.md`).
-pub const VERSION: u16 = 4;
+/// (`09-authoritative-zones/07-zone-types.md`). Version 5 gives every `[[forward]]` its part. The
+/// shared part of a file of version 4 holds what each forward that did not validate answered, a
+/// router's answer for a public name among them, so loaded it would answer the ordinary route
+/// again. Such a file is refused at each start until a write of version 5 replaces it (ADR-178,
+/// `04-blocking-and-first-deploy/12-reverse-forwarding.md`).
+pub const VERSION: u16 = 5;
 
 /// The length of the trailing checksum.
 const CHECKSUM: usize = 32;
@@ -80,9 +84,9 @@ pub struct Snapshot {
 pub struct Block {
     pub name: Name<'static>,
     pub class: Class,
-    /// The suffix of the validating `[[forward]]` whose part of the cache held the name, or `None`
-    /// for the shared part. A load files the name in the part of the same forward at the trust
-    /// epoch that runs, or leaves it out where no such forward validates.
+    /// The suffix of the `[[forward]]` whose part of the cache held the name, or `None` for the
+    /// shared part. A load files the name in the part of the same forward at the trust epoch that
+    /// runs, or leaves it out where no forward runs at that suffix.
     pub forward: Option<Name<'static>>,
     /// The admission count of the name, so a restored name keeps its place against a flood.
     pub wanted: u8,
@@ -782,11 +786,12 @@ mod tests {
         assert_eq!(decode(&sealed(other)), Err(SnapshotProblem::NotASnapshot));
     }
 
-    /// A file of version 3, the version before the route of each name, and of version 2 is
-    /// refused (ADR-153).
+    /// A file of version 4, whose shared part holds what each forward that did not validate
+    /// answered, is refused (ADR-178), and so are version 3, the version before the route of each
+    /// name, and version 2 (ADR-153).
     #[test]
     fn another_version_is_refused() {
-        for found in [3, 2] {
+        for found in [4, 3, 2] {
             let mut body = body_of(&encode(&sample()));
             body[4] = found;
             assert_eq!(
@@ -957,7 +962,7 @@ mod tests {
         assert_eq!(decode(&encode(&not_soa)), Err(SnapshotProblem::Unholdable));
     }
 
-    /// The sample with the name of its first block again, in the part of the validating forward
+    /// The sample with the name of its first block again, in the part of the forward
     /// of `example.com`.
     fn with_a_forward() -> Snapshot {
         let mut snapshot = sample();

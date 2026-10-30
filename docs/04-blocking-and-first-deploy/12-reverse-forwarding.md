@@ -251,9 +251,19 @@ carries the flag, so turning protection back on leaves the entries taken while i
 
 ### The cache and the generation
 
-Answers from a forwarder go in the cache like any other answer. The cache key already
-moves with the upstream list. Two upstreams can answer one name differently, so an answer
-from the old list is not an answer under the new one
+Answers from a forwarder go in the cache, in a part of the cache of that forward (ADR-178). The key
+of an entry names the suffix of the forward, so a lookup of the ordinary route never reads what a
+router said, and a lookup of the forward never reads what the ordinary route said about a name of
+its suffix. That holds for every name of the answer, the target of an alias outside the suffix
+included, and for a denial. Each forward keeps its own part from the next under it: a forward for
+`home.lan` and one for `lab.home.lan` are two parts. Serve-stale, prefetch, the failure entries and
+the tailored answers read and write the part of the route that asked. The cost is the suffix in each
+key of a forward, and a public name that two routes reach held twice, inside the byte bound. A
+cached alias of a forward no longer joins a target that the ordinary route holds: where the router
+sent the alias without the data at its target, the next question misses, and the router is asked
+again. The first version put the answers of a forward that does not validate in the shared part, so
+they crossed routes. The cache key already moves with the upstream list. Two upstreams can answer
+one name differently, so an answer from the old list is not an answer under the new one
 (`03-config-store-and-api/07-hot-reload.md`).
 
 The whole map from suffix to destination is part of that identity, not only the ordinary list. A
@@ -484,11 +494,17 @@ missing.
       fix too wide in two ways.
 - [x] One `Upstream` per destination address, so every address is tried and each is measured.
 - [x] The RA bit set for a server that forwards a suffix and names no `forwarders`.
-- [ ] An answer cached for a name under a `[[forward]]` suffix by another route. The cache is
-      keyed by name, and one route can store records for a name under a suffix: an upstream's or
-      the walk's alias chain can reach into it. A later query under that suffix routes to the
-      forward and reads the cache first, so it can be answered from the other route's view.
-      Review of the recursive mode found it, and it predates that mode.
+- [x] An answer cached for a name under a `[[forward]]` suffix by another route. The cache was
+      keyed by name, and one route could store records for a name under a suffix: an upstream's or
+      the walk's alias chain can reach into it. A later query under that suffix routed to the
+      forward and read the cache first, so it was answered from the other route's view. The
+      reverse held as well: a router's alias to a public name, with an address or a denial there,
+      answered every client of the ordinary route, and a validating server served that set
+      unchecked. What was built (ADR-178): every forward has a part of the cache of its own,
+      `PartRoute::Forward(suffix)`, at epoch 0 where it does not validate, so each route reads only
+      what it wrote. The snapshot holds the part of each forward, in version 5, and refuses a file
+      of version 4, whose shared part mixed them. Review of the recursive mode found it, and it
+      predates that mode. The plan pass found the downgrade.
 
 ## Testing
 

@@ -303,17 +303,17 @@ route key of ADR-049, applied to delegations.
 
 The answers follow the same rule. The cache key of an answer under a stub carries the route of the
 stub. So does the key of every alias that its chase stores. A lookup under the stub reads entries
-of its route alone, and the public route never reads them. The key of a forward that does not
-validate holds no route of its own, and `12-reverse-forwarding.md` records that an answer can cross
-routes under a suffix. A stub cannot accept that, because the private and the public answers for one
-name differ by design. A validating forward has a part of its own, below, because its answers rest
-on the DS set of the route above it. The cache snapshot of `06-advanced-cache/03-persistent-cache.md`
-gives each name block a route byte for the part of a validating forward, and leaves the entries of a
-stub route out. They come back after a restart through the walk.
+of its route alone, and the public route never reads them. Every forward has a part of its own as
+well (ADR-178): at its trust epoch where it validates, below, because its answers rest on the DS set
+of the route above it, and at epoch 0 where it does not. The first version gave a forward that does
+not validate the shared part, and an answer crossed routes under a suffix
+(`12-reverse-forwarding.md`). The cache snapshot of `06-advanced-cache/03-persistent-cache.md` gives
+each name block a route byte for the part of a forward, and leaves the entries of a stub route out.
+They come back after a restart through the walk.
 
 As built, `CacheKey` holds the route of its part, a `tadoru_core::PartRoute`: the shared part, the
-apex of the stub whose route answered, or the suffix of a validating forward, with the trust epoch of
-the route. A write names its part of the cache, a `tadoru_core::Partition`: the generation, the
+apex of the stub whose route answered, or the suffix of a forward, with the trust epoch of the
+route. A write names its part of the cache, a `tadoru_core::Partition`: the generation, the
 route and the epoch. `Forwarder::partition` gives the part of each route, and every read and write
 of the route uses it. `resolver::assemble` reads a whole chain in the part of the route of the
 question. So a cached public alias is not joined with the set that a stub put in the cache for its
@@ -337,14 +337,14 @@ the apex of a stub, a DS question goes to the route above it, and the DS entry c
 A stub without servers keeps its trust epoch, so the entries of the epoch before count as older.
 
 The names below a name and the totals read the shared part and the part of each stub and of each
-validating forward at its trust epoch, and the cuts of every walk (`Policy::delegation_stores`). The
+forward at its trust epoch, and the cuts of every walk (`Policy::delegation_stores`). The
 totals count each owner name and each cut name once, and the bytes stay those of the whole cache,
 which the memory bound holds. A name of an older generation, or of an older trust epoch of a stub or
 a forward, counts as older, and so does a zone of spans. The parts shown are hashed by the apex of
 their stub and by the suffix of their forward, so a key is held to its part in one lookup while a
-shard is read. A name of a validating forward is read in the part of the forward, and the answer
-names the forward in `forward`. The browse shows the private names of a stub to a viewer. With
-`store_names` off it names neither the apex of a stub nor the servers of a cut.
+shard is read. A name of a forward is read in the part of the forward, whether it validates or
+not, and the answer names the forward in `forward`. The browse shows the private names of a stub
+to a viewer. With `store_names` off it names neither the apex of a stub nor the servers of a cut.
 
 The spans of aggressive NSEC (ADR-049) are keyed by zone and `Via`. `Via` has three variants:
 `Upstream`, `Forward(suffix, epoch)` and `Stub(apex, epoch)`. A forward that does not validate keeps
@@ -366,23 +366,23 @@ builder keeps the epochs, and two starts with the same servers in another order 
 A validating forward has a trust epoch, as a stub has (ADR-153). Its answers, failure holds and
 tailored answers sit in a part of the cache of its own, keyed by its suffix and its epoch
 (`PartRoute::Forward`), and its spans carry the same epoch (`Via::Forward(suffix, epoch)`). A
-forward that does not validate keeps its answers in the shared part at epoch 0, because no DS set
-decides them. The epoch moves where the forward gets a new chain store. `renew_chains` gives one
-where the DS question at its suffix goes to another place: a zone of this server, nobody, or a route
-with another chain store. The routes are read outer first, so a route above whose servers changed,
-such as a learned stub after a refresh, has a new store of its own first, and the forward below it
-follows. A build gives one where it does not keep the store of the forward (`forward_epoch`). Each
-new epoch, of a forward and of a stub, comes from the cache (`Cache::next_epoch`), above the epoch of
-the route and above every epoch that the cache gave, and never 0 again. So two services built from
-one over its cache, each with a new store, never share an epoch, as they never share a generation.
-Review found both given the epoch after the one they were built from (FW1-001). Past the last
-epoch, `u64::MAX`, the cache gives none, and the build goes to a generation that the cache gives
-anew, where every part is new (FW2-002). A cache given to a built service (`with_cache`) builds its
-policy again under a generation of the new cache, so two services built apart and given one cache
-share no part (FW2-001). An answer or a span of an old epoch is never read under the new one,
-even one that a resolution of the old policy writes after the reload, and the rest of the cache
-stays. Review found a flush after the store unsafe, because the new policy was in force before the
-flush ran, so the epoch, and not a flush, keeps the old answers unread.
+forward that does not validate keeps its answers in a part of its own at epoch 0, because no DS set
+decides them (ADR-178). The epoch moves where the forward gets a new chain store. `renew_chains`
+gives one where the DS question at its suffix goes to another place: a zone of this server, nobody,
+or a route with another chain store. The routes are read outer first, so a route above whose servers
+changed, such as a learned stub after a refresh, has a new store of its own first, and the forward
+below it follows. A build gives one where it does not keep the store of the forward
+(`forward_epoch`). Each new epoch, of a forward and of a stub, comes from the cache
+(`Cache::next_epoch`), above the epoch of the route and above every epoch that the cache gave, and
+never 0 again. So two services built from one over its cache, each with a new store, never share an
+epoch, as they never share a generation. Review found both given the epoch after the one they were
+built from (FW1-001). Past the last epoch, `u64::MAX`, the cache gives none, and the build goes to a
+generation that the cache gives anew, where every part is new (FW2-002). A cache given to a built
+service (`with_cache`) builds its policy again under a generation of the new cache, so two services
+built apart and given one cache share no part (FW2-001). An answer or a span of an old epoch is
+never read under the new one, even one that a resolution of the old policy writes after the reload,
+and the rest of the cache stays. Review found a flush after the store unsafe, because the new policy
+was in force before the flush ran, so the epoch, and not a flush, keeps the old answers unread.
 
 `AnswerIdentity` still holds the route of the DS question above each validating `[[forward]]`, and
 above each route that question goes to, up to the ordinary route (`Policy::routes_above`). That
@@ -390,8 +390,9 @@ route is a zone of this server, nobody, the ordinary route, a forward by its suf
 its servers. The list comes from the routes built, because a learned stub has its servers from its
 last refresh. A snapshot of other routes above does not load. The running server moves no
 generation for the list any more: the epoch of the forward does the work. The snapshot holds the
-part of each validating forward at its epoch, and a load files it in the part of the same forward
-at the epoch of the new process (`06-advanced-cache/03-persistent-cache.md`, version 4). The part
+part of each forward at its epoch, and a load files it in the part of the same forward at the epoch
+of the new process (`06-advanced-cache/03-persistent-cache.md`). Version 4 held the part of each
+validating forward alone, and version 5 holds every forward (ADR-178). The part
 holds every name of the answers of the forward, an alias out of its suffix and its target included,
 so a name of the part can be outside the suffix (FN1-001). Before the
 epoch, a learned stub above a validating forward cost a cold cache at each refresh that brought
@@ -414,7 +415,8 @@ apex. A stub with no rule counts with the defaults of a `[[forward]]`. Another s
 or a stub turned on or off moves the generation. So no answer, tailored answer, stale entry, failure
 hold or span of the stub as it was answers for it as it is. `AnswerIdentity` moved to form 5 for
 the stubs, and to form 6 for the routes above the validating forwards, so the first start of each
-build refused the snapshot before it once. The snapshot itself is at version 4 (ADR-153). Only the walk from the root writes the
+build refused the snapshot before it once. The snapshot itself went to version 4 (ADR-153), and
+then to version 5 for the part of every forward (ADR-178). Only the walk from the root writes the
 store of tailored answers, so a stub route stores none.
 
 A server in forward mode has no walk from the root. It builds the walk for the stub zones alone,

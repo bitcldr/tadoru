@@ -81,7 +81,7 @@ inside keep DNS wire form, which is network byte order.
 
 ```text
 magic        4 bytes  "ARCS"
-version      u16      4
+version      u16      5
 written      i64      wall-clock seconds since the Unix epoch, taken once per write
 identity     u32 length, then that many bytes ("The configuration identity" below)
 anchors      u32 length, then that many bytes ("DNSSEC state" below)
@@ -89,7 +89,7 @@ names        u32      how many name blocks follow
 name block, repeated:
   name       the owner name in DNS wire form, uncompressed
   class      u16
-  route      u8       0 the shared part, 1 the part of a validating [[forward]]
+  route      u8       0 the shared part, 1 the part of a [[forward]]
   suffix     for route 1 alone: the suffix of the forward in DNS wire form, uncompressed
   wanted     u8       the admission count of the name, as Cache::times_asked reads it
   idle       u32      seconds since any type at the name was last used
@@ -116,9 +116,13 @@ bytes. That is the rule of [RFC 3597](https://datatracker.ietf.org/doc/html/rfc3
 
 Version 2 is what phase 07 wrote first, and version 3 adds the `anchors` field. Version 4 adds
 the route of each name: the shared part, or the part of a validating `[[forward]]` with its suffix
-(ADR-153, `09-authoritative-zones/07-zone-types.md`). A load files a name of a forward in the part
-of the same forward at the trust epoch that runs, and counts a name of a forward that no longer
-validates as not admitted. A set of kind 1
+(ADR-153, `09-authoritative-zones/07-zone-types.md`). Version 5 gives every `[[forward]]` its part,
+whether it validates or not (ADR-178). The shared part of a file of version 4 holds what each
+forward that did not validate answered, a router's alias to a public name and the forged address
+there among it, so this build refuses such a file. It is refused at each start until the server
+writes a file of version 5, and each of those starts is cold. A load files a name of a forward in
+the part of the same forward at the trust epoch that runs, and counts a name of a suffix where no
+forward runs as not admitted. A set of kind 1
 writes its own records, and then the RRSIG records over it. A signature is part of the set it
 covers. The load splits them back. The state byte holds the states a load can keep. A Bogus entry is a failure entry, and no failure
 is written. An Indeterminate one is a fact about one moment of this server. An answer that a
@@ -165,7 +169,7 @@ blocklist artifact made the same choice ("A file of another version is not read"
 ### What is written, and what is not
 
 The encoder writes every name of the current cache generation that holds one value at least, in
-the shared part and in the part of each validating forward at its trust epoch. A value
+the shared part and in the part of each forward at its trust epoch. A value
 is written while it is live, or inside the stale window that the running `StaleLimits` gives
 (`01-serve-stale.md`). These stay out:
 

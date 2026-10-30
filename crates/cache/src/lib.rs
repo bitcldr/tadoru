@@ -1025,7 +1025,7 @@ pub struct Cache {
 }
 
 /// The parts of the cache that a browse shows: the shared part of the current generation, and the
-/// part of each stub and of each validating forward at its trust epoch
+/// part of each stub and of each forward at its trust epoch
 /// (`09-authoritative-zones/07-zone-types.md`). Hashed by the apex of the stub and by the suffix of
 /// the forward, so a key is held to its part in one lookup while a shard is read.
 #[derive(Debug, Clone, Default)]
@@ -1034,13 +1034,12 @@ pub struct Shown {
     /// no hash.
     shared: Option<Generation>,
     stubs: std::collections::HashMap<Name<'static>, (Generation, u64)>,
-    /// The part of each validating forward, by its suffix: its generation and its trust epoch.
+    /// The part of each forward, by its suffix: its generation and its trust epoch.
     forwards: std::collections::HashMap<Name<'static>, (Generation, u64)>,
 }
 
 impl Shown {
-    /// The parts `parts`. A stub or a validating forward names one part: its generation and its
-    /// trust epoch.
+    /// The parts `parts`. A stub or a forward names one part: its generation and its trust epoch.
     pub fn new(parts: &[Partition]) -> Self {
         let mut shown = Self::default();
         for part in parts {
@@ -1073,9 +1072,12 @@ impl Shown {
     }
 
     /// Whether the spans of a zone proven on `via` under `generation` are of one of the parts: the
-    /// shared part for every route but a stub's and a validating forward's, the part of the stub at
-    /// its epoch, and the part of the validating forward at its epoch. A forward with no part of
-    /// its own does not validate, and its spans are of the shared part at epoch 0.
+    /// shared part for every route but a stub's and a forward's, the part of the stub at its epoch,
+    /// and the part of the forward at its epoch. Every forward has a part, so the spans of a
+    /// forward missing from `parts` are of no part shown, at any epoch. The first version read them
+    /// with the shared part at epoch 0, which a forward that does not validate once shared, so the
+    /// totals of the shared part counted the spans of an epoch that no lookup reads any more. Found
+    /// by review.
     pub(crate) fn holds_spans(&self, via: &tadoru_core::Via, generation: Generation) -> bool {
         match via {
             tadoru_core::Via::Stub(apex, epoch) => {
@@ -1083,7 +1085,7 @@ impl Shown {
             }
             tadoru_core::Via::Forward(suffix, epoch) => match self.forwards.get(suffix) {
                 Some(part) => *part == (generation, *epoch),
-                None => *epoch == 0 && self.shared == Some(generation),
+                None => false,
             },
             tadoru_core::Via::Upstream => self.shared == Some(generation),
         }
@@ -1312,8 +1314,8 @@ impl Cache {
 
     /// File each name of `snapshot` under `generation` (`06-advanced-cache/03-persistent-cache.md`).
     /// A name of the part of a forward goes into the part of the same suffix in `forwards`, the
-    /// validating forwards that run, at its trust epoch. A name of a forward that no longer
-    /// validates is counted `not_admitted`, because no query would read it.
+    /// forwards that run, at its trust epoch. A name of a suffix that no forward runs at is counted
+    /// `not_admitted`, because no query would read it.
     ///
     /// The rules, in the order of that file. A clock behind the write refuses the whole file. A name
     /// that holds data here is left alone, because an answer that arrived after the start is newer.
@@ -1968,7 +1970,7 @@ impl Cache {
     }
 
     /// [`Cache::survey_within`] of the shared part of `generation` alone, which no stub and no
-    /// validating forward shares: a name of their parts counts as older.
+    /// forward shares: a name of their parts counts as older.
     pub fn survey(
         &self,
         name: &Name<'_>,
@@ -1988,7 +1990,7 @@ impl Cache {
     /// go to another route.
     ///
     /// The names below and the totals read every part of `shown`: the shared part, and the part of
-    /// each stub and each validating forward at its trust epoch
+    /// each stub and each forward at its trust epoch
     /// (`09-authoritative-zones/07-zone-types.md`). The totals count each owner name once: `names`
     /// where a part of `shown` holds it, and `older` where another part holds it, an older
     /// generation or an older trust epoch of a stub or a forward. The bytes are those of the whole
@@ -7059,7 +7061,7 @@ mod tests {
         }
     }
 
-    /// The part of a validating `[[forward]]`, at its trust epoch
+    /// The part of a `[[forward]]`, at its trust epoch
     /// (`09-authoritative-zones/07-zone-types.md`).
     mod forward_route {
         use super::*;
@@ -7170,21 +7172,26 @@ mod tests {
             assert_eq!(answers.denied_by, Some(suffix()));
         }
 
-        /// The spans of a forward with a part of its own are of that part at its epoch alone. The
-        /// spans of a forward with no part, one that does not validate, are of the shared part at
-        /// epoch 0.
+        /// The spans of a forward are of its part at its epoch alone: epoch 0 for a forward that
+        /// does not validate, and its trust epoch for one that does. Where the parts shown leave
+        /// the forward out, its spans are of no part, at epoch 0 as at epoch 1. The first version
+        /// read the spans of a forward left out with the shared part at epoch 0. Found by review.
         #[test]
         fn the_spans_of_a_forward_follow_its_part() {
             let generation = Generation::INITIAL;
-            let with_part = Shown::new(&[shared(), forward().at_epoch(3)]);
             let via = |epoch| tadoru_core::Via::Forward(suffix(), epoch);
-            assert!(with_part.holds_spans(&via(3), generation));
-            assert!(!with_part.holds_spans(&via(2), generation));
-            assert!(!with_part.holds_spans(&via(0), generation));
+            let at_three = Shown::new(&[shared(), forward().at_epoch(3)]);
+            assert!(at_three.holds_spans(&via(3), generation));
+            assert!(!at_three.holds_spans(&via(2), generation));
+            assert!(!at_three.holds_spans(&via(0), generation));
+            let at_zero = Shown::new(&[shared(), forward()]);
+            assert!(at_zero.holds_spans(&via(0), generation));
+            assert!(!at_zero.holds_spans(&via(1), generation));
+            assert!(!at_zero.holds_spans(&via(0), Generation::new(1)));
             let without = Shown::new(&[shared()]);
-            assert!(without.holds_spans(&via(0), generation));
+            assert!(!without.holds_spans(&via(0), generation));
             assert!(!without.holds_spans(&via(1), generation));
-            assert!(!without.holds_spans(&via(0), Generation::new(1)));
+            assert!(without.holds_spans(&tadoru_core::Via::Upstream, generation));
         }
 
         /// A flush of a name reaches the part of a forward, at every epoch.
@@ -7200,10 +7207,10 @@ mod tests {
             assert_eq!(cache.len(), 0);
         }
 
-        /// A snapshot holds the part of each validating forward it is given at its trust epoch,
+        /// A snapshot holds the part of each forward it is given at its trust epoch,
         /// beside the shared part, and no older epoch of it. A load files each name of a forward
-        /// in the part of the same forward at the epoch that runs then, and a name of a forward
-        /// that no longer validates is not filed (`09-authoritative-zones/07-zone-types.md`).
+        /// in the part of the same forward at the epoch that runs then, and a name of a suffix
+        /// where no forward runs is not filed (`09-authoritative-zones/07-zone-types.md`).
         #[test]
         fn a_snapshot_keeps_the_part_of_a_forward_at_its_epoch() {
             let cache = snapshot_cache();
