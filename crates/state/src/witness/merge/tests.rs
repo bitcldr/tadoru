@@ -643,6 +643,7 @@ impl Seeded {
             digest: self.pick(&[Some([1; 32]), Some([2; 32]), None]),
             digest_version: self.pick(&[1, 2]),
             state: self.pick(&[WitnessState::Served, WitnessState::Fenced]),
+            max_expire: self.pick(&[None, Some(0), Some(604_800), Some(u32::MAX)]),
             ..served("x.test", first, first.wrapping_add(offset))
         }
     }
@@ -650,7 +651,8 @@ impl Seeded {
 
 /// Over seeded pairs of rows, the edges of the circle included, every merge keeps the local F,
 /// never lowers W, never passes the bound, keeps the local digest at the local W, keeps each fence,
-/// fences each change in a witness with a lost history, and passes the rule of an import. The
+/// fences each change in a witness with a lost history, passes the rule of an import, and keeps
+/// the larger EXPIRE of the two, whichever row stays (R5AA-007). The
 /// loop counts the rules that it meets, and a served row out of two served rows of one F, so the
 /// sample reaches each case.
 #[test]
@@ -669,6 +671,15 @@ fn every_merge_raises_keeps_each_fence_and_passes_the_import() {
             panic!("the import refuses the merge: {problem}: {case}");
         });
         assert!(is_inside_bound(merged.serial, merged.first), "{case}");
+        let expires = [
+            local.as_ref().and_then(|local| local.max_expire),
+            archive.max_expire,
+        ];
+        assert!(
+            expires.iter().all(|&expire| expire <= merged.max_expire),
+            "{case}"
+        );
+        assert!(expires.contains(&merged.max_expire), "{case}");
         let Some(local) = local else {
             assert_eq!(merged.first, archive.first, "{case}");
             assert_eq!(merged.serial, archive.serial, "{case}");
@@ -1173,3 +1184,5 @@ fn a_second_merge_changes_nothing() {
     );
     assert_eq!((rows(&local), settles(&local)), (held, settled));
 }
+
+mod expire;
