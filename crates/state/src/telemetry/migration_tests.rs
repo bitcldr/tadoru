@@ -1,8 +1,9 @@
 //! Migration 10 of the query log (`10-web-console/06-query-log.md`, "The identifier of a row"):
 //! `queries` copied into a table with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with each row under
 //! its old rowid and its name in lower case, the sequence above the watermark, and the repair of a
-//! watermark past every row. Each test builds a file at version 9 through the migrations of that
-//! version, and writes its rows by SQL, with the rowids it names.
+//! watermark past every row, and the prepare of the step: the objects that depend on `queries`.
+//! Each test builds a file at version 9 through the migrations of that version, and writes its
+//! rows by SQL, with the rowids it names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -593,6 +594,96 @@ fn a_stop_during_the_copy_leaves_the_old_log() {
     assert_eq!(ids(&raw(dir.path())), [1, 2]);
 }
 
+/// A file at version 9 with `count` rows, each with a name long enough to fill some pages.
+fn at_nine_with_rows(state_root: &Path, count: i64) {
+    let connection = at_nine(state_root);
+    for rowid in 1..=count {
+        add(
+            &connection,
+            rowid,
+            HOUR + rowid,
+            Some(&format!("host-{rowid:06}.a-fairly-long-zone-name.example.")),
+        );
+    }
+}
+
+/// An object that depends on `queries`, other than the three indexes of every build, stops the
+/// copy before it begins, and the refusal names it. The file stays at version 9 with its rows and
+/// the object. Control: the same file with no such object upgrades. Break: leave the views and
+/// the triggers on other tables out of the list, and the view case answers the error of SQLite at
+/// the rename, which says nothing of what depends on the table.
+#[test]
+fn an_object_that_depends_on_the_log_stops_the_upgrade() {
+    let objects = [
+        (
+            "t_count",
+            "CREATE TRIGGER t_count AFTER INSERT ON queries BEGIN DELETE FROM drops WHERE 0; END",
+        ),
+        (
+            "queries_by_at_name",
+            "CREATE INDEX queries_by_at_name ON queries (at, name)",
+        ),
+        (
+            "recent",
+            "CREATE VIEW recent AS SELECT at, name FROM queries",
+        ),
+        (
+            "notes",
+            "CREATE TABLE notes (query INTEGER REFERENCES queries (rowid))",
+        ),
+        ("queries_new", "CREATE TABLE queries_new (x INTEGER)"),
+        (
+            "t_drops",
+            "CREATE TRIGGER t_drops AFTER INSERT ON drops BEGIN DELETE FROM queries WHERE 0; END",
+        ),
+        (
+            "Queries_Extra",
+            "CREATE INDEX Queries_Extra ON Queries (at)",
+        ),
+        ("QUERIES_NEW", "CREATE TABLE QUERIES_NEW (x INTEGER)"),
+    ];
+    for (name, sql) in objects {
+        let dir = tempfile::tempdir().unwrap();
+        at_nine_with_rows(dir.path(), 3);
+        raw(dir.path()).execute_batch(sql).unwrap();
+
+        let refused = TelemetryStore::open(dir.path(), Retention::default()).map(|_| ());
+        match &refused {
+            Err(StoreError::MigrationFailed {
+                version: 10,
+                problem,
+                ..
+            }) => {
+                assert!(problem.contains(name), "{problem}");
+                assert!(
+                    problem.contains("depends on the table queries"),
+                    "{problem}"
+                );
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(gate::version(dir.path()).unwrap(), 9, "{name}");
+        let connection = raw(dir.path());
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM queries", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 3, "{name}");
+        let kept: bool = connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(kept, "{name}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 3);
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+}
+
 /// A prune by size that removes the row with the largest identifier, because its time is the
 /// oldest, as after the clock stepped back, does not let the next row take it again. Rows 1 to
 /// 3000 have times that grow, and row 3001 has the oldest. A limit of one byte under the live
@@ -625,4 +716,66 @@ fn a_prune_by_size_gives_no_identifier_again() {
     );
     assert_eq!(left.last(), Some(&3000), "the newest rows stay");
     assert_eq!(insert_one(&connection, now), 3002);
+}
+
+/// A prepare that refuses reads the version again first. A file that another opener took to
+/// version 10 meanwhile is not refused: the prepare answers `Ok`, and the open goes on. Here the
+/// file is at 10 already and holds a trigger on `queries`, so the check refuses and the read of
+/// the version turns it into `Ok`. Control: the same trigger on a file at 9 refuses. Break: no
+/// read of the version before the refusal, and the file at 10 answers `MigrationFailed` (MB-01).
+#[test]
+fn a_prepare_that_finds_the_copy_done_does_not_refuse() {
+    const TRIGGER: &str =
+        "CREATE TRIGGER t_count AFTER INSERT ON queries BEGIN DELETE FROM drops WHERE 0; END";
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 5);
+    let path = dir.path().join(FILE);
+    {
+        let connection = raw(dir.path());
+        connection.execute_batch(TRIGGER).unwrap();
+        let refused = room::prepare(&connection, &path, 10, &|| false);
+        assert!(
+            matches!(
+                refused,
+                Err(StoreError::MigrationFailed { version: 10, .. })
+            ),
+            "{refused:?}"
+        );
+    }
+
+    let upgraded = tempfile::tempdir().unwrap();
+    at_nine_with_rows(upgraded.path(), 5);
+    upgrade(upgraded.path());
+    let path = upgraded.path().join(FILE);
+    let connection = raw(upgraded.path());
+    connection.execute_batch(TRIGGER).unwrap();
+    let found = room::prepare(&connection, &path, 10, &|| false);
+    assert!(found.is_ok(), "{found:?}");
+    let stopped = room::prepare(&connection, &path, 10, &|| true);
+    assert!(stopped.is_ok(), "{stopped:?}");
+    drop(connection);
+    upgrade(upgraded.path());
+    assert_eq!(gate::version(upgraded.path()).unwrap(), 10);
+}
+
+/// A stop that gave up before the copy refuses the copy at once: the refusal says so, the file
+/// stays at version 9 with no `queries_new`, and nothing is measured. Break: no check of
+/// `cancelled`, and the prepare answers `Ok`.
+#[test]
+fn a_stop_that_gave_up_refuses_the_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    at_nine_with_rows(dir.path(), 20);
+    let path = dir.path().join(FILE);
+    let connection = raw(dir.path());
+    let refused = room::prepare(&connection, &path, 10, &|| true);
+    match &refused {
+        Err(StoreError::MigrationFailed {
+            version: 10,
+            problem,
+            ..
+        }) => assert!(problem.contains("the stop gave up"), "{problem}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 9);
+    assert!(!has_table(&connection, "queries_new"));
 }

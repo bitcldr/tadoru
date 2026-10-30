@@ -24,13 +24,16 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::error::StoreError;
-use crate::open::{Durability, Migration, open};
+#[cfg(test)]
+use crate::open::open;
+use crate::open::{Durability, Migration, Steps, open_committing_with};
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 
 #[cfg(test)]
 mod migration_tests;
+mod room;
 #[cfg(test)]
 mod start_tests;
 
@@ -1413,7 +1416,17 @@ impl TelemetryStore {
     pub fn open(state_root: &Path, retention: Retention) -> Result<Telemetry, StoreError> {
         let path = state_root.join(FILE);
         gate::reach(gate::Point::BeforeOpen, &path);
-        let connection = open(&path, Durability::Relaxed, MIGRATIONS)?;
+        let connection = open_committing_with(
+            &path,
+            Durability::Relaxed,
+            MIGRATIONS,
+            &Steps {
+                prepare: &|connection, version| {
+                    room::prepare(connection, &path, version, &|| false)
+                },
+                commit: &|commit| commit(),
+            },
+        )?;
         let (telemetry, spawned) = Self::spawn(path, retention, Opened::Now(connection));
         spawned.map_err(|error| StoreError::unopenable(&telemetry.store.path, &error))?;
         Ok(telemetry)
@@ -1898,7 +1911,16 @@ fn open_in_thread(
     let began = Instant::now();
     let commit_step =
         |commit: &dyn Fn() -> rusqlite::Result<()>| stage.commit_unless_given_up(path, commit);
-    match crate::open::open_committing_with(path, Durability::Relaxed, MIGRATIONS, &commit_step) {
+    let prepare_step = |connection: &Connection, version: u32| {
+        room::prepare(connection, path, version, &|| {
+            stage.cancelled.load(Ordering::Relaxed)
+        })
+    };
+    let steps = Steps {
+        prepare: &prepare_step,
+        commit: &commit_step,
+    };
+    match open_committing_with(path, Durability::Relaxed, MIGRATIONS, &steps) {
         Ok(connection) if stage.reach(Lifecycle::Ready) => {
             tracing::info!(
                 took_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
