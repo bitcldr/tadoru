@@ -1306,6 +1306,73 @@ impl Policy {
         }
     }
 
+    /// Whether `name` belongs to another route than `answering`, for a question of `qtype`, as the
+    /// chase of an alias reads it: a name outside the stub that answered, and a name of a stub or a
+    /// forward that it does not serve. Review found the forwards crossed without a cut. A name of a
+    /// zone of this server in an answer from outside is left to the guards that read such an
+    /// answer, the stopped zones and the check of rebinding, as before. A stub stops at it, and the
+    /// zone answers it.
+    fn crosses(
+        &self,
+        name: &Name<'_>,
+        qtype: RecordType,
+        dnssec_ok: bool,
+        answering: &RouteKind,
+    ) -> bool {
+        let kind = self.route_kind(name, qtype, dnssec_ok);
+        kind != *answering && (kind != RouteKind::Zone || matches!(answering, RouteKind::Stub(_)))
+    }
+
+    /// Where an answer of the route `answering` to `question` holds an alias and not its target,
+    /// and the chain reaches a name of another route: that name, and the places of the aliases
+    /// before it (ADR-179). The answer is NOERROR with nothing of the type asked at the end of its
+    /// chain and no SOA, so it denies nothing. Such an answer is judged as its aliases, and the
+    /// chase asks the target on its own route (`07-dnssec-validation/01-chain-of-trust.md`). The
+    /// upstream proved nothing at the target, and the target is not its route's to answer.
+    ///
+    /// `None` for a question for the alias itself or for every type, whose answer is the alias, and
+    /// for an RRSIG question, which judges nothing. `None` too where the chain loops, runs past the
+    /// bound or cannot be read: such an answer is judged whole, as before.
+    fn exit_of(
+        &self,
+        records: &[Record<'_>],
+        authorities: &[Record<'_>],
+        rcode: Rcode,
+        question: &Question<'_>,
+        dnssec_ok: bool,
+        answering: &RouteKind,
+    ) -> Option<AliasExit> {
+        if rcode != Rcode::NOERROR
+            || matches!(
+                question.qtype,
+                RecordType::CNAME | RecordType::ANY | RecordType::RRSIG
+            )
+            || authorities
+                .iter()
+                .any(|record| record.record_type() == RecordType::SOA)
+        {
+            return None;
+        }
+        let end = resolver::ChainEnd::of(records, question);
+        if !matches!(end, resolver::ChainEnd::Terminal(_)) || end.is_answered_in(records, question)
+        {
+            return None;
+        }
+        let mut name = question.name.clone().into_owned();
+        let mut used = Vec::new();
+        // A terminal end holds no loop, and the reader bounds the chain, so this ends. The bound is
+        // there for a reader that changes.
+        for _ in 0..=zone::MAX_CHAIN * 2 {
+            let (next, at) = alias_step(records, &name)?;
+            used.extend(at);
+            if self.crosses(&next, question.qtype, dnssec_ok, answering) {
+                return Some(AliasExit { target: next, used });
+            }
+            name = next;
+        }
+        None
+    }
+
     /// The stub whose part of the cache a query of `qtype` for `name` reads, as the query path
     /// routes it: a name at or below a cut of a zone of this server goes on past the cut, as
     /// `route_kind` reads it. `None` for every other route.
@@ -2816,6 +2883,32 @@ fn alias_step(records: &[Record<'_>], name: &Name<'_>) -> Option<(Name<'static>,
             RData::Dname(to) => rewritten_by(name, &record.name, to).map(|made| (made, vec![at])),
             _ => None,
         })
+}
+
+/// What a chase keeps of the answer of one route where its chain crosses into another: the records
+/// at `used`, the places of the aliases that led to the crossing, and the signatures at their names.
+fn kept_before<'a>(records: &[Record<'a>], used: &[usize]) -> Vec<Record<'a>> {
+    let owners: Vec<&Name<'a>> = used
+        .iter()
+        .filter_map(|at| records.get(*at).map(|record| &record.name))
+        .collect();
+    records
+        .iter()
+        .enumerate()
+        .filter(|(at, record)| {
+            used.contains(at)
+                || (record.record_type() == RecordType::RRSIG && owners.contains(&&record.name))
+        })
+        .map(|(_, record)| record.clone())
+        .collect()
+}
+
+/// Where the chain of an answer leaves its route with no answer at its end ([`Policy::exit_of`]):
+/// the first name of another route it reaches, and the places of the aliases before that name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AliasExit {
+    target: Name<'static>,
+    used: Vec<usize>,
 }
 
 /// The names that one chase of aliases passed and the alias steps it took, across every route it
@@ -5723,16 +5816,8 @@ impl DnsService {
         deciding: Deciding<'_>,
     ) -> Answer<'a> {
         let question = &request.questions[0];
-        // A name of another route than the one that answered: a name outside the stub that
-        // answered, and a name of a stub or a forward that it does not serve. Review found the
-        // forwards crossed without a cut. A name of a zone of this server in an answer from outside
-        // is left to the guards that read such an answer, the stopped zones and the check of
-        // rebinding, as before. A stub stops at it, and the zone answers it.
-        let crosses = |next: &Name<'_>| {
-            let kind = policy.route_kind(next, question.qtype, dnssec_ok(request));
-            kind != answering
-                && (kind != RouteKind::Zone || matches!(answering, RouteKind::Stub(_)))
-        };
+        let crosses =
+            |next: &Name<'_>| policy.crosses(next, question.qtype, dnssec_ok(request), &answering);
         let follows = !matches!(question.qtype, RecordType::CNAME | RecordType::ANY);
         // The answer that a client with CD set reads is held to the same rules: its chain stops at
         // the first name of another route, and it is dropped where its chain loops or passes the
@@ -5759,23 +5844,7 @@ impl DnsService {
             }
             used.extend(at);
             if crosses(&next) {
-                // What the chase keeps of this route: the aliases that led to the crossing, and
-                // the signatures at their names.
-                let owners: Vec<Name<'static>> = used
-                    .iter()
-                    .map(|at| segment.records[*at].name.clone().into_owned())
-                    .collect();
-                let kept: Vec<Record<'a>> = segment
-                    .records
-                    .iter()
-                    .enumerate()
-                    .filter(|(at, record)| {
-                        used.contains(at)
-                            || (record.record_type() == RecordType::RRSIG
-                                && owners.contains(&record.name.clone().into_owned()))
-                    })
-                    .map(|(_, record)| record.clone())
-                    .collect();
+                let kept = kept_before(&segment.records, &used);
                 let source = segment.source;
                 // The verdict of each route so far, so the part of this route counts.
                 let aliased = match prefix {
@@ -6593,13 +6662,42 @@ impl DnsService {
                 deciding.asker(),
             )
             .await;
-        self.guarded(
+        let answer = self.guarded(
             policy,
             &forwarder,
             &forward.question,
             Asked::of(request),
             answer,
+        );
+        // An answer that holds an alias and not its target, whose chain reaches a name of another
+        // route, goes on there, where the route that gave it validates: `Forwarder::forward` judged
+        // it as its aliases by the same rule, with the same bits, and the chase asks the target on
+        // its own route (ADR-179). The walk of a stub follows its own rule in `ask_stub`, and a
+        // walk from the root follows its aliases itself. A route that validates nothing answers as
+        // before (ADR-042).
+        let answering = forwarder.kind();
+        let leaves = forwarder.walk.is_none()
+            && forwarder.validator.is_some()
+            && !answer.failed
+            && policy
+                .exit_of(
+                    &answer.records,
+                    &answer.authorities,
+                    answer.rcode,
+                    &forward.question,
+                    forward.dnssec_ok,
+                    &answering,
+                )
+                .is_some();
+        if !leaves {
+            return answer;
+        }
+        let name = forward.question.name.clone().into_owned();
+        let state = ChaseState::starting_at(&name);
+        self.continue_chain(
+            request, None, answer, name, answering, state, policy, *deciding,
         )
+        .await
     }
 
     /// Whether blocking is off right now.
@@ -8106,6 +8204,16 @@ impl Forwarder {
         }
     }
 
+    /// The kind of this route, as the chase of an alias names the route that answered: the stub of
+    /// its walk, its `[[forward]]`, or the ordinary route.
+    fn kind(&self) -> RouteKind {
+        match (&self.walk, &self.suffix) {
+            (Some(RouteWalk::Stub(walk)), _) => RouteKind::Stub(walk.start().apex().clone()),
+            (_, Some(suffix)) => RouteKind::Forward(suffix.clone()),
+            (_, None) => RouteKind::Ordinary,
+        }
+    }
+
     /// The route of the names this destination answers, which keeps the spans of one route from
     /// answering a name of another (`07-dnssec-validation/03-denial-of-existence.md`).
     /// `Policy::route` picks the destination, so its suffix is the route: the apex of the walk of a
@@ -8147,14 +8255,36 @@ impl Forwarder {
         {
             Ok(reply) => {
                 let arrived = Instant::now();
+                // A chain that leaves this route with nothing at its end is judged as the aliases
+                // before the name of the other route, and nothing of it is kept: the pipeline asks
+                // that name on its own route (ADR-179). Only where this route validates, so a server
+                // with validation off answers as before (ADR-042).
+                let exit = self
+                    .validator
+                    .as_ref()
+                    .filter(|_| !resolver::is_failure_code(reply.rcode()))
+                    .and_then(|_| {
+                        policy.exit_of(
+                            &reply.answers,
+                            &reply.authorities,
+                            reply.rcode(),
+                            &request.question,
+                            request.dnssec_ok,
+                            &self.kind(),
+                        )
+                    });
                 // A failure code carries nothing to judge.
                 let verdict = match &self.validator {
                     Some(validator) if !resolver::is_failure_code(reply.rcode()) => {
-                        let chase = resolver::Chase::new(
-                            &reply,
-                            &request.question,
-                            resolver::Speaker::Resolver,
-                        );
+                        let speaker = resolver::Speaker::Resolver;
+                        let chase = match &exit {
+                            Some(exit) => {
+                                let mut before = reply.clone();
+                                before.answers = kept_before(&reply.answers, &exit.used);
+                                resolver::Chase::aliases(&before, speaker)
+                            }
+                            None => resolver::Chase::new(&reply, &request.question, speaker),
+                        };
                         match self
                             .chase(validator, chase, request, policy, seen, deadline)
                             .await
@@ -8178,7 +8308,10 @@ impl Forwarder {
                 if failed {
                     counter!(telemetry::FORWARD_FAILURES, "reason" => "rejected").increment(1);
                 }
-                let kept = cacheable(&reply, &request.question);
+                let kept = match exit {
+                    Some(_) => resolver::Cacheable::default(),
+                    None => cacheable(&reply, &request.question),
+                };
                 // The client counts a time to live from when it gets the answer, so the seconds the
                 // chase took come off, as they come off in the cache. Found by review.
                 let spent = u32::try_from(arrived.elapsed().as_secs()).unwrap_or(u32::MAX);
@@ -41659,6 +41792,169 @@ mod tests {
                 assert_eq!(probed, Probed::Failed);
                 assert_eq!(service.probe(&name("office")).await, Probed::Fixed);
                 assert!(two.heard("office", RecordType::SOA) >= 1, "the new servers");
+            }
+
+            /// An alias that comes alone into another route, under validation
+            /// (`07-dnssec-validation/01-chain-of-trust.md`, ADR-179).
+            mod alone {
+                use super::*;
+
+                /// Each question `served` heard, as name and type, in order.
+                fn questions(served: &Served) -> Vec<(String, RecordType)> {
+                    let heard = served.heard.lock().unwrap();
+                    heard
+                        .iter()
+                        .map(|(name, qtype, ..)| (name.to_string().to_ascii_lowercase(), *qtype))
+                        .collect()
+                }
+
+                fn asked(list: &[(&str, RecordType)]) -> Vec<(String, RecordType)> {
+                    list.iter()
+                        .map(|(name, qtype)| ((*name).to_owned(), *qtype))
+                        .collect()
+                }
+
+                /// A signed root, `example` on `public` and `corp.test` on `dc`, with
+                /// `alias.example. CNAME www.corp.test.` on `public` and nothing at its target
+                /// there.
+                fn alias_alone() -> (Signed, Served, Served) {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    delegated(&root, &public, "corp.test", &[&dc]);
+                    let example = delegated(&root, &public, "example", &[&public]);
+                    public.put(example.sign(vec![record(
+                        "alias.example",
+                        RData::Cname(name("www.corp.test")),
+                    )]));
+                    (root, public, dc)
+                }
+
+                /// A service that validates with `root` and forwards to `public`, with a
+                /// `[[forward]]` for `corp.test` to `dc` that keeps the check of rebinding and says
+                /// `dnssec`.
+                async fn forward_saying(
+                    root: &Signed,
+                    public: &Served,
+                    dc: &Served,
+                    dnssec: tadoru_core::Dnssec,
+                ) -> DnsService {
+                    let at = dc.serve().await;
+                    let settings =
+                        signed_settings(root, public, &[], Vec::new(), Arc::default()).await;
+                    let forward = tadoru_core::Forward::new(
+                        name("corp.test"),
+                        tadoru_core::Forwarder::Plain(at),
+                        Vec::new(),
+                        dnssec,
+                        true,
+                    );
+                    DnsService::new().built_with(Settings {
+                        forwards: tadoru_core::Forwards::of(vec![forward]),
+                        ..settings
+                    })
+                }
+
+                fn alias_query() -> Vec<u8> {
+                    query_with_dnssec_ok(b"\x05alias\x07example\x00", RecordType::A)
+                }
+
+                /// The test of the line: an answer of the ordinary route that holds a signed alias
+                /// and not its target, where the target sits under a validating forward that keeps
+                /// the check of rebinding. The alias is judged on the ordinary route and the target
+                /// is asked on the forward, so the answer is the target with AD, both halves being
+                /// Secure. The ordinary route is never asked for the target, and the forward never
+                /// for a question of the alias. Before, the chase asked the forward for the SOA of
+                /// the target and answered SERVFAIL. The half that leaves is not cached, so a second
+                /// question asks the ordinary route again, and reads the target from the part of
+                /// the forward.
+                #[tokio::test]
+                async fn a_signed_alias_alone_into_a_forward_is_chased_there() {
+                    let (root, public, dc) = alias_alone();
+                    let service = forward_over(&root, &public, &dc).await;
+                    let want = [RData::Cname(name("www.corp.test")), RData::A(GOOD)];
+                    let answer = answer_from(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode(), Rcode::NOERROR);
+                    assert_eq!(data_of(&answer), want);
+                    assert!(answer.flags.authentic_data(), "both halves Secure");
+                    assert!(codes(&answer).is_empty(), "{:?}", codes(&answer));
+                    assert_eq!(
+                        questions(&public),
+                        asked(&[
+                            ("alias.example.", RecordType::A),
+                            ("example.", RecordType::DS),
+                            (".", RecordType::DNSKEY),
+                            ("example.", RecordType::DNSKEY),
+                            ("corp.test.", RecordType::DS),
+                        ])
+                    );
+                    assert_eq!(
+                        questions(&dc),
+                        asked(&[
+                            ("www.corp.test.", RecordType::A),
+                            ("corp.test.", RecordType::DNSKEY),
+                        ])
+                    );
+                    let again = answer_from(&service, &alias_query()).await;
+                    assert_eq!(data_of(&again), want);
+                    assert!(again.flags.authentic_data());
+                    assert_eq!(
+                        public.heard("alias.example", RecordType::A),
+                        2,
+                        "not cached"
+                    );
+                    assert_eq!(
+                        dc.heard("www.corp.test", RecordType::A),
+                        1,
+                        "the forward's part"
+                    );
+                }
+
+                /// With validation off the same answer is what it was: the alias alone, and the
+                /// forward is not asked (ADR-042).
+                #[tokio::test]
+                async fn with_validation_off_an_alias_alone_is_not_chased() {
+                    let (root, public, dc) = alias_alone();
+                    let service = forward_over(&root, &public, &dc).await;
+                    let service = DnsService::new().built_with(Settings {
+                        dnssec: None,
+                        ..service.settings()
+                    });
+                    let answer = answer_from(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode(), Rcode::NOERROR);
+                    assert_eq!(data_of(&answer), [RData::Cname(name("www.corp.test"))]);
+                    assert!(!answer.flags.authentic_data());
+                    assert_eq!(dc.heard_under("corp.test"), 0);
+                }
+
+                /// A forward with `dnssec = "insecure"` that answers an alias to a public name and
+                /// nothing at it validates nothing, so its answer is what it was: the alias alone,
+                /// and the ordinary route is not asked for the target.
+                #[tokio::test]
+                async fn an_insecure_forward_keeps_its_alias_alone() {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    delegated(&root, &public, "corp.test", &[&dc]);
+                    let example = delegated(&root, &public, "example", &[&public]);
+                    public.put(example.sign(vec![record("pub.example", RData::A(GOOD))]));
+                    dc.remove("www.corp.test", RecordType::A);
+                    dc.put(vec![record(
+                        "www.corp.test",
+                        RData::Cname(name("pub.example")),
+                    )]);
+                    let service = forward_saying(
+                        &root,
+                        &public,
+                        &dc,
+                        tadoru_core::Dnssec::Insecure { note: None },
+                    )
+                    .await;
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    let answer = answer_from(&service, &www).await;
+                    assert_eq!(answer.rcode(), Rcode::NOERROR);
+                    assert_eq!(data_of(&answer), [RData::Cname(name("pub.example"))]);
+                    assert!(!answer.flags.authentic_data());
+                    assert_eq!(public.heard("pub.example", RecordType::A), 0);
+                }
             }
         }
 
