@@ -3252,12 +3252,36 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
         && let Err(error) =
             state::TelemetryStore::open(&state_root, state::telemetry::Retention::default())
     {
-        println!(
-            "this archive's query log is not one this build can read, so the restored \
-             server records no queries until that file is replaced: {error}"
-        );
+        println!("{}", query_log_note(&error));
     }
     Ok(())
+}
+
+/// What a restore says of a query log in the archive that did not open.
+///
+/// A query log of an older build is upgraded at this open, and the upgrade of migration 10 copies
+/// the log once. The open runs on the staged copy, in the temporary directory of the restore, so
+/// the room it measures is the room there. Where there was no room for the copy, the file is at
+/// its old version and whole, and the restored server tries the upgrade again at its start. So
+/// that is not a file this build cannot read, and the note says what it is and where it measured
+/// (`10-web-console/06-query-log.md`).
+fn query_log_note(error: &state::StoreError) -> String {
+    match error {
+        state::StoreError::NoRoom { path, needed, free } => {
+            let staging = path.parent().unwrap_or(path).display();
+            format!(
+                "this archive's query log comes from an older build, and its upgrade copies it \
+                 once. The upgrade needs {needed} bytes free and had {free} in the staging \
+                 directory {staging}, so it did not run here. The restored server upgrades it at \
+                 its start, and needs that space free on the state root then. Until it does, it \
+                 records no queries"
+            )
+        }
+        error => format!(
+            "this archive's query log is not one this build can read, so the restored \
+             server records no queries until that file is replaced: {error}"
+        ),
+    }
 }
 
 /// Whether this build parses the file at this path inside a generation.
@@ -7306,6 +7330,32 @@ fn open(roots: &Roots) -> Result<ConfigManager, String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A query log that had no room for the copy of its upgrade is not called a file this build
+    /// cannot read: the note gives the room it needs and says the server upgrades it at its start.
+    /// Any other error keeps the note of a file this build cannot read. Break: drop the arm of
+    /// `NoRoom`, and its note says the file cannot be read.
+    #[test]
+    fn a_query_log_with_no_room_for_its_upgrade_is_not_called_unreadable() {
+        let short = super::query_log_note(&state::StoreError::NoRoom {
+            path: std::path::PathBuf::from("/state/telemetry.sqlite"),
+            needed: 2_000,
+            free: 1_000,
+        });
+        assert!(
+            short.contains("needs 2000 bytes free and had 1000 in the staging directory /state,"),
+            "{short}"
+        );
+        assert!(short.contains("upgrades it at its start"), "{short}");
+        assert!(!short.contains("not one this build can read"), "{short}");
+
+        let other = super::query_log_note(&state::StoreError::SchemaFromTheFuture {
+            path: std::path::PathBuf::from("/state/telemetry.sqlite"),
+            found: 11,
+            known: 10,
+        });
+        assert!(other.contains("not one this build can read"), "{other}");
+    }
+
     /// The line names the clock only where the grace policy applies, and in the place the manual
     /// shows. A server with no `clock` object, which is an older build, gets no part.
     #[test]

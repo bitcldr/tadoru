@@ -2190,6 +2190,49 @@ A stop while the log opens waits 5 seconds for it. Past them, the server exits, 
 upgrade that ran does not commit, and the rows that waited in memory are lost. The next start runs
 the upgrade again from the last step that committed.
 
+The upgrade to this build copies the query log once, to give each row an identifier. That copy is
+most of the time the log takes to open after the upgrade.
+
+## The query log is off after an upgrade
+
+The upgrade to this build copies the query log once. Before the copy, the server checks two things.
+Where either fails, the copy does not begin, nothing of it is written, and the query log stays at
+the version it had before the upgrade. The log stays off for this run
+of the server, its routes answer 503 `unavailable`, and each query counts in
+`dns_querylog_dropped_total` with `reason="log_off"`. The server answers DNS all the same. The next
+start checks again.
+
+The server log has the line `the query log could not be opened, so nothing is recorded`, and its
+`error` says which check failed:
+
+| The error says                                                         | What to do                                                       |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `... needs N bytes free on its file system, where M are free`           | Free space on the disk of the state root, then start the server again. Or stop the server and move `telemetry.sqlite` out of the state root, with `telemetry.sqlite-wal` and `telemetry.sqlite-shm` beside it where they are there: the server starts an empty log, and the old rows and statistics are gone |
+| `... depends on the table queries, and the upgrade would drop or change it` | Somebody added a trigger, an index, a view or a table to `telemetry.sqlite` by hand. Stop the server, remove the object that the error names with `sqlite3`, and start the server again |
+
+The copy needs about twice the size of the query log, and 8 MiB more. Lowering `max_size` does not
+help, because the log prunes nothing while it is off.
+
+The check does not count the temporary files of the copy. When the copy builds an index larger than
+about 128 MiB, which a log near the default limit of 512 MiB can have, SQLite sorts part of it in
+temporary files. It puts them in the first of these that it can write: `SQLITE_TMPDIR`, `TMPDIR`,
+`/var/tmp`, `/usr/tmp`, `/tmp`. Where that is a small file system, or one in memory, the copy can
+fail when it is full, and the log is off for the run. Point `SQLITE_TMPDIR` at a directory on a
+disk with room for about a third of the size of the log. Set it in the environment of the service,
+because the server ignores `TMPDIR` when it runs with the capability to bind port 53. Under the
+systemd unit, add the directory to `ReadWritePaths` too.
+
+`could not read the free space of the state root, so the upgrade of the query log runs without the
+check` is a warning. The copy runs. Where the disk fills during it, the copy is undone, and the
+error of the log says `database or disk is full`.
+
+A restore of an archive from an older build upgrades its query log too, on its copy in the
+temporary directory of the restore. So the restore measures the free space there, which is
+`TMPDIR`, or `/tmp` where `TMPDIR` is not set. Where it had too little room, the restore says so and
+names that directory, and the restored server upgrades the log at its start, on the state root. To
+upgrade it during the restore instead, run the restore with `TMPDIR` set to a directory on a disk
+with room for about twice the log.
+
 ## The command line refuses
 
 Three commands are refused while the server runs: `restore`, `blocklist import` and `acme
