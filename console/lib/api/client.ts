@@ -35,7 +35,7 @@ type UnauthorizedHandler = (generation: number) => void
 let onUnauthorized: UnauthorizedHandler | null = null
 
 // The session context registers the handler, because lib/api/ cannot import
-// next/navigation. Give null to remove it.
+// the router. Give null to remove it.
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   onUnauthorized = handler
 }

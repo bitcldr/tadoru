@@ -22,8 +22,8 @@ export const RANGE_MS: Readonly<Record<LogRange, number | null>> = {
 // read.
 export type LogFilters = { range: LogRange; device: string | null }
 
-// The part of the query string that the page reads. `URLSearchParams` and the
-// search params of Next.js both have it.
+// The part of the query string that the page reads. `URLSearchParams` has it,
+// so a test in Node can pass one.
 export type SearchParams = { get(name: string): string | null }
 
 // `?range=` and `?device=`. Another range, or none, gives the last hour.

@@ -6,7 +6,8 @@ settings.
 
 ## Overview
 
-The console is a set of static pages. The Tadoru server holds a copy of a pinned build and serves
+The console is a single-page app: one page and the code that draws each screen in the browser. The
+Tadoru server holds a copy of a pinned build and serves
 it. The server owns every rule, every write and every store, and the console only calls its
 management API. So the console has no database and no server process of its own.
 
@@ -39,7 +40,7 @@ local server. [Running the Console from Its Source](manual/local-development.md)
 ## Installation
 
 The console comes with the Tadoru server, so you do not install it on its own. A release of the
-console is a zip of the static pages with its SHA-256 sum, for a build of the server to embed.
+console is a zip of the build with its SHA-256 sum, for a build of the server to embed.
 
 ## Build Instructions
 
