@@ -303,6 +303,8 @@ pub struct DnsService {
     /// The costly failures each client prefix met a moment ago, which hold it off the same name
     /// for a second (`05-recursive-resolver/07-rate-limiting.md`).
     suppressed: Arc<rate::Suppressed>,
+    /// The failures of chases across routes, held for the question that met them (ADR-179).
+    holds: Arc<ChaseHolds>,
     /// Answers that are true for part of the internet only, which a client subnet option earned
     /// (`05-recursive-resolver/08-ecs.md`). Shared by every clone, beside the plain cache.
     scoped: Arc<scoped::Scoped>,
@@ -1304,6 +1306,17 @@ impl Policy {
             }
             route => kind(route),
         }
+    }
+
+    /// The trust epoch of every route: the ordinary route, each `[[forward]]` and each stub, in the
+    /// order of the policy. A hold of a chase across routes rests on all of them ([`ChaseHolds`]).
+    fn trust_epochs(&self) -> Vec<u64> {
+        let ordinary = self.forwarder.as_ref().map(|forwarder| forwarder.epoch);
+        ordinary
+            .into_iter()
+            .chain(self.by_suffix.iter().map(|(_, forwarder)| forwarder.epoch))
+            .chain(self.stubs.iter().map(|stub| stub.epoch))
+            .collect()
     }
 
     /// Whether `name` belongs to another route than `answering`, for a question of `qtype`, as the
@@ -2961,10 +2974,109 @@ impl ChaseState {
 
 /// The SERVFAIL of a chase of aliases that looped or passed its bound: a failure of this server,
 /// with no record of the routes it went through, counted with the failures of the walk.
+///
+/// It is `failed`, because the same data loops again: a chase across routes holds its own question
+/// off for `failure_ttl` (ADR-179).
 fn chain_failure<'a>() -> Answer<'a> {
     counter!(telemetry::RECURSION_FAILURES, "reason" => resolver::Bound::Aliases.label())
         .increment(1);
-    Answer::code(Rcode::SERVFAIL)
+    Answer {
+        failed: true,
+        ..Answer::code(Rcode::SERVFAIL)
+    }
+}
+
+/// The failures of chases across routes, each held for the question of the client that met it
+/// (ADR-179 point 4). Not in the cache, because a failure entry is keyed by one part, and a chase
+/// rests on every route it crossed: a hold records the trust epoch of every route and the count of
+/// flushes, and a move of either drops it. Nothing of the half that leaves is cached, so without
+/// a hold each retry asks the first route again, and RFC 9520 section 3.2 asks a resolver not to.
+#[derive(Debug, Default)]
+struct ChaseHolds {
+    held: std::sync::Mutex<std::collections::HashMap<HoldKey, ChaseHold>>,
+    /// The count of holds, read before the lock, so a question takes no lock where there is none.
+    count: std::sync::atomic::AtomicUsize,
+}
+
+/// A held question: the part of the route that gave the alias, the name, the type and the class.
+type HoldKey = (tadoru_core::Partition, Name<'static>, RecordType, Class);
+
+#[derive(Debug)]
+struct ChaseHold {
+    until: Instant,
+    /// The count of flushes when the hold was written.
+    seen: tadoru_core::Seen,
+    /// The trust epoch of every route of the policy when the hold was written
+    /// ([`Policy::trust_epochs`]).
+    epochs: Vec<u64>,
+    /// The fault and the joined chain of a Bogus failure, which a client with CD reads.
+    bogus: Option<(tadoru_core::Fault, tadoru_core::BadAnswer)>,
+}
+
+impl ChaseHolds {
+    /// The most holds at once. A full table holds nothing more until an entry ends, so a flood of
+    /// failing aliases costs a bounded table and asks again.
+    const MOST: usize = 4_096;
+
+    /// Hold `key` as `hold` says, where there is room.
+    fn hold(&self, key: HoldKey, hold: ChaseHold, now: Instant) -> bool {
+        let Ok(mut held) = self.held.lock() else {
+            return false;
+        };
+        if held.len() >= Self::MOST {
+            held.retain(|_, hold| hold.until > now);
+        }
+        if held.len() >= Self::MOST && !held.contains_key(&key) {
+            return false;
+        }
+        held.insert(key, hold);
+        self.count
+            .store(held.len(), std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
+    /// The failure held for `key`, where it stands: before its end, with no flush since it was
+    /// written, and with the trust epochs that `epochs` gives now. One that no longer stands is
+    /// dropped.
+    fn read(
+        &self,
+        key: &HoldKey,
+        epochs: impl FnOnce() -> Vec<u64>,
+        flushes: &tadoru_core::Flushes,
+        now: Instant,
+    ) -> Option<Answer<'static>> {
+        if self.count.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            return None;
+        }
+        let mut held = self.held.lock().ok()?;
+        let hold = held.get(key)?;
+        if hold.until <= now || flushes.since(hold.seen) || hold.epochs != epochs() {
+            held.remove(key);
+            self.count
+                .store(held.len(), std::sync::atomic::Ordering::Relaxed);
+            return None;
+        }
+        let (validation, bad) = match &hold.bogus {
+            Some((fault, bad)) => (
+                tadoru_core::Validation::Bogus(*fault),
+                Some(Box::new(bad.clone())),
+            ),
+            None => (tadoru_core::Validation::Unchecked, None),
+        };
+        Some(from_cache(
+            resolver::CachedAnswer {
+                rcode: Rcode::SERVFAIL,
+                records: Vec::new(),
+                authorities: Vec::new(),
+                freshness: cache::Freshness::Fresh,
+                held: bad,
+                claimed: false,
+                synthesized: false,
+                validation,
+            },
+            Source::Cache,
+        ))
+    }
 }
 
 /// Where an answer came from, by the route of its name, as the chase reads it.
@@ -3662,6 +3774,7 @@ impl DnsService {
             switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
             rates: Arc::default(),
             suppressed: Arc::default(),
+            holds: Arc::default(),
             scoped: Arc::default(),
             capacity: Arc::default(),
             names: Arc::default(),
@@ -5793,25 +5906,42 @@ impl DnsService {
         let Some(forwarder) = &stub.forwarder else {
             return Answer::code(Rcode::SERVFAIL).with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
         };
+        // A stub that validates holds the failure of its chase across routes, as the chase that
+        // `ask_elsewhere` starts does (ADR-179 point 4). The count of flushes is read before the
+        // walk. A stub that validates nothing answers as before (ADR-042).
+        let seen = self.flushes.seen();
+        let question = Question::clone(&request.questions[0]).into_owned();
+        let holds = forwarder.validator.is_some();
+        if holds && let Some(held) = self.held_chase(forwarder, &question, policy) {
+            return held;
+        }
         let answer = self
             .ask_elsewhere(request, policy, Some(Arc::clone(forwarder)), deciding)
             .await;
+        // The walk's own failure is in the part of the stub already, and only a failure past it
+        // is the chase's to hold.
+        let walked_failed = answer.failed;
         // The walk of a stub stops at an alias that leaves the stub, with the chain so far. The
         // target takes the route of its own name, as the target of an alias of a zone does, so the
         // store and the servers of the stub never meet a name outside it.
         let name = request.questions[0].name.clone().into_owned();
         let state = ChaseState::starting_at(&name);
-        self.continue_chain(
-            request,
-            None,
-            answer,
-            name,
-            RouteKind::Stub(stub.apex.clone()),
-            state,
-            policy,
-            *deciding,
-        )
-        .await
+        let chased = self
+            .continue_chain(
+                request,
+                None,
+                answer,
+                name,
+                RouteKind::Stub(stub.apex.clone()),
+                state,
+                policy,
+                *deciding,
+            )
+            .await;
+        if holds && !walked_failed {
+            self.hold_failed_chase(forwarder, &question, policy, &chased, seen);
+        }
+        chased
     }
 
     /// Read the chain of `segment`, the answer of the route `answering` for `from`, and go on where
@@ -6681,6 +6811,12 @@ impl DnsService {
             });
         }
 
+        // A chase of this question that failed a moment ago holds it (ADR-179 point 4).
+        let seen = self.flushes.seen();
+        let chases = forwarder.walk.is_none() && forwarder.validator.is_some();
+        if chases && let Some(held) = self.held_chase(&forwarder, &forward.question, policy) {
+            return held;
+        }
         let answer = self
             .resolve(
                 &forwarder,
@@ -6729,7 +6865,94 @@ impl DnsService {
         if chased.exit.is_some() {
             return unvalidated();
         }
+        self.hold_failed_chase(&forwarder, &forward.question, policy, &chased, seen);
         chased
+    }
+
+    /// The failure that a chase of `question` met, held in the part of `forwarder`, where it stands
+    /// ([`ChaseHolds::read`]).
+    fn held_chase(
+        &self,
+        forwarder: &Forwarder,
+        question: &Question<'_>,
+        policy: &Policy,
+    ) -> Option<Answer<'static>> {
+        let key = (
+            forwarder.partition(policy.cache_generation),
+            question.name.clone().into_owned(),
+            question.qtype,
+            question.qclass,
+        );
+        self.holds.read(
+            &key,
+            || policy.trust_epochs(),
+            &self.flushes,
+            Instant::now(),
+        )
+    }
+
+    /// Hold `question` off for `failure_ttl` where its chase across routes failed: a target that
+    /// failed, Bogus or not answered, a loop, or a chain past the bound (ADR-179 point 4). The hold
+    /// is in the part of `forwarder`, the route that gave the alias. A Bogus one holds the joined
+    /// chain, which a client with CD reads.
+    ///
+    /// A failure that this server caused is not held, a spent deadline or budget among them, and
+    /// neither is a refusal, which is decided again on each answer that leaves. A flush since
+    /// `seen` holds nothing.
+    fn hold_failed_chase(
+        &self,
+        forwarder: &Forwarder,
+        question: &Question<'_>,
+        policy: &Policy,
+        chased: &Answer<'_>,
+        seen: tadoru_core::Seen,
+    ) {
+        let fault = match chased.validation() {
+            tadoru_core::Validation::Bogus(fault) => Some(fault),
+            _ => None,
+        };
+        let failed = (chased.failed || fault.is_some())
+            && chased.costly.is_none()
+            && !chased.limited
+            && !chased.skipped;
+        if !failed || self.flushes.since(seen) {
+            return;
+        }
+        let bogus = fault.map(|fault| {
+            let bad = match &chased.held {
+                Some(held) => (**held).clone(),
+                None => tadoru_core::BadAnswer {
+                    rcode: chased.rcode,
+                    answers: chased
+                        .records
+                        .iter()
+                        .map(|record| record.clone().into_owned())
+                        .collect(),
+                    authorities: chased
+                        .authorities
+                        .iter()
+                        .map(|record| record.clone().into_owned())
+                        .collect(),
+                },
+            };
+            (fault, bad)
+        });
+        let now = Instant::now();
+        let key = (
+            forwarder.partition(policy.cache_generation),
+            question.name.clone().into_owned(),
+            question.qtype,
+            question.qclass,
+        );
+        let hold = ChaseHold {
+            until: now + Duration::from_secs(u64::from(policy.settings.failure_ttl.seconds())),
+            seen,
+            epochs: policy.trust_epochs(),
+            bogus,
+        };
+        if self.holds.hold(key, hold, now) {
+            counter!(cache::telemetry::FAILURES).increment(1);
+        }
     }
 
     /// Whether blocking is off right now.
@@ -9608,6 +9831,7 @@ fn unvalidated() -> Answer<'static> {
 /// It does not read `CachedAnswer::synthesized`. `read_answer` is its one reader. A stale read
 /// passes no spans to the cache, so a stale answer is never synthesized.
 fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> {
+    let failed = found.negative() == Some("failed");
     let extended = match (source, found.rcode) {
         (Source::Stale, Rcode::NXDOMAIN) => {
             vec![ExtendedError::new(InfoCode::STALE_NXDOMAIN_ANSWER)]
@@ -9629,7 +9853,9 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
         // Already remembered, which is how it came to be here.
         cacheable: Vec::new(),
         denial: None,
-        failed: false,
+        // A failure entry is a failed resolution, read again. The chase across routes holds its
+        // own question off where the target's entry says so (ADR-179).
+        failed,
         authoritative: false,
         blocked: None,
         limited: false,
@@ -42515,6 +42741,160 @@ mod tests {
                         assert_eq!(dc.heard("www.corp.test", RecordType::A), 1, "{rcode}");
                         assert_eq!(public.heard("www.corp.test", RecordType::A), 0, "{rcode}");
                     }
+                }
+
+                /// How many questions `served` heard in all.
+                fn all_heard(served: &Served) -> usize {
+                    served.heard.lock().unwrap().len()
+                }
+
+                /// A target that is Bogus holds the question of the alias off for `failure_ttl`:
+                /// the second question, and a third with CD, send nothing upstream. The first and
+                /// the second carry the same code, and the client with CD reads the alias and the
+                /// target that failed from the entry (ADR-179, RFC 9520 section 3.2).
+                #[tokio::test]
+                async fn a_failed_target_holds_the_question_of_its_alias_off() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(alias_into_corp(&example));
+                    dc.put(tampered(corp.sign(vec![host_in("www", &corp.apex)])));
+                    let service = forward_over(&root, &public, &dc).await;
+                    let first = answer_from(&service, &alias_query()).await;
+                    assert_eq!(first.rcode(), Rcode::SERVFAIL);
+                    let heard = (all_heard(&public), all_heard(&dc));
+                    let again = answer_from(&service, &alias_query()).await;
+                    assert_eq!(again.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(codes(&again), codes(&first));
+                    let unchecked = answer_from(&service, &alias_query_unchecked()).await;
+                    assert_eq!(unchecked.rcode(), Rcode::NOERROR);
+                    assert_eq!(
+                        data_of(&unchecked),
+                        [RData::Cname(name("www.corp.test")), RData::A(BAD)]
+                    );
+                    assert_eq!(
+                        (all_heard(&public), all_heard(&dc)),
+                        heard,
+                        "a question went upstream"
+                    );
+                }
+
+                /// A loop across the routes holds the question off too, so the second question
+                /// sends nothing upstream.
+                #[tokio::test]
+                async fn a_loop_across_the_routes_holds_its_question_off() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(alias_into_corp(&example));
+                    dc.put(corp.sign(vec![record(
+                        "www.corp.test",
+                        RData::Cname(name("alias.example")),
+                    )]));
+                    let service = forward_over(&root, &public, &dc).await;
+                    assert_eq!(
+                        answer_from(&service, &alias_query()).await.rcode(),
+                        Rcode::SERVFAIL
+                    );
+                    let heard = (all_heard(&public), all_heard(&dc));
+                    assert_eq!(
+                        answer_from(&service, &alias_query()).await.rcode(),
+                        Rcode::SERVFAIL
+                    );
+                    assert_eq!((all_heard(&public), all_heard(&dc)), heard);
+                }
+
+                /// A target that the check of rebinding refuses is not held: the check decides
+                /// again on each answer that leaves, so the second question asks both routes again.
+                #[tokio::test]
+                async fn a_refused_target_does_not_hold_its_alias_off() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(alias_into_corp(&example));
+                    let private = std::net::Ipv4Addr::new(192, 168, 1, 5);
+                    dc.put(corp.sign(vec![record("www.corp.test", RData::A(private))]));
+                    let service = forward_over(&root, &public, &dc).await;
+                    for round in 1..=2 {
+                        let answer = answer_from(&service, &alias_query()).await;
+                        assert_eq!(answer.rcode(), Rcode::SERVFAIL, "round {round}");
+                        assert_eq!(public.heard("alias.example", RecordType::A), round);
+                        assert_eq!(dc.heard("www.corp.test", RecordType::A), round);
+                    }
+                }
+
+                /// A held failure rests on the trust epoch of every route: after the forward of the
+                /// target gets a new epoch, the question of the alias asks again, and the fixed
+                /// target answers, to a client with CD too. Review found the hold outliving the
+                /// epoch that its target was judged under.
+                #[tokio::test]
+                async fn a_new_epoch_of_the_target_drops_the_hold_of_its_alias() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(alias_into_corp(&example));
+                    dc.put(tampered(corp.sign(vec![host_in("www", &corp.apex)])));
+                    let service = forward_over(&root, &public, &dc).await;
+                    let first = answer_from(&service, &alias_query()).await;
+                    assert_eq!(first.rcode(), Rcode::SERVFAIL);
+                    let held = answer_from(&service, &alias_query()).await;
+                    assert_eq!(held.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(public.heard("alias.example", RecordType::A), 1, "held");
+                    dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+                    move_the_epoch(&service, 2);
+                    let want = [RData::Cname(name("www.corp.test")), RData::A(GOOD)];
+                    let again = answer_from(&service, &alias_query()).await;
+                    assert_eq!(again.rcode(), Rcode::NOERROR);
+                    assert_eq!(data_of(&again), want);
+                    let unchecked = answer_from(&service, &alias_query_unchecked()).await;
+                    assert_eq!(unchecked.rcode(), Rcode::NOERROR);
+                    assert_eq!(data_of(&unchecked), want);
+                }
+
+                /// A flush drops every hold, so the question of the alias asks again after it.
+                #[tokio::test]
+                async fn a_flush_drops_the_hold_of_a_chase() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(alias_into_corp(&example));
+                    dc.put(tampered(corp.sign(vec![host_in("www", &corp.apex)])));
+                    let service = forward_over(&root, &public, &dc).await;
+                    answer_from(&service, &alias_query()).await;
+                    answer_from(&service, &alias_query()).await;
+                    assert_eq!(public.heard("alias.example", RecordType::A), 1, "held");
+                    service.flush(&cached::Flush::Name(name("unrelated.example")));
+                    assert_eq!(
+                        answer_from(&service, &alias_query()).await.rcode(),
+                        Rcode::SERVFAIL
+                    );
+                    assert_eq!(
+                        public.heard("alias.example", RecordType::A),
+                        2,
+                        "asked again"
+                    );
+                }
+
+                /// Two stubs that validate, whose signed aliases lead to each other, end in a loop,
+                /// and the stub holds the question off: a second question asks neither stub. A stub
+                /// that validates nothing answers as before, which
+                /// `two_stubs_whose_aliases_loop_end_in_servfail` holds.
+                #[tokio::test]
+                async fn a_loop_out_of_a_stub_that_validates_holds_its_question_off() {
+                    let root = Signed::around_now(".");
+                    let (public, dc, other) = (Served::at(60), Served::at(61), Served::at(62));
+                    let corp = delegated(&root, &public, "corp", &[&dc]);
+                    let two = delegated(&root, &public, "two", &[&other]);
+                    dc.remove("www.corp", RecordType::A);
+                    dc.put(corp.sign(vec![record("www.corp", RData::Cname(name("www.two")))]));
+                    other.remove("www.two", RecordType::A);
+                    other.put(two.sign(vec![record("www.two", RData::Cname(name("www.corp")))]));
+                    let (corp_servers, two_servers) = ([&dc], [&other]);
+                    let stubs: [(&str, &[&Served]); 2] =
+                        [("corp", &corp_servers), ("two", &two_servers)];
+                    let settings =
+                        signed_settings(&root, &public, &stubs, Vec::new(), Arc::default()).await;
+                    let service = DnsService::new().built_with(settings);
+                    let message = answer_from(&service, &www_corp(true, false)).await;
+                    assert_eq!(message.rcode(), Rcode::SERVFAIL);
+                    let heard = (all_heard(&dc), all_heard(&other));
+                    let again = answer_from(&service, &www_corp(true, false)).await;
+                    assert_eq!(again.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(
+                        (all_heard(&dc), all_heard(&other)),
+                        heard,
+                        "a stub asked again"
+                    );
                 }
 
                 /// The rule of an alias alone over every chain of up to three links from a name of
