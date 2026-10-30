@@ -128,8 +128,12 @@ defect hit, and an hour of lost buckets is worse than one hour that counts low.
 The copy runs once, in the one transaction of the migration, in the writer thread. So the file is at
 version 9 with the old table, or at version 10 with the new one, and never between. A stop that
 gives up on the open rolls the copy back, and the next start copies again from the start. A crash
-leaves the frames of the copy in the write-ahead log with no commit, and SQLite skips them when it
-opens the file again.
+inside the transaction leaves the file at version 9 too: a test kills a process there, finds the
+file at 9 with its rows, and copies again
+(`a_crash_inside_the_copy_leaves_version_9_and_a_retry_upgrades`). Frames of the copy in the
+write-ahead log with no commit are SQLite's to skip when it opens the file again. The test does not
+reach them: the page cache of a migration (128 MiB) keeps a copy of a test's size in memory until
+its commit.
 
 #### Before the copy
 
