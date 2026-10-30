@@ -1689,8 +1689,14 @@ The order is the build order. Each line is one commit.
       alias and the target from the hold, a target that the check of rebinding refuses asks both
       routes again, a new epoch of the target and a flush each drop the hold, and a loop out of a
       stub that validates asks neither stub again.
-- [ ] A full table of holds first drops every hold that no longer stands, and a hold is keyed by the
-      client subnet option that a walk from the root sends for the client (ADR-179 point 4).
+- [x] A full table of holds first drops every hold that no longer stands, and a hold is keyed by the
+      client subnet option that a walk from the root sends for the client (ADR-179 point 4). What
+      was built: `ChaseHolds::hold` sweeps the holds past their end, and those whose flush count,
+      trust epochs or cache generation moved, before it refuses a new one, and each hold keeps the
+      generation it was written under. `HoldKey` carries the option that `outbound_subnet` gives for
+      the client, so a failure held for one network is not read by another. Two tests hold it: a
+      full table drops the holds whose epoch or generation moved, and a hold of one network is not
+      read by another.
 - [ ] One client question on a validating route spends one deadline and one work budget across all
       its crossings (ADR-179 point 5): 24 chain questions and one crypto budget, carried into the
       half that leads a flight. The deadline bounds the resolution of each later half as an upper

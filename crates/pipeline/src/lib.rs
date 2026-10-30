@@ -2998,8 +2998,17 @@ struct ChaseHolds {
     count: std::sync::atomic::AtomicUsize,
 }
 
-/// A held question: the part of the route that gave the alias, the name, the type and the class.
-type HoldKey = (tadoru_core::Partition, Name<'static>, RecordType, Class);
+/// A held question: the part of the route that gave the alias, the name, the type, the class, and
+/// the client subnet option that a walk from the root sends for this client. A failure of a
+/// tailored answer of one network is no answer for another, so the option is part of the key.
+/// Review found a Bogus target of one network served to the next.
+type HoldKey = (
+    tadoru_core::Partition,
+    Name<'static>,
+    RecordType,
+    Class,
+    Option<dns_proto::ClientSubnet>,
+);
 
 #[derive(Debug)]
 struct ChaseHold {
@@ -3009,6 +3018,8 @@ struct ChaseHold {
     /// The trust epoch of every route of the policy when the hold was written
     /// ([`Policy::trust_epochs`]).
     epochs: Vec<u64>,
+    /// The cache generation when the hold was written.
+    generation: Generation,
     /// The fault and the joined chain of a Bogus failure, which a client with CD reads.
     bogus: Option<(tadoru_core::Fault, tadoru_core::BadAnswer)>,
 }
@@ -3018,13 +3029,21 @@ impl ChaseHolds {
     /// failing aliases costs a bounded table and asks again.
     const MOST: usize = 4_096;
 
-    /// Hold `key` as `hold` says, where there is room.
-    fn hold(&self, key: HoldKey, hold: ChaseHold, now: Instant) -> bool {
+    /// Hold `key` as `hold` says, where there is room. A full table first drops every hold that
+    /// no longer stands: past its end, or where `stands` says its flush count, its epochs or its
+    /// generation moved. Review found such holds keeping their places until their end.
+    fn hold(
+        &self,
+        key: HoldKey,
+        hold: ChaseHold,
+        now: Instant,
+        stands: impl Fn(&ChaseHold) -> bool,
+    ) -> bool {
         let Ok(mut held) = self.held.lock() else {
             return false;
         };
         if held.len() >= Self::MOST {
-            held.retain(|_, hold| hold.until > now);
+            held.retain(|_, hold| hold.until > now && stands(hold));
         }
         if held.len() >= Self::MOST && !held.contains_key(&key) {
             return false;
@@ -5912,7 +5931,8 @@ impl DnsService {
         let seen = self.flushes.seen();
         let question = Question::clone(&request.questions[0]).into_owned();
         let holds = forwarder.validator.is_some();
-        if holds && let Some(held) = self.held_chase(forwarder, &question, policy) {
+        let subnet = outbound_subnet(deciding.subnet, deciding.client(), &policy.settings.subnets);
+        if holds && let Some(held) = self.held_chase(forwarder, &question, policy, subnet) {
             return held;
         }
         let answer = self
@@ -5939,7 +5959,7 @@ impl DnsService {
             )
             .await;
         if holds && !walked_failed {
-            self.hold_failed_chase(forwarder, &question, policy, &chased, seen);
+            self.hold_failed_chase(forwarder, &question, policy, &chased, seen, subnet);
         }
         chased
     }
@@ -6814,7 +6834,10 @@ impl DnsService {
         // A chase of this question that failed a moment ago holds it (ADR-179 point 4).
         let seen = self.flushes.seen();
         let chases = forwarder.walk.is_none() && forwarder.validator.is_some();
-        if chases && let Some(held) = self.held_chase(&forwarder, &forward.question, policy) {
+        // The option that a walk from the root sends for this client, which keys a hold.
+        let subnet = outbound_subnet(deciding.subnet, deciding.client(), &policy.settings.subnets);
+        if chases && let Some(held) = self.held_chase(&forwarder, &forward.question, policy, subnet)
+        {
             return held;
         }
         let answer = self
@@ -6865,7 +6888,7 @@ impl DnsService {
         if chased.exit.is_some() {
             return unvalidated();
         }
-        self.hold_failed_chase(&forwarder, &forward.question, policy, &chased, seen);
+        self.hold_failed_chase(&forwarder, &forward.question, policy, &chased, seen, subnet);
         chased
     }
 
@@ -6876,12 +6899,14 @@ impl DnsService {
         forwarder: &Forwarder,
         question: &Question<'_>,
         policy: &Policy,
+        subnet: Option<dns_proto::ClientSubnet>,
     ) -> Option<Answer<'static>> {
         let key = (
             forwarder.partition(policy.cache_generation),
             question.name.clone().into_owned(),
             question.qtype,
             question.qclass,
+            subnet,
         );
         self.holds.read(
             &key,
@@ -6898,7 +6923,8 @@ impl DnsService {
     ///
     /// A failure that this server caused is not held, a spent deadline or budget among them, and
     /// neither is a refusal, which is decided again on each answer that leaves. A flush since
-    /// `seen` holds nothing.
+    /// `seen` holds nothing. `subnet` is the option that a walk from the root sends for this
+    /// client, which is part of the key ([`HoldKey`]).
     fn hold_failed_chase(
         &self,
         forwarder: &Forwarder,
@@ -6906,6 +6932,7 @@ impl DnsService {
         policy: &Policy,
         chased: &Answer<'_>,
         seen: tadoru_core::Seen,
+        subnet: Option<dns_proto::ClientSubnet>,
     ) {
         let fault = match chased.validation() {
             tadoru_core::Validation::Bogus(fault) => Some(fault),
@@ -6943,14 +6970,22 @@ impl DnsService {
             question.name.clone().into_owned(),
             question.qtype,
             question.qclass,
+            subnet,
         );
+        let epochs = policy.trust_epochs();
         let hold = ChaseHold {
             until: now + Duration::from_secs(u64::from(policy.settings.failure_ttl.seconds())),
             seen,
-            epochs: policy.trust_epochs(),
+            epochs: epochs.clone(),
+            generation: policy.cache_generation,
             bogus,
         };
-        if self.holds.hold(key, hold, now) {
+        let stands = |hold: &ChaseHold| {
+            !self.flushes.since(hold.seen)
+                && hold.epochs == epochs
+                && hold.generation == policy.cache_generation
+        };
+        if self.holds.hold(key, hold, now, stands) {
             counter!(cache::telemetry::FAILURES).increment(1);
         }
     }
@@ -42894,6 +42929,104 @@ mod tests {
                         (all_heard(&dc), all_heard(&other)),
                         heard,
                         "a stub asked again"
+                    );
+                }
+
+                /// A full table of holds first drops the holds that no longer stand, a moved epoch
+                /// or a moved generation, so a new hold finds a place. With every hold standing,
+                /// the new one is refused. Review found stale holds keeping their places until
+                /// their end.
+                #[test]
+                fn a_full_table_of_holds_drops_those_that_no_longer_stand() {
+                    let now = Instant::now();
+                    let seen = tadoru_core::Flushes::default().seen();
+                    let first = Generation::new(1);
+                    let key = |at: usize| {
+                        (
+                            tadoru_core::Partition::from(first),
+                            name(&format!("q{at}.example")),
+                            RecordType::A,
+                            Class::IN,
+                            None,
+                        )
+                    };
+                    let hold = |epochs: Vec<u64>, generation: Generation| ChaseHold {
+                        until: now + Duration::from_secs(60),
+                        seen,
+                        epochs,
+                        generation,
+                        bogus: None,
+                    };
+                    let full = || {
+                        let holds = ChaseHolds::default();
+                        for at in 0..ChaseHolds::MOST {
+                            assert!(holds.hold(key(at), hold(vec![1], first), now, |_| true));
+                        }
+                        holds
+                    };
+                    let extra = ChaseHolds::MOST;
+                    assert!(
+                        !full().hold(key(extra), hold(vec![1], first), now, |_| true),
+                        "a full table of standing holds"
+                    );
+                    assert!(
+                        full().hold(key(extra), hold(vec![2], first), now, |old| old.epochs
+                            == vec![2]),
+                        "a moved epoch"
+                    );
+                    let second = Generation::new(2);
+                    assert!(
+                        full().hold(key(extra), hold(vec![1], second), now, |old| old.generation
+                            == second),
+                        "a moved generation"
+                    );
+                }
+
+                /// A hold is keyed by the client subnet option that a walk from the root sends for
+                /// the client, so a failure held for one network is not read by another, which
+                /// asks again. Review found a tailored Bogus target of one network served to the
+                /// next. The pipeline has no signed walk from the root, so this reads the table
+                /// through the two methods that the query path calls.
+                #[tokio::test]
+                async fn a_hold_of_one_network_is_not_read_by_another() {
+                    let (root, public, dc) = alias_alone();
+                    let service = forward_over(&root, &public, &dc).await;
+                    let policy = service.policy.load_full();
+                    let forwarder = Arc::clone(policy.forwarder.as_ref().expect("forwarders"));
+                    let question = Question {
+                        name: name("alias.example"),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    };
+                    let network = |text: &str| {
+                        dns_proto::ClientSubnet::new(text.parse().expect("an address"), 24)
+                    };
+                    let (near, far) = (network("93.184.216.0"), network("94.1.1.0"));
+                    let failed = chain_failure();
+                    let seen = service.flushes.seen();
+                    service.hold_failed_chase(
+                        &forwarder,
+                        &question,
+                        &policy,
+                        &failed,
+                        seen,
+                        Some(near),
+                    );
+                    assert!(
+                        service
+                            .held_chase(&forwarder, &question, &policy, Some(near))
+                            .is_some()
+                    );
+                    assert!(
+                        service
+                            .held_chase(&forwarder, &question, &policy, Some(far))
+                            .is_none(),
+                        "another network read the hold"
+                    );
+                    assert!(
+                        service
+                            .held_chase(&forwarder, &question, &policy, None)
+                            .is_none()
                     );
                 }
 
