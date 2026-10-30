@@ -1,5 +1,6 @@
 "use client"
 
+import { useNavigate, useSearch } from "@tanstack/react-router"
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -19,7 +20,6 @@ import {
 import { Button } from "@/components/ui/button"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { useNav, useNavSearch } from "@/hooks/use-nav"
 import { browseCache, type CacheView } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
 import { appendBelow, busyRetryMs, cacheHref, crumbsOf, isBusy, ROOT, serverName, toAsciiName } from "@/lib/cache/view"
@@ -48,9 +48,9 @@ export function CacheBrowser() {
 // new name mounts a new reader, so the answer of the old name never fills the
 // new one.
 function NamedCache() {
-  const params = useNavSearch()
-  const typed = params.get("name")
-  const ascii = params.get("server") === "1" && typed !== null ? serverName(typed) : toAsciiName(typed ?? ROOT)
+  const search = useSearch({ from: "/dashboard/cache" })
+  const typed = search.name ?? null
+  const ascii = search.server === "1" && typed !== null ? serverName(typed) : toAsciiName(typed ?? ROOT)
   // The two keys differ, because siblings with one key break the list.
   return (
     <>
@@ -65,18 +65,18 @@ function NamedCache() {
 // query string as it is, and the page shows the error under the field.
 function LookUp({ typed, invalid }: { typed: string; invalid: boolean }) {
   const { t } = useTranslation()
-  const nav = useNav()
+  const navigate = useNavigate()
   const id = useId()
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const text = String(new FormData(event.currentTarget).get("name") ?? "").trim()
     if (text === "") {
-      nav.push(cacheHref(ROOT))
+      void navigate({ ...cacheHref(ROOT), resetScroll: false })
       return
     }
     const ascii = toAsciiName(text)
-    nav.push(cacheHref(ascii.ok ? ascii.name : text))
+    void navigate({ ...cacheHref(ascii.ok ? ascii.name : text), resetScroll: false })
   }
 
   return (
@@ -227,7 +227,7 @@ function Crumbs({ name }: { name: string }) {
             ) : (
               <BreadcrumbLink
                 className={index === 0 ? "font-sans" : undefined}
-                render={<NavLink href={cacheHref(crumb.name, true)} />}
+                render={<NavLink {...cacheHref(crumb.name, true)} resetScroll={false} />}
               >
                 {crumbLabel(crumb, t)}
               </BreadcrumbLink>

@@ -1,5 +1,6 @@
 "use client"
 
+import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -18,7 +19,6 @@ import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useListsEdit } from "@/hooks/use-lists-edit"
-import { useNav } from "@/hooks/use-nav"
 import { formatCount } from "@/lib/format"
 import { entryText, filterRows, type RuleList } from "@/lib/rules/entries"
 import { listOfKey, otherNames, removedNames, reviewGroups, ruleTabMarks, takenNames } from "@/lib/rules/edits"
@@ -41,7 +41,7 @@ type Place = { list: RuleList; key: string }
 // row and the save bar (ADR-007). The design is in docs/03-filter/04-rules.md.
 export function Rules() {
   const { t } = useTranslation()
-  const nav = useNav()
+  const navigate = useNavigate()
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
   const edit = useListsEdit(RULE_LISTS, "rule")
@@ -194,7 +194,7 @@ export function Rules() {
               onSave={() =>
                 edit.save((revision) => ({
                   label: t("settings.showInHistory"),
-                  onClick: () => nav.push(historyHref(revision)),
+                  onClick: () => void navigate(historyHref(revision)),
                 }))
               }
             />

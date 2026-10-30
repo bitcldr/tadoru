@@ -5,7 +5,7 @@ import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { zoneFileName } from "../../../lib/zones/download.ts"
 import { zoneHeader } from "../../../lib/zones/header.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
-import { zoneGone, zoneHref, zoneIdOf } from "../../../lib/zones/view.ts"
+import { zoneGone, zoneHref } from "../../../lib/zones/view.ts"
 import { english } from "../../helpers.ts"
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
@@ -66,16 +66,8 @@ test("the file of the download is the name without its final dot, with .zone", (
   assert.equal(zoneFileName("a/b\\c:d."), "a_b_c_d.zone")
 })
 
-test("the address of a zone page encodes the id", () => {
-  assert.equal(zoneHref("home-arpa"), "/zones/zone/?id=home-arpa")
-  assert.equal(zoneHref("a b&c"), "/zones/zone/?id=a%20b%26c")
-})
-
-test("zoneIdOf gives null for a missing or empty id", () => {
-  assert.equal(zoneIdOf(null), null)
-  assert.equal(zoneIdOf(""), null)
-  assert.equal(zoneIdOf("  "), null)
-  assert.equal(zoneIdOf("home-arpa"), "home-arpa")
+test("the page of a zone takes its id from the path", () => {
+  assert.deepEqual(zoneHref("home-arpa"), { to: "/zones/$id/", params: { id: "home-arpa" } })
 })
 
 test("zoneGone is true for a 404 and a 400 only", () => {

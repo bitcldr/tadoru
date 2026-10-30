@@ -1,5 +1,6 @@
 "use client"
 
+import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -13,7 +14,6 @@ import { ListsReview } from "@/components/settings/list-parts"
 import { SaveBar } from "@/components/settings/save-bar"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
-import { useNav } from "@/hooks/use-nav"
 import { useRead } from "@/hooks/use-read"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { type PassAnswer, readBlocklists, type SourceReport } from "@/lib/api/blocklists"
@@ -38,7 +38,7 @@ const SOURCES = [SOURCE]
 // list", the menu of a row and the save bar (ADR-007, ADR-040).
 export function Blocklists() {
   const { t } = useTranslation()
-  const nav = useNav()
+  const navigate = useNavigate()
   const session = useSession()
   // A failed read keeps the sources that the page had, with its problem.
   const { panel, setPanel, reading, readAgain } = useRead(readBlocklists)
@@ -211,7 +211,7 @@ export function Blocklists() {
         <div className="flex flex-col gap-1">
           <ProblemLines problem={state.refusal.problem} />
           {aboutDevices(state.refusal) ? (
-            <NavLink href="/devices/" className="text-sm font-medium underline underline-offset-4">
+            <NavLink to="/devices/" className="text-sm font-medium underline underline-offset-4">
               {t("blocklists.toDevices")}
             </NavLink>
           ) : null}
@@ -258,7 +258,7 @@ export function Blocklists() {
                 onSave={() =>
                   edit.save((revision) => ({
                     label: t("settings.showInHistory"),
-                    onClick: () => nav.push(historyHref(revision)),
+                    onClick: () => void navigate(historyHref(revision)),
                   }))
                 }
               />

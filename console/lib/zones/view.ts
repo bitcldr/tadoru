@@ -303,16 +303,10 @@ export function zoneMenu(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role
   return [zone.enabled ? "turnOff" : "turnOn", "freeze", replace, "remove"]
 }
 
-// The address of the page of one zone. The export has no dynamic route
-// segments, so the id goes in the query (ADR-001).
-export function zoneHref(id: string): string {
-  return `/zones/zone/?id=${encodeURIComponent(id)}`
-}
-
-// The id in `?id=`, or null where it is missing or empty. A null id never
-// reaches the server: a read of `/api/zones/` would be the list.
-export function zoneIdOf(value: string | null): string | null {
-  return value === null || value.trim() === "" ? null : value
+// The link target of the page of one zone, /zones/<id>/. The id of a zone
+// holds no ".", so it can be in the path (ADR-047).
+export function zoneHref(id: string) {
+  return { to: "/zones/$id/", params: { id } } as const
 }
 
 // True when the read of a zone says that no zone has this id: a 404, or a 400

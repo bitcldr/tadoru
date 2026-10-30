@@ -1,5 +1,6 @@
 "use client"
 
+import { useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -9,7 +10,6 @@ import { RollBack } from "@/components/revisions/roll-back"
 import { rowId, RevisionTable } from "@/components/revisions/table"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
-import { useNavSearch } from "@/hooks/use-nav"
 import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { readRevisions, type Revision, type RevisionsPage, rollBack } from "@/lib/api/revisions"
@@ -49,7 +49,7 @@ export function History() {
   const { t } = useTranslation()
   const session = useSession()
   const role = session?.identity.role ?? null
-  const marked = markedRevision(useNavSearch().get("revision"))
+  const marked = markedRevision(useSearch({ from: "/dashboard/settings/history" }).revision ?? null)
   // A failed read keeps the rows that the page had, with its problem.
   const { panel, reading, readAgain } = useRead(readFirst)
   // "Load older revisions" adds the page below, until the end of the list.

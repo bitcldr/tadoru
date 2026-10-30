@@ -16,6 +16,19 @@ export function parseRange(text: string | null | undefined): OverviewRange {
   return OVERVIEW_RANGES.find((range) => range === text) ?? "24h"
 }
 
+// The search of the overview, for its route. A range that the page does not
+// know stays out, so the page shows the last 24 hours.
+export function overviewSearch(search: Record<string, unknown>): { range?: OverviewRange } {
+  const range = OVERVIEW_RANGES.find((each) => each === search.range)
+  return range === undefined ? {} : { range }
+}
+
+// The link target of the overview with a range. The default, 24 hours, stays
+// out of the query string.
+export function overviewHref(range: OverviewRange) {
+  return { to: "/", search: range === "24h" ? {} : { range } } as const
+}
+
 // `now` is the clock of the browser in epoch milliseconds, and is the end of
 // the range.
 export function rangeOf(range: OverviewRange, now: number): Range {

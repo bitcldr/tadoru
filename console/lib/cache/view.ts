@@ -175,14 +175,14 @@ export function flushedMessage(counts: FlushCounts, t: Translate, language: stri
   return t("cache.flushed", { parts: joined })
 }
 
-// The address of the cache page for a name. The root needs no query string.
-// `fromServer` says that the server wrote the name. If toAsciiName would
-// refuse it, `server=1` tells the page to read it with serverName.
-export function cacheHref(name: string, fromServer = false): string {
-  if (name === ROOT) return "/cache/"
-  const params = new URLSearchParams({ name })
-  if (fromServer && !toAsciiName(name).ok) params.set("server", "1")
-  return `/cache/?${params.toString()}`
+// The link target of the cache page for a name. The root needs no query
+// string. `fromServer` says that the server wrote the name. If toAsciiName
+// would refuse it, `server=1` tells the page to read it with serverName.
+export function cacheHref(name: string, fromServer = false) {
+  const search: { name?: string; server?: string } = {}
+  if (name !== ROOT) search.name = name
+  if (name !== ROOT && fromServer && !toAsciiName(name).ok) search.server = "1"
+  return { to: "/cache/", search } as const
 }
 
 // The name of a label below `parent`, as the list "Below this name" opens it.

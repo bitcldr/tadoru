@@ -188,8 +188,9 @@ reads the list again.
 Click the name of a zone in the list. The page shows the name in a monospace font, and under it one
 line, such as "Primary. Takes updates. Serial 2026102103. 14 records." A zone with some records
 turned off says "9, 1 off." A stopped zone gives no count, so the line has none. The address of
-the page is `/zones/zone/?id=home-arpa`, so you can keep it as a bookmark. The page is not in the
-sidebar, and "Zones" stays marked there while you read it.
+the page is `/zones/home-arpa/`, with the id of the zone, so you can keep it as a bookmark. A
+bookmark of the older form, `/zones/zone/?id=home-arpa`, opens the same page at the new address.
+The page is not in the sidebar, and "Zones" stays marked there while you read it.
 
 The header has these buttons:
 

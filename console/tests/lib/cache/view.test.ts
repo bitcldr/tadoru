@@ -20,6 +20,7 @@ import {
   toAsciiName,
   validationOf,
 } from "../../../lib/cache/view.ts"
+import { stringifySearch } from "../../../lib/nav-target.ts"
 
 const INVALID = { ok: false, error: { key: "cache.nameInvalid", values: {} } }
 
@@ -206,16 +207,22 @@ test("flushSummary leaves out the parts of 0", () => {
   assert.deepEqual(flushSummary(counts({})), [])
 })
 
+// The address that a link target of the cache page gives, as the router writes it.
+const cacheAddress = (name: string, fromServer?: boolean) => {
+  const { to, search } = cacheHref(name, fromServer)
+  return `${to}${stringifySearch(search)}`
+}
+
 test("cacheHref opens the root with no query string, and a name with one", () => {
-  assert.equal(cacheHref("."), "/cache/")
-  assert.equal(cacheHref("example.com."), "/cache/?name=example.com.")
-  assert.equal(cacheHref("_dns.resolver.arpa"), "/cache/?name=_dns.resolver.arpa")
+  assert.equal(cacheAddress("."), "/cache/")
+  assert.equal(cacheAddress("example.com."), "/cache/?name=example.com.")
+  assert.equal(cacheAddress("_dns.resolver.arpa"), "/cache/?name=_dns.resolver.arpa")
 })
 
 test("cacheHref marks a name of the server that the field would refuse", () => {
-  assert.equal(cacheHref("a\\032b.example.", true), "/cache/?name=a%5C032b.example.&server=1")
-  assert.equal(cacheHref("example.com.", true), "/cache/?name=example.com.")
-  assert.equal(cacheHref(".", true), "/cache/")
+  assert.equal(cacheAddress("a\\032b.example.", true), "/cache/?name=a%5C032b.example.&server=1")
+  assert.equal(cacheAddress("example.com.", true), "/cache/?name=example.com.")
+  assert.equal(cacheAddress(".", true), "/cache/")
 })
 
 test("childName puts a label in front of its name", () => {

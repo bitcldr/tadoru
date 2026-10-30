@@ -1,5 +1,6 @@
 "use client"
 
+import { useSearch } from "@tanstack/react-router"
 import { useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -13,7 +14,6 @@ import { WaitingPanel } from "@/components/overview/waiting-panel"
 import { PollBar } from "@/components/polling/poll-bar"
 import { RangeControl } from "@/components/polling/range-control"
 import { useApi } from "@/contexts/api"
-import { useNavSearch } from "@/hooks/use-nav"
 import { usePolling } from "@/hooks/use-polling"
 import { readBlocklists } from "@/lib/api/blocklists"
 import { probeView } from "@/lib/api/capabilities"
@@ -23,7 +23,7 @@ import { type Hour, readHourly, readTop } from "@/lib/api/stats"
 import { rulesCard } from "@/lib/overview/cards"
 import { answeredParts, type DonutPart } from "@/lib/overview/donuts"
 import type { HealthRead } from "@/lib/overview/health"
-import { OVERVIEW_RANGES, type OverviewRange, parseRange, rangeOf } from "@/lib/overview/range"
+import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange, rangeOf } from "@/lib/overview/range"
 import { hourlySeries, type SeriesKey, type SeriesPoint } from "@/lib/overview/series"
 import { type TopRow, topRows } from "@/lib/overview/top"
 import { PANEL_PROBES } from "@/lib/overview/waiting"
@@ -50,13 +50,13 @@ export function Overview() {
 // control goes to the panels, so it shares one row with the poll bar.
 function RangedOverview() {
   const { t } = useTranslation()
-  const range = parseRange(useNavSearch().get("range"))
+  const range = parseRange(useSearch({ from: "/dashboard/" }).range)
   const control = (
     <RangeControl
       label={t("overview.range.label")}
       ranges={OVERVIEW_RANGES}
       current={range}
-      href={(each) => `/?range=${each}`}
+      target={overviewHref}
       text={(each) => t(`overview.range.${each}`)}
     />
   )

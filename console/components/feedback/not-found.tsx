@@ -13,7 +13,7 @@ export function NotFoundPage() {
     <main className="mx-auto flex min-h-svh max-w-prose flex-col justify-center gap-3 px-4">
       <h1 className="text-2xl font-semibold">{t("notFound.title")}</h1>
       <p className="text-muted-foreground">{t("notFound.description")}</p>
-      <NavLink href="/" className={buttonVariants({ variant: "outline", className: "self-start" })}>
+      <NavLink to="/" className={buttonVariants({ variant: "outline", className: "self-start" })}>
         {t("notFound.home")}
       </NavLink>
     </main>

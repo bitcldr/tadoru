@@ -1,29 +1,26 @@
-import { useLinkProps } from "@tanstack/react-router"
-import type { ComponentProps, ForwardedRef } from "react"
+import { type LinkComponent, type LinkComponentProps, useLinkProps } from "@tanstack/react-router"
+import type { ForwardedRef } from "react"
 
-import { hrefTarget } from "@/lib/nav-target"
-
-export type NavLinkProps = Omit<ComponentProps<"a">, "href" | "download"> & {
-  href: string
-}
-
-// A link to a page of the console. Every link of the console goes through
-// this one, so a change of the router changes only this file and
-// hooks/use-nav.ts (docs/01-foundation/06-single-page-app.md). The router
-// leaves a click with Ctrl, Cmd or Shift, a middle click, and a link with
-// target="_blank" to the browser. The leave guard asks through the router, so
-// a link needs no handler of its own. The router marks an active link with
-// aria-current="page", a class and data-status. The link keeps the
-// aria-current and the class of the caller instead, so the sidebar can say
-// that Zones is the parent of the page of a zone.
-export function NavLink({ href, ref, className, children, "aria-current": current, ...props }: NavLinkProps) {
-  const link = useLinkProps(
-    { ...hrefTarget(href, window.location.href), ...props },
-    ref as ForwardedRef<Element> | undefined,
-  )
+// A typed link to a page of the console, with the target of the router:
+// { to, params?, search? }. The router leaves a click with Ctrl, Cmd or Shift,
+// a middle click, and a link with target="_blank" to the browser. The leave
+// guard asks through the router, so a link needs no handler of its own.
+//
+// The Link of the router marks an active link with aria-current="page", the
+// class "active" and data-status, and its aria-current wins over the one of
+// the caller. This link draws the same <a>, but keeps the aria-current and
+// the class of the caller, so the sidebar can say that Zones is the parent of
+// the page of a zone. eslint.config.mjs refuses the Link of the router in
+// every other file.
+function Anchor({ ref, className, children, "aria-current": current, ...options }: LinkComponentProps<"a">) {
+  const link = useLinkProps(options, ref as ForwardedRef<Element> | undefined)
   return (
     <a {...link} className={className} aria-current={current} data-status={undefined}>
-      {children}
+      {typeof children === "function" ? children({ isActive: link["aria-current"] === "page" }) : children}
     </a>
   )
 }
+
+// The type of the Link of the router, so each target is checked against the
+// route table. createLink of the router gives its result the same type.
+export const NavLink = Anchor as LinkComponent<"a">

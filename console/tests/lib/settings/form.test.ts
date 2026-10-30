@@ -126,7 +126,7 @@ test("other settings are the keys of the answer that the table of the file does 
 
 test("the toast after a save names the revision and links to its row in History", () => {
   assert.deepEqual(savedPhrase(42), { key: "settings.savedAs", values: { revision: 42 } })
-  assert.equal(historyHref(42), "/settings/history/?revision=42")
+  assert.deepEqual(historyHref(42), { to: "/settings/history/", search: { revision: "42" } })
 })
 
 test("each entry of still_stored gives the words of its column, with a count or with none", () => {

@@ -15,7 +15,7 @@ import {
   RiTeamLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
-import { useRouter } from "@tanstack/react-router"
+import { useLocation, useRouter } from "@tanstack/react-router"
 import { useEffect } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
@@ -34,7 +34,6 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar"
-import { useNav } from "@/hooks/use-nav"
 import { isCurrentItem, isCurrentPage, type PagePath, visibleNavigation } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
 
@@ -69,7 +68,7 @@ const ICONS: Record<PagePath, RemixiconComponentType> = {
 export function ShellSidebar({ session }: { session: Session }) {
   const { identity } = session
   const { t } = useTranslation()
-  const { pathname } = useNav()
+  const pathname = useLocation({ select: (location) => location.pathname })
   const { isMobile, setOpenMobile } = useSidebar()
   const router = useRouter()
 
@@ -83,7 +82,8 @@ export function ShellSidebar({ session }: { session: Session }) {
     })
   }, [router, isMobile, setOpenMobile])
 
-  // A tap on the page that shows makes no move, so it closes the sheet itself.
+  // A tap on the page that shows makes no move, so it closes the sheet itself. Its link keeps the
+  // place of the page, as a move of the query string does (resetScroll).
   function closeOnSamePage(path: string) {
     if (isMobile && isCurrentPage(path, pathname)) setOpenMobile(false)
   }
@@ -93,7 +93,12 @@ export function ShellSidebar({ session }: { session: Session }) {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" render={<NavLink href="/" onClick={() => closeOnSamePage("/")} />}>
+            <SidebarMenuButton
+              size="lg"
+              render={
+                <NavLink to="/" resetScroll={!isCurrentPage("/", pathname)} onClick={() => closeOnSamePage("/")} />
+              }
+            >
               <span className="bg-primary text-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
                 <LogoMark className="size-6!" />
               </span>
@@ -126,7 +131,8 @@ export function ShellSidebar({ session }: { session: Session }) {
                         tooltip={t(item.label)}
                         render={
                           <NavLink
-                            href={item.path}
+                            to={item.path}
+                            resetScroll={!isCurrentPage(item.path, pathname)}
                             onClick={() => closeOnSamePage(item.path)}
                             aria-current={current ? (isCurrentPage(item.path, pathname) ? "page" : "true") : undefined}
                           />

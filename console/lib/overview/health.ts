@@ -19,8 +19,11 @@ export type HealthLevel = "failing" | "degraded" | "normal"
 export type HealthProblem = Phrase & {
   level: Exclude<HealthLevel, "normal">
   detail?: string
-  href?: string
+  href?: HealthPage
 }
+
+// The pages that a problem of the health line links to.
+export type HealthPage = "/blocklists/" | "/settings/dns/" | "/settings/node/" | "/settings/history/"
 
 type Certificate = NonNullable<Health["certificates"]>[number]
 

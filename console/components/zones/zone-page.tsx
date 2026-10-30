@@ -1,5 +1,6 @@
 "use client"
 
+import { useParams } from "@tanstack/react-router"
 import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
@@ -20,7 +21,6 @@ import { ThawDialog } from "@/components/zones/thaw-dialog"
 import { ZoneMenu } from "@/components/zones/zone-menu"
 import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
-import { useNavSearch } from "@/hooks/use-nav"
 import { useRead } from "@/hooks/use-read"
 import { useRecordsSave } from "@/hooks/use-records-save"
 import { useZoneChange } from "@/hooks/use-zone-change"
@@ -56,19 +56,17 @@ import {
   turnOnToEdit,
   withoutFinalDot,
   zoneGone,
-  zoneIdOf,
   zoneMenu,
 } from "@/lib/zones/view"
 
-// The page of one zone: its header, its records page by page, and "Download
-// zone file". The id comes from ?id= until the page moves to its own path
-// (06-single-page-app.md). The page does not poll (ADR-009). It
-// reads on open and on "Read again". The design is a draft in
-// docs/06-serve/01-zones.md.
+// The page of one zone, /zones/<id>/: its header, its records page by page,
+// and "Download zone file". The id comes from the path (ADR-047). The page
+// does not poll (ADR-009). It reads on open and on "Read again". The design
+// is a draft in docs/06-serve/01-zones.md.
 export function ZonePage() {
-  const id = zoneIdOf(useNavSearch().get("id"))
+  const { id } = useParams({ from: "/dashboard/zones/$id" })
   // A new id gives a new body, so no state of the old zone stays.
-  return id === null ? <NoId /> : <ZoneBody key={id} id={id} />
+  return <ZoneBody key={id} id={id} />
 }
 
 function ZoneBody({ id }: { id: string }) {
@@ -325,19 +323,13 @@ function NotFound({ id }: { id: string }) {
   return <Gone text={t("zones.notFound", { id })} />
 }
 
-// The address has no id, so the page reads nothing.
-function NoId() {
-  const { t } = useTranslation()
-  return <Gone text={t("zones.noId")} />
-}
-
 function Gone({ text }: { text: string }) {
   const { t } = useTranslation()
   return (
     <Shell>
       <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-6">
         <p className="font-medium break-all">{text}</p>
-        <NavLink href="/zones/" className={buttonVariants({ variant: "outline" })}>
+        <NavLink to="/zones/" className={buttonVariants({ variant: "outline" })}>
           {t("zones.backToZones")}
         </NavLink>
       </div>

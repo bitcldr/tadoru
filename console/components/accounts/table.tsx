@@ -97,7 +97,7 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
           const account = row.original
           if (account.mine) {
             return (
-              <NavLink href={ACCOUNT_PATH} className={buttonVariants({ variant: "link", size: "sm" })}>
+              <NavLink to={ACCOUNT_PATH} className={buttonVariants({ variant: "link", size: "sm" })}>
                 {t("accounts.yourAccount")}
               </NavLink>
             )

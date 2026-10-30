@@ -1,5 +1,6 @@
 "use client"
 
+import { useLocation } from "@tanstack/react-router"
 import { RiSideBarLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
@@ -15,7 +16,6 @@ import {
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
 import { useSidebar } from "@/components/ui/sidebar"
-import { useNav } from "@/hooks/use-nav"
 import { ACCOUNT_PATH, findPage, isCurrentPage } from "@/lib/navigation"
 
 // The bar at the top of each page. It holds the button that shows or hides
@@ -25,7 +25,7 @@ import { ACCOUNT_PATH, findPage, isCurrentPage } from "@/lib/navigation"
 export function TopBar() {
   const { t } = useTranslation()
   const { toggleSidebar } = useSidebar()
-  const { pathname } = useNav()
+  const pathname = useLocation({ select: (location) => location.pathname })
   const page = findPage(pathname)
 
   return (
