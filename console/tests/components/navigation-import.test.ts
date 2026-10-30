@@ -1,7 +1,6 @@
-// 06-single-page-app.md: only the wrapper of the navigation imports the
-// navigation of Next.js. So the move to another router changes only
-// components/nav/link.tsx and hooks/use-nav.ts. The scan for any import of
-// next replaces this one when Next.js goes.
+// 06-single-page-app.md: the router of the console is TanStack Router, so no
+// file imports the navigation of Next.js. The scan for any import of next
+// replaces this one when Next.js goes.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join, relative } from "node:path"
@@ -11,14 +10,11 @@ import { ROOT, sourceFiles } from "../helpers.ts"
 
 const NAVIGATION_IMPORT = /from\s+["']next\/(link|navigation)["']/
 
-const LINK = join("components", "nav", "link.tsx")
-const WRAPPER = [LINK, join("hooks", "use-nav.ts")]
-
-test("only the wrapper imports next/link or next/navigation", () => {
+test("no file imports next/link or next/navigation", () => {
   const files = sourceFiles().map((path) => relative(ROOT, path))
-  assert.ok(files.includes(LINK), "the scan found no wrapper")
+  assert.ok(files.includes(join("components", "nav", "link.tsx")), "the scan found no wrapper")
   const importers = files.filter((path) => NAVIGATION_IMPORT.test(readFileSync(join(ROOT, path), "utf8")))
-  assert.deepEqual(importers.sort(), [...WRAPPER].sort())
+  assert.deepEqual(importers, [])
 })
 
 test("the scan finds an import of next/link and of next/navigation", () => {

@@ -1,9 +1,5 @@
-"use client"
-
-import { Suspense } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Loading } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/components/session/form"
 import { buttonVariants } from "@/components/ui/button"
@@ -39,10 +35,7 @@ export function LoginPage() {
           </NavLink>
         </div>
       ) : null}
-      {/* The static export needs a Suspense boundary around useSearchParams. */}
-      <Suspense fallback={<Loading rows={3} className="h-10" />}>
-        <LoginForm />
-      </Suspense>
+      <LoginForm />
       {view === "unknown" ? (
         <NavLink href={SETUP_PATH} className="text-sm underline underline-offset-4">
           {t("login.setupLink")}

@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 
@@ -34,10 +34,7 @@ export function QueryLog() {
         <h1 className="text-2xl font-semibold">{t("nav.queries")}</h1>
         <ClearLog onCleared={() => setClears((count) => count + 1)} />
       </div>
-      {/* The static export needs a Suspense boundary around useSearchParams. */}
-      <Suspense fallback={<Loading rows={3} className="h-10" />}>
-        <FilteredLog clears={clears} />
-      </Suspense>
+      <FilteredLog clears={clears} />
     </div>
   )
 }

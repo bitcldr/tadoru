@@ -28,7 +28,7 @@ also reads two things that other features supply:
 The navigation is data in `lib/navigation.ts`, so a test can hold it to the sidebar of
 `docs/00-project/05-page-map.md`. `navigation` lists the groups and their pages.
 `visibleNavigation(role)` removes Accounts for a user who is not an administrator. Each path ends
-in `/`, because the export uses `trailingSlash`.
+in `/`, because the router uses `trailingSlash: "always"`.
 
 | Group    | Page       | Path                  |
 | -------- | ---------- | --------------------- |
@@ -46,11 +46,12 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 
 ### The layout
 
-- `app/(dashboard)/layout.tsx` holds the sidebar and the top bar around each page.
+- `components/shell/dashboard-frame.tsx` holds the sidebar and the top bar around each page. The
+  route `dashboard` of `app/router.tsx` draws it.
 - While the console reads the session back after a load, the layout shows the gray bars of the
   loading state (ADR-030). If
   the visitor has no session, the layout opens `/login/`. If the read did not reach the server, or the server failed, the layout opens no page. It shows "Tadoru does not answer", the problem and "Try again".
-- When a session ends, the layout opens the login page with `router.replace`. No other place opens
+- When a session ends, the layout opens the login page with `replace` of `useNav()`. No other place opens
   it. After a 401, `next` holds the current page. After Log out, the login page opens
   with no `next`. `03-session.md` has the details.
 - The sidebar is the shadcn `sidebar` primitive, in the style of the shadcn example. At the top, it
@@ -68,7 +69,8 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   cookie holds no secret (ADR-003). The primitive writes the cookie but does not read it. The
   dashboard layout reads it in the browser with `sidebarOpenFromCookie` in
   `lib/sidebar-state.ts`, and gives the result to `SidebarProvider` as `defaultOpen`. The
-  sidebar shows only with a session, so the static HTML never holds it, and there is no flash.
+  sidebar shows only with a session, so it never draws before the read of the cookie, and there is
+  no flash.
 - The link "Help" opens <https://tadorudns.com/> (`HELP_URL` in `lib/help.ts`) in a new tab, with
   `rel="noopener noreferrer"`. It is above the user menu, so every role sees it on every page, and
   it shows as an icon when the sidebar is folded. A second icon shows that it leaves the console,
@@ -104,7 +106,7 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
 
 ### The empty pages
 
-Each path of the map has a `page.tsx` under `app/(dashboard)/`. Each page shows its title and an
+Each path of the map has a route in `app/router.tsx`, under the route `dashboard`. Each page shows its title and an
 empty state that says what goes there. The shared `EmptyPage` component in
 `components/shell/empty-page.tsx` draws both. The empty state offers no button, because the action
 does not exist yet (ADR-007).
@@ -144,8 +146,10 @@ The maintainer chose the fix (ADR-017, ADR stands for architecture decision reco
 - The theme provider does not stop transitions during a switch. Since task 2 of
   `06-single-page-app.md`, the provider is the console's own, in `contexts/theme.tsx`, and it adds
   no `<style>` element.
-- `app/not-found.tsx`, `app/error.tsx` and `app/global-error.tsx` replace the default pages. They
-  use Tailwind classes and i18next strings, with no inline style.
+- `app/not-found.tsx`, `app/error.tsx` and `app/global-error.tsx` replaced the default pages. They
+  used Tailwind classes and i18next strings, with no inline style. Since task 4 of
+  `06-single-page-app.md`, the router draws the same pages of `components/feedback/` as its
+  defaults and on the root route (ADR-045).
 
 A new scan of `out/` found no `<style>` element and no `style` attribute in the HTML. In the script
 files, only the `<style>` element of Sonner remains. The code of React that can add a `<style>`
@@ -206,8 +210,8 @@ shows nothing while it opens `/login/` for a visitor without a session.
 | `crash.title`           | The console failed                                                                                                       |
 | `crash.description`     | Something in the console broke. Try again. If it fails again, reload the page.                                           |
 
-`app.name` and `app.description` are the title and the description of each page. The root layout
-is a server component, so `app/layout.tsx` reads them from `i18n/locales/en/common.json` directly.
+`app.name` and `app.description` are the title and the description of the page. `index.html` has
+no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` directly.
 
 ## Tasks
 
@@ -231,7 +235,7 @@ is a server component, so `app/layout.tsx` reads them from `i18n/locales/en/comm
 
 - `tests/lib/navigation.test.ts`: the groups and paths match the sidebar of the page map, and each
   path ends in `/`. Accounts is in the list for `admin` and not for another role. Each path of the
-  navigation has a `page.tsx` under `app/(dashboard)/`.
+  navigation has a route of the dashboard in `app/router.tsx`.
   `visibleNavigation` removes a group with no item left. `canOpen` reads a path without its last
   slash.
 - `tests/lib/tagline.test.ts`: the tagline and the node name of the top bar match their rows of

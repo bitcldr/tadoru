@@ -44,8 +44,7 @@ const PAGING: Paging<Revision, RevisionsPage> = {
 // draft in docs/04-server/04-history.md. The page does not poll (ADR-009).
 // It reads the first page on open, on "Read again", and after each
 // rollback. "Load older revisions" adds the page below. ?revision= marks a
-// row, which the toast of a save links to. The page that holds this
-// component gives the Suspense boundary that useSearchParams needs.
+// row, which the toast of a save links to.
 export function History() {
   const { t } = useTranslation()
   const session = useSession()

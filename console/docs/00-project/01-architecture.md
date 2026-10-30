@@ -21,39 +21,41 @@ The server records this in an ADR of its own repository. The console follows it 
 
 ## The build
 
-`pnpm build` writes a static export to `out/`. The release workflow of this repository packs `out/`
-into a zip file and publishes it with its SHA-256. The Tadoru repository keeps the version and the
-digest in a file, and its release workflow downloads that exact file. A new console in the server
-is a commit in the server repository.
+`pnpm build` checks the types with `tsc`, then Vite builds a single-page app into `out/`
+(ADR-045). `out/index.html` is the one page. It loads `/theme.js` and the code of the console, and
+TanStack Router draws each page in the browser. `scripts/not-found.ts` copies `index.html` to
+`out/404.html`, because the server needs that file in each release. The release workflow of this
+repository packs `out/` into a zip file and publishes it with its SHA-256. The Tadoru repository
+keeps the version and the digest in a file, and its release workflow downloads that exact file. A
+new console in the server is a commit in the server repository.
 
-The export has these limits, because nothing runs on a server except Tadoru:
+Nothing runs on a server except Tadoru, so the build has these limits:
 
-- No route handlers, no server actions, no middleware, no rewrites in a build.
-- No dynamic route segment such as `[name]`. A page about one object reads the object from the
-  query string: `/devices/edit/?id=7`.
-- Paths end in `/` (`trailingSlash`), and the base path is empty. Tadoru serves the files at `/`.
-- Images are not optimized at build time.
+- No route handlers, no server actions and no middleware.
+- Paths end in `/`, and the base path is empty. Tadoru serves the files at `/`, and it answers
+  `index.html` for a path that names no file. The route table is `app/router.tsx`.
+- Vite writes no source map, and it puts no file into the CSS as a `data:` address
+  (`assetsInlineLimit: 0`), because the policy refuses one.
 
-`next.config.ts` turns the export on for a build only. In development it forwards `/api` to
-`TADORU_API_URL` instead, so the browser still sees one origin.
+`vite.config.ts` holds the build options. In development, `pnpm dev` runs the dev server of Vite,
+which forwards `/api` to `TADORU_API_URL` of `.env.local`. So the browser still sees one origin.
 
 The server pins the SHA-256 of the zip file, so two builds of one commit must give the same zip:
 
-- The build ID of Next.js is the git commit (`scripts/build-id.ts`), or `dev` without git. The
-  default ID is random.
+- Vite names each file of `out/assets/` with a hash of its content.
 - `scripts/release.ts` writes the zip itself with `node:zlib`. It sorts the entries by path, gives
   each entry the time 1980-01-01 00:00, and writes no extra field. A test makes sure that two runs
   give one digest.
 
 ## The content security policy
 
-Tadoru sends `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. A Next.js
-export puts inline scripts in each page. So the build writes the SHA-256 of each inline script to a
-file beside the pages, and the server adds the hashes to `script-src`. Sonner adds one `<style>`
+Tadoru sends `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. The build
+writes the SHA-256 of each inline script of `out/` to a file beside the pages, and the server adds
+the hashes to `script-src`. The Vite build has no inline script, so the list is empty. Sonner adds one `<style>`
 element with fixed CSS text. The build writes its SHA-256 to the same file, and the server adds it
 to `style-src` (ADR-017). The file also holds the SHA-256 of the empty string, because Sonner adds
 the element empty and adds the text after. The file is `out/csp-hashes.json`, with the keys
-`script-src` and `style-src`, and `pnpm build` writes it after `next build`. The console never
+`script-src` and `style-src`, and `pnpm build` writes it after `vite build`. The console never
 writes a `style` attribute or a `<style>` element itself. It never uses `'unsafe-inline'`,
 `'unsafe-hashes'` or `'unsafe-eval'`, and it loads no script, style or font from another origin.
 
@@ -251,7 +253,9 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
   setup page opens the login page.
 - `localStorage` holds one preference: the theme, in the key `theme`. `themeStore` in `lib/theme.ts`
   writes it, and `public/theme.js` reads it before the first paint. The storage scan allows that one
-  key in that one file (ADR-045). The pause of polling is in memory only, because ADR-003 and the
+  key in that one file (ADR-045). `sessionStorage` holds the scroll positions of the router, so
+  Back and Forward bring a page back to its place. A position is no secret, so ADR-003 allows it, and
+  no code of the console reads or writes it. The pause of polling is in memory only, because ADR-003 and the
   storage scan keep the rest of the console away from web storage. A reload, a new range or a new
   device filter resumes the poll.
 

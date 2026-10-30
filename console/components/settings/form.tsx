@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useRef } from "react"
+import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure, Loading, ProblemLines, StaleProblem } from "@/components/feedback/states"
@@ -16,9 +16,8 @@ import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useLeaveGuard } from "@/contexts/unsaved"
-import { useAddressTab } from "@/hooks/use-address-tab"
+import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useSettingsForm } from "@/hooks/use-settings-form"
-import { openTab } from "@/lib/address-tab"
 import { problemText } from "@/lib/feedback/problem-message"
 import { canWrite } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/settings/conflicts"
@@ -93,22 +92,19 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
           </p>
         ) : null}
         {refusal !== null && refusal.field === null ? <ProblemLines problem={refusal.problem} id={REFUSAL_ID} /> : null}
-        {/* The static export needs a Suspense boundary around useSearchParams. */}
-        <Suspense fallback={<Loading rows={8} className="h-16 max-w-3xl" />}>
-          <FormTabs
-            file={file}
-            fields={fields}
-            draft={draft}
-            changes={changes}
-            conflicts={conflicts}
-            merged={merged}
-            waiting={waiting}
-            refusal={refusal}
-            writer={writer}
-            onInput={edit}
-            onPick={pick}
-          />
-        </Suspense>
+        <FormTabs
+          file={file}
+          fields={fields}
+          draft={draft}
+          changes={changes}
+          conflicts={conflicts}
+          merged={merged}
+          waiting={waiting}
+          refusal={refusal}
+          writer={writer}
+          onInput={edit}
+          onPick={pick}
+        />
       </div>
     )
   }
@@ -184,6 +180,7 @@ function FormTabs(props: FormTabsProps) {
   const others = otherSettings(draft.base, file)
   const tabs = tabsOf(file, others.length > 0)
   const active = useAddressTab((value) => parseTab(file, value, others.length > 0))
+  const openTab = useOpenTab()
   const errors = Object.keys(changes.errors)
   if (refusal?.field) errors.push(refusal.field)
   const marks = tabMarks(file, draft, { errors, conflicts: waiting })
@@ -212,7 +209,7 @@ function FormTabs(props: FormTabsProps) {
     const field = choice ?? document.getElementById(id)
     field?.scrollIntoView({ block: "center" })
     field?.focus({ preventScroll: true })
-  }, [refusal, merged, active, file])
+  }, [refusal, merged, active, file, openTab])
 
   return (
     <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">

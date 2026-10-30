@@ -29,14 +29,16 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 // the sidebar, and the static HTML never holds it.
 export function DashboardFrame({ children }: Readonly<{ children: React.ReactNode }>) {
   const state = useSessionState()
-  const { replace, pathname } = useNav()
+  const { replace } = useNav()
 
   useEffect(() => {
     if (state.kind !== "none") return
-    // The effect runs only in the browser, so window is there. useSearchParams
-    // would need a Suspense boundary around the whole frame.
-    replace(loginAddress(`${pathname}${window.location.search}`, state.reason))
-  }, [state, replace, pathname])
+    // The path and the query string both come from the address of the window
+    // when the effect runs. The router can hold the next path before the
+    // window shows it, and the two would then not match.
+    const { pathname, search } = window.location
+    replace(loginAddress(`${pathname}${search}`, state.reason))
+  }, [state, replace])
 
   if (state.kind === "unreachable") return <SessionUnreachable problem={state.problem} />
   if (state.kind === "reading") {

@@ -1,9 +1,9 @@
 "use client"
 
-import { Suspense, useCallback, useState } from "react"
+import { useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Loading, type Retry } from "@/components/feedback/states"
+import { type Retry } from "@/components/feedback/states"
 import { Cards } from "@/components/overview/cards"
 import { Donut } from "@/components/overview/donut"
 import { HealthLine } from "@/components/overview/health-line"
@@ -40,10 +40,7 @@ export function Overview() {
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
       <h1 className="text-2xl font-semibold">{t("nav.overview")}</h1>
-      {/* The static export needs a Suspense boundary around useSearchParams. */}
-      <Suspense fallback={<Loading rows={3} className="h-14" />}>
-        <RangedOverview />
-      </Suspense>
+      <RangedOverview />
     </div>
   )
 }

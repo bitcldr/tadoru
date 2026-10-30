@@ -114,8 +114,12 @@ every layer below.
 ### The route table
 
 The router uses `trailingSlash: "always"`, so each link ends in `/`, as now. A path without its
-last `/`, such as `/settings/dns` typed by hand, matches the same route. The root route then
-replaces the address with the form that ends in `/`, so a bookmark keeps one form.
+last `/`, such as `/settings/dns` typed by hand, matches the same route. `app/main.tsx` adds the
+`/` to the address before the router starts, so a bookmark keeps one form. `withLastSlash` of
+`lib/nav-target.ts` gives the new path. It leaves a path alone if its last part holds a `.`, as
+the server does, so `/nothing.txt` keeps its address and shows "not found". A redirect of the root
+route cannot do this. The router takes `/settings/dns` and `/settings/dns/` for one address, so it
+does not change the address, and the redirect runs again without end.
 
 | Page         | Route                 | Address before the move | Address after the move | Search parameters |
 | ------------ | --------------------- | ----------------------- | ---------------------- | ----------------- |
@@ -213,11 +217,27 @@ default of the browser.
 In the task of the router, the wrapper switches to TanStack Router, and `useNavSearch()` reads the
 search of the router and can join `useNav()`, so each of those files stays as it is. The wrapper
 then calls `onNavigate` only for a click of button 0 with no modifier key, on a link with no
-`target` and no `download`. A pure filter in `lib/` decides this, with a test. The wrapper turns
-the string `href` into a target with `new URL(href, location.origin)`: `to` is its `pathname`, and
-`search` is `Object.fromEntries(searchParams)`, read and written as plain text by `parseSearch`
-and `stringifySearch`. That task checks `/cache/?name=a%20b&server=1` by hand, so a space and a
-number come through as the same text. In the task of the path addresses, the files take the typed
+`target`. A pure filter in `lib/` decides this, with a test. No link of the console has
+`download`, so `NavLinkProps` leaves it out. The wrapper turns the string `href` into a target with
+`new URL(href, window.location.href)`, so an address with only a query string, such as `?tab=dns`,
+stays on its page. `to` is its `pathname`, and `search` is `Object.fromEntries(searchParams)`, read
+and written as plain text by `parseSearch` and `stringifySearch`. That task checks `/cache/?name=a%20b&server=1` by hand, so a space and a
+number come through as the same text.
+
+The router scrolls to the top after each move. A move that changes only the query string, such as
+a tab, a range or a filter, passes `resetScroll: false`, so the page keeps its place. `hrefTarget`
+of `lib/nav-target.ts` decides this. A tab opens through `useOpenTab` of
+`hooks/use-address-tab.ts`, a replace of the router. The router also has `scrollRestoration:
+true`, so Back and Forward bring a list back to its place. It keeps the positions in
+`sessionStorage`. A position is no secret, so ADR-003 allows it. The router restores the place
+when the page draws. A page that reads its data shows its loading state first, and that state is
+shorter. So the place can stop at the end of the loading state.
+
+The router marks an active link with `aria-current="page"`, the class `active` and `data-status`.
+`NavLink` renders its own `<a>` with `useLinkProps`, and keeps the `aria-current` and the class of
+the caller. So the sidebar still says that Zones is the parent of the page of a zone.
+
+In the task of the path addresses, the files take the typed
 `Link` and `useNavigate` of the router, and the wrapper goes.
 
 ### The leave guard
@@ -310,6 +330,11 @@ at the file in `node_modules`, and Vite copies it to `out/assets/` with a hash i
 CSS variables `--font-atkinson` and `--font-atkinson-mono` keep their names, so `globals.css` and
 the classes stay the same.
 
+The plugin `preloadFonts` of `vite.config.ts` adds a `<link rel="preload" as="font">` for each of
+the two files to `index.html` after the build, with the names that hold the hash. So the text does
+not show in a fallback font first, as `next/font` did before. A `<link>` is no script, so the
+policy needs no hash.
+
 ### i18n
 
 No change to i18next. `app/main.tsx` imports `i18n/index.ts` before the first render, as
@@ -322,6 +347,10 @@ No change to i18next. `app/main.tsx` imports `i18n/index.ts` before the first re
 - The router sets `defaultNotFoundComponent` and `defaultErrorComponent` to the pages of the
   console in `components/feedback/`, with Tailwind classes and i18next strings. So no route ever
   draws a default page of the router. The root route uses the same two.
+- An error in a page of the dashboard shows inside the frame, where the page was, with the
+  sidebar and the top bar. Each route of the dashboard sets `errorComponent` to `FramedCrashPage`
+  of `app/root.tsx`. The maintainer chose this on 2026-10-30. Everywhere else, such as the login
+  page, the message fills the window.
 - `app/main.tsx` catches an error before `RouterProvider` draws, such as a failed start of the
   router. It then puts one line of fixed text into `#root`, with no style attribute.
 - `app/global-error.tsx` goes. An error in the root route itself draws the `errorComponent` of the
@@ -396,7 +425,7 @@ numbers in parentheses are the estimated changed lines, tests included.
       on Next.js, with the scoped exception of the storage scan and its test. (about 220)
 - [x] Move the two layouts, the "not found" page and the error page into `components/`, still on
       Next.js. The page files of `app/` render them. No change of behavior. (about 200)
-- [ ] Build with Vite and route with TanStack Router, at the same addresses, with the plain-text
+- [x] Build with Vite and route with TanStack Router, at the same addresses, with the plain-text
       search. Add `index.html`, `vite.config.ts`, `app/main.tsx`, `app/router.tsx`,
       `app/root.tsx`, `app/fonts.css` and `scripts/not-found.ts`. Switch the wrapper to the
       router, and keep the guard of the links on `onClick` until the next task. Remove the page
@@ -437,6 +466,10 @@ The checks by hand run against a live server, in both themes and at 360 px. They
   "Leave" goes on, and "Stay" keeps the page and the address.
 - The theme: a reload in the dark theme shows no light frame first. The choice of a user from
   before the move stays. A browser that refuses web storage shows the theme of the system.
+- A switch of tab, and a refusal in another tab, keep the place of the page on a long settings
+  page at 360 px. Back from a page to a long list brings the list back to its place.
+- On the page of a zone, the sidebar marks Zones with `aria-current="true"`, the parent, not
+  `"page"`.
 - The browser console shows no CSP refusal on any page, on `pnpm serve:csp`.
 - `out/csp-hashes.json` has an empty `script-src` list. `out/404.html` is the same as
   `out/index.html`. `out/assets/` holds the fonts, and no CSS holds a `data:` address. Two builds of

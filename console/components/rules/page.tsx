@@ -1,6 +1,6 @@
 "use client"
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
@@ -17,10 +17,9 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useLeaveGuard } from "@/contexts/unsaved"
-import { useAddressTab } from "@/hooks/use-address-tab"
+import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { useNav } from "@/hooks/use-nav"
-import { openTab } from "@/lib/address-tab"
 import { formatCount } from "@/lib/format"
 import { entryText, filterRows, type RuleList } from "@/lib/rules/entries"
 import { listOfKey, otherNames, removedNames, reviewGroups, ruleTabMarks, takenNames } from "@/lib/rules/edits"
@@ -48,6 +47,7 @@ export function Rules() {
   const session = useSession()
   const writer = session !== null && canWrite(session.identity.role)
   const edit = useListsEdit(RULE_LISTS, "rule")
+  const openTab = useOpenTab()
   const { state } = edit
   // The dialog of a name: its list, and the key of its row or "new".
   const [dialog, setDialog] = useState<Place | null>(null)
@@ -124,20 +124,17 @@ export function Rules() {
       )
   } else {
     body = (
-      // The static export needs a Suspense boundary around useSearchParams.
-      <Suspense fallback={<Loading rows={6} className="h-10" />}>
-        <RuleTabs
-          state={state}
-          writer={writer}
-          filter={filter}
-          onFilter={setFilter}
-          target={target}
-          onTargetDone={() => setTarget(null)}
-          actions={writer ? rowActions : undefined}
-          onAdd={(list) => setDialog({ list, key: "new" })}
-          onPick={edit.pick}
-        />
-      </Suspense>
+      <RuleTabs
+        state={state}
+        writer={writer}
+        filter={filter}
+        onFilter={setFilter}
+        target={target}
+        onTargetDone={() => setTarget(null)}
+        actions={writer ? rowActions : undefined}
+        onAdd={(list) => setDialog({ list, key: "new" })}
+        onPick={edit.pick}
+      />
     )
   }
   const refusal = state.refusal
@@ -271,6 +268,7 @@ function RuleTabs(props: TabsProps) {
   const { state, writer, filter, onFilter, target, onTargetDone, actions, onAdd, onPick } = props
   const { t, i18n } = useTranslation()
   const active = useAddressTab(ruleTab)
+  const openTab = useOpenTab()
   const marks = ruleTabMarks(state)
   // On a phone the tabs scroll sideways, so the active tab comes into view
   // when the page opens and when the tab changes.

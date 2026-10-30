@@ -1,16 +1,13 @@
 "use client"
 
-import { Suspense } from "react"
 import { useTranslation } from "react-i18next"
 
 import { OwnPassword } from "@/components/accounts/own-password"
 import { OwnTokens } from "@/components/accounts/own-tokens"
-import { Loading } from "@/components/feedback/states"
 import { PageTab } from "@/components/shell/page-tab"
 import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
-import { useAddressTab } from "@/hooks/use-address-tab"
-import { openTab } from "@/lib/address-tab"
+import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { ACCOUNT_TABS, accountTab } from "@/lib/accounts/tabs"
 import { rolePhrase } from "@/lib/accounts/view"
 
@@ -34,10 +31,7 @@ export function YourAccount() {
           {t("yourAccount.who", { name: user, role: t(word.key, word.values) })}
         </p>
       </header>
-      {/* The static export needs a Suspense boundary around useSearchParams. */}
-      <Suspense fallback={<Loading rows={3} className="h-12 max-w-3xl" />}>
-        <AccountTabs id={id} user={user} />
-      </Suspense>
+      <AccountTabs id={id} user={user} />
     </div>
   )
 }
@@ -48,6 +42,7 @@ export function YourAccount() {
 function AccountTabs({ id, user }: { id: string; user: string }) {
   const { t } = useTranslation()
   const active = useAddressTab(accountTab)
+  const openTab = useOpenTab()
   return (
     <Tabs value={active} onValueChange={(value) => openTab(String(value))} className="gap-6">
       <TabsList aria-label={t("yourAccount.tabs")}>
