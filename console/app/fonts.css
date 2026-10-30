@@ -1,0 +1,27 @@
+/*
+ * The two fonts, from the woff2 files of the fontsource packages. Vite copies each file to
+ * out/assets/ with a hash in its name, so the page loads no font from another origin, and the
+ * content security policy stays at 'self'. The variables keep the names of globals.css.
+ */
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("../node_modules/@fontsource-variable/atkinson-hyperlegible-next/files/atkinson-hyperlegible-next-latin-wght-normal.woff2")
+    format("woff2-variations");
+}
+
+@font-face {
+  font-family: "Atkinson Hyperlegible Mono";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("../node_modules/@fontsource-variable/atkinson-hyperlegible-mono/files/atkinson-hyperlegible-mono-latin-wght-normal.woff2")
+    format("woff2-variations");
+}
+
+:root {
+  --font-atkinson: "Atkinson Hyperlegible Next";
+  --font-atkinson-mono: "Atkinson Hyperlegible Mono";
+}

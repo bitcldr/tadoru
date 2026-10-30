@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import {
@@ -132,25 +132,34 @@ test("isCurrentPage does not mark another page or a page with the same start", (
   assert.equal(isCurrentPage("/cache/", "/cache-old/"), false)
 })
 
-// Gives the page file of a path, such as app/(dashboard)/settings/dns/page.tsx.
-function pageFile(path: string): URL {
-  return new URL(`../../app/(dashboard)${path}page.tsx`, import.meta.url)
+// The paths of the pages of the dashboard in the route table of app/router.tsx, such as
+// "/settings/dns/". The table names each path without its slashes, as in page("settings/dns", ...).
+function dashboardPaths(): Set<string> {
+  const table = readFileSync(new URL("../../app/router.tsx", import.meta.url), "utf8")
+  const dashboard = table.slice(table.indexOf("dashboard.addChildren("))
+  const names = [...dashboard.matchAll(/(?:page\(\s*|path: )"([^"]*)"/g)].map(([, name = ""]) =>
+    name.replace(/^\/|\/$/g, ""),
+  )
+  return new Set(names.map((name) => (name === "" ? "/" : `/${name}/`)))
 }
 
-test("every path of navigation has a page.tsx under app/(dashboard)/", () => {
-  for (const { path } of flatten(navigation)) assert.ok(existsSync(pageFile(path)), path)
+test("every path of navigation has a route in the dashboard", () => {
+  const paths = dashboardPaths()
+  assert.ok(paths.has("/settings/dns/"), "the scan found no route")
+  for (const { path } of flatten(navigation)) assert.ok(paths.has(path), path)
 })
 
-test("every child path of navigation has a page.tsx under app/(dashboard)/", () => {
+test("every child path of navigation has a route in the dashboard", () => {
+  const paths = dashboardPaths()
   for (const group of navigation) {
     for (const item of group.items) {
-      for (const child of "children" in item ? item.children : []) assert.ok(existsSync(pageFile(child)), child)
+      for (const child of "children" in item ? item.children : []) assert.ok(paths.has(child), child)
     }
   }
 })
 
-test("Your account has a page.tsx under app/(dashboard)/", () => {
-  assert.ok(existsSync(pageFile("/account/")))
+test("Your account has a route in the dashboard", () => {
+  assert.ok(dashboardPaths().has("/account/"))
 })
 
 test("canOpen lets an administrator open every page", () => {

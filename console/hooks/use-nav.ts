@@ -1,7 +1,7 @@
-"use client"
+import { useLocation, useNavigate } from "@tanstack/react-router"
+import { useCallback, useMemo } from "react"
 
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { useCallback } from "react"
+import { hrefTarget } from "@/lib/nav-target"
 
 export type Nav = {
   // Opens the address, and adds it to the history of the browser.
@@ -15,18 +15,22 @@ export type Nav = {
 // The moves of the console. Every file moves through this hook, so a change
 // of the router changes only this file and components/nav/link.tsx
 // (docs/01-foundation/06-single-page-app.md). push and replace stay the same
-// from render to render.
+// from render to render. An address can hold a query string, such as the
+// login page with ?next=. A move that changes only the query string keeps the
+// place of the page (hrefTarget in lib/nav-target.ts).
 export function useNav(): Nav {
-  const router = useRouter()
-  const pathname = usePathname()
-  const push = useCallback((href: string) => router.push(href), [router])
-  const replace = useCallback((href: string) => router.replace(href), [router])
+  const navigate = useNavigate()
+  const pathname = useLocation({ select: (location) => location.pathname })
+  const push = useCallback((href: string) => void navigate(hrefTarget(href, window.location.href)), [navigate])
+  const replace = useCallback(
+    (href: string) => void navigate({ ...hrefTarget(href, window.location.href), replace: true }),
+    [navigate],
+  )
   return { push, replace, pathname }
 }
 
-// The query string of the current address. It is a hook of its own, because
-// the static export needs a Suspense boundary around each caller, and only
-// the pages that read the query string have one.
+// The query string of the current address, from the router.
 export function useNavSearch(): URLSearchParams {
-  return useSearchParams()
+  const search = useLocation({ select: (location) => location.searchStr })
+  return useMemo(() => new URLSearchParams(search), [search])
 }

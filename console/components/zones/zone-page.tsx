@@ -61,9 +61,8 @@ import {
 } from "@/lib/zones/view"
 
 // The page of one zone: its header, its records page by page, and "Download
-// zone file". The id comes from ?id=, because the export has no dynamic
-// route segments. The page that holds this component gives the Suspense
-// boundary that useSearchParams needs. The page does not poll (ADR-009). It
+// zone file". The id comes from ?id= until the page moves to its own path
+// (06-single-page-app.md). The page does not poll (ADR-009). It
 // reads on open and on "Read again". The design is a draft in
 // docs/06-serve/01-zones.md.
 export function ZonePage() {

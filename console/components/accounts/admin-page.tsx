@@ -1,5 +1,3 @@
-"use client"
-
 import { Accounts } from "@/components/accounts/page"
 import { EmptyPage } from "@/components/shell/empty-page"
 import { useSession } from "@/contexts/session"

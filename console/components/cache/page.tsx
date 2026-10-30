@@ -1,6 +1,6 @@
 "use client"
 
-import { type FormEvent, Suspense, useCallback, useEffect, useId, useRef, useState } from "react"
+import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Below } from "@/components/cache/below"
@@ -37,10 +37,7 @@ export function CacheBrowser() {
   return (
     <div className="flex flex-col gap-6 px-4 py-8 md:px-8">
       <h1 className="text-2xl font-semibold">{t("cache.title")}</h1>
-      {/* The static export needs a Suspense boundary around useSearchParams. */}
-      <Suspense fallback={<Loading rows={3} className="h-10" />}>
-        <NamedCache />
-      </Suspense>
+      <NamedCache />
     </div>
   )
 }
