@@ -504,11 +504,14 @@ impl ConfigManager {
         // (ADR-095 Decision 6). Where every zone waits, nothing else is read. A zone that this
         // process holds stopped, as a try that the ledger disagrees with stops it, is held before
         // any read of it too (task 7a3).
+        // A zone that waits for its serial to move past its row is held so too, in each check of
+        // the plans, so its head stays the head of the wait (W8-004).
         let held_stopped = |id: &zone::ZoneId| {
             self.stopped
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(id)
+                || self.witness_wait_of(id).is_some()
         };
         let (owed, ids): (Vec<zone::ZoneId>, Vec<zone::ZoneId>) = ids
             .into_iter()

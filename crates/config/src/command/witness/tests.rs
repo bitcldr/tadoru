@@ -374,14 +374,24 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
                 "{fault:?}"
             ),
         }
-        // A marked store takes no seed: the serve gate writes that row.
-        let seeded = match fault {
-            Fault::BeforeThePublish => None,
-            _ => Some(9),
-        };
+        // A kept row stops the zone that serves behind it: the serve gate holds it until its
+        // serial moves past the row (RW7-001). A zone with no row is seeded, and serves.
+        let lab = stop_in(&live, "lab-test").unwrap();
+        match &wrote {
+            Some(_) => assert!(
+                lab.as_deref().is_some_and(|reason| reason.starts_with(
+                    "witness: zone lab-test serves serial 0, and its serial moves past the \
+                     serial 1 that it served"
+                )),
+                "{fault:?}: {lab:?}"
+            ),
+            None => assert_eq!(lab, None, "{fault:?}"),
+        }
+        // A marked store takes no seed: the serve gate writes that row, as the seed does
+        // (RW7-001).
         assert_eq!(
-            row(&after, "other.test").map(|row| row.serial),
-            seeded,
+            row(&after, "other.test").map(|row| (row.first, row.serial)),
+            Some((9, 9)),
             "{fault:?}"
         );
         let mark = match fault {
@@ -894,3 +904,5 @@ fn a_remake_that_fails_names_what_it_moved() {
     assert_eq!(ended.found, WitnessFound::Lost { moved: vec![aside] });
     assert!(ended.history_lost);
 }
+
+mod gate;

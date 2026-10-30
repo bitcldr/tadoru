@@ -219,6 +219,15 @@ impl ConfigManager {
                 &format!("the zone is stopped: {reason}"),
             ));
         }
+        // A zone that waits for its serial to move past the serial that it served takes no freeze
+        // in either phase, so no freeze lands between the wait and its move (W8-004).
+        if let Some(reason) = self.witness_wait_of(zone) {
+            return Err(refused(
+                self,
+                zone,
+                &format!("the zone waits for the serial witness: {reason}. Try again"),
+            ));
+        }
         if let Some(Head::Unsettled { .. }) = self.head(zone) {
             return Err(refused(
                 self,

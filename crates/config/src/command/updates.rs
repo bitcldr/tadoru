@@ -2448,7 +2448,11 @@ impl ConfigManager {
         // The stops of the serial witness: each lasts as the stops of the start do. A zone whose
         // row the start has yet to seed waits for it, in this snapshot alone (ADR-194).
         let from_witness = self.witness_stops_of(&snapshot.zones);
-        let waits = self.witness_waits_of(&snapshot.zones);
+        let mut waits = self.witness_waits_of(&snapshot.zones);
+        // A zone that waits for its serial to move stays stopped through the generation, and its
+        // move builds from what the generation serves (ADR-194, the serve gate).
+        self.refresh_waits(snapshot);
+        waits.extend(self.witness_waits_now(&snapshot.zones));
         let mut stopped = self
             .stopped
             .lock()
@@ -2502,6 +2506,8 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(held);
+        // A wait of the serial witness goes with its zone, as a stop does.
+        self.forget_gone_waits(snapshot);
     }
 
     /// Each operator's zone of `snapshot` that takes no update as its journal says, with what it
@@ -2860,14 +2866,21 @@ impl ConfigManager {
         // The zones as the replay leaves them, before the stops take their records: the seed of
         // a first start reads their serials and their digests.
         let replayed_zones = Arc::clone(&snapshot.zones);
+        // The serve gate judges each zone that no stop holds against the row of its apex
+        // (ADR-194). A candidate past the bound stops its zone as the other stops of the start do.
+        // A zone whose serial moves past its row waits for its `SerialMove`, stopped, and keeps
+        // its head. Nothing is written yet.
+        let gate = self.judge_start(&snapshot, &replayed.stopped, &replayed.frozen);
+        replayed.stopped.extend(gate.stops.iter().cloned());
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
         // journal, which can hold an answered update that they lack, or take away a record that
         // they hold, so the zone answers SERVFAIL rather than either.
-        let stops: Vec<(zone::ZoneId, Arc<str>)> = replayed
+        let mut stops: Vec<(zone::ZoneId, Arc<str>)> = replayed
             .stopped
             .iter()
             .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
             .collect();
+        stops.extend(gate.waits());
         snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         // Each zone whose journal ends in a freeze answers frozen. A stopped zone stays thawed.
         snapshot.zones = Arc::new(snapshot.zones.with_frozen(&replayed.frozen));
@@ -2900,7 +2913,9 @@ impl ConfigManager {
         // published a zone waiting for its row is published away here.
         let waited = self.witness_waits_published();
         self.seed_witness(&replayed_zones, &replayed.stopped)?;
-        if waited || replayed.needs_publish(live, revision) {
+        // The rows of the zones that the gate judged ahead, before the publish, and its waits.
+        self.commit_start_gate(&gate)?;
+        if waited || gate.changes_the_publish() || replayed.needs_publish(live, revision) {
             publish(snapshot)?;
         }
         self.settle_replayed(&replayed);
