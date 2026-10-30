@@ -394,7 +394,7 @@ numbers in parentheses are the estimated changed lines, tests included.
       the 29 files onto them. No change of behavior. (about 200)
 - [x] Replace `next-themes` with `contexts/theme.tsx`, `lib/theme.ts` and `public/theme.js`, still
       on Next.js, with the scoped exception of the storage scan and its test. (about 220)
-- [ ] Move the two layouts, the "not found" page and the error page into `components/`, still on
+- [x] Move the two layouts, the "not found" page and the error page into `components/`, still on
       Next.js. The page files of `app/` render them. No change of behavior. (about 200)
 - [ ] Build with Vite and route with TanStack Router, at the same addresses, with the plain-text
       search. Add `index.html`, `vite.config.ts`, `app/main.tsx`, `app/router.tsx`,
