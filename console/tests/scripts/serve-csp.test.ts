@@ -13,20 +13,47 @@ const PAGES = fileURLToPath(new URL("../fixtures/pages", import.meta.url))
 const TEMP = mkdtempSync(join(tmpdir(), "tadoru-serve-csp-"))
 after(() => rmSync(TEMP, { recursive: true, force: true }))
 
-test("fileFor finds the index.html of a folder, and a file as it is", () => {
-  assert.equal(fileFor("/", PAGES), join(PAGES, "index.html"))
-  assert.equal(fileFor("/nested/", PAGES), join(PAGES, "nested", "index.html"))
-  assert.equal(fileFor("/nested/index.html", PAGES), join(PAGES, "nested", "index.html"))
+const INDEX = { status: 200, file: join(PAGES, "index.html") }
+const MISSING = { status: 404, file: join(PAGES, "404.html") }
+
+test("fileFor gives a file of the build as it is", () => {
+  assert.deepEqual(fileFor("/", PAGES), INDEX)
+  assert.deepEqual(fileFor("/index.html", PAGES), INDEX)
+  assert.deepEqual(fileFor("/assets/index-a1b2.js", PAGES), { status: 200, file: join(PAGES, "assets/index-a1b2.js") })
 })
 
-test("fileFor finds nothing outside the folder, or for a missing file", () => {
-  assert.equal(fileFor("/../package.json", PAGES), null)
-  assert.equal(fileFor("/%2e%2e/package.json", PAGES), null)
-  assert.equal(fileFor("/nothing/", PAGES), null)
+test("fileFor gives index.html with 200 for each route, as the server does", () => {
+  for (const path of ["/zones/a/", "/zones/a", "/settings/dns/", "/assets", "/assets/", "/x.js/", "/a.b/c/"]) {
+    assert.deepEqual(fileFor(path, PAGES), INDEX, path)
+  }
 })
 
-test("fileFor finds nothing for a broken escape, and does not throw", () => {
-  assert.equal(fileFor("/%E0%A4%A", PAGES), null)
+test("fileFor gives 404.html with 404 for a path with a dot in its last part and no file", () => {
+  for (const path of ["/x.js", "/nothing.txt", "/zones/a/b.css", "/assets/index-a1b2.js.map"]) {
+    assert.deepEqual(fileFor(path, PAGES), MISSING, path)
+  }
+})
+
+test("fileFor matches the case of each letter, also on a disk that does not", () => {
+  assert.deepEqual(fileFor("/INDEX.HTML", PAGES), MISSING)
+  assert.deepEqual(fileFor("/Assets/index-a1b2.js", PAGES), MISSING)
+})
+
+test("fileFor refuses what the server refuses", () => {
+  for (const path of [
+    "/../package.json",
+    "/%2e%2e/package.json",
+    "/a/./b",
+    "/a//b",
+    "/a%2Fb",
+    "/%E0%A4%A",
+    "/a%5Cb",
+    "/a%25b",
+    "/a%3Fb",
+    "/a%00b",
+  ]) {
+    assert.equal(fileFor(path, PAGES), null, path)
+  }
 })
 
 test("policy adds the hashes of csp-hashes.json to script-src and style-src", () => {
@@ -36,7 +63,8 @@ test("policy adds the hashes of csp-hashes.json to script-src and style-src", ()
   )
   assert.equal(
     policy(TEMP),
-    "default-src 'self'; frame-ancestors 'none'; script-src 'self' 'sha256-a'; style-src 'self' 'sha256-b'",
+    "default-src 'self'; script-src 'self' 'sha256-a'; style-src 'self' 'sha256-b'; " +
+      "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   )
 })
 
@@ -45,12 +73,16 @@ test("policy fails when csp-hashes.json is missing", () => {
 })
 
 test("pathOf gives the path of a request target", () => {
-  assert.equal(pathOf("/nested/?a=1"), "/nested/")
+  assert.equal(pathOf("/zones/a/?a=1"), "/zones/a/")
   assert.equal(pathOf(undefined), "/")
 })
 
-test("pathOf gives null for a target that is not a URL, and does not throw", () => {
-  assert.equal(pathOf("//["), null)
+test("pathOf gives the raw path, with no normalization, and null for a target with no path", () => {
+  assert.equal(pathOf("/a/../b?x#y"), "/a/../b")
+  assert.equal(pathOf("/a/%2e/b#y"), "/a/%2e/b")
+  assert.equal(pathOf("http://host/x/../api?y=1"), "/x/../api")
+  assert.equal(pathOf("http://host?y=1"), "/")
+  assert.equal(pathOf("*"), null)
 })
 
 test("apiBase reads TADORU_API_URL, and gives null when it is not set or empty", () => {
@@ -149,7 +181,8 @@ test("handler forwards /api itself, and not a path that only starts with /api", 
   assert.equal(exact.status, 201)
   assert.equal((JSON.parse(exact.body) as { url: string }).url, "/api")
   const other = await send(`${base}/apix`)
-  assert.equal(other.status, 404)
+  assert.equal(other.status, 200)
+  assert.match(other.body, /<div id="root">/)
 })
 
 test("handler forwards to the path of TADORU_API_URL", async () => {
@@ -201,7 +234,40 @@ test("handler answers 404 for /api when TADORU_API_URL is not set, and still ser
   const base = await listen(createServer(handler(PAGES, "default-src 'self'", null)))
   const api = await send(`${base}/api/health`)
   assert.equal(api.status, 404)
-  const page = await send(`${base}/nested/`)
+  const page = await send(`${base}/zones/a/`)
   assert.equal(page.status, 200)
   assert.equal(page.headers["content-security-policy"], "default-src 'self'")
+  assert.match(page.body, /<div id="root">/)
+})
+
+test("handler answers a missing file with 404.html, and a refused path with 400", async () => {
+  const base = await listen(createServer(handler(PAGES, "default-src 'self'", null)))
+  const missing = await send(`${base}/x.js`)
+  assert.equal(missing.status, 404)
+  assert.match(missing.body, /<title>404.html<\/title>/)
+  assert.equal((await send(`${base}/x.js/`)).status, 200)
+  assert.equal((await send(`${base}/a//b`)).status, 400)
+})
+
+// Sends a request with the path as it is. A URL string would let node:http
+// remove each ".." and "." before the request goes out.
+function sendRaw(base: string, path: string): Promise<number> {
+  const { hostname, port } = new URL(base)
+  return new Promise((resolve, reject) => {
+    const outgoing = request({ hostname, port, path }, (incoming) => {
+      incoming.resume()
+      incoming.on("end", () => resolve(incoming.statusCode ?? 0))
+    })
+    outgoing.on("error", reject)
+    outgoing.end()
+  })
+}
+
+test("handler reads the raw path, as the server does, and does not forward a path outside /api", async () => {
+  const api = await fakeApi()
+  const base = await listen(createServer(handler(PAGES, "default-src 'self'", new URL(api))))
+  for (const path of ["/a/../b", "/a/%2e/b", "/a\\b", "/x/../api/health"]) {
+    assert.equal(await sendRaw(base, path), 400, path)
+  }
+  assert.equal(await sendRaw(base, "/api/health"), 201)
 })

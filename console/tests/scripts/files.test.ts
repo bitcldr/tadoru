@@ -7,5 +7,9 @@ import { filesUnder } from "../../scripts/files.ts"
 const PAGES = join(import.meta.dirname, "..", "fixtures", "pages")
 
 test("filesUnder finds each file at any depth, and no folder", () => {
-  assert.deepEqual(filesUnder(PAGES).sort(), [join(PAGES, "index.html"), join(PAGES, "nested", "index.html")])
+  assert.deepEqual(filesUnder(PAGES).sort(), [
+    join(PAGES, "404.html"),
+    join(PAGES, "assets", "index-a1b2.js"),
+    join(PAGES, "index.html"),
+  ])
 })

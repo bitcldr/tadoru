@@ -3,3 +3,5 @@ lib/api/schema.d.ts
 .next/
 out/
 tests/fixtures/pages/
+tests/fixtures/inline-script/
+tests/fixtures/refused/

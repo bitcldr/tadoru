@@ -1,6 +1,8 @@
-// Writes out/csp-hashes.json after `next build`. The server adds these hashes
-// to its content security policy (05-release.md, ADR-017):
-// - "script-src": the SHA-256 of each inline script of each page in out/.
+// Writes out/csp-hashes.json after `vite build`. The server adds these hashes
+// to its content security policy (05-release.md, ADR-017, ADR-045):
+// - "script-src": always empty. An inline script, an event handler attribute
+//   or a javascript: address in an .html file of out/ stops the build, so the
+//   policy never grows with a page.
 // - "style-src": the SHA-256 of the CSS text that Sonner puts in a <style>
 //   element when its code loads, and the SHA-256 of the empty string. Sonner
 //   adds the <style> element to <head> before it adds the CSS text, so the
@@ -8,7 +10,7 @@
 // Each list is sorted and has no duplicates.
 import { createHash } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { join, relative, resolve } from "node:path"
 
 import { filesUnder } from "./files.ts"
 
@@ -22,19 +24,77 @@ export function hashSource(text: string): string {
   return `'sha256-${createHash("sha256").update(text, "utf8").digest("base64")}'`
 }
 
-// The content of a <script> element is raw text, so the browser hashes it as
-// it is in the file. A script with a src attribute has no inline code. An
-// attribute value in quotes can hold a ">", so the attributes skip over it.
-const SCRIPT = /<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>/gi
-const SRC = /(?:^|\s)src\s*=/i
+// A comment of HTML holds no element, so the checks drop each one first.
+const COMMENT = /<!--[\s\S]*?-->/g
 
+// An attribute value in quotes can hold a ">", so a tag skips over it.
+const ATTRIBUTES = String.raw`((?:[^>"']|"[^"]*"|'[^']*')*)`
+const SCRIPT = new RegExp(String.raw`<script\b${ATTRIBUTES}>([\s\S]*?)<\/script\s*>`, "gi")
+const TAG = new RegExp(String.raw`<[a-z][^\s/>]*${ATTRIBUTES}>`, "gi")
+const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+
+// The name, in lower case, and the value of each attribute of a tag.
+export function attributes(text: string): [string, string][] {
+  return [...text.matchAll(ATTRIBUTE)].map(([, name = "", ...values]) => [
+    name.toLowerCase(),
+    values.find((value) => value !== undefined) ?? "",
+  ])
+}
+
+// The code of each inline script. A script with an attribute named src has
+// no inline code. The browser hashes the content of a <script> element as it
+// is in the file.
 export function inlineScripts(html: string): string[] {
   const scripts: string[] = []
-  for (const match of html.matchAll(SCRIPT)) {
-    const [, attributes = "", code = ""] = match
-    if (!SRC.test(attributes)) scripts.push(code)
+  for (const [, tag = "", code = ""] of html.replace(COMMENT, "").matchAll(SCRIPT)) {
+    if (!attributes(tag).some(([name]) => name === "src")) scripts.push(code)
   }
   return scripts
+}
+
+// The named character references that can spell a javascript: address.
+const NAMED: Record<string, string> = {
+  colon: ":",
+  Tab: "\t",
+  NewLine: "\n",
+  amp: "&",
+  quot: '"',
+  apos: "'",
+  lt: "<",
+  gt: ">",
+  nbsp: "\u00a0",
+}
+
+// The value of an attribute as the browser reads it: each numeric character
+// reference, with or without its ";", and each named one of NAMED, decoded.
+export function decodeReferences(value: string): string {
+  return value
+    .replace(/&#(x[0-9a-f]+|[0-9]+);?/gi, (_, number: string) => {
+      const code = number[0]?.toLowerCase() === "x" ? parseInt(number.slice(1), 16) : parseInt(number, 10)
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd"
+    })
+    .replace(/&([a-z]+);/gi, (reference, name: string) => NAMED[name] ?? reference)
+}
+
+// Whether an address runs code. The browser drops tabs and new lines from an
+// address, and spaces and control characters around it. The check drops each
+// of them anywhere, which refuses more and never less.
+export function isScriptAddress(value: string): boolean {
+  return /^javascript:/i.test(decodeReferences(value).replace(/[\s\x00-\x1f\x7f-\x9f]/g, ""))
+}
+
+// Each event handler attribute, such as onload="go()", and each javascript:
+// address in href, src or action. The policy refuses both, as it refuses an
+// inline script.
+export function inlineHandlers(html: string): string[] {
+  const found: string[] = []
+  for (const [, tag = ""] of html.replace(COMMENT, "").matchAll(TAG)) {
+    for (const [name, value] of attributes(tag)) {
+      const address = ["href", "src", "action"].includes(name) && isScriptAddress(value)
+      if (/^on[a-z]+$/.test(name) || address) found.push(`${name}="${value}"`)
+    }
+  }
+  return found
 }
 
 export function sortedUnique(values: Iterable<string>): string[] {
@@ -48,8 +108,19 @@ export function htmlFiles(dir: string): string[] {
     .sort()
 }
 
-export function scriptHashes(dir: string): string[] {
-  return sortedUnique(htmlFiles(dir).flatMap((file) => inlineScripts(readFileSync(file, "utf8")).map(hashSource)))
+// Fails when an .html file of the folder holds an inline script, an event
+// handler attribute or a javascript: address. The message names each file
+// and the first 80 characters of each find.
+export function refuseInlineScripts(dir: string): void {
+  const found = htmlFiles(dir).flatMap((file) => {
+    const html = readFileSync(file, "utf8")
+    return [...inlineScripts(html), ...inlineHandlers(html)].map(
+      (code) => `${relative(dir, file)}: ${code.trim().slice(0, 80)}`,
+    )
+  })
+  if (found.length > 0) {
+    throw new Error(`The build has inline code, which the policy refuses:\n${found.join("\n")}`)
+  }
 }
 
 // Sonner 2 calls __insertCSS("...") once, with its CSS as a string literal in
@@ -71,8 +142,9 @@ export function readSonnerCss(root: string): string {
 export const EMPTY_STYLE_HASH = hashSource("")
 
 export function cspHashes(outDir: string, root: string): CspHashes {
+  refuseInlineScripts(outDir)
   return {
-    "script-src": scriptHashes(outDir),
+    "script-src": [],
     "style-src": sortedUnique([hashSource(readSonnerCss(root)), EMPTY_STYLE_HASH]),
   }
 }
@@ -80,9 +152,12 @@ export function cspHashes(outDir: string, root: string): CspHashes {
 if (import.meta.main) {
   const root = resolve(import.meta.dirname, "..")
   const outDir = join(root, "out")
-  const hashes = cspHashes(outDir, root)
-  writeFileSync(join(outDir, HASHES_FILE), `${JSON.stringify(hashes, null, 2)}\n`)
-  console.log(
-    `Wrote out/${HASHES_FILE}: ${hashes["script-src"].length} script hashes, ${hashes["style-src"].length} style hashes`,
-  )
+  try {
+    const hashes = cspHashes(outDir, root)
+    writeFileSync(join(outDir, HASHES_FILE), `${JSON.stringify(hashes, null, 2)}\n`)
+    console.log(`Wrote out/${HASHES_FILE}: no inline script, ${hashes["style-src"].length} style hashes`)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error)
+    process.exit(1)
+  }
 }
