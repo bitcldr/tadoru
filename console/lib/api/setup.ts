@@ -1,7 +1,8 @@
 // GET /api/setup: whether the server still needs its first administrator.
 // The route is open, so the login and setup pages read it with no session.
 // Tests give their own fetch as the last parameter.
-import { type Result, request } from "./client.ts"
+import { call, type Result } from "./client.ts"
+import { setupState } from "./gen/sdk.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 import type * as Gen from "./gen/types.gen.ts"
 
@@ -20,8 +21,13 @@ export async function readSetup(
   deadline = READ_DEADLINE_MS,
 ): Promise<Result<SetupState>> {
   const timeout = AbortSignal.timeout(deadline)
-  const options = { ignoreUnauthorized: true, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }
-  const answer = await request<unknown>("GET", "/api/setup", options, send)
+  const answer = await call(
+    setupState({
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      fetch: send,
+      meta: { ignoreUnauthorized: true },
+    }),
+  )
   if (!answer.ok) return answer
   const { needed, token_usable: tokenUsable } = (answer.data ?? {}) as Record<string, unknown>
   if (typeof needed !== "boolean") {

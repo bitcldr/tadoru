@@ -1,6 +1,7 @@
 // Reads the OpenAPI document of the server. The contract check and the
 // capability helper both use this one read.
-import { type Result, request } from "./client.ts"
+import { call, type Result } from "./client.ts"
+import { openapi } from "./gen/sdk.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem, type Problem } from "./problem.ts"
 
 // Only the parts of the document that the console reads. The generated
@@ -21,7 +22,7 @@ export type ApiState =
 // a JSON object gives a problem, so the contract check never reads a string
 // or null. Tests give their own fetch.
 export async function readOpenApi(send?: typeof fetch): Promise<Result<OpenApiDocument>> {
-  const answer = await request<unknown>("GET", "/api/openapi.json", {}, send)
+  const answer = await call(openapi({ fetch: send }))
   if (!answer.ok) return answer
   if (typeof answer.data !== "object" || answer.data === null || Array.isArray(answer.data)) {
     return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the OpenAPI document is not a JSON object") }

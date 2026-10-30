@@ -1,29 +1,47 @@
+// 07-server-state.md, "The client" (ADR-046). The interceptors and call of lib/api/client.ts, on
+// the one client that the generator makes. This file loads the generated client, as the route
+// functions of lib/api/ do, so it can send calls that no moved route sends yet.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join, relative, sep } from "node:path"
 import { afterEach, test } from "node:test"
 
-import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import { call, setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import { client } from "../../../lib/api/gen/client.gen.ts"
+import { logIn } from "../../../lib/api/gen/sdk.gen.ts"
 import { BAD_BODY_PROBLEM_TYPE, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, heldFetch, json, ROOT, sourceFiles, stubFetch } from "../../helpers.ts"
-
-function headersOf(call: Call | undefined): Headers {
-  assert.ok(call, "fetch was not called")
-  return new Headers(call.init.headers)
-}
+import { followsSignal, headersOf, heldFetch, json, problem, ROOT, sourceFiles, stubFetch } from "../../helpers.ts"
 
 const ADMIN = { id: "1", user: "ada", role: "admin" as const }
+const BOB = { identity: { id: "2", user: "bob", role: "viewer" as const }, csrf: "token-2" }
 
 afterEach(() => {
   session.clear()
   setUnauthorizedHandler(null)
 })
 
+// Counts the runs of the 401 handler, and keeps the generation of each.
+function countRuns(): number[] {
+  const seen: number[] = []
+  setUnauthorizedHandler((generation) => {
+    seen.push(generation)
+  })
+  return seen
+}
+
+function throwing(error: unknown): typeof fetch {
+  return (async () => {
+    throw error
+  }) as typeof fetch
+}
+
+const FORGERY = { type: "/problems/forgery-token", title: "Forgery token", detail: "the token does not match" }
+
 test("a read sends Accept: application/json and no forgery token", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
   const { calls, send } = stubFetch(() => json({ status: "ok" }))
-  const result = await request("GET", "/api/health", {}, send)
+  const result = await call(client.get({ url: "/api/health", fetch: send }))
   assert.deepEqual(result, { ok: true, data: { status: "ok" }, etag: undefined })
   assert.equal(calls[0]?.url, "/api/health")
   assert.equal(calls[0]?.init.method, "GET")
@@ -32,186 +50,312 @@ test("a read sends Accept: application/json and no forgery token", async () => {
   assert.equal(headers.has("x-csrf-token"), false)
 })
 
-test("the accept option takes the place of application/json", async () => {
+test("a call goes to the origin of the page, which is console.invalid in Node", async () => {
+  const urls: string[] = []
+  const send = (async (request: Request) => {
+    urls.push(request.url)
+    return json({})
+  }) as typeof fetch
+  await call(client.get({ url: "/api/health", fetch: send }))
+  assert.deepEqual(urls, ["http://console.invalid/api/health"])
+})
+
+test("an Accept of the call takes the place of application/json", async () => {
   const { calls, send } = stubFetch(() => new Response("a = 1", { headers: { "content-type": "text/plain" } }))
-  const result = await request("GET", "/api/config", { accept: "text/plain" }, send)
+  const result = await call(client.get({ url: "/api/config", headers: { accept: "text/plain" }, fetch: send }))
   assert.deepEqual(result, { ok: true, data: "a = 1", etag: undefined })
   assert.equal(headersOf(calls[0]).get("accept"), "text/plain")
 })
 
 test("a change sends x-csrf-token from the store, and the body as JSON", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
-  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
-  const result = await request("POST", "/api/cache/flush", { body: { all: true } }, send)
-  assert.deepEqual(result, { ok: true, data: undefined, etag: undefined })
+  const { calls, send } = stubFetch(() => json({}))
+  await call(client.post({ url: "/api/cache/flush", body: { all: true }, fetch: send }))
   const headers = headersOf(calls[0])
   assert.equal(headers.get("x-csrf-token"), "token-1")
   assert.equal(headers.get("content-type"), "application/json")
   assert.equal(calls[0]?.init.body, JSON.stringify({ all: true }))
 })
 
-test("a change without a token in the store sends no x-csrf-token", async () => {
-  const { calls, send } = stubFetch(() => json({}))
-  await request("POST", "/api/session", { body: { user: "ada", password: "x" } }, send)
+test("a HEAD sends no forgery token", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => new Response(null, { status: 200 }))
+  await call(client.head({ url: "/api/health", fetch: send }))
   assert.equal(headersOf(calls[0]).has("x-csrf-token"), false)
 })
 
-test("a change sends If-Match and Idempotency-Key if the caller gives them", async () => {
+// A call can name another base URL. The forgery token goes only to the origin of the console.
+test("a change to another origin sends no forgery token, and one to the own origin does", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
-  const { calls, send } = stubFetch(() => json({}))
-  await request("PATCH", "/api/config", { body: {}, ifMatch: '"rev-7"', idempotencyKey: "key-1" }, send)
-  const headers = headersOf(calls[0])
-  assert.equal(headers.get("if-match"), '"rev-7"')
-  assert.equal(headers.get("idempotency-key"), "key-1")
+  const seen: [string, string | null][] = []
+  const send = (async (request: Request) => {
+    seen.push([new URL(request.url).origin, request.headers.get("x-csrf-token")])
+    return json({})
+  }) as typeof fetch
+  await call(client.post({ baseUrl: "https://other.example", url: "/api/cache/flush", body: {}, fetch: send }))
+  await call(client.post({ url: "/api/cache/flush", body: {}, fetch: send }))
+  assert.deepEqual(seen, [
+    ["https://other.example", null],
+    ["http://console.invalid", "token-1"],
+  ])
 })
 
-test("a change without them sends no If-Match and no Idempotency-Key", async () => {
+test("a change without a token in the store sends no x-csrf-token", async () => {
   const { calls, send } = stubFetch(() => json({}))
-  await request("DELETE", "/api/session", {}, send)
+  await call(client.post({ url: "/api/session", body: { user: "ada", password: "x" }, fetch: send }))
+  assert.equal(headersOf(calls[0]).has("x-csrf-token"), false)
+})
+
+test("a change sends If-Match and Idempotency-Key if the route gives them", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json({}))
+  const headers = { "if-match": '"rev-7"', "idempotency-key": "key-1" }
+  await call(client.patch({ url: "/api/config", body: {}, headers, fetch: send }))
+  assert.equal(headersOf(calls[0]).get("if-match"), '"rev-7"')
+  assert.equal(headersOf(calls[0]).get("idempotency-key"), "key-1")
+})
+
+test("a change without them sends no If-Match, no Idempotency-Key and no Content-Type", async () => {
+  const { calls, send } = stubFetch(() => json({}))
+  await call(client.delete({ url: "/api/session", fetch: send }))
   const headers = headersOf(calls[0])
   assert.equal(headers.has("if-match"), false)
   assert.equal(headers.has("idempotency-key"), false)
   assert.equal(headers.has("content-type"), false)
 })
 
-test("an empty ETag comes back as no etag", async () => {
-  const { send } = stubFetch(() => json({ a: 1 }, 200, { etag: "" }))
-  const result = await request("GET", "/api/x", {}, send)
-  assert.deepEqual(result, { ok: true, data: { a: 1 }, etag: undefined })
+test("a text body goes as it is, as plain text in UTF-8", async () => {
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
+  const text = '@ 300 IN TXT "café"\n'
+  const headers = { "content-type": "text/plain; charset=utf-8" }
+  await call(client.put({ url: "/api/zones/a/import", body: text, bodySerializer: null, headers, fetch: send }))
+  assert.equal(headersOf(calls[0]).get("content-type"), "text/plain; charset=utf-8")
+  assert.equal(headersOf(calls[0]).get("x-csrf-token"), "token-1")
+  assert.equal(calls[0]?.init.body, text)
 })
 
-test("the ETag of an answer comes back as etag", async () => {
-  const { send } = stubFetch(() => json({ a: 1 }, 200, { etag: '"rev-8"' }))
-  const result = await request("GET", "/api/config", {}, send)
-  assert.deepEqual(result, { ok: true, data: { a: 1 }, etag: '"rev-8"' })
+// The client gives {} for an answer with no body. The console gave undefined before.
+test("a 204, and a success of length 0, give undefined", async () => {
+  for (const answer of [
+    () => new Response(null, { status: 204 }),
+    () => new Response(null, { status: 200, headers: { "content-type": "application/json", "content-length": "0" } }),
+  ]) {
+    const result = await call(client.delete({ url: "/api/session", fetch: stubFetch(answer).send }))
+    assert.deepEqual(result, { ok: true, data: undefined, etag: undefined })
+  }
+})
+
+test("the ETag of an answer comes back as etag, and an empty ETag as no etag", async () => {
+  for (const [etag, expected] of [
+    ['"rev-8"', '"rev-8"'],
+    ["", undefined],
+  ] as const) {
+    const { send } = stubFetch(() => json({ a: 1 }, 200, { etag }))
+    const result = await call(client.get({ url: "/api/config", fetch: send }))
+    assert.deepEqual(result, { ok: true, data: { a: 1 }, etag: expected })
+  }
 })
 
 test("a failure answers the problem document of the server", async () => {
-  const document = { type: "auth/forbidden", title: "Forbidden", status: 403 }
-  const { send } = stubFetch(
-    () =>
-      new Response(JSON.stringify(document), { status: 403, headers: { "content-type": "application/problem+json" } }),
-  )
-  assert.deepEqual(await request("GET", "/api/accounts", {}, send), { ok: false, problem: document })
+  const { send } = stubFetch(() => problem(403, { type: "auth/forbidden", title: "Forbidden" }))
+  const result = await call(client.get({ url: "/api/accounts", fetch: send }))
+  assert.deepEqual(result, { ok: false, problem: { type: "auth/forbidden", title: "Forbidden", status: 403 } })
 })
 
-test("a 401 runs the registered handler once and answers the problem", async () => {
-  let runs = 0
-  setUnauthorizedHandler(() => {
-    runs += 1
-  })
+test("a body that is not a problem document gives about:blank with the status", async () => {
+  for (const answer of [
+    () => new Response("upstream down", { status: 502, statusText: "Bad Gateway" }),
+    () => json({ type: "x" }, 502),
+  ]) {
+    const result = await call(client.get({ url: "/api/stats", fetch: stubFetch(answer).send }))
+    assert.equal(result.ok, false)
+    if (!result.ok) assert.deepEqual(result.problem.type, "about:blank")
+    if (!result.ok) assert.deepEqual(result.problem.status, 502)
+  }
+})
+
+test("a 401 runs the handler once, with the generation of the request, and answers the problem", async () => {
+  const seen = countRuns()
+  session.set({ identity: ADMIN, csrf: "token-1" })
   const { send } = stubFetch(() => new Response(null, { status: 401, statusText: "Unauthorized" }))
-  const result = await request("GET", "/api/stats", {}, send)
-  assert.equal(runs, 1)
+  const result = await call(client.get({ url: "/api/stats", fetch: send }))
+  assert.deepEqual(seen, [session.generation()])
   assert.deepEqual(result, { ok: false, problem: { type: "about:blank", title: "Unauthorized", status: 401 } })
 })
 
-// A request that was sent under an older session can answer 401 after a
-// newer login. That 401 is about the old session, so the new one stays.
-test("a 401 to a request sent before a newer login does not clear the newer session", async () => {
+test("ignoreUnauthorized in the meta of a call of the SDK skips the handler", async () => {
+  const seen = countRuns()
+  const { send } = stubFetch(() => new Response(null, { status: 401 }))
+  const login = { user: "ada", password: "a long enough passphrase" }
+  const result = await call(logIn({ body: login, meta: { ignoreUnauthorized: true }, fetch: send }))
+  assert.deepEqual(seen, [])
+  assert.equal(result.ok, false)
+})
+
+test("a forgery 403 with ignoreUnauthorized in meta runs no handler", async () => {
+  const seen = countRuns()
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const { send } = stubFetch(() => problem(403, FORGERY))
+  const login = { user: "ada", password: "a long enough passphrase" }
+  await call(logIn({ body: login, meta: { ignoreUnauthorized: true }, fetch: send }))
+  assert.deepEqual(seen, [])
+})
+
+// The generation belongs to the options of the call, so another interceptor that gives a new
+// Request does not make a late 401 end the newer session.
+test("a 401 of an old generation keeps the newer session after an interceptor gives a new Request", async () => {
+  const id = client.interceptors.request.use((request) => new Request(request))
+  try {
+    setUnauthorizedHandler(session.clear)
+    session.set({ identity: ADMIN, csrf: "token-1" })
+    const held = heldFetch()
+    const late = call(client.get({ url: "/api/stats", fetch: held.send }))
+    await held.nextCall()
+    session.set(BOB)
+    held.answer(new Response(null, { status: 401 }))
+    await late
+    assert.deepEqual(session.state(), { kind: "active", session: BOB })
+  } finally {
+    client.interceptors.request.eject(id)
+  }
+})
+
+test("a cleared handler, and a status other than 401, do not run the handler", async () => {
+  const seen = countRuns()
+  await call(client.get({ url: "/api/accounts", fetch: stubFetch(() => new Response(null, { status: 403 })).send }))
+  setUnauthorizedHandler(null)
+  await call(client.get({ url: "/api/stats", fetch: stubFetch(() => new Response(null, { status: 401 })).send }))
+  assert.deepEqual(seen, [])
+})
+
+// A request that went out under an older session can answer 401 after a newer login. That 401
+// is about the old session, so the new one stays.
+test("a 401 of an old generation does not end the newer session", async () => {
   setUnauthorizedHandler(session.clear)
   session.set({ identity: ADMIN, csrf: "token-1" })
   const held = heldFetch()
-  const late = request("GET", "/api/stats", {}, held.send)
-  session.clear()
-  session.set({ identity: { id: "2", user: "bob", role: "viewer" }, csrf: "token-2" })
+  const late = call(client.get({ url: "/api/stats", fetch: held.send }))
+  await held.nextCall()
+  session.set(BOB)
   held.answer(new Response(null, { status: 401 }))
   await late
-  assert.deepEqual(session.state(), {
-    kind: "active",
-    session: { identity: { id: "2", user: "bob", role: "viewer" }, csrf: "token-2" },
-  })
+  assert.deepEqual(session.state(), { kind: "active", session: BOB })
 })
 
-test("the handler gets the generation of the session that sent the request", async () => {
-  const seen: number[] = []
-  setUnauthorizedHandler((generation) => {
-    seen.push(generation)
-  })
+// A login in another tab replaced the cookie, so the forgery token of this tab belongs to an
+// ended session. The server refuses it with a 403.
+test("a 403 that refuses the forgery token ends the session like a 401", async () => {
+  setUnauthorizedHandler(session.clear)
   session.set({ identity: ADMIN, csrf: "token-1" })
-  const sent = session.generation()
-  const { send } = stubFetch(() => new Response(null, { status: 401 }))
-  await request("GET", "/api/stats", {}, send)
-  assert.deepEqual(seen, [sent])
+  const { send } = stubFetch(() => problem(403, FORGERY))
+  const result = await call(client.post({ url: "/api/accounts", body: {}, fetch: send }))
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, FORGERY.type)
+  assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
 })
 
-test("the request passes the abort signal of the caller to fetch", async () => {
+test("a 403 that refuses the forgery token after a newer login keeps the newer session", async () => {
+  setUnauthorizedHandler(session.clear)
+  session.set({ identity: ADMIN, csrf: "token-1" })
+  const held = heldFetch()
+  const late = call(client.post({ url: "/api/accounts", body: {}, fetch: held.send }))
+  await held.nextCall()
+  session.set(BOB)
+  held.answer(problem(403, FORGERY))
+  await late
+  assert.deepEqual(session.state(), { kind: "active", session: BOB })
+})
+
+test("the call passes the abort signal of the caller to fetch", async () => {
   const controller = new AbortController()
-  const { calls, send } = stubFetch(() => json({}))
-  await request("GET", "/api/health", { signal: controller.signal }, send)
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  const { nextCall, send } = heldFetch()
+  void call(client.get({ url: "/api/health", signal: controller.signal, fetch: send }))
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
-test("a cleared handler does not run", async () => {
-  let runs = 0
-  setUnauthorizedHandler(() => {
-    runs += 1
-  })
-  setUnauthorizedHandler(null)
-  const { send } = stubFetch(() => new Response(null, { status: 401 }))
-  const result = await request("GET", "/api/stats", {}, send)
-  assert.equal(runs, 0)
-  assert.equal(result.ok, false)
+test("no answer gives the network problem, with the text of what was thrown", async () => {
+  for (const [error, detail] of [
+    [new TypeError("Failed to fetch"), "Failed to fetch"],
+    ["offline", "offline"],
+  ] as const) {
+    const result = await call(client.get({ url: "/api/health", fetch: throwing(error) }))
+    assert.deepEqual(result, {
+      ok: false,
+      problem: { type: NETWORK_PROBLEM_TYPE, title: "Network failure", status: 0, detail },
+    })
+  }
 })
 
-test("a status other than 401 does not run the handler", async () => {
-  let runs = 0
-  setUnauthorizedHandler(() => {
-    runs += 1
-  })
-  const { send } = stubFetch(() => new Response(null, { status: 403 }))
-  await request("GET", "/api/accounts", {}, send)
-  assert.equal(runs, 0)
-})
-
-test("a network failure answers a problem with its own type", async () => {
-  const send = (async () => {
-    throw new TypeError("Failed to fetch")
-  }) as typeof fetch
-  const result = await request("GET", "/api/health", {}, send)
-  assert.equal(result.ok, false)
+test("a call that throws gives a Result, and never throws", async () => {
+  const result = await call(Promise.reject(new Error("an interceptor broke")))
   assert.ok(!result.ok)
   assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
-  assert.equal(result.problem.status, 0)
-  assert.equal(result.problem.detail, "Failed to fetch")
 })
 
-test("a thrown value that is not an Error gives its text as the detail", async () => {
-  const send = (async () => {
-    throw "offline"
-  }) as typeof fetch
-  const result = await request("GET", "/api/health", {}, send)
-  assert.ok(!result.ok)
-  assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
-  assert.equal(result.problem.detail, "offline")
-})
-
-test("a success with broken JSON answers a problem and does not throw", async () => {
-  let runs = 0
-  setUnauthorizedHandler(() => {
-    runs += 1
-  })
+test("broken JSON on a 200 gives the bad-body problem, and runs no handler", async () => {
+  const seen = countRuns()
   const { send } = stubFetch(() => new Response("{ not json", { headers: { "content-type": "application/json" } }))
-  const result = await request("GET", "/api/health", {}, send)
+  const result = await call(client.get({ url: "/api/health", fetch: send }))
   assert.ok(!result.ok)
   assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
   assert.equal(result.problem.status, 0)
   assert.ok(result.problem.detail)
-  assert.equal(runs, 0)
+  assert.deepEqual(seen, [])
 })
 
-test("a success whose body stops in the middle answers a problem and does not throw", async () => {
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode('{"status":'))
-      controller.error(new Error("connection reset"))
-    },
-  })
-  const { send } = stubFetch(() => new Response(body, { headers: { "content-type": "application/json" } }))
-  const result = await request("GET", "/api/health", {}, send)
+// An answer whose body starts, then fails as the stop says.
+function cutBody(
+  stop: (body: ReadableStreamDefaultController<Uint8Array>, request: Request) => void,
+  init: ResponseInit = { headers: { "content-type": "application/json" } },
+): typeof fetch {
+  return (async (request: Request) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"live":'))
+        stop(controller, request)
+      },
+    })
+    return new Response(body, init)
+  }) as typeof fetch
+}
+
+test("a break in the middle of the body gives the network problem", async () => {
+  const send = cutBody((body) => body.error(new Error("connection reset")))
+  const result = await call(client.get({ url: "/api/health", fetch: send }))
   assert.ok(!result.ok)
-  assert.equal(result.problem.type, BAD_BODY_PROBLEM_TYPE)
+  assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
   assert.equal(result.problem.detail, "connection reset")
+})
+
+// ADR-023.4: an abort gives the network problem, also after the answer started.
+test("an abort in the middle of the body gives the network problem", async () => {
+  const controller = new AbortController()
+  const send = cutBody((body, request) => {
+    request.signal.addEventListener("abort", () => body.error(request.signal.reason))
+    queueMicrotask(() => controller.abort())
+  })
+  const result = await call(client.get({ url: "/api/health", signal: controller.signal, fetch: send }))
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
+})
+
+// ADR-023.4: a 503 cut by the deadline while the server still writes stays unknown, so the save
+// sends it again. So a cut in the body of a failure is a network problem too.
+test("a break or an abort in the middle of the body of a failure gives the network problem", async () => {
+  const failure = (status: number) => ({ status, headers: { "content-type": "application/problem+json" } })
+  const cut = cutBody((body) => body.error(new Error("connection reset")), failure(503))
+  const broken = await call(client.get({ url: "/api/health", fetch: cut }))
+  assert.ok(!broken.ok)
+  assert.equal(broken.problem.type, NETWORK_PROBLEM_TYPE)
+  const controller = new AbortController()
+  const stopped = cutBody((body, request) => {
+    request.signal.addEventListener("abort", () => body.error(request.signal.reason))
+    queueMicrotask(() => controller.abort())
+  }, failure(409))
+  const aborted = await call(client.patch({ url: "/api/config", body: {}, signal: controller.signal, fetch: stopped }))
+  assert.ok(!aborted.ok)
+  assert.equal(aborted.problem.type, NETWORK_PROBLEM_TYPE)
 })
 
 // The scan finds a call by its name. It cannot find fetch that a variable
@@ -233,59 +377,4 @@ test("no file outside lib/api/ calls fetch or another network API", () => {
     callers.map((path) => relative(ROOT, path)),
     [],
   )
-})
-
-function forgeryRefusal(): Response {
-  return new Response(
-    JSON.stringify({
-      type: "/problems/forgery-token",
-      title: "This request needs the session's forgery token",
-      status: 403,
-      detail: "the token does not match",
-    }),
-    { status: 403, headers: { "content-type": "application/problem+json" } },
-  )
-}
-
-// A login in another tab replaced the cookie, so the forgery token of this
-// tab belongs to an ended session. The server refuses it with a 403.
-test("a 403 that refuses the forgery token ends the session like a 401", async () => {
-  setUnauthorizedHandler(session.clear)
-  session.set({ identity: ADMIN, csrf: "token-1" })
-  const result = await request("POST", "/api/accounts", { body: {} }, (async () => forgeryRefusal()) as typeof fetch)
-  assert.ok(!result.ok)
-  assert.equal(result.problem.status, 403)
-  assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
-})
-
-test("a 403 that refuses the forgery token after a newer login keeps the newer session", async () => {
-  setUnauthorizedHandler(session.clear)
-  session.set({ identity: ADMIN, csrf: "token-1" })
-  const held = heldFetch()
-  const late = request("POST", "/api/accounts", { body: {} }, held.send)
-  const bob = { identity: { id: "2", user: "bob", role: "viewer" as const }, csrf: "token-2" }
-  session.set(bob)
-  held.answer(forgeryRefusal())
-  await late
-  assert.deepEqual(session.state(), { kind: "active", session: bob })
-})
-
-test("the text option sends the string as it is, as plain text in UTF-8", async () => {
-  session.set({ identity: ADMIN, csrf: "token-1" })
-  const { calls, send } = stubFetch(() => new Response(null, { status: 204 }))
-  const text = '@ 300 IN TXT "café"\n'
-  await request("PUT", "/api/zones/a/import", { text }, send)
-  const headers = headersOf(calls[0])
-  assert.equal(headers.get("content-type"), "text/plain; charset=utf-8")
-  assert.equal(headers.get("x-csrf-token"), "token-1")
-  assert.equal(calls[0]?.init.body, text)
-})
-
-test("request has no call shape with both a body and a text", () => {
-  const { send } = stubFetch(() => new Response(null, { status: 204 }))
-  // The type refuses the two together. The call never runs.
-  const call = () =>
-    // @ts-expect-error: a request carries a JSON body or a text, never both.
-    request("PUT", "/api/zones/a/import", { text: "a", body: {} }, send)
-  assert.equal(typeof call, "function")
 })

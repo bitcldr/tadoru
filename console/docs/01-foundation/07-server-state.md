@@ -158,13 +158,17 @@ module-level singleton of the API, as now.
   `http://console.invalid`. A `Request` in Node needs a whole URL.
 - `throwOnError: false`.
 - A request interceptor sets `Accept: application/json` where the call set no `Accept`. On a
-  method other than `GET` and `HEAD`, it sets `x-csrf-token` from the session store. It keeps the
-  generation of the session store for the request, in a `WeakMap` keyed by the `Request`.
+  method other than `GET` and `HEAD`, it sets `x-csrf-token` from the session store, but only for
+  a request to the origin of the console. A call can name another base URL, and the token never
+  goes there. It keeps the generation of the session store for the call, in a `WeakMap` keyed by
+  the options of the call. The client gives the same options to both interceptors, so the key
+  holds where an interceptor gives a new `Request`. A call with no generation runs no handler.
 - A response interceptor runs the handler of `setUnauthorizedHandler` on a 401, and on a 403 of
   the type `/problems/forgery-token`. It reads the type from a clone of the answer. It gives the
   handler the generation of the request, so a late 401 never ends a newer session. A call that
   sets `ignoreUnauthorized` skips it, as now. The interceptor reads the flag from the options of
-  the call, through a typed wrapper of the options.
+  the call: `ignoreUnauthorized` travels in the `meta` option of the SDK, typed by extending the
+  `ClientMeta` interface of the generated client in `lib/api/client.ts`.
 - `If-Match`, `Idempotency-Key`, a text body and an `Accept` of another type are headers and
   options of the one call, set by its route function.
 
@@ -179,7 +183,8 @@ throws, as now.
   abort to give the network problem.
 - An answer that is not 2xx: `problemOf(error, response)` of `lib/api/problem.ts`. It reads the
   body that the client parsed, and the status and the content type of the answer, by the rules of
-  `toProblem` now.
+  `toProblem` now. An abort or a break while the client reads that body is `console/network`, so a 503 cut by
+  a deadline stays unknown.
 - A 2xx with the status 204, or with `Content-Length: 0`: the data is `undefined`. The client gives
   `{}` there, and the console gave `undefined` before. A 2xx with an empty body and no length
   still gives `{}`. No route of the server answers so, because the server sends the length of
@@ -451,7 +456,7 @@ count the generated files.
       (about 230)
 - [x] Teach the helpers of `tests/helpers.ts` a `Request`: `url`, `init`, `nextCall` and
       `followsSignal`, with `tests/helpers.test.ts`. No test of a page changes yet. (about 160)
-- [ ] Configure the client: the interceptors, `call`, `problemOf`, and the move of the session,
+- [x] Configure the client: the interceptors, `call`, `problemOf`, and the move of the session,
       setup, OpenAPI, health and info routes to the SDK. Rewrite `tests/lib/api/client.test.ts`.
       Its new cases are broken JSON on a 200 and an abort in the middle of the body.
       Two more are a 204 and a 401 of an old generation. (about 420)
