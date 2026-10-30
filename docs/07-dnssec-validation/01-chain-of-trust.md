@@ -877,13 +877,16 @@ target is a name that another route answers: a `[[forward]]`, a stub, or the ord
 from a forward. Such a reply proves nothing at the target, and the target is not its to answer.
 So where the route validates, `Policy::exit_of` finds the first name of the chain that another
 route answers, and `Forwarder::forward` judges the aliases before it alone, with `Chase::aliases`.
+A denial of the ordinary route at such a name counts too, NXDOMAIN or NODATA: a public resolver
+cannot see the zone behind a forward, so its proof is about the public tree. A forward's denial of
+a public name stays its own answer, as ADR-178 keeps it.
 Nothing of the reply goes in the cache. The answer keeps the aliases before that name alone, with
 NOERROR and no authority section, for every client, and `Answer::exit` marks the name.
 `DnsService::ask_elsewhere` follows the mark and gives the answer to `continue_chain`, which asks
 the target on its own route and joins the two halves (ADR-179). A mark that no route takes, under
-the policy in force, gives SERVFAIL. A zone of this server does not count as another route here, as in
-`continue_chain`. A question of type CNAME, ANY or RRSIG never starts it. With validation off the
-answer is the alias alone, as before.
+the policy in force, gives SERVFAIL. A zone of this server does not count as another route here,
+as in `continue_chain`. A question of type CNAME, ANY or RRSIG never starts it. With validation off
+the answer is the alias alone, as before.
 
 The transport is not part of any of this. `Chase` reads a parsed reply, and the upstream client
 parses every reply the same way, over UDP, TCP, DNS over TLS, HTTPS and QUIC. A reply that arrives
@@ -1658,12 +1661,17 @@ The order is the build order. Each line is one commit.
       chain of up to three links from a name of the ordinary route, through names of the ordinary
       route, a forward, a stub and a zone of this server, with each end, with and without
       signatures, for A, CNAME, ANY and RRSIG.
-- [ ] A denial of the ordinary route whose chain reaches a name of a forward or a stub starts the
+- [x] A denial of the ordinary route whose chain reaches a name of a forward or a stub starts the
       same chase (ADR-179 point 1). A public resolver that cannot see the private zone answers
-      NXDOMAIN or NODATA there, with a signed proof, and the client got that denial with AD. Both
-      forms are tested. The test `the_ordinary_routes_alias_answers_no_question_of_a_forward` runs
-      with validation off, so its counts stay. Its twin on a validating server asks the ordinary
-      route again on the second question, because the half that leaves is not cached.
+      NXDOMAIN or NODATA there, with a signed proof, and the client got that denial with AD. What
+      was built: `Policy::exit_of` takes NXDOMAIN, and NOERROR with a SOA, where the route that
+      answered is the ordinary one. `Forwarder::forward` keeps neither the aliases nor the denial.
+      A forward's denial of a public name stays the forward's answer. One test holds both forms: the
+      answer is the forward's target with AD. The test
+      `the_ordinary_routes_alias_answers_no_question_of_a_forward` runs with validation off, so
+      its counts stay as they were. Its twin on a validating server asks the ordinary route again
+      on the second question, because the half that leaves is not cached, and the target itself
+      reads the forward's part.
 - [ ] The final failure of a chase across routes is held for the client's own question for
       `failure_ttl` (ADR-179 point 4): a target that failed, a loop, a chain past the bound, with
       the joined data for a client with CD. The hold records the trust epoch of every route and the

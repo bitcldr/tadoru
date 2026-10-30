@@ -1330,6 +1330,11 @@ impl Policy {
     /// chase asks the target on its own route (`07-dnssec-validation/01-chain-of-trust.md`). The
     /// upstream proved nothing at the target, and the target is not its route's to answer.
     ///
+    /// The ordinary route's denial counts too: NXDOMAIN, or NODATA with its SOA. A public resolver
+    /// that follows an alias into the suffix of a forward or the apex of a stub cannot see the zone
+    /// there, so it denies a name that the other route answers, with a signed proof of the public
+    /// tree. A forward's denial of a public name stays the forward's answer (ADR-178).
+    ///
     /// `None` for a question for the alias itself or for every type, whose answer is the alias, and
     /// for an RRSIG question, which judges nothing. `None` too where the chain loops, runs past the
     /// bound or cannot be read: such an answer is judged whole, as before.
@@ -1342,14 +1347,16 @@ impl Policy {
         dnssec_ok: bool,
         answering: &RouteKind,
     ) -> Option<AliasExit> {
-        if rcode != Rcode::NOERROR
+        let denies = rcode == Rcode::NXDOMAIN
+            || authorities
+                .iter()
+                .any(|record| record.record_type() == RecordType::SOA);
+        if !matches!(rcode, Rcode::NOERROR | Rcode::NXDOMAIN)
             || matches!(
                 question.qtype,
                 RecordType::CNAME | RecordType::ANY | RecordType::RRSIG
             )
-            || authorities
-                .iter()
-                .any(|record| record.record_type() == RecordType::SOA)
+            || (denies && *answering != RouteKind::Ordinary)
         {
             return None;
         }
@@ -8280,9 +8287,10 @@ impl Forwarder {
         {
             Ok(reply) => {
                 let arrived = Instant::now();
-                // A chain that leaves this route with nothing at its end is judged as the aliases
-                // before the name of the other route, and nothing of it is kept: the pipeline asks
-                // that name on its own route (ADR-179). Only where this route validates, so a server
+                // A chain that leaves this route with nothing at its end, or with a denial of the
+                // ordinary route there, is judged as the aliases before the name of the other route,
+                // and nothing of it is kept, the denial included: the pipeline asks that name on its
+                // own route (ADR-179). Only where this route validates, so a server
                 // with validation off answers as before (ADR-042).
                 let exit = self
                     .validator
@@ -38459,7 +38467,15 @@ mod tests {
                 hold: Hold,
                 /// Whether each reply carries a client subnet option with a scope nobody asked for.
                 scoped: Arc<std::sync::atomic::AtomicBool>,
+                /// The response code and the authority section of the reply for a name and a type of
+                /// the table, where it is not NOERROR with none.
+                said: Arc<
+                    std::sync::Mutex<std::collections::HashMap<(Name<'static>, RecordType), Said>>,
+                >,
             }
+
+            /// A response code, and an authority section.
+            type Said = (Rcode, Vec<Record<'static>>);
 
             type Hold = Arc<
                 std::sync::Mutex<
@@ -38481,7 +38497,22 @@ mod tests {
                         silent: Arc::default(),
                         hold: Arc::default(),
                         scoped: Arc::default(),
+                        said: Arc::default(),
                     }
+                }
+
+                /// Answer the records of `owner` and `qtype` with `rcode` and `authorities`.
+                fn say(
+                    &self,
+                    owner: &str,
+                    qtype: RecordType,
+                    rcode: Rcode,
+                    authorities: Vec<Record<'static>>,
+                ) {
+                    self.said
+                        .lock()
+                        .unwrap()
+                        .insert((name(owner), qtype), (rcode, authorities));
                 }
 
                 /// Hold every reply for `owner` until the sender turns true, and ring the bell that
@@ -38600,6 +38631,12 @@ mod tests {
                     }
                     let mut reply = Message::response_to(query, 1232).into_owned();
                     reply.flags = reply.flags.with_authoritative(true);
+                    let said = {
+                        let said = self.said.lock().unwrap();
+                        said.get(&(question.name.clone(), question.qtype))
+                            .or_else(|| said.get(&(question.name.clone(), RecordType::CNAME)))
+                            .cloned()
+                    };
                     // An alias at the name answers every other type, as a server gives it.
                     let table = self.table.lock().unwrap();
                     let found = table
@@ -38607,13 +38644,15 @@ mod tests {
                         .or_else(|| table.get(&(question.name, RecordType::CNAME)));
                     match found {
                         Some(records) => {
-                            reply.answers = records
-                                .iter()
-                                .filter(|record| {
-                                    dnssec_ok || record.record_type() != RecordType::RRSIG
-                                })
-                                .cloned()
-                                .collect();
+                            let unsigned = |record: &&Record<'static>| {
+                                dnssec_ok || record.record_type() != RecordType::RRSIG
+                            };
+                            reply.answers = records.iter().filter(unsigned).cloned().collect();
+                            if let Some((rcode, authorities)) = said {
+                                reply.set_rcode(rcode);
+                                reply.authorities =
+                                    authorities.iter().filter(unsigned).cloned().collect();
+                            }
                         }
                         None => {
                             reply.set_rcode(Rcode::NXDOMAIN);
@@ -42415,14 +42454,77 @@ mod tests {
                     assert_eq!(dc.heard("alias.example", RecordType::A), 0);
                 }
 
+                /// The SOA of the root, which a denial of the public tree carries.
+                fn root_soa() -> Record<'static> {
+                    Record::new(
+                        Name::root(),
+                        Class::IN,
+                        Ttl::new(300).unwrap(),
+                        RData::Soa(dns_proto::Soa {
+                            mname: name("a.root.test"),
+                            rname: name("admin.root.test"),
+                            serial: 1,
+                            refresh: 3600,
+                            retry: 600,
+                            expire: 604_800,
+                            minimum: 300,
+                        }),
+                    )
+                }
+
+                /// A denial of the ordinary route at a name of the forward starts the same chase,
+                /// NXDOMAIN and NODATA alike: a public resolver that follows the alias cannot see
+                /// the zone behind the forward, and denies the target under the signed SOA of the
+                /// root. The answer is the forward's target, with AD. This is the validating
+                /// twin of `the_ordinary_routes_alias_answers_no_question_of_a_forward`, which runs
+                /// with validation off and keeps its counts. Here the half that leaves is not
+                /// cached, so the second question asks the ordinary route again, and a question for
+                /// the target itself reads the forward's part.
+                #[tokio::test]
+                async fn a_denial_of_the_ordinary_route_at_a_name_of_a_forward_is_chased() {
+                    for rcode in [Rcode::NXDOMAIN, Rcode::NOERROR] {
+                        let (root, public, dc, corp, example) = two_zones();
+                        public.put(alias_into_corp(&example));
+                        public.say(
+                            "alias.example",
+                            RecordType::CNAME,
+                            rcode,
+                            root.sign(vec![root_soa()]),
+                        );
+                        dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+                        let service = forward_over(&root, &public, &dc).await;
+                        let want = [RData::Cname(name("www.corp.test")), RData::A(GOOD)];
+                        for round in 1..=2 {
+                            let answer = answer_from(&service, &alias_query()).await;
+                            let label = format!("{rcode} round {round}");
+                            assert_eq!(answer.rcode(), Rcode::NOERROR, "{label}");
+                            assert_eq!(data_of(&answer), want, "{label}");
+                            assert!(answer.flags.authentic_data(), "{label}");
+                            assert_eq!(
+                                public.heard("alias.example", RecordType::A),
+                                round,
+                                "{label}"
+                            );
+                        }
+                        let www =
+                            query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                        assert_eq!(
+                            data_of(&answer_from(&service, &www).await),
+                            [RData::A(GOOD)]
+                        );
+                        assert_eq!(dc.heard("www.corp.test", RecordType::A), 1, "{rcode}");
+                        assert_eq!(public.heard("www.corp.test", RecordType::A), 0, "{rcode}");
+                    }
+                }
+
                 /// The rule of an alias alone over every chain of up to three links from a name of
                 /// the ordinary route, through names of the ordinary route, a forward, a stub and a
                 /// zone of this server, with every end, each with and without signatures, and four
-                /// types. It names a target exactly where the answer is NOERROR with no SOA and
-                /// nothing at the end, the question is for an address, and a name of the forward or
-                /// the stub is on the chain; the target is the first such name, and the aliases
-                /// before it are kept with their signatures. A zone of this server is never a
-                /// crossing out of the ordinary route.
+                /// types. It names a target exactly where the chain holds nothing at its end, alone
+                /// or under a denial of the ordinary route, the question is for an address, and a
+                /// name of the forward or the stub is on the chain; the target is the first such
+                /// name, and the aliases before it are kept with their signatures. A zone of this
+                /// server is never a crossing out of the ordinary route.
                 #[tokio::test]
                 async fn the_rule_of_an_alias_alone_holds_over_every_short_chain() {
                     let root = Signed::around_now(".");
@@ -42515,7 +42617,7 @@ mod tests {
                                     &RouteKind::Ordinary,
                                 );
                                 let first = chain.iter().position(|at| pool[*at].1);
-                                let applies = end == "alone" && qtype == RecordType::A;
+                                let applies = end != "answered" && qtype == RecordType::A;
                                 let case = format!("{chain:?} {end} {signed} {qtype}");
                                 match (applies, first) {
                                     (true, Some(cut)) => {
@@ -42557,7 +42659,7 @@ mod tests {
                     );
                     assert_eq!(found, None);
                     // Out of the forward, the ordinary route is the other route, and the forward's
-                    // own names are not.
+                    // own names are not. A forward's denial of a public name is its own answer.
                     let question = Question {
                         name: name("q.corp.test"),
                         qtype: RecordType::A,
@@ -42575,6 +42677,15 @@ mod tests {
                             &forward,
                         );
                         assert_eq!(found.is_some(), want, "{target}");
+                        let found = policy.exit_of(
+                            &records,
+                            &[],
+                            Rcode::NXDOMAIN,
+                            &question,
+                            true,
+                            &forward,
+                        );
+                        assert_eq!(found, None, "{target} denied");
                     }
                 }
             }

@@ -993,7 +993,8 @@ forward does not change that. A signature proves who wrote the alias, not that i
 [When something is refused](troubleshooting.md) has the refusal.
 
 A public resolver cannot see the names behind your forward, so it can answer such an alias with
-nothing at its target. Where the server validates, it then asks the forward for the target itself,
+nothing at its target, or say that the target does not exist. Where the server validates, it then
+asks the forward for the target itself,
 and the answer holds both. It carries the AD bit only where the alias and the target are both
 signed and proven. With `dnssec_validation = false`, and for an alias that a forward with
 `dnssec = "insecure"` gives, the answer is the alias alone, and the client asks for the target.
