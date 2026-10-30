@@ -145,6 +145,16 @@ DO bit with it, so the answer comes back unsigned and the caller cannot tell.
 That is a silent downgrade of the one request that asked not to be downgraded,
 and RFC 6891 section 6.2.2 says not to fall back when DNSSEC is required.
 
+**Never for a query that carries a client subnet option either.** RFC 6891
+section 6.2.2 says the same of "any future option using EDNS". The refusal of
+such a query stands, and the walk asks the question again without the option
+(`05-recursive-resolver/08-ecs.md`). One predicate, `edns_required`, holds the
+four cases: DO, validation, a client subnet option and an encrypted transport.
+
+The RFC words this as a server that "does not support EDNS(0)". Section 7 says
+such a responder answers FORMERR with no OPT record. That NOTIMP with no OPT
+record counts too is this server's choice.
+
 **Never where this server validates.** Phase 07 sends DO on every query then, so
 no query falls back. A refusal of EDNS is a failed attempt, `EdnsRefused`, and
 the next server or upstream is asked. One forged FORMERR from off the path is
@@ -448,10 +458,19 @@ queued behind a close and a resend whose new connection failed counted wrongly.
       the pipeline's job and stay with phase 01's response template.
 - [x] Wire `Request` into the pipeline, so the DO and CD bits reach the resolver
       from a real query rather than from a test.
+- [x] One predicate says where a query must keep its OPT record:
+      `UpstreamClient::edns_required`. This client validates, the request has DO, it carries a
+      client subnet option, or the transport is encrypted. It gates the retry without the record
+      and the resolution's list of addresses that refused it. A query with a client subnet option
+      was asked again without the record, and so without the option. Now the refusal stands, and
+      the walk asks the question again without the option, as it does after REFUSED, and marks
+      the server only where that question answered (`05-recursive-resolver/08-ecs.md`). Split from
+      the line below on 2026-10-30, after the plan pass.
 - [ ] Remember which upstreams are EDNS-blind. Today every query to one pays two
       round trips, because nothing records that the first one failed. A bounded
       cache per address and transport, expiring, would pay it once. Found by
-      review; it needs the failure state from `03-negative-caching.md`.
+      review. The key is the address and the transport, with a life of its own,
+      not the rest of `05-latency-based-selection.md`.
 - [x] `Request::from_query` accepts a message the pipeline should already have
       rejected: several questions, a response, an opcode we do not serve, an
       EDNS version above zero. Decided: it documents the caller's obligation and

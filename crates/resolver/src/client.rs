@@ -522,6 +522,20 @@ impl UpstreamClient {
         self.dnssec
     }
 
+    /// Whether a query of `request` over `protocol` must keep its OPT record: this client
+    /// validates, the request asks for DNSSEC, it carries a client subnet option, or the transport
+    /// is encrypted and pads inside the record. RFC 6891 section 6.2.2: where DNSSEC or an option
+    /// using EDNS is required, no fallback should be performed. One predicate gates the retry
+    /// without the record and every read and write of what an address refused, so no path drops
+    /// the record on its own. The client subnet option was the gap: a query that carried one was
+    /// asked again without it. Found by the plan pass.
+    pub fn edns_required(&self, request: &Request<'_>, protocol: UpstreamProtocol) -> bool {
+        self.dnssec
+            || request.dnssec_ok
+            || request.client_subnet.is_some()
+            || protocol.is_encrypted()
+    }
+
     /// Keep every query socket off the ports `excluded` names (RFC 5452 section 9.2). Where the
     /// list is empty, the kernel picks as before.
     pub fn with_excluded_ports(mut self, excluded: &[std::ops::RangeInclusive<u16>]) -> Self {
@@ -902,11 +916,13 @@ impl UpstreamClient {
         // Never for an encrypted upstream either. A query without EDNS has no OPT record to hold
         // the padding of the encrypted transports, so the refusal is a failure of that upstream
         // (`08-encrypted-transports/04-encrypted-forwarders.md`).
-        if sending.edns && (sending.dnssec || protocol.is_encrypted()) && refuses_edns(&spent.reply)
-        {
+        //
+        // Never for a query with a client subnet option, which the retry would drop with the
+        // record. The refusal stands as it came, as it does for a query with DO.
+        if sending.edns && refuses_edns(&spent.reply) && self.edns_required(request, protocol) {
             return Exchange::new(spent.queries, refused_by(spent.reply, sending, target));
         }
-        if sending.edns && !request.dnssec_ok && refuses_edns(&spent.reply) {
+        if sending.edns && refuses_edns(&spent.reply) {
             counter!(EDNS_FALLBACKS, "protocol" => protocol.label()).increment(1);
             let plain = Sending {
                 edns: false,
@@ -2749,6 +2765,80 @@ mod tests {
             asked.load(Ordering::Relaxed),
             1,
             "a DNSSEC query was retried without its DO bit"
+        );
+    }
+
+    /// A request that needs its OPT record keeps it: one with DO, one with a client subnet option,
+    /// and any request of a validating client. The server refuses the record, and the refusal
+    /// stands, with one query asked. The control, a plain request, is asked again without the
+    /// record and answered. Break: leave the client subnet option out of `edns_required`, and its
+    /// request is asked again without the option.
+    #[tokio::test]
+    async fn a_request_that_needs_its_opt_record_keeps_it() {
+        let upstream = FakeUpstream::bind().await;
+        let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let recorder = Arc::clone(&seen);
+        let socket = Arc::clone(&upstream.socket);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                recorder.lock().unwrap().push(query.edns.is_some());
+                let bytes = match query.edns.is_some() {
+                    true => {
+                        let mut reply = Message::response_to(&query, 512).into_owned();
+                        reply.edns = None;
+                        reply.set_rcode(Rcode::FORMERR);
+                        encode(&reply)
+                    }
+                    false => encode(&answer_with(&query, REAL)),
+                };
+                let _ = socket.send_to(&bytes, from).await;
+            }
+        });
+        let subnet = dns_proto::ClientSubnet::new("192.0.2.0".parse().unwrap(), 24);
+        let cases = [
+            (
+                "dnssec ok",
+                Request {
+                    dnssec_ok: true,
+                    ..Request::new(question())
+                },
+                false,
+            ),
+            (
+                "client subnet",
+                Request {
+                    client_subnet: Some(subnet),
+                    ..Request::new(question())
+                },
+                false,
+            ),
+            ("validating", Request::new(question()), true),
+        ];
+        for (case, request, validating) in cases {
+            seen.lock().unwrap().clear();
+            let outcome = UpstreamClient::new()
+                .with_dnssec(validating)
+                .resolve(&request, &upstream.upstream())
+                .await;
+            match outcome {
+                Ok(reply) => assert_eq!(reply.rcode(), Rcode::FORMERR, "{case}"),
+                Err(error) => assert_eq!(error.label(), "edns_refused", "{case}"),
+            }
+            assert_eq!(*seen.lock().unwrap(), [true], "{case}");
+        }
+
+        seen.lock().unwrap().clear();
+        let answer = UpstreamClient::new()
+            .resolve(&Request::new(question()), &upstream.upstream())
+            .await
+            .expect("the plain retry answers");
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [true, false],
+            "the control falls back"
         );
     }
 
