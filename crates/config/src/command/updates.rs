@@ -585,6 +585,9 @@ fn refused_by_policy(
 pub(super) enum Writing<'a> {
     Command(&'a Command),
     RecordChange,
+    /// A `SerialMove`, before its row: its zone is published stopped by its wait, which the
+    /// move lifts, so the stop of the wait holds no repair back (ADR-194).
+    SerialMove,
 }
 
 impl Writing<'_> {
@@ -598,7 +601,7 @@ impl Writing<'_> {
     ) -> bool {
         match self {
             Writing::Command(command) => refused_by_policy(applying, zone, command, table),
-            Writing::RecordChange => false,
+            Writing::RecordChange | Writing::SerialMove => false,
         }
     }
 
@@ -607,7 +610,7 @@ impl Writing<'_> {
     fn recorded(self, control: &state::ControlStore) -> Result<bool, state::StoreError> {
         match self {
             Writing::Command(command) => control.get(&command.id).map(|row| row.is_some()),
-            Writing::RecordChange => Ok(false),
+            Writing::RecordChange | Writing::SerialMove => Ok(false),
         }
     }
 }
@@ -1946,6 +1949,41 @@ impl ConfigManager {
         Ok(out)
     }
 
+    /// Zone `id` as the files of revision `revision` and its journal give it now, read as the held
+    /// zones of an update are read, and nothing written: the candidate of a `SerialMove` whose
+    /// wait is older than the head or the revision of the zone (Q8 of the plan pass of task 8).
+    /// The reason where the files or the journal do not read, or the journal stops the zone.
+    pub(super) fn zone_as_read(
+        &self,
+        id: &zone::ZoneId,
+        revision: u64,
+    ) -> Result<zone::Zone, String> {
+        let record = self
+            .recorded_generation(revision)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("revision {revision} has no record"))?;
+        let directory = self.generations.directory(revision);
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        let files = self
+            .zone_files_in(&record, id)
+            .map_err(|error| error.to_string())?;
+        let at_files = crate::zones::zone_of(&directory, &files, id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("revision {revision} holds no zone {id}"))?;
+        match self.replay_one(
+            &zones_dir,
+            &at_files,
+            ZoneRecord::in_generation(&record, id),
+            revision,
+            ReadFor::Generation,
+        ) {
+            Ok(one) => Ok(one.replayed_zone().unwrap_or(at_files)),
+            Err(Stop::Failed(reason) | Stop::Journal(reason) | Stop::Differs(reason)) => {
+                Err(reason)
+            }
+        }
+    }
+
     /// The snapshot of the running revision with the journal of each zone replayed onto it, for
     /// the start (`09-authoritative-zones/05-dynamic-updates.md`). The start serves what the
     /// journal holds, and an update is answered once its transaction is there, so a zone without
@@ -2870,7 +2908,9 @@ impl ConfigManager {
         // (ADR-194). A candidate past the bound stops its zone as the other stops of the start do.
         // A zone whose serial moves past its row waits for its `SerialMove`, stopped, and keeps
         // its head. Nothing is written yet.
-        let gate = self.judge_start(&snapshot, &replayed.stopped, &replayed.frozen);
+        let gate = self.judge_start(&snapshot, &replayed.stopped, &replayed.frozen, &|id| {
+            replayed.head_of(id)
+        });
         replayed.stopped.extend(gate.stops.iter().cloned());
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
         // journal, which can hold an answered update that they lack, or take away a record that
@@ -4202,11 +4242,17 @@ impl ConfigManager {
         })?;
         // A frozen zone takes no update, so it makes no journal again either: a journal made
         // again would hold no freeze, and would thaw the zone without a thaw.
+        // The stop of a zone that waits for its `SerialMove` is the move's own, which it lifts. Any
+        // other stop holds the remake back, for a move too (R-W8A-002).
+        let own = matches!(writing, Writing::SerialMove)
+            && held.stopped().is_some()
+            && self.witness_wait_of(id).as_deref() == held.stopped();
+        let stopped = held.stopped().is_some() && !own;
         if writing.refused(
             applying,
             held,
             published.server.zone_defaults().query_from(),
-        ) || held.stopped().is_some()
+        ) || stopped
             || held.frozen().is_some()
             || matches!(self.head(id), Some(Head::Unsettled { .. }))
         {
