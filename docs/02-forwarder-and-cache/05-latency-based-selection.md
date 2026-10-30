@@ -103,6 +103,8 @@ With three upstreams configured and the defaults, one query goes to one place:
 | Ordinary query               | One, the fastest, about 90 percent of them |
 | Exploration                  | One, a slower one, about 10 percent        |
 | The chosen upstream fails    | A second, after the first attempt gave up  |
+| The fastest upstream rests   | One of the others, and the one at rest last |
+| Every upstream rests         | None, or one probe at the end of a rest     |
 | Concurrent forwarding, if on | Two at once, every query                   |
 
 The difference between the last two rows is the whole argument below. The retry
@@ -135,11 +137,16 @@ while it rests it is asked after the others.
 - **How it ends.** At the end of the rest, one resolution claims the probe, which is the same
   `. NS`. The claim keeps the level, and it holds the upstream for the attempt timeout and a second
   or two. A probe that was sent and heard nothing doubles the rest: 120, then 240, then 300
-  seconds, and 300 after that. A probe that was cancelled, or that sent nothing, settles nothing,
-  and the next resolution claims the upstream once the claim runs out. An attempt that was in
-  flight when the rest began, or that reached the upstream some other way, is not the probe, and
-  its silence changes nothing. A reply of any kind, from the probe or from any other attempt, ends
-  the rest and the suspicion.
+  seconds, and 300 after that. A probe that was sent and cut short by the deadline settles
+  nothing, and the next resolution claims the upstream once the claim runs out. A probe that was
+  cancelled, or that could not be sent because the budget, the sockets or the deadline of its
+  resolution kept it back, settles nothing either, and it gives its claims back at once, that of
+  the upstream and that of the route, so the next resolution sends the probe. Where the route is
+  at rest, the question of a probe that could not be sent fails with that cause, such as
+  `no_sockets_left`, not with `resting`: the cause is this machine's, not the route's
+  (R-UF2-001). An attempt that was in flight when the rest began, or that
+  reached the upstream some other way, is not the probe, and its silence changes nothing. A reply
+  of any kind, from the probe or from any other attempt, ends the rest and the suspicion.
 - **The key.** The rest is per configured destination of one route, beside its average, and it is
   kept and dropped with it on a reload. Two routes that list one address keep two rests. The
   question is not in the key: with it, a dead upstream keeps its explore share, because each new
@@ -171,6 +178,15 @@ How the order reads it:
   route with one upstream is such a route whenever its upstream rests. The maintainer chose this
   on 2026-10-30, over asking every upstream anyway, because a dead upstream otherwise cost a
   timeout on each new question.
+- `resting` is SERVFAIL with no failure entry and no hold-off of the client's prefix. The rest is
+  the cached failure, keyed by the destination, and an entry for the question would outlive a
+  probe that answers by up to `failure_ttl`. A question with stale data behind it gets the stale
+  answer, and the failed refresh writes the recheck entry of ADR-038, as any refresh that failed
+  does.
+- The move to an upstream with an open connection, after a socket budget ran out, follows the order
+  from where the attempt stands, and the attempts after it go on from where it moved to. The numbers
+  of the list took a resting upstream ahead of one that answers, found by the plan pass. Going on
+  from the number of the attempt asked the moved-to upstream twice, found by review (R-UF-002).
 
 These are Tadoru's rules. RFC 9520 section 3.2 asks a resolver to cache resolution failures and
 leaves the key to the implementation. Its own example keys an unresponsive server by its address
@@ -335,8 +351,10 @@ cost us a socket and a task. It is already paid for, which is a different thing.
       an info line. Each names the route (`ordinary` or the suffix of a `[[forward]]`), the
       address and the transport. `dns_upstream_suspects_total` and `dns_upstream_rests_total` count
       them by the same three labels, every failed probe at the cap as well (R-UFA-003).
-- [ ] The order reads the rest: the upstreams at rest go after the others. A route whose every
-      upstream rests sends one probe, and its other questions fail at once.
+- [x] The order reads the rest: the upstreams at rest go after the others. A suspect upstream,
+      or one whose rest is over, gets the server's own probe, `. NS`, before the client's question.
+      A route whose every upstream rests sends that probe alone, and its other questions fail at
+      once. `UpstreamHealth::order`, `Resolution::probe` and `UpstreamError::Resting`.
 - [ ] `/api/health` names the upstreams at rest and when each rest ends. It needs `crates/api`.
 
 - [x] `UpstreamHealth` in `resolver`, one rolling average per address and

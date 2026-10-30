@@ -152,6 +152,11 @@ pub enum UpstreamError {
         reason: &'static str,
     },
 
+    /// Every upstream of the route rests after it answered nothing, and its probe is out or not
+    /// yet due, so nothing was asked (`02-forwarder-and-cache/05-latency-based-selection.md`).
+    #[error("every upstream rests after answering nothing, so none was asked")]
+    Resting,
+
     /// The whole-resolution deadline was spent before any attempt could run.
     /// Distinct from a timeout, which is one attempt running out of time.
     #[error("the {deadline:?} resolution deadline was spent before any attempt")]
@@ -181,6 +186,7 @@ impl UpstreamError {
             Self::NoAddresses => "no_addresses",
             Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::DeadlineSpent { .. } => "deadline_spent",
+            Self::Resting => "resting",
             Self::EdnsRefused { .. } => "edns_refused",
             Self::Bounded { .. } => "bounded",
             Self::Handshake { .. } => "handshake",
@@ -227,6 +233,7 @@ impl UpstreamError {
             },
             Self::NoTransport { protocol } => Self::NoTransport { protocol },
             Self::NoAddresses => Self::NoAddresses,
+            Self::Resting => Self::Resting,
             Self::NoSocketsLeft { limit } => Self::NoSocketsLeft { limit: *limit },
             Self::EdnsRefused { address } => Self::EdnsRefused { address: *address },
             Self::Bounded {
