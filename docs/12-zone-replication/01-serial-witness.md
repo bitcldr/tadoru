@@ -1627,7 +1627,7 @@ sees. Its line says so with "(ADR-194)".
         each query of the prune names it, so a finished move goes 7 days after it finishes, as an
         update does. `Journal::encode` checks and encodes a group, `Journal::append_encoded`
         writes it, and `Journal::append` is the two for one frame.
-- [ ] 8b. `config`: the serve gate at the start, and the waits.
+- [x] 8b. `config`: the serve gate at the start, and the waits.
       - The judgment of each zone after the replay: `Ahead` rows in one batch before the publish,
         and a failed write refuses the start. `MovePast` gives a wait, `Move` or `Frozen`. A
         candidate past the bound stops. A zone that another stop holds is not judged (W8-006).
@@ -1639,6 +1639,16 @@ sees. Its line says so with "(ADR-194)".
         start, a frozen zone behind its row queues no move, another stop holds the judgment, a
         marked store gives `other.test` its row (RW7-001), a freeze refuses a waiting zone, and the
         prune of a journal leaves a waiting zone held (R-W8A-010).
+      - What it built, beyond the line. The gate judges inside `replay_and_publish`, before the
+        stops take the records of the zones and before the checks across the files, so its stops
+        count in those checks. It writes the rows of `Ahead` after the checks and the seed, before
+        the publish. A zone with no row while the seed is owed is the seed's. The waits live with
+        the witness that the manager holds, each with the zones that the replay or the generation
+        built and the revision. `keep_stops` keeps each wait through a generation and takes its
+        candidate from that generation. A zone that a generation deletes loses its wait. Until
+        task 9, a generation of the reconcile of the start can publish a zone of a marked store
+        unjudged before the replay. The test of the first fault turns its second half here, and
+        its first half holds `lab.test` stopped by its wait, until task 8d moves it.
 - [ ] 8c. `config`: `Payload::SerialMove`, its checks, its lift and its wake.
       - Under one hold of the lock: the owed result first, the stop checks before and after the
         repair of a missing journal, so no stopped zone gets a journal made again (R-W8A-002), the
