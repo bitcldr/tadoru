@@ -8878,6 +8878,15 @@ impl Forwarder {
                 if matches!(error, resolver::UpstreamError::Unwalkable { .. }) {
                     return Answer::unwalkable();
                 }
+                // Every upstream of this route rests, so nothing was asked. SERVFAIL, and nothing
+                // else: the rest is the cached failure, keyed by the destination as RFC 9520
+                // section 3.2 allows, and an entry for the question would outlive a probe that
+                // answers. No prefix is held off, because no client caused it. Stale data behind
+                // the question still answers, as for any refresh that failed
+                // (`02-forwarder-and-cache/05-latency-based-selection.md`).
+                if matches!(error, resolver::UpstreamError::Resting) {
+                    return Answer::code(Rcode::SERVFAIL);
+                }
                 let mut answer = Answer::code(Rcode::SERVFAIL);
                 // A full socket budget and a deadline spent before any attempt are this server's
                 // own, and say nothing about the upstreams. Caching one answered every client

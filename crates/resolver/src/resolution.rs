@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use crate::allowance::{Allowance, BoundStep, Budget, Ceiling};
 use crate::client::{Exchange, Sends, UpstreamClient};
 use crate::error::UpstreamError;
-use crate::health::{Heard, UpstreamHealth};
+use crate::health::{Heard, Probe, UpstreamHealth};
 use crate::request::Request;
 use crate::telemetry::{UPSTREAM_REJECTIONS, UPSTREAM_RETRIES};
 use crate::upstream::Upstream;
@@ -100,6 +100,38 @@ fn heard_from(outcome: &Exchange, full: bool) -> Option<Heard> {
         Ok(_) => Some(Heard::Reply),
         Err(UpstreamError::TimedOut { .. }) if full => Some(Heard::Silence(None)),
         Err(_) => None,
+    }
+}
+
+/// The claims of one probe, given back where it is dropped before it was kept: a probe that was
+/// cancelled, or that could not be sent (R-UF2-001).
+struct Claimed<'a> {
+    health: &'a UpstreamHealth,
+    probe: Probe,
+    kept: bool,
+}
+
+impl<'a> Claimed<'a> {
+    fn new(health: &'a UpstreamHealth, probe: Probe) -> Self {
+        Self {
+            health,
+            probe,
+            kept: false,
+        }
+    }
+
+    /// Keep the claims: the probe was sent. Answers the health, to settle the rest in.
+    fn keep(mut self) -> &'a UpstreamHealth {
+        self.kept = true;
+        self.health
+    }
+}
+
+impl Drop for Claimed<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.health.release(self.probe);
+        }
     }
 }
 
@@ -222,6 +254,76 @@ impl Resolution {
             .await
     }
 
+    /// Send the server's own probe, `. NS`, to the upstream `claimed` holds, and settle its rest by
+    /// what came back (`05-latency-based-selection.md`).
+    ///
+    /// The question is the server's, so no client chooses it. It goes over the route's transport,
+    /// with the route's EDNS and DNSSEC bits, within what is left of the deadline. A reply of any
+    /// kind ends the rest or the suspicion. Silence for a whole timeout starts a rest or lengthens
+    /// one, and silence for less settles nothing, so the claim runs out and the next resolution
+    /// asks again (R-UFA-002). It spends from `budget` where there is one, as any query of the
+    /// resolution does.
+    ///
+    /// A probe that could not be sent, because the budget, the sockets or the deadline of this
+    /// resolution kept it back, gives its claims back and answers why. That is this machine's
+    /// cause, and the question says so rather than `resting`. A probe that is cancelled gives its
+    /// claims back too (R-UF2-001).
+    async fn probe(
+        &self,
+        claimed: Claimed<'_>,
+        upstreams: &[Upstream],
+        budget: Option<&Budget>,
+        started: Instant,
+        until: Option<Instant>,
+    ) -> Result<(), UpstreamError> {
+        let probe = claimed.probe;
+        let (upstream, address) = upstreams
+            .get(probe.upstream)
+            .and_then(|upstream| Some((upstream, upstream.addresses().first()?)))
+            .ok_or(UpstreamError::NoAddresses)?;
+        let left = self
+            .remaining(started, until)
+            .ok_or(UpstreamError::DeadlineSpent {
+                deadline: self.policy.deadline,
+            })?;
+        let full = left >= self.client.timeout();
+        let deadline = Instant::now() + left.min(self.client.timeout());
+        let question = Request::new(dns_proto::Question {
+            name: dns_proto::Name::root(),
+            qtype: dns_proto::RecordType::NS,
+            qclass: dns_proto::Class::IN,
+        });
+        let sends = match budget {
+            Some(budget) => Sends::within(Allowance::FULL).spending(budget),
+            None => Sends::within(Allowance::FULL),
+        };
+        let outcome = self
+            .client
+            .resolve_within(&question, upstream, deadline, &sends)
+            .await;
+        let heard = match (heard_from(&outcome, full), outcome.reply) {
+            (Some(Heard::Silence(None)), _) => Heard::Silence(Some(probe)),
+            (Some(heard), _) => heard,
+            // Nothing left this machine, so the upstream was not asked.
+            (None, Err(error)) if outcome.used.total() == 0 => return Err(error),
+            // Sent, and cut short or failed in a way that says nothing of the upstream. The claim
+            // holds for its lease, so a dead upstream is not probed on every question.
+            (None, _) => {
+                claimed.keep();
+                return Ok(());
+            }
+        };
+        let health = claimed.keep();
+        health.heard(
+            probe.upstream,
+            address.socket(),
+            upstream.protocol().label(),
+            heard,
+            Instant::now(),
+        );
+        Ok(())
+    }
+
     /// [`Resolution::resolve_spending`], ending at `until` at the latest where there is one.
     async fn resolve_within(
         &self,
@@ -236,14 +338,42 @@ impl Resolution {
         }
 
         let started = Instant::now();
-        // Where the first attempt goes, chosen once. The attempts after it walk
-        // on from there, so a retry still reaches everybody and still starts
-        // somewhere other than the attempt that just failed.
+        // The order of the attempts, chosen once: the upstreams that do not rest, the first of them
+        // by the latency choice, then the ones at rest. The attempts walk on through it, so a retry
+        // still reaches everybody and still starts somewhere other than the attempt that just
+        // failed.
         //
         // Once, and not once per attempt: choosing is a decision with a share
         // attached, and asking twice for one query spends two turns of that
         // share on a query that only takes one of the answers.
-        let first = health.choose(upstreams);
+        //
+        // Every upstream of the route rests and its probe is out, or not due: nothing is asked,
+        // and the question fails at once (`05-latency-based-selection.md`).
+        let Some(mut order) = health.order(upstreams, started, Some(self.client.timeout())) else {
+            return Err(UpstreamError::Resting);
+        };
+        // A suspect upstream, or one whose rest is over, gets the server's own probe first, and the
+        // order is read again after it, with no second claim. A client question never settles a
+        // rest, so no client chooses which upstream rests (R-UFA-001). A probe that could not be
+        // sent gave its claims back, and where the route is at rest its cause is the answer: the
+        // budget, the sockets or the deadline of this machine, not `resting` (R-UF2-001).
+        if let Some(probe) = order.probe.take() {
+            let sent = self
+                .probe(
+                    Claimed::new(health, probe),
+                    upstreams,
+                    budget,
+                    started,
+                    until,
+                )
+                .await;
+            order = match (health.order(upstreams, Instant::now(), None), sent) {
+                (Some(after), _) => after,
+                (None, Err(error)) => return Err(error),
+                (None, Ok(())) => return Err(UpstreamError::Resting),
+            };
+        }
+        let ordered = order.upstreams.len().max(1);
         let mut last = None;
         // The best of the failure replies seen so far, kept so a run where
         // every upstream fails still answers with a real response code.
@@ -265,7 +395,7 @@ impl Resolution {
         let mut backoff = self.policy.backoff;
         // Where the next attempt goes instead of the turn order, with the turn of its address,
         // after a connect found no socket left (`08-encrypted-transports/04-encrypted-forwarders.md`).
-        let mut moved: Option<(usize, usize)> = None;
+        let mut moved: Option<usize> = None;
 
         // At least one attempt per upstream, whatever the retry count says. A
         // list of four upstreams and a count of two would otherwise leave the
@@ -274,6 +404,11 @@ impl Resolution {
         // wall time, and the allowance of each address still bounds what
         // any one server receives.
         let attempts = self.attempts(upstreams.len());
+        // Where the next attempt stands in the order, counted on past its end so the turns of the
+        // addresses follow it. A move to an open connection puts it there, and the attempts after
+        // the move go on from it. They started again from the number of the attempt, which asked
+        // the moved-to upstream twice and skipped the next one (R-UF-002).
+        let mut cursor = 0usize;
 
         for attempt in 0..attempts {
             // A retry goes somewhere else. Asking the address that just failed
@@ -283,10 +418,11 @@ impl Resolution {
             // retrying an upstream without moving to its other address asks the
             // dead machine again.
             let moving = moved.is_some();
-            let (chosen, turn) = moved.take().unwrap_or((
-                (first + attempt) % upstreams.len(),
-                attempt / upstreams.len(),
-            ));
+            let place = moved.take().unwrap_or(cursor);
+            cursor = place + 1;
+            let at = place % ordered;
+            let turn = place / ordered;
+            let chosen = order.upstreams.get(at).copied().unwrap_or(0);
             let upstream = &upstreams[chosen];
             // Which of this upstream's addresses the rotation lands on, so the
             // measurement goes against the machine that was actually asked.
@@ -505,13 +641,19 @@ impl Resolution {
                 // socket, so the next attempt goes to the first such upstream after this one in
                 // the turn order, with no backoff. The move counts as an attempt, so the bound
                 // on attempts stays the same.
+                // The search follows the order from where this attempt stands, so it reaches an
+                // upstream at rest only after every other one. The numbers of the list took a
+                // resting upstream ahead of one that answers. Found by the plan pass.
                 Err(error @ UpstreamError::NoSocketsLeft { .. }) => {
-                    let next = (1..upstreams.len())
-                        .map(|step| (chosen + step) % upstreams.len())
-                        .find(|&index| self.client.is_connected(&upstreams[index].rotated(turn)));
+                    let next = (1..ordered).map(|step| place + step).find(|next| {
+                        order.upstreams.get(next % ordered).is_some_and(|&index| {
+                            self.client
+                                .is_connected(&upstreams[index].rotated(next / ordered))
+                        })
+                    });
                     match next {
-                        Some(index) => {
-                            moved = Some((index, turn));
+                        Some(next) => {
+                            moved = Some(next);
                             last = Some(error);
                         }
                         None => return Err(error),
@@ -581,6 +723,9 @@ pub(crate) mod tests {
         Broken(Broken),
         /// The same shape under another response code, one that is not a failure code.
         Coded(Rcode, Broken),
+        /// Say nothing to a question for a name under `blackhole.`, and answer this address to any
+        /// other: an upstream in front of a zone whose servers drop queries.
+        SilentUnderBlackhole([u8; 4]),
     }
 
     /// The shapes of an answer whose alias chain cannot be walked, each with its readable twin.
@@ -631,6 +776,8 @@ pub(crate) mod tests {
         // The address is read by tests that build a multi-address upstream.
         address: SocketAddr,
         asked: Arc<AtomicUsize>,
+        /// The questions of type NS, which is the server's own probe in these tests.
+        probed: Arc<AtomicUsize>,
     }
 
     impl Counting {
@@ -638,7 +785,9 @@ pub(crate) mod tests {
             let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let address = socket.local_addr().unwrap();
             let asked = Arc::new(AtomicUsize::new(0));
+            let probed = Arc::new(AtomicUsize::new(0));
             let counter = Arc::clone(&asked);
+            let probes = Arc::clone(&probed);
             tokio::spawn(async move {
                 let mut buffer = vec![0u8; 4096];
                 loop {
@@ -647,12 +796,17 @@ pub(crate) mod tests {
                     };
                     counter.fetch_add(1, Ordering::Relaxed);
                     let query = Message::parse(&buffer[..len]).unwrap();
+                    if query.questions[0].qtype == RecordType::NS {
+                        probes.fetch_add(1, Ordering::Relaxed);
+                    }
                     let mut reply = Message::response_to(&query, 1232).into_owned();
                     if let Reply::Slow { delay, .. } = answer {
                         tokio::time::sleep(delay).await;
                     }
+                    let blackholed = query.questions[0].name.to_string().ends_with("blackhole.");
                     match answer {
                         Reply::Silence => continue,
+                        Reply::SilentUnderBlackhole(_) if blackholed => continue,
                         Reply::Code(code) => reply.set_rcode(code),
                         Reply::Broken(shape) => {
                             reply.set_rcode(Rcode::NOERROR);
@@ -662,7 +816,9 @@ pub(crate) mod tests {
                             reply.set_rcode(code);
                             reply.answers = shape.records(&query.questions[0].name);
                         }
-                        Reply::Address(address) | Reply::Slow { address, .. } => {
+                        Reply::Address(address)
+                        | Reply::Slow { address, .. }
+                        | Reply::SilentUnderBlackhole(address) => {
                             reply.set_rcode(Rcode::NOERROR);
                             reply.answers.push(Record::new(
                                 query.questions[0].name.clone().into_owned(),
@@ -677,7 +833,15 @@ pub(crate) mod tests {
                     let _ = socket.send_to(&out, from).await;
                 }
             });
-            Self { address, asked }
+            Self {
+                address,
+                asked,
+                probed,
+            }
+        }
+
+        fn probed(&self) -> usize {
+            self.probed.load(Ordering::Relaxed)
         }
 
         fn upstream(&self) -> Upstream {
@@ -1190,6 +1354,290 @@ pub(crate) mod tests {
                 .await;
         }
         assert!(!health.suspect(0), "cut timeouts say nothing");
+    }
+
+    /// Upstream `upstream` of `health` put to rest at `now`: three silences, then the silence of
+    /// its probe.
+    fn rest_now(health: &UpstreamHealth, upstream: usize, now: Instant) {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
+        for _ in 0..3 {
+            health.heard(upstream, address, "udp", Heard::Silence(None), now);
+        }
+        let probe = health.claim(upstream, now, Duration::from_secs(1));
+        assert!(probe.is_some(), "a suspect is due its probe");
+        health.heard(upstream, address, "udp", Heard::Silence(probe), now);
+    }
+
+    /// A health for `upstreams` where `upstream` rested and its rest is over, so its probe is due.
+    fn rest_over(upstreams: &[Upstream], upstream: usize) -> UpstreamHealth {
+        let health = UpstreamHealth::new(upstreams);
+        health.put(upstream, crate::rest::Rest::over(1));
+        health
+    }
+
+    /// An upstream at rest gets no query while another answers, however many resolutions there
+    /// are. Break: order every upstream as though none rested, and the first one is asked.
+    #[tokio::test]
+    async fn a_resting_upstream_is_asked_after_the_others() {
+        let first = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let second = Counting::bind(Reply::Address([2, 2, 2, 2])).await;
+        let upstreams = [first.upstream(), second.upstream()];
+        let health = UpstreamHealth::new(&upstreams);
+        rest_now(&health, 0, Instant::now());
+        // A whole second for each attempt, so a slow machine does not time the second upstream out
+        // and send the question on to the first, which this design allows.
+        let patient = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_secs(1)),
+            RetryPolicy::default(),
+        );
+        for _ in 0..10 {
+            let answer = patient
+                .resolve(&Request::new(question()), &upstreams, &health)
+                .await
+                .unwrap();
+            assert_eq!(answer.answers[0].rdata, RData::A([2, 2, 2, 2].into()));
+        }
+        assert_eq!((first.asked(), second.asked()), (0, 10));
+    }
+
+    /// An upstream at rest is still asked where the others failed the question, so a resolution
+    /// fails only after every upstream that does not rest was tried, and the one at rest after
+    /// them. Break: leave the resting upstreams out of the order, and the client gets SERVFAIL.
+    #[tokio::test]
+    async fn a_resting_upstream_still_answers_where_the_others_fail() {
+        let resting = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let failing = Counting::bind(Reply::Code(Rcode::SERVFAIL)).await;
+        let upstreams = [resting.upstream(), failing.upstream()];
+        let health = UpstreamHealth::new(&upstreams);
+        rest_now(&health, 0, Instant::now());
+        let answer = quick()
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await
+            .unwrap();
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        assert_eq!((failing.asked(), resting.asked()), (1, 1));
+        assert!(
+            !health.resting(0, Instant::now()),
+            "its answer ended the rest"
+        );
+    }
+
+    /// A route whose one upstream rests asks nothing until the rest is over, and fails with
+    /// `resting`. At the end of the rest the server's own probe goes first, its answer ends the
+    /// rest, and the client's question follows it. Break: let the order give the rotation where
+    /// every upstream rests, and the upstream is asked while it rests.
+    #[tokio::test]
+    async fn a_route_at_rest_fails_at_once_and_its_probe_ends_the_rest() {
+        let only = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let upstreams = [only.upstream()];
+        let health = UpstreamHealth::new(&upstreams);
+        rest_now(&health, 0, Instant::now());
+        let error = quick()
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await
+            .expect_err("the route rests");
+        assert_eq!(error.label(), "resting", "got {error}");
+        assert_eq!(only.asked(), 0, "nothing was asked");
+
+        let due = rest_over(&upstreams, 0);
+        let answer = quick()
+            .resolve(&Request::new(question()), &upstreams, &due)
+            .await
+            .expect("the probe answers, and so does the question");
+        assert_eq!(answer.answers[0].rdata, RData::A([1, 1, 1, 1].into()));
+        assert_eq!(
+            (only.probed(), only.asked()),
+            (1, 2),
+            "one probe, one question"
+        );
+        assert!(!due.resting(0, Instant::now()));
+    }
+
+    /// An upstream silent on every name under `blackhole.` and answering every other is not
+    /// rested by three questions of a client for such names. They make it suspect, and the
+    /// server's own probe, which it answers, clears that. The next question answers. The control,
+    /// an upstream silent on everything, fails its probe and rests (R-UFA-001). Break: rest an
+    /// upstream on the third silence, and the route goes down.
+    #[tokio::test]
+    async fn the_questions_of_one_client_cannot_rest_a_working_upstream() {
+        let once = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(60)),
+            RetryPolicy {
+                deadline: Duration::from_millis(500),
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let blackholed = |n: u8| {
+            Request::new(Question {
+                name: Name::from_text(&format!("n{n}.blackhole")).unwrap(),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            })
+        };
+        for (answering, rests) in [(true, false), (false, true)] {
+            let reply = match answering {
+                true => Reply::SilentUnderBlackhole([1, 1, 1, 1]),
+                false => Reply::Silence,
+            };
+            let upstream = Counting::bind(reply).await;
+            let upstreams = [upstream.upstream()];
+            let health = UpstreamHealth::new(&upstreams);
+            let (a, b, c) = (blackholed(1), blackholed(2), blackholed(3));
+            let _ = tokio::join!(
+                once.resolve(&a, &upstreams, &health),
+                once.resolve(&b, &upstreams, &health),
+                once.resolve(&c, &upstreams, &health),
+            );
+            assert!(health.suspect(0), "three silences, answering {answering}");
+            let ordinary = once
+                .resolve(&Request::new(question()), &upstreams, &health)
+                .await;
+            assert_eq!(upstream.probed(), 1, "the server's own probe");
+            assert_eq!(
+                health.resting(0, Instant::now()),
+                rests,
+                "answering {answering}"
+            );
+            match answering {
+                true => assert_eq!(ordinary.unwrap().rcode(), Rcode::NOERROR),
+                false => assert_eq!(ordinary.unwrap_err().label(), "resting"),
+            }
+        }
+    }
+
+    /// A probe that waited its whole timeout and heard nothing doubles the rest. One that was
+    /// cancelled lengthens nothing, and gives its claims back, so the next question sends the probe
+    /// at once (R-UF2-001). Break: raise the level when the claim is taken, as the first plan did,
+    /// and the cancelled probe lengthens the rest too. Break: keep the claims in `Claimed::drop`,
+    /// and the next question finds the probe out.
+    #[tokio::test]
+    async fn only_a_probe_that_was_sent_and_heard_nothing_lengthens_the_rest() {
+        let silent = Counting::bind(Reply::Silence).await;
+        let upstreams = [silent.upstream()];
+
+        let failed = rest_over(&upstreams, 0);
+        let error = quick()
+            .resolve(&Request::new(question()), &upstreams, &failed)
+            .await
+            .expect_err("the probe heard nothing, so the route rests");
+        assert_eq!(error.label(), "resting", "got {error}");
+        assert_eq!(failed.rest(0).level(), 2, "a failed probe");
+        assert_eq!((silent.probed(), silent.asked()), (1, 1), "the probe alone");
+
+        let cancelled = rest_over(&upstreams, 0);
+        let request = Request::new(question());
+        let resolution = quick();
+        let cut = resolution.resolve(&request, &upstreams, &cancelled);
+        let _ = tokio::time::timeout(Duration::from_millis(10), cut).await;
+        assert_eq!(cancelled.rest(0).level(), 1, "a cancelled probe");
+        assert!(
+            !cancelled.resting(0, Instant::now()),
+            "its claims went back"
+        );
+        let next = cancelled.order(&upstreams, Instant::now(), Some(Duration::from_secs(1)));
+        assert_eq!(
+            next.and_then(|order| order.probe)
+                .map(|probe| probe.upstream),
+            Some(0),
+            "the next question sends the probe"
+        );
+    }
+
+    /// A probe that could not be sent, because the budget of the resolution, the sockets of this
+    /// machine or the deadline kept it back, gives its claims back, that of its upstream and that
+    /// of the route. The question fails with that cause, not `resting`, and the rest stays as it
+    /// was. Another client then sends the probe at once, and its answer ends the rest (R-UF2-001).
+    /// Break: keep the claims in `Claimed::drop`, and the other client fails `resting` with
+    /// nothing asked. Break: answer `resting` where the probe could not be sent, and the cause is
+    /// lost. Break: give the claim of the upstream back and not the lease of the route, and the
+    /// other client fails `resting` too.
+    #[tokio::test]
+    async fn a_probe_that_cannot_be_sent_gives_its_claims_back() {
+        let only = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let upstreams = [only.upstream()];
+        let request = Request::new(question());
+        let socketless = Resolution::new(
+            UpstreamClient::new()
+                .with_max_sockets(0)
+                .with_timeout(Duration::from_millis(60)),
+            RetryPolicy {
+                deadline: Duration::from_millis(500),
+                max_retries: 2,
+                backoff: Duration::from_millis(10),
+            },
+        );
+        for cause in ["bounded", "no_sockets_left", "deadline_spent"] {
+            let health = rest_over(&upstreams, 0);
+            let spent = crate::allowance::Budget::new(0);
+            let failed = match cause {
+                "bounded" => {
+                    quick()
+                        .resolve_spending(&request, &upstreams, &health, Some(&spent))
+                        .await
+                }
+                "no_sockets_left" => socketless.resolve(&request, &upstreams, &health).await,
+                _ => {
+                    quick()
+                        .resolve_before(&request, &upstreams, &health, Instant::now())
+                        .await
+                }
+            };
+            let error = failed.expect_err("the probe cannot be sent");
+            assert_eq!(error.label(), cause, "got {error}");
+            assert_eq!(
+                (only.probed(), only.asked()),
+                (0, 0),
+                "{cause}: nothing left"
+            );
+            assert_eq!(health.rest(0).level(), 1, "{cause}: it settles nothing");
+            assert!(!health.resting(0, Instant::now()), "{cause}: claims back");
+
+            let answer = quick()
+                .resolve(&request, &upstreams, &health)
+                .await
+                .expect("another client sends the probe at once");
+            assert_eq!(answer.answers[0].rdata, RData::A([1, 1, 1, 1].into()));
+            assert_eq!(
+                (only.probed(), only.asked()),
+                (1, 2),
+                "{cause}: one probe, one question"
+            );
+            assert_eq!(
+                health.rest(0).level(),
+                0,
+                "{cause}: its answer ends the rest"
+            );
+            only.probed.store(0, Ordering::Relaxed);
+            only.asked.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// A probe goes out where no whole timeout fits, as with a deadline no longer than the
+    /// timeout, and its answer ends the rest. Its silence would settle nothing. Break: claim a
+    /// probe only where a whole timeout fits, as the first version did, and the route stays at
+    /// rest for good.
+    #[tokio::test]
+    async fn a_probe_goes_out_where_no_whole_timeout_fits() {
+        let only = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let upstreams = [only.upstream()];
+        let health = rest_over(&upstreams, 0);
+        let tight = Resolution::new(
+            UpstreamClient::new().with_timeout(Duration::from_millis(500)),
+            RetryPolicy {
+                deadline: Duration::from_millis(500),
+                max_retries: 0,
+                backoff: Duration::from_millis(1),
+            },
+        );
+        let _ = tight
+            .resolve(&Request::new(question()), &upstreams, &health)
+            .await;
+        assert_eq!(only.probed(), 1, "the probe went out");
+        assert!(
+            !health.resting(0, Instant::now()),
+            "and its answer ended the rest"
+        );
     }
 
     /// Attempts stop when the budget is gone, whatever number they reached.
