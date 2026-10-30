@@ -1648,12 +1648,16 @@ The order is the build order. Each line is one commit.
       of this server gets SERVFAIL, not the alias with AD; the rule reads the class, the order, a
       DNAME and class ANY; and a stub's alias to a name of the walk reads the tailored answer of
       the client's network.
-- [ ] Each half of the chase of an alias alone keeps its own state: a Bogus alias is not chased, a
-      Bogus target answers SERVFAIL with its code, a client with CD gets the data of the half that
-      failed, the check of rebinding stops the chase before the target is asked, an alias out of a
-      forward to a public name is chased on the ordinary route, and a loop across the routes is
-      SERVFAIL. A test of every chain of up to three links over the four kinds of route holds the
-      rule.
+- [x] Each half of the chase of an alias alone keeps its own state. Six tests hold it. A Bogus alias
+      is not chased: SERVFAIL with code 10, and a client with CD gets the alias alone. A Bogus target
+      answers SERVFAIL with the code that the forward gives for the target itself, and a client with
+      CD gets the alias and the target. The check of rebinding stops the chase before the forward is
+      asked for the target, and `rebind_allow` lets it through. An alias out of a validating forward
+      to a public name is chased on the ordinary route, with AD. An alias back out of the forward to
+      the name asked is a loop, SERVFAIL, with each route asked once. And the rule runs over every
+      chain of up to three links from a name of the ordinary route, through names of the ordinary
+      route, a forward, a stub and a zone of this server, with each end, with and without
+      signatures, for A, CNAME, ANY and RRSIG.
 - [ ] A denial of the ordinary route whose chain reaches a name of a forward or a stub starts the
       same chase (ADR-179 point 1). A public resolver that cannot see the private zone answers
       NXDOMAIN or NODATA there, with a signed proof, and the client got that denial with AD. Both
