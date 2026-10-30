@@ -1,18 +1,39 @@
+// The lint of the console (06-single-page-app.md, "The stack"): the recommended rules of
+// typescript-eslint, of React, of the hooks of React and of the routes of TanStack Router, and
+// the rules of accessibility and imports that eslint-config-next gave before the move.
+import router from "@tanstack/eslint-plugin-router"
 import { defineConfig, globalIgnores } from "eslint/config"
-import nextVitals from "eslint-config-next/core-web-vitals"
-import nextTs from "eslint-config-next/typescript"
+import importPlugin from "eslint-plugin-import"
+import jsxA11y from "eslint-plugin-jsx-a11y"
+import react from "eslint-plugin-react"
+import reactHooks from "eslint-plugin-react-hooks"
+import tseslint from "typescript-eslint"
 
-const eslintConfig = defineConfig([
-  ...nextVitals,
-  ...nextTs,
-  // Override default ignores of eslint-config-next.
-  globalIgnores([
-    // Default ignores of eslint-config-next:
-    ".next/**",
-    "out/**",
-    "build/**",
-    "next-env.d.ts",
-  ]),
+export default defineConfig([
+  // .next is a leftover of the Next.js build, in a checkout that once ran it.
+  globalIgnores(["out/**", "dist/**", ".next/**"]),
+  tseslint.configs.recommended,
+  react.configs.flat.recommended,
+  // The JSX transform of React 19 needs no React in scope.
+  react.configs.flat["jsx-runtime"],
+  reactHooks.configs.flat.recommended,
+  router.configs["flat/recommended"],
+  {
+    plugins: { "jsx-a11y": jsxA11y, import: importPlugin },
+    settings: { react: { version: "detect" } },
+    rules: {
+      // TypeScript checks the props.
+      "react/prop-types": "off",
+      "jsx-a11y/alt-text": ["warn", { elements: ["img"], img: ["Image"] }],
+      "jsx-a11y/aria-props": "warn",
+      "jsx-a11y/aria-proptypes": "warn",
+      "jsx-a11y/aria-unsupported-elements": "warn",
+      "jsx-a11y/role-has-required-aria-props": "warn",
+      "jsx-a11y/role-supports-aria-props": "warn",
+      "import/no-anonymous-default-export": "warn",
+      // An unused name or expression warns and does not fail the lint, as before the move.
+      "@typescript-eslint/no-unused-vars": "warn",
+      "@typescript-eslint/no-unused-expressions": "warn",
+    },
+  },
 ])
-
-export default eslintConfig

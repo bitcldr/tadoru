@@ -73,7 +73,7 @@ all lower case, no final period, at most 72 characters on the subject line.
 | `perf`     | A change made for speed, with a measurement in the body  |
 | `test`     | Tests                                                    |
 | `docs`     | `docs/`, `manual/`, steering files, code comments        |
-| `build`    | `package.json`, the lock file, the Next.js configuration |
+| `build`    | `package.json`, the lock file, the configuration of Vite |
 | `ci`       | `.github/workflows/`                                     |
 | `chore`    | Everything else                                          |
 

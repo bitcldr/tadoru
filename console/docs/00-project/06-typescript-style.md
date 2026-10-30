@@ -162,7 +162,7 @@ do not.
   finds `style=` and `<style` outside `components/ui/`. The fourth is in
   `tests/lib/accounts/words.test.ts`. It finds the keys of the Accounts page and Your account in
   their source with no comments. It also finds any storage or log call in the code of a new
-  token. The fifth finds an import of `next/link` or `next/navigation` in any
+  token. The fifth finds an import of `next` or of a path under `next/` in any
   file. A scan finds a name, so it cannot find `fetch` that a variable holds under another name.
   A review checks that.
 - A function that reads the outside world takes it as a parameter with a default. Example:

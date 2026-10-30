@@ -20,5 +20,6 @@
     "allowImportingTsExtensions": true
   },
   "include": ["**/*.ts", "**/*.tsx", "**/*.mts"],
-  "exclude": ["node_modules", "out"]
+  // .next is a leftover of the Next.js build, in a checkout that once ran it.
+  "exclude": ["node_modules", "out", ".next"]
 }

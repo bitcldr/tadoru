@@ -5,8 +5,8 @@ import { useTranslation } from "react-i18next"
 import { NavLink } from "@/components/nav/link"
 import { buttonVariants } from "@/components/ui/button"
 
-// The page for an address that the console does not have. It replaces the default page of Next.js,
-// which has inline styles that the content security policy blocks (ADR-017).
+// The page for an address that the console does not have. The router draws it in place of its
+// default page, with Tailwind classes and no inline style (ADR-017, ADR-045).
 export function NotFoundPage() {
   const { t } = useTranslation()
   return (

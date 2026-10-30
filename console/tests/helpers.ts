@@ -50,7 +50,8 @@ export function headersOf(call: Call | undefined): Headers {
 // The folder of the repository.
 export const ROOT = join(import.meta.dirname, "..")
 
-// Folders that hold no source code of the console.
+// Folders that hold no source code of the console. .next is a leftover of the
+// Next.js build, in a checkout that once ran it.
 const SKIPPED = new Set(["node_modules", ".git", ".next", "out", "dist", "tests", "docs", "manual", "public"])
 
 // Every source file of the console under the folder, for the tests that scan

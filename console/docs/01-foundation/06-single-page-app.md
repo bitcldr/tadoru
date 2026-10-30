@@ -72,6 +72,13 @@ it. `docs/99-reference/server-requests.md` has the row. The console does not ren
 | `typescript-eslint`              | 8.72                  | Lint rules for TypeScript, in place of `eslint-config-next`     |
 | `eslint-plugin-react-hooks`      | 7.1                   | The rules of hooks, and the rule against state set in an effect |
 | `@tanstack/eslint-plugin-router` | 1.162                 | The order of the options of a route                             |
+| `eslint-plugin-react`            | 7.37.5                | The recommended rules of React, such as `react/jsx-key`         |
+| `eslint-plugin-jsx-a11y`         | 6.10.2                | The six accessibility rules that `eslint-config-next` gave      |
+| `eslint-plugin-import`           | 2.32.0                | `import/no-anonymous-default-export`                            |
+
+The lint keeps every rule that `eslint-config-next` gave, but the rules of Next.js. It turns on
+`react/no-unknown-property` and `react/jsx-no-target-blank`, which that config turned off. So
+it is stricter than before.
 
 React 19, TypeScript 6, Tailwind CSS 4, shadcn/ui on Base UI, TanStack Table and Virtual,
 Recharts, Sonner, i18next and `date-fns` stay (ADR-001). `next`, `eslint-config-next`,
@@ -422,8 +429,9 @@ build ID of git goes with `scripts/build-id.ts`.
   `/x.js/`, `/x.js` and `/zones/a/`. Also `tests/lib/theme.test.ts`, the scan exception of the
   theme, and the path rule and `oldZoneAddress` in `tests/lib/navigation.test.ts`.
 - `tests/scripts/inline-styles.test.ts` and the test of `build-id.ts` go with their scripts.
-- The source scans keep their folders, with `app` as it is now. A new scan finds an import of
-  `next` or `next/` anywhere, so the old framework does not come back by mistake.
+- The source scans keep their folders, with `app` as it is now. A new scan,
+  `tests/components/next-import.test.ts`, finds an import of `next` or `next/` anywhere, and
+  `next` in `package.json`, so the old framework does not come back by mistake.
 - The rules of the leave guard have `tests/lib/leave-guard.test.ts`. The rest is checked by hand,
   as "Testing" says.
 
@@ -464,7 +472,7 @@ numbers in parentheses are the estimated changed lines, tests included.
       steering edits for Zeus. (about 450)
 - [x] Move the leave guard to `useBlocker`, with the audit of the moves, `enableBeforeUnload` and
       the close of the sidebar on a phone. Update "State" of `01-architecture.md`. (about 180)
-- [ ] Refuse an inline script in `scripts/csp-hashes.ts`, copy the lookup of the server into
+- [x] Refuse an inline script in `scripts/csp-hashes.ts`, copy the lookup of the server into
       `scripts/serve-csp.ts`, and remove `scripts/inline-styles.ts` and `scripts/build-id.ts` with
       their tests. Replace `eslint-config-next` with `typescript-eslint`, `react-hooks` and the
       router plugin, and remove `next`. Update "The content security policy" of

@@ -1,7 +1,8 @@
 pnpm-lock.yaml
 lib/api/schema.d.ts
-.next/
 out/
+# A leftover of the Next.js build, in a checkout that once ran it
+.next/
 tests/fixtures/pages/
 tests/fixtures/inline-script/
 tests/fixtures/refused/

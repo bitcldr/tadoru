@@ -330,10 +330,10 @@ at the side.
   - A change: an edit of the draft. A pencil icon in `primary`, with "Has changes".
 - After a save, a field that the server refused opens its tab and takes the focus. After a
   merge, the first setting in conflict does the same.
-- The active tab is `?tab=<id>` in the address, such as `?tab=privacy`. The form reads it inside
-  a `Suspense` boundary, as the static export needs. An id that no tab has, or no parameter,
-  gives the first tab. A click on a tab replaces the address with `window.history.replaceState`,
-  so "Back" leaves the page and does not go through the tabs.
+- The active tab is `?tab=<id>` in the address, such as `?tab=privacy`. The form reads it from the
+  search of the router. An id that no tab has, or no parameter, gives the first tab. A click on a
+  tab replaces the address through `useOpenTab` of `hooks/use-address-tab.ts`, so "Back" leaves
+  the page and does not go through the tabs.
 - The list of tabs has the name "Groups of settings". The arrow keys move between the tabs, as
   the primitive does it. Enter or Space opens the tab that has the focus. Each tab has a visible
   focus ring.

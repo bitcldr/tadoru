@@ -41,6 +41,6 @@ console to answer a question:
 
 | Product              | What we took                                                                             | What we did not take                                                                  |
 | -------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| RustFS               | The static export embedded in the binary, a listener of its own, a switch to turn it off | Secrets in `localStorage`, request signing in the browser, an unpinned "latest" build |
+| RustFS               | The console build embedded in the binary, a listener of its own, a switch to turn it off | Secrets in `localStorage`, request signing in the browser, an unpinned "latest" build |
 | The reference server | Log in to one node of a cluster, and a node selector that the server forwards            | Its look                                                                              |
 | A common blocker     | The overview of query rate and blocked share                                             | A flat list of pages                                                                  |

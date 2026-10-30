@@ -11,10 +11,10 @@
 package-lock.json
 yarn.lock
 
-# Next.js
-/.next/
+# Build output
 /out/
-next-env.d.ts
+# A leftover of the Next.js build, in a checkout that once ran it
+/.next/
 *.tsbuildinfo
 
 # Release output

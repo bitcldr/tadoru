@@ -42,7 +42,7 @@ jobs:
           pnpm build
           pnpm release
           first="$(cat dist/*.zip.sha256)"
-          rm -rf .next out dist
+          rm -rf out dist
           pnpm build
           pnpm release
           second="$(cat dist/*.zip.sha256)"
