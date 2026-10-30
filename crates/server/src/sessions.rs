@@ -1,4 +1,5 @@
-//! The TLS sessions that a DoT or DoH listener can resume, each for a bounded time (ADR-175).
+//! The TLS sessions that a DoT or DoH listener can resume, each for a bounded time (ADR-175,
+//! ADR-305).
 //!
 //! rustls bounds no age. It keeps its own cache of sessions by count alone, and a TLS 1.2 ticket
 //! that a resumed handshake renews keeps the master secret of the first handshake. So a TLS 1.2
@@ -8,12 +9,18 @@
 //! These listeners issue no ticket that holds its own secret. rustls then keeps every session
 //! here. A TLS 1.2 session is stored once, at the full handshake, under its session ID, and a
 //! resumption reads it and stores nothing. A TLS 1.3 ticket is stored under an ID that rustls
-//! draws, and a resumption takes it, so it serves once. Each entry carries the time its chain
-//! began, and is resumed for [`LIFETIME`] after it and never after. For now every chain begins at
-//! the handshake that stored the entry. So a TLS 1.2 session ends 12 hours after its full
-//! handshake, whatever resumed it in between. A TLS 1.3 ticket ends 12 hours after the handshake
-//! that issued it, but a resumption issues a new one, so a chain of TLS 1.3 resumptions ends only
-//! at a restart or a new certificate.
+//! draws, and a resumption takes it, so it serves once, and the resumption stores a new one.
+//!
+//! Every entry carries the time of the full handshake that began its chain. A TLS 1.2 session is
+//! its own chain. A TLS 1.3 ticket that a resumption stores carries the chain of the ticket it
+//! took. An entry is resumed for [`LIFETIME`] after that time and never after it. So every client
+//! makes a full handshake at least once in 12 hours, however often it resumes in between.
+//! RFC 8446 section 4.6.1 asks for a limit on such a chain, and this is a limit in time rather
+//! than in a count of resumptions (ADR-305).
+//!
+//! rustls can take a ticket and then refuse it, for its server name or its cipher suite, and go
+//! on to a full handshake. The view does not know which, so a handshake stores its ticket in the
+//! earliest chain of the tickets it took. That can only end the new ticket sooner.
 //!
 //! The store wipes a session when it drops it, and drops an old session at its next call rather
 //! than on a timer. No call returns an old session, so a quiet store only holds old secrets in
@@ -23,17 +30,73 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use metrics::counter;
 use pipeline::telemetry;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-/// How long a stored session can be resumed, counted from the handshake that began its chain.
+/// One moment on two clocks: the wall clock, which goes on while the machine sleeps, and the
+/// monotonic clock, which does not go back when somebody sets the wall clock. A chain ages by the
+/// later of the two, so it ends when either clock says 12 hours (ADR-305).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Moment {
+    monotonic: Instant,
+    wall: SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            monotonic: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// How long after `self` the moment `now` is: the later of the two clocks. A wall clock that
+    /// went back counts no time, and the monotonic one still does.
+    fn age_at(self, now: Moment) -> Duration {
+        let wall = now.wall.duration_since(self.wall).unwrap_or_default();
+        wall.max(now.monotonic.saturating_duration_since(self.monotonic))
+    }
+
+    /// The earlier of `self` and `other` on each clock, so a chain of either ends no later.
+    fn earlier(self, other: Moment) -> Moment {
+        Moment {
+            monotonic: self.monotonic.min(other.monotonic),
+            wall: self.wall.min(other.wall),
+        }
+    }
+}
+
+impl std::ops::Add<Duration> for Moment {
+    type Output = Moment;
+
+    fn add(self, by: Duration) -> Moment {
+        Moment {
+            monotonic: self.monotonic + by,
+            wall: self.wall + by,
+        }
+    }
+}
+
+impl std::ops::Sub<Duration> for Moment {
+    type Output = Moment;
+
+    fn sub(self, by: Duration) -> Moment {
+        Moment {
+            monotonic: self.monotonic - by,
+            wall: self.wall - by,
+        }
+    }
+}
+
+/// How long a chain of sessions can be resumed, counted from the full handshake that began it.
 ///
-/// The lifetime that the tickets of rustls advertised before (ADR-175). An idle phone pays one
-/// full handshake per 12 hours at most.
+/// The lifetime that the tickets of rustls advertised before (ADR-175). Every client makes one
+/// full handshake per 12 hours at least, and an idle phone pays one per 12 hours at most
+/// (ADR-305).
 pub(crate) const LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// How many sessions one configuration keeps. The one that ends first goes first.
@@ -96,12 +159,13 @@ impl Sessions {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Store `value` under `key`, as the first session of a chain, and count what it evicted.
-    fn put(&self, key: Key, value: Vec<u8>) {
+    /// Store `value` under `key`, in the chain that began at `chain`, or in a new chain where it
+    /// is `None`, and count what it evicted.
+    fn put(&self, key: Key, value: Vec<u8>, chain: Option<Moment>) {
         let evicted = {
             let mut store = self.locked();
-            let now = Instant::now();
-            store.put(now, key, value, now)
+            let now = Moment::now();
+            store.put(now, key, value, chain.unwrap_or(now))
         };
         if evicted > 0 {
             counter!(telemetry::TLS_SESSIONS_EVICTED, "transport" => self.transport)
@@ -121,16 +185,32 @@ impl std::fmt::Debug for Sessions {
 /// The store as one handshake sees it.
 ///
 /// [`crate::tls::Config::handshake`] makes one per handshake, so what rustls stores and takes in
-/// one handshake reaches the store through one view.
+/// one handshake reaches the store through one view. It keeps the chain of each ticket the
+/// handshake took.
 #[derive(Debug)]
 pub(crate) struct Handshake {
     sessions: Arc<Sessions>,
+    /// The chain of each ticket this handshake took.
+    taken: Mutex<Vec<Moment>>,
 }
 
 impl Handshake {
     /// A view of `sessions` for one handshake.
     pub(crate) fn new(sessions: Arc<Sessions>) -> Self {
-        Self { sessions }
+        Self {
+            sessions,
+            taken: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn taken(&self) -> MutexGuard<'_, Vec<Moment>> {
+        self.taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The chain that a session stored now continues: the earliest of the tickets taken, or a new
+    /// one where none was.
+    fn chain(&self) -> Option<Moment> {
+        self.taken().iter().copied().reduce(Moment::earlier)
     }
 }
 
@@ -142,18 +222,20 @@ impl rustls::server::StoresServerSessions for Handshake {
         if value.len() > VALUE_MAX {
             return false;
         }
-        self.sessions.put(key, value);
+        self.sessions.put(key, value, self.chain());
         true
     }
 
     fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
         let key = Key::try_from(key).ok()?;
-        self.sessions.locked().get(Instant::now(), &key)
+        self.sessions.locked().get(Moment::now(), &key)
     }
 
     fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
         let key = Key::try_from(key).ok()?;
-        self.sessions.locked().take(Instant::now(), &key)
+        let (value, chain) = self.sessions.locked().take(Moment::now(), &key)?;
+        self.taken().push(chain);
+        Some(value)
     }
 
     fn can_cache(&self) -> bool {
@@ -175,16 +257,16 @@ struct Store {
 
 struct Entry {
     key: Key,
-    /// The handshake that began the chain of this entry.
-    chain: Instant,
+    /// The full handshake that began the chain of this entry.
+    chain: Moment,
     /// The session, with its master secret, wiped when the entry drops.
     value: Zeroizing<Vec<u8>>,
 }
 
 impl Entry {
     /// Whether the entry can still be resumed at `now`.
-    fn is_fresh(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.chain) < LIFETIME
+    fn is_fresh(&self, now: Moment) -> bool {
+        self.chain.age_at(now) < LIFETIME
     }
 }
 
@@ -201,7 +283,7 @@ impl Store {
 
     /// Store `value` under `key` at `now`, in place of what the key held, in the chain that began
     /// at `chain`. Returns how many fresh entries it evicted to make room.
-    fn put(&mut self, now: Instant, key: Key, value: Vec<u8>, chain: Instant) -> u64 {
+    fn put(&mut self, now: Moment, key: Key, value: Vec<u8>, chain: Moment) -> u64 {
         self.expire(now);
         self.remove(&key);
         let mut evicted = 0;
@@ -217,7 +299,7 @@ impl Store {
         let serial = self.next;
         self.next += 1;
         self.keys.insert(key, serial);
-        self.ends.insert((chain, serial));
+        self.ends.insert((chain.monotonic, serial));
         self.entries.insert(
             serial,
             Entry {
@@ -230,23 +312,26 @@ impl Store {
     }
 
     /// The value under `key` where it is fresh at `now`. It stays, as a TLS 1.2 session does.
-    fn get(&mut self, now: Instant, key: &Key) -> Option<Vec<u8>> {
+    fn get(&mut self, now: Moment, key: &Key) -> Option<Vec<u8>> {
         self.expire(now);
         let entry = self.entries.get(self.keys.get(key)?)?;
         entry.is_fresh(now).then(|| entry.value.to_vec())
     }
 
-    /// The value under `key` where it is fresh at `now`. It goes, as a TLS 1.3 ticket does.
-    fn take(&mut self, now: Instant, key: &Key) -> Option<Vec<u8>> {
+    /// The value under `key` and the start of its chain, where it is fresh at `now`. It goes, as
+    /// a TLS 1.3 ticket does.
+    fn take(&mut self, now: Moment, key: &Key) -> Option<(Vec<u8>, Moment)> {
         self.expire(now);
         let entry = self.remove(key)?;
-        entry.is_fresh(now).then(|| entry.value.to_vec())
+        entry
+            .is_fresh(now)
+            .then(|| (entry.value.to_vec(), entry.chain))
     }
 
     fn remove(&mut self, key: &Key) -> Option<Entry> {
         let serial = self.keys.remove(key)?;
         let entry = self.entries.remove(&serial)?;
-        self.ends.remove(&(entry.chain, serial));
+        self.ends.remove(&(entry.chain.monotonic, serial));
         Some(entry)
     }
 
@@ -254,9 +339,13 @@ impl Store {
     ///
     /// A store that nothing calls keeps its old entries until the next call, but no call returns
     /// one: `get` and `take` check the age of what they return.
-    fn expire(&mut self, now: Instant) {
-        while let Some(&(chain, serial)) = self.ends.first() {
-            if now.saturating_duration_since(chain) < LIFETIME {
+    fn expire(&mut self, now: Moment) {
+        while let Some(&(_, serial)) = self.ends.first() {
+            if self
+                .entries
+                .get(&serial)
+                .is_some_and(|entry| entry.is_fresh(now))
+            {
                 break;
             }
             self.ends.pop_first();

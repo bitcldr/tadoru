@@ -355,8 +355,9 @@ holds that the answer arrives with no second query behind it.
   resumption stores nothing, so the session ends 12 hours after its full handshake. A TLS 1.3
   ticket is a random ID of the store. A resumption takes it, so it serves once, and the listener
   sends one ticket per handshake, so a client that keeps resuming holds one entry. A ticket ends
-  12 hours after the handshake that issued it, so a chain of TLS 1.3 resumptions ends only at a
-  restart or a new certificate. The store keeps 4096 entries at most and drops the oldest first.
+  12 hours after the full handshake that began its chain (ADR-305), so every client makes a full
+  handshake at least once in 12 hours. A handshake stores its ticket in the earliest chain of
+  the tickets it took. The store keeps 4096 entries at most and drops the entry that ends first.
   That counts sessions nobody resumed yet, not clients: every full handshake stores one, so one
   peer that never resumes, such as a probe every 10 seconds, fills the store in 12 hours and
   pushes out every other session. `dns_tls_sessions_evicted_total` counts each fresh entry that a
@@ -495,12 +496,29 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       has a serial that later indexes can point at. For now every chain begins at the put, so the
       entry that ends first is the oldest, and a client sees no change. A test holds an entry of
       an old chain to the end of its chain, and holds that a full store drops it first.
-- [ ] Bound the whole life of a chain of TLS 1.3 resumptions of DoT and DoH. Each ticket ends 12
-      hours after its handshake, but a client that resumes inside every 12 hours never makes a
-      full handshake, and RFC 8446 section 4.6.1 recommends a limit on the chain. Each resumption
-      runs a new key exchange, which RFC 9325 section 3.4 asks for. Today a new certificate and a
-      restart end the chain. tokio-rustls gives no hook between the ClientHello and the ticket that
-      could carry the time of the first handshake (ADR-175).
+- [x] Bound the whole life of a chain of TLS 1.3 resumptions of DoT and DoH. Each ticket ended 12
+      hours after its handshake, but a client that resumed inside every 12 hours never made a
+      full handshake, and RFC 8446 section 4.6.1 recommends a limit on the chain. Built as
+      ADR-305: every session ends 12 hours after the full handshake that began its chain. It is a
+      limit in time, chosen in place of a count of resumptions. The view of the first task keeps
+      the chain of each ticket a handshake took, and the handshake stores its own ticket in the
+      earliest of them, or in a new chain where it took none. Tests hold the end of a chain at
+      12 hours to the second, a chain through a HelloRetryRequest, the earliest of two tickets,
+      and a wrong binder that stores nothing. A chain ages by the later of the wall clock and the
+      monotonic clock, so a sleep of the machine, which the monotonic clock of Linux does not
+      count, still ends it, and a wall clock set back does not keep it alive. A test holds the
+      end by each clock alone. RFC 8446 gains a row at `partial`. DoT and DoH bound the chain of
+      resumptions of section 4.6.1 with a limit in time, chosen in place of the count that the
+      section recommends, and keep early data off. DoQ and DoH3 do not bound the chain yet. The
+      client side of feature 04 follows rustls.
+- [ ] Set the chain of a new ticket from the ticket that rustls resumed. rustls can take a ticket
+      and then refuse it, for its server name or its cipher suite, and go on to a full handshake.
+      The ticket of that handshake now keeps the chain of the refused one, which ends it sooner
+      than it needs to. The line of the chain bound said tokio-rustls gives no hook. It has one,
+      `into_stream_with`, but it runs after rustls chose the ticket, so it cannot refuse one. The
+      plan: the callback writes a marker into each stored session, and a step after the
+      handshake reads the marker of the ticket that rustls resumed, or sees a full handshake, and
+      sets the chain of the new ticket (ADR-305).
 - [ ] Limit the sessions that one peer, or one rate of full handshakes, can store in the store of
       DoT and DoH. Each full handshake stores one session, so one peer that never resumes, or a
       flood of new clients, pushes out every other session, and each client that returns pays one
@@ -511,6 +529,16 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       destroyed (ADR-175). This task belongs in `10-web-console/01-console-listener.md`, which the
       other machine owns. The other machine must copy this line into that file. This line stays
       here until it does.
+- [ ] Drop the sessions of DoT and DoH in the order in which they end by both clocks. A chain
+      ends when either clock says 12 hours, but the store keeps its entries in the order of the
+      monotonic clock alone. Where the two clocks drift apart, such as a wall clock set back and
+      then a sleep of the machine, an entry that ended by the wall clock can sit behind one that
+      has not ended. The expiry stops at the first entry that has not ended, so the dead one keeps
+      its room, and a store that needs room can push out a session that still lives. This fails
+      safe: a take reads both clocks, so no session lives past 12 hours, and the cost is one more
+      full handshake for the client that lost its session (ADR-305). The fix is an index by the
+      end on both clocks, or a scan by that end where the room is bounded, with a test of entries
+      whose clocks cross. Found by the review of the chain bound (R-TLS2-001).
 
 ## Testing
 
@@ -533,9 +561,10 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
 - A second connection with the ticket of the first resumes. This holds that the builder installs
   a store of sessions.
 - A TLS 1.2 session resumes a minute before its 12 hours end and not a minute after, on DoT and on
-  DoH, with a resumption in between. A TLS 1.3 ticket resumes a second before its 12 hours and
-  not a second after. The very ClientHello that resumed, sent again, gets a full handshake. A
-  client that resumes 20 times holds one entry of the store (`sessions.rs`). Fifty clients that
+  DoH, with a resumption in between. A TLS 1.3 chain that resumes each hour resumes a second
+  before its 12 hours and not at them, and the next connection resumes a new chain. The same
+  holds through a HelloRetryRequest. The very ClientHello that resumed, sent again, gets a full
+  handshake. A client that resumes 20 times holds one entry of the store (`sessions.rs`). Fifty clients that
   never resume leave fifty entries, and new clients past 4096 entries push out the session of a
   client that resumes, beside a control one client short.
 - A ClientHello that offers 800 identities, or one of 60000 octets, gets a full handshake and
