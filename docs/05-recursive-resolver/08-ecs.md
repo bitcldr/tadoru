@@ -116,7 +116,9 @@ query. A resolver must test that, and where they do not match it is told to disc
 (sections 7.3 and 11.2).
 
 An answer with no option is treated as SCOPE 0. A REFUSED answer to a query that carried the
-option means the query is sent again without it.
+option means the query is sent again without it. So does a FORMERR or NOTIMP with no OPT record:
+a query with the option keeps its OPT record (`02-forwarder-and-cache/01-upstream-client.md`), so
+the question without the option is what may then go without one.
 
 SCOPE longer than SOURCE means the server wanted more bits than it was given. SCOPE shorter
 means the answer covers a wider network. SCOPE 0 means it covers every address in that family.
@@ -353,7 +355,12 @@ is section 11.2, and it is the same class of rule as the case check in
 attacker has to guess.
 
 A REFUSED answer to a query that carried the option means one retry without it, which is
-section 7.3. The retry is the same question to the same address, so it spends what the first
+section 7.3. A FORMERR or NOTIMP with no OPT record means the same retry, since 2026-10-30: the
+client keeps the OPT record of a query with the option, where it once dropped the record and the
+option together. That server is marked as not supporting the option only where the retry
+answered. A refusal of the record says nothing about the option, and the same refusal of the
+retry, a retry the allowance withheld, or a forged datagram would otherwise turn the option off
+for that server for a day (R-UF-005). The retry is the same question to the same address, so it spends what the first
 exchange left of the allowance of RFC 9520 section 3.1
 (`01-iterative-resolution.md`). With no datagram left it does not go, and the REFUSED stands.
 Both exchanges spend from the budget of the walk as each query leaves, so the retry stops at the
@@ -405,8 +412,9 @@ not one in `ecs_exclude`. A shortened query of `03-qname-minimization.md` carrie
 the zones above. A server with no record gets the option once, and `ServerHealth` remembers for a
 day whether it echoed it. `checked_subnet` holds a reply to the three checks. A reply with an
 option that does not echo the address and SOURCE is dropped whole, as a reply the rules refuse.
-A REFUSED costs one query without the option. No option means SCOPE 0, and the server is marked
-as not supporting it. A query that carries the option is not hedged, because its two halves can
+A REFUSED costs one query without the option, and so does a FORMERR or NOTIMP with no OPT record,
+which marks the server only where that query answered. No option means SCOPE 0, and the server is
+marked as not supporting it. A query that carries the option is not hedged, because its two halves can
 go to servers that differ in whether they support it. The widest SCOPE a reply returned comes
 back on the walk's answer.
 
@@ -483,7 +491,8 @@ section 7.1.1 allows. A change to `ecs_send` moves the cache generation, which l
 - [x] A server with no record probed once, remembered as not supporting the option where it answers
       without one, and probed again after a day.
 - [x] The three checks on an answer: the fields match or the answer is dropped, REFUSED means one
-      retry without the option, and no option means scope zero.
+      retry without the option, and no option means scope zero. A FORMERR or NOTIMP with no OPT
+      record means the same retry, and marks the server only where the retry answered (R-UF-005).
 - [x] The answer to a client mirroring the query, with SCOPE set to what was used, which for a
       scoped entry is the scope that was stored.
 - [x] The five counters, and the two manual pages.
@@ -529,6 +538,9 @@ section 7.1.1 allows. A change to `ecs_send` moves the cache generation, which l
 - **A mismatched answer is dropped whole.** The fixture echoes a different ADDRESS, and the
   resolution fails rather than caching it.
 - **A REFUSED answer costs one retry without the option**, and that retry succeeds.
+- **A refused OPT record costs the same retry**, and marks the server only where it answers. Where
+  the question without the option is refused too, or the allowance withholds it, the next question
+  still carries the option.
 - **A refresh carries the longest source**, not the source of the client that first asked.
 
 **The inbound direction.**

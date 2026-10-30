@@ -492,7 +492,8 @@ impl Resolution {
             // An address that already rejected our OPT record is asked without
             // one. The client would otherwise spend the fallback query on it
             // again, which is a transmission that has already bought its answer.
-            let blind = edns_blind.contains(&target);
+            let blind =
+                !self.client.edns_required(request, protocol) && edns_blind.contains(&target);
             let attempt_started = std::time::Instant::now();
             // The attempt sends no query past what the address has left, the stream after a
             // truncated datagram, the retry without an OPT record and the resend after a lost
@@ -523,7 +524,6 @@ impl Resolution {
             // that no attempt sent, and a third attempt that would have answered was not made.
             // Found by review.
             let after = allowance.after(outcome.used);
-            let encrypted = rotated.protocol().is_encrypted();
             match allowances
                 .iter_mut()
                 .find(|(address, _)| *address == target)
@@ -630,14 +630,13 @@ impl Resolution {
                     // downgrade of exactly the request that asked not to be
                     // downgraded (RFC 6891 section 6.2.2), and `UpstreamClient` holds
                     // the same two conditions for its own retry. Found by review.
-                    // Never where this client validates, which sends DO on every query. Never
-                    // for an encrypted upstream, which keeps the OPT record that holds the
-                    // padding of its transport.
+                    // Never where this client validates, which sends DO on every query, nor
+                    // for a client subnet option or an encrypted upstream, which keeps the OPT
+                    // record that holds the padding of its transport. One predicate,
+                    // `UpstreamClient::edns_required`, says all of it.
                     if refuses_edns(reply.rcode())
                         && reply.edns.is_none()
-                        && !request.dnssec_ok
-                        && !self.client.dnssec()
-                        && !encrypted
+                        && !self.client.edns_required(request, protocol)
                     {
                         edns_blind.push(target);
                     }
