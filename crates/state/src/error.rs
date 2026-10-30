@@ -178,6 +178,22 @@ pub enum StoreError {
     )]
     QuarantineFull { apex: String, limit: usize },
 
+    /// A merge of a restore whose union of the quarantine rows of the copy and of this node would
+    /// pass the limit of the quarantine (ADR-177). A row whose deadline passed counts on neither
+    /// side. The merge writes nothing, because a row left out would drop the deadline of an apex.
+    /// `earliest` is the earliest deadline of the union, in seconds since 1970: a place frees then.
+    #[error(
+        "a restore would leave {rows} apexes in the quarantine of the serial witness, past its \
+         limit of {limit}, and merges nothing. A quarantine row goes once its deadline passes, and \
+         the first one goes at {earliest} seconds since 1970: restore again after it, or restore \
+         another archive"
+    )]
+    QuarantineUnionFull {
+        rows: usize,
+        limit: usize,
+        earliest: i64,
+    },
+
     /// An audited command names a lineage of the serial witness that the store does not have:
     /// the file was made again since the command wrote its audit row. The command writes nothing,
     /// and its audit row settles `unknown`.

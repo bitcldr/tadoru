@@ -341,16 +341,17 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
 }
 
 /// A later command never moves the deadline of an apex back, and never lowers its EXPIRE: a reset
-/// at a clock that went back keeps the deadline, and a reset of a zone made again with a smaller
-/// EXPIRE keeps the EXPIRE of the quarantine row. The control: a later reset moves the deadline
-/// ahead, by the EXPIRE of the quarantine row and not by the smaller one of the witness row.
+/// at a clock that went back keeps the deadline, with the id of the command that set it, and a
+/// reset of a zone made again with a smaller EXPIRE keeps the EXPIRE of the quarantine row. The
+/// control: a later reset moves the deadline ahead, by the EXPIRE of the quarantine row and not by
+/// the smaller one of the witness row, and its id comes with it.
 #[test]
 fn the_deadline_of_an_apex_never_moves_back() {
     let (_dir, store) = store();
     store
         .record(&[WitnessWrite::Serve(served("home.arpa", 1, 1))])
         .unwrap();
-    command_at(&store, &[forget("home.arpa")], NOW).unwrap();
+    let set = command_at(&store, &[forget("home.arpa")], NOW).unwrap();
     let first = NOW + i64::from(EXPIRE);
     let serve = |first: u32, serial: u32| {
         store
@@ -362,20 +363,20 @@ fn the_deadline_of_an_apex_never_moves_back() {
     };
     serve(1, 1);
     serve(1, 2);
-    let back = command_at(&store, &[reset("home.arpa")], NOW - 5_000).unwrap();
+    command_at(&store, &[reset("home.arpa")], NOW - 5_000).unwrap();
     let read = quarantine(&store);
     assert_eq!(
         (read[0].until, read[0].max_expire, read[0].command),
-        (first, Some(EXPIRE), back),
+        (first, Some(EXPIRE), set),
         "a clock that went back"
     );
 
     serve(2, 3);
-    command_at(&store, &[reset("home.arpa")], NOW + 10).unwrap();
+    let later = command_at(&store, &[reset("home.arpa")], NOW + 10).unwrap();
     let read = quarantine(&store);
     assert_eq!(
-        (read[0].until, read[0].max_expire),
-        (NOW + 10 + i64::from(EXPIRE), Some(EXPIRE))
+        (read[0].until, read[0].max_expire, read[0].command),
+        (NOW + 10 + i64::from(EXPIRE), Some(EXPIRE), later)
     );
 }
 
