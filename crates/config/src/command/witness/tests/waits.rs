@@ -146,6 +146,11 @@ pub(super) fn example_waiting_with(
     (dir, manager, live)
 }
 
+/// Add the zone `label.test` at serial `serial`, through a generation.
+pub(super) fn add_zone_for_tests(manager: &ConfigManager, label: &str, serial: u32, now: i64) {
+    super::add_zone(manager, label, serial, now);
+}
+
 /// The id of `lab-test`.
 pub(super) fn lab() -> zone::ZoneId {
     zone::ZoneId::new("lab-test").unwrap()

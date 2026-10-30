@@ -1681,7 +1681,7 @@ sees. Its line says so with "(ADR-194)".
         wake after a generation queues the move, which then meets the head that the generation
         left unsettled for the zone that owed a result, as every writer of its journal does, and
         stops the zone until a start (ADR-095 Decision 6).
-- [ ] 8d. `config`: the write of a move.
+- [x] 8d. `config`: the write of a move.
       - The plan, the row of the ledger, the first journal of a zone that has none, the encode of
         the group, its append, the row of the witness, the publish and the finish of the ledger, in
         that order (ADR-198). The room counts the change from C to N (R-W8-002). The held zones of
@@ -1693,6 +1693,15 @@ sees. Its line says so with "(ADR-194)".
         change. No room, then a generation that makes room, then the next run moves with no
         restart. A held zone counts in the checks. A generation while a zone waits, then its move,
         which reads the zone again (R-W8A-010).
+      - What it built, beyond the line. The write is `serial_move/write.rs`. A move takes an id of
+        `witness:` and 128 random bits. `Zone::serial_steps` gives the change of each step, and
+        `OpenJournal::encode_steps` and `append_steps` write the group. The room takes a change
+        that removes the SOA at C and adds it at N. `Refused`, which a generation turns back into
+        `Move`, comes from the checks across the zones, the room, the replay of the candidate and
+        the read of the held zones. `Failed` comes from the row of the ledger and the first
+        journal. A failed row of the witness after the append stops the zone until the process
+        ends, with its head unsettled at the append, and the next start writes the row of the zone
+        that its journal holds before it serves.
 - [ ] 8e. `config`: the crashes and the interactions of a move.
       - Tests: each crash point of a move, and a cut at every byte of its group, for two steps
         with C = 2^31 + 1000 and for three steps: each restart reaches a zone that serves with no
