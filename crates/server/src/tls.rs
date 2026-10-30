@@ -74,11 +74,14 @@ pub struct Config {
 }
 
 impl Config {
-    /// The configuration of one handshake: this one, with a view of the store of its own.
-    pub(crate) fn handshake(&self) -> Arc<ServerConfig> {
+    /// The configuration of one handshake: this one, with a view of the store of its own, and
+    /// the view. The caller marks the connection with [`Handshake::mark`] once the ClientHello is
+    /// read and calls [`Handshake::finish`] once the handshake is done.
+    pub(crate) fn handshake(&self) -> (Arc<ServerConfig>, Arc<Handshake>) {
+        let view = Arc::new(Handshake::new(Arc::clone(&self.sessions)));
         let mut config = self.template.clone();
-        config.session_storage = Arc::new(Handshake::new(Arc::clone(&self.sessions)));
-        Arc::new(config)
+        config.session_storage = Arc::clone(&view) as Arc<dyn rustls::server::StoresServerSessions>;
+        (Arc::new(config), view)
     }
 
     /// The application protocols the listener offers, in its order.
@@ -434,16 +437,33 @@ where
     // address or a name rustls refuses finds nothing in the table (`06-acme.md`).
     //
     // An empty slot closes the connection after the ClientHello, with no handshake.
-    let configuration = match challenge_for(&started.client_hello(), challenges) {
-        Challenge::Not => certificate
-            .load_full()
-            .ok_or(Failure::NoCertificate)?
-            .handshake(),
-        Challenge::Answer(configuration) => configuration,
+    //
+    // A handshake of the slot reaches the store of sessions through a view of its own. The view
+    // marks the connection once rustls has read the ClientHello, and learns at the end which
+    // ticket, if any, rustls resumed (`sessions.rs`, ADR-305).
+    let (configuration, view) = match challenge_for(&started.client_hello(), challenges) {
+        Challenge::Not => {
+            let (configuration, view) = certificate
+                .load_full()
+                .ok_or(Failure::NoCertificate)?
+                .handshake();
+            (configuration, Some(view))
+        }
+        Challenge::Answer(configuration) => (configuration, None),
         Challenge::Refused => return Err(Failure::Protocol),
     };
-    match tokio::time::timeout_at(deadline, started.into_stream(configuration)).await {
-        Ok(Ok(handshaken)) => Ok(handshaken),
+    let accept = started.into_stream_with(configuration, |connection| {
+        if let Some(view) = &view {
+            view.mark(connection);
+        }
+    });
+    match tokio::time::timeout_at(deadline, accept).await {
+        Ok(Ok(handshaken)) => {
+            if let Some(view) = &view {
+                view.finish(handshaken.get_ref().1);
+            }
+            Ok(handshaken)
+        }
         // A client that offers only other application protocols lands here, and so does one that
         // speaks a version this server refuses.
         Ok(Err(error)) => Err(Failure::of(&error)),
@@ -1180,6 +1200,57 @@ mod tests {
             second.get_ref().1.handshake_kind(),
             Some(rustls::HandshakeKind::Resumed),
             "the second connection paid for a full handshake"
+        );
+        listener.abort();
+    }
+
+    /// A resumption through the listener, which runs the callback and the step after the
+    /// handshake, leaves one entry in the store, and its ticket keeps the chain of the full
+    /// handshake (ADR-305).
+    #[tokio::test]
+    async fn a_resumption_through_the_listener_keeps_the_chain_of_the_full_handshake() {
+        let certificate = served();
+        let sessions = Arc::clone(certificate.load_full().unwrap().sessions());
+        let bound = bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = bound.address();
+        let service = DnsService::new().with_zones(zones());
+        let listener = tokio::spawn(async move {
+            let _ = serve_bound(bound, certificate, Challenges::default(), service, 1232).await;
+        });
+        let connector = tokio_rustls::TlsConnector::from(client_config(&[b"dot"]));
+        let mut kinds = Vec::new();
+        let mut first = Vec::new();
+        for _ in 0..2 {
+            let socket = TcpStream::connect(address).await.unwrap();
+            let mut stream = connector.connect(server_name(), socket).await.unwrap();
+            kinds.push(stream.get_ref().1.handshake_kind());
+            // The ticket arrives with the first answer, after the server stored it.
+            write_message(
+                &mut stream,
+                &query_bytes(0x7171, b"\x07example\x04test\x00"),
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), read_message(&mut stream))
+                .await
+                .expect("answered")
+                .unwrap();
+            if first.is_empty() {
+                first = sessions.chains();
+            }
+        }
+        assert_eq!(
+            kinds,
+            [
+                Some(rustls::HandshakeKind::Full),
+                Some(rustls::HandshakeKind::Resumed)
+            ]
+        );
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            sessions.chains(),
+            first,
+            "the ticket of the resumption left its chain"
         );
         listener.abort();
     }
