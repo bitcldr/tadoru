@@ -1523,6 +1523,12 @@ sees. Its line says so with "(ADR-194)".
         union takes the rows of a copy of another lineage or with a lost history as well, because a
         later deadline only sends the whole zone longer. The merge writes no quarantine row of its
         own, and none for an apex whose row would not change.
+      - A copy row whose `until` lies past the time of the merge plus 2^32 - 1 seconds fails the
+        merge before any change with `StoreError::QuarantineCopyPastBound`, as damage of the copy
+        (R6A-001). No write makes one, and it would hold a place that no command frees. The bound
+        is not the time plus the `max_expire` of the row, because a reset of a row with no EXPIRE
+        counts 2^32 - 1 seconds and a later `accept` that states one raises `max_expire` alone,
+        and a union does the same. A test builds such a row with the commands and merges it.
       - The union of the quarantine rows by apex, the later `until` and the larger `max_expire`, in
         the transaction of the merge. A witness row keeps the larger `max_expire` of the two.
       - Tests: each with its control, and an apex with a quarantine row and no witness row on one
@@ -1683,8 +1689,13 @@ sees. Its line says so with "(ADR-194)".
         onto a node with no such mark. Each apex with no row stops until `accept` or `raise`.
         `manual/backup.md` says so.
       - Each refusal of the merge names its way out: `tadoru zone witness reset <apex>` for a local
-        row past the bound and for a union past the limit, and another archive for a damaged copy
-        row or an id with two fingerprints. Each settle that the merge gives gets its log line.
+        row past the bound and for a union of the witness rows past the limit, and another archive
+        for a damaged copy row or an id with two fingerprints. A union of the quarantine rows past
+        its limit, `StoreError::QuarantineUnionFull`, frees no place by a reset: its way out is to
+        wait for the earliest deadline, which the error gives, or another archive. A quarantine row
+        of the copy past the latest deadline, `StoreError::QuarantineCopyPastBound`, is damage of
+        the copy: another archive. `manual/troubleshooting.md` names both. Each settle that the
+        merge gives gets its log line.
 - [ ] 18. The preflight of a restore for frozen journals (ADR-194).
       - The zone id of the header, H from the freeze frame, the apex from the staged `zone.toml` of
         that id, the merged W from the staged merge, and the run again under the lock with `--yes`.

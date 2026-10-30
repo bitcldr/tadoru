@@ -200,7 +200,8 @@ pub(super) fn write(
 /// the union of their apexes (ADR-195). For an apex on both sides, the later `until` and the larger
 /// EXPIRE stay, with the id of the command of the row whose `until` stays, the local one where the
 /// two are equal. A row whose `until` is at or before `now` counts nowhere: the passed local rows
-/// go first, as the prune deletes them, and a passed row of the copy stays out (ADR-177).
+/// go first, as the prune deletes them, and a passed row of the copy stays out (ADR-177). The
+/// caller held the rows of the copy to [`check_copy`].
 ///
 /// # Errors
 ///
@@ -276,6 +277,34 @@ pub(super) fn union(
             .map_err(|error| StoreError::failed("merging a row of the quarantine", &error))?;
     }
     Ok(())
+}
+
+/// The latest deadline that a write of this server can hold at `now`: a command at `now` or before
+/// it, plus [`UNKNOWN_EXPIRE`]. A union keeps the later `until` of one row and the larger EXPIRE of
+/// another, and a command that does not move `until` raises the EXPIRE alone, so a row can hold an
+/// `until` past its time plus its own EXPIRE, and no smaller bound holds.
+pub(super) fn latest_until(now: i64) -> i64 {
+    now.saturating_add(i64::from(UNKNOWN_EXPIRE))
+}
+
+/// Hold each quarantine row of the copy of an archive, `archived`, to [`latest_until`] at `now`.
+/// No write makes a row past it, so such a row is damage of the copy. It would hold a place of the
+/// quarantine long after any secondary could hold the zone, and no command frees it, so a restore
+/// merges nothing of the copy.
+///
+/// # Errors
+///
+/// [`StoreError::QuarantineCopyPastBound`] for the first such row, in the order of the apex.
+pub(super) fn check_copy(archived: &[QuarantineRow], now: i64) -> Result<(), StoreError> {
+    let bound = latest_until(now);
+    match archived.iter().find(|row| row.until > bound) {
+        Some(row) => Err(StoreError::QuarantineCopyPastBound {
+            apex: apex_text(&row.apex).unwrap_or_default(),
+            until: row.until,
+            bound,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Delete each quarantine row whose `until` is at or before `now`, and give how many went.
