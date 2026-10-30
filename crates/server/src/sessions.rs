@@ -21,7 +21,7 @@
 //! See `docs/08-encrypted-transports/01-dot.md`, "TLS settings".
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use metrics::counter;
@@ -131,6 +131,40 @@ impl rustls::server::StoresServerSessions for Sessions {
         }
         let mut store = self.locked();
         store.take(Instant::now(), key)
+    }
+
+    fn can_cache(&self) -> bool {
+        true
+    }
+}
+
+/// The store as one handshake sees it.
+///
+/// [`crate::tls::Config::handshake`] makes one per handshake, so what rustls stores and takes in
+/// one handshake reaches the store through one view.
+#[derive(Debug)]
+pub(crate) struct Handshake {
+    sessions: Arc<Sessions>,
+}
+
+impl Handshake {
+    /// A view of `sessions` for one handshake.
+    pub(crate) fn new(sessions: Arc<Sessions>) -> Self {
+        Self { sessions }
+    }
+}
+
+impl rustls::server::StoresServerSessions for Handshake {
+    fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
+        self.sessions.put(key, value)
+    }
+
+    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.sessions.get(key)
+    }
+
+    fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.sessions.take(key)
     }
 
     fn can_cache(&self) -> bool {

@@ -365,7 +365,9 @@ holds that the answer arrives with no second query behind it.
   drops it, and drops an old one at its next call rather than on a timer. It refuses a key that is not 32 octets before its lock,
   because a TLS 1.3 client chooses the identities it offers, and a session larger than 512
   octets. DoT and DoH have a store each. The sessions live in memory alone, so a restart costs
-  every client one full handshake.
+  every client one full handshake. Each handshake reaches the store through a view of its own:
+  `server::tls::Config::handshake` copies the rustls configuration for it, with the view as its
+  store.
 
   What a client sees: a client that resumes TLS 1.2 by ticket alone gets a full handshake each
   time. A TLS 1.3 ticket says it lasts 24 hours, which rustls writes for a ticket in a store, and
@@ -479,6 +481,14 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       section 3.4 holds for DoT and DoH, and the ticket keys of DoQ, DoH3 and the doors still
       change only when a ticket is used (the two lines below and `03-doq.md`). RFC 5077 stays
       `partial`: DoT and DoH issue no RFC 5077 ticket now, and the client of feature 04 takes one.
+- [x] Give each handshake of DoT and DoH its own view of the store of sessions, the first step of
+      the next task. rustls calls a store with a key and a value alone, so the store cannot tell
+      one handshake from another. `server::tls::Config` now holds the choices of a listener and
+      its store, and `Config::handshake` gives each handshake a copy of the rustls configuration
+      whose store is a view of the shared one (`sessions::Handshake`). rustls calls the store of
+      the configuration of the handshake, so what one handshake takes and stores passes through
+      one view. The template keeps no session, so no handshake can skip the view. A client sees
+      no change. The copy costs a few counts of shared pointers and three small lists.
 - [ ] Bound the whole life of a chain of TLS 1.3 resumptions of DoT and DoH. Each ticket ends 12
       hours after its handshake, but a client that resumes inside every 12 hours never makes a
       full handshake, and RFC 8446 section 4.6.1 recommends a limit on the chain. Each resumption
