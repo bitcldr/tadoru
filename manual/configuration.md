@@ -992,6 +992,12 @@ forward does not change that. A signature proves who wrote the alias, not that i
 `rebind_allow` names each question that may follow such an alias, and
 [When something is refused](troubleshooting.md) has the refusal.
 
+A public resolver cannot see the names behind your forward, so it can answer such an alias with
+nothing at its target. Where the server validates, it then asks the forward for the target itself,
+and the answer holds both. It carries the AD bit only where the alias and the target are both
+signed and proven. With `dnssec_validation = false`, and for an alias that a forward with
+`dnssec = "insecure"` gives, the answer is the alias alone, and the client asks for the target.
+
 Leave it on for a forward to a resolver you do not control. The names below a public suffix
 are records somebody else publishes, which is the case the check is for.
 

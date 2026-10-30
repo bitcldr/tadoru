@@ -7250,3 +7250,89 @@ suffix by another route.
     came from the shared part, which the ordinary route had filled.
   - The browse names the forward for the names of every forward, and its totals count every part.
   - A query with DO or CD on a route that does not validate still stores nothing, as before.
+
+## ADR-179: An alias that leaves a validating route with nothing at its end is chased on the route of its target, inside one budget (amends ADR-044, adds to ADR-178)
+
+Decided 2026-10-29 by the maintainer, with the open line of `07-dnssec-validation/01-chain-of-trust.md`
+for an alias of the ordinary route that comes without its target, and with the plan pass and the
+review of Codex.
+
+- **Context:**
+  - A public resolver that answers `alias.example. CNAME www.corp.test.` can stop at the alias, or
+    deny the target, because it cannot see the private zone behind a `[[forward]]`. Under
+    validation the chase then judged a denial of a name of another route. It asked the forward for
+    the SOA of the target, got none, and the answer was SERVFAIL. Nobody asked the forward for the
+    target.
+  - A Secure denial of the public tree overrode the forward in the same way: the client got
+    NXDOMAIN with AD for a name that the forward answers.
+  - The walk of a stub already judges a chain that leaves the stub as its aliases, and the pipeline
+    asks the target on its own route.
+- **Decision:**
+  1. On a route that validates, these answers start a chase on the route of the target:
+     - from the ordinary list or a `[[forward]]`: NOERROR with no SOA and nothing of the type asked
+       at the end of the chain (an alias alone);
+     - from the ordinary list: NXDOMAIN, or NOERROR with a SOA (a denial).
+     In both cases the chain, read in the class of the question, must reach a name of another
+     route: a forward, a stub, or the ordinary route. A zone of this server does not count. A
+     question of type CNAME, ANY or RRSIG never starts it. A forward's denial of a public name stays
+     the forward's answer, as ADR-178 kept it.
+  2. `Forwarder::forward` judges such an answer as the aliases before the first name of the other
+     route, with no denial. It keeps those aliases alone, with NOERROR and no authority section,
+     for every client, a client with CD included, and caches nothing of them. The answer carries
+     the name where the chain left. `DnsService::ask_elsewhere` hands it to `continue_chain`, which
+     asks the target on its own route: its part of the cache, its single flight, its check of
+     rebinding, its validation, and its client subnet option where that route is the walk from the
+     root. The answer joins the two halves. AD is set only where every half is Secure, and the code
+     of the half that failed goes out. An answer that leaves and cannot be chased under the policy
+     in force is SERVFAIL, costly and not cached.
+  3. One chase across routes takes at most 8 alias steps. A name passed twice is a loop. Both
+     answer SERVFAIL.
+  4. The final failure of such a chase is held for the client's own question for `failure_ttl`:
+     a target that failed, a loop, or a chain past the bound. The hold is in a table of its own, not
+     in the cache, keyed by the part of the route that gave the alias, the question, and the client
+     subnet option that a walk from the root sends for the client. It records the trust epoch of
+     every route of the policy, the cache generation and the count of flushes when it was written.
+     A move of any epoch, any flush, and a move of the generation each drop it. A Bogus hold gives
+     the joined data to a client with CD. The table holds 4,096 entries at most, and a full table
+     first drops every hold that no longer stands. A chase out
+     of a stub that validates holds its failure the same way. A failure that this server caused, a
+     spent deadline or a spent budget, is not held.
+  5. One client question that `DnsService::ask_elsewhere` sends to the ordinary list or a
+     `[[forward]]` that validates has one deadline and one work budget across all its crossings:
+     the deadline of its first resolution, 24 chain questions, and one crypto budget (`Spend`). A
+     chase out of a zone of this server or out of a stub has none, and each of its routes resolves
+     as before. The first half resolves as any question does, and spends from the budget.
+     Only the chase makes a later half, as it follows the alias: a refresh of the first half
+     behind a stale answer is still the first half. Each later half gets the rest: the deadline
+     bounds its resolution, as an upper bound of its own clock, and its chase and its walk from
+     the root spend the same count and budget. A walk keeps its own bound of queries besides. Root
+     priming is the exception: one priming serves every question, from one flight, so it keeps
+     its own budget, and a cold root can spend past the share once per priming. A half that joins
+     the flight of another question spends nothing and waits until the deadline at most. A stale
+     answer that races a refresh spends from it too. This amends ADR-044: its 24 questions are now for one client question, not for one
+     chase.
+  6. A later half that fails because of what is left of the budget, its deadline, or a count or
+     crypto budget that an earlier half reduced, fails for this question alone: SERVFAIL, costly,
+     no failure entry, no hold, and no hold-off of the prefix. A later half on a whole budget that
+     runs it out fails the name, as any question does. A client that waited on such a half waits
+     for its leader to leave, and asks again on its own budget, once.
+  7. Nothing changes where the route that gave the alias validates nothing. A server with
+     validation off, and a forward with `dnssec = "insecure"`, answer as before, and so do the
+     chases out of a zone and out of a stub that does not validate. ADR-042 stands.
+- **Why not cut every chain of the ordinary route at a name of a forward, answered or not:** the
+  cache reads a chain within one part, so the alias question asks the ordinary route again on
+  every client question, and it reverses the answer that ADR-178 kept for a whole chain. It is an
+  open line, with a read of a cached chain that stops at a name of another route.
+- **Why not chase with validation off too:** ADR-042 promises the behavior of phase 06 there, and
+  a client with validation off still asks the target itself.
+- **Why not one budget for each crossing:** eight crossings then give nine deadlines, nine times 24
+  chain questions and nine crypto budgets for one client question.
+- **Why not hold the failure in the cache:** a failure entry is keyed by one part, so it cannot
+  name the epochs of the other routes it rests on.
+- **Consequences:**
+  - The alias question is not cached, so each client question asks the ordinary route once. The
+    flight merges clients that ask at the same moment. The target comes from its own part.
+  - A later half that leads a flight with little budget left can still fail for a waiter, and the
+    waiter asks again. The second try can fail as well under a load that keeps budgets short.
+  - The walk from the root still follows an alias into the suffix of a forward through the public
+    tree. That is an open line.
