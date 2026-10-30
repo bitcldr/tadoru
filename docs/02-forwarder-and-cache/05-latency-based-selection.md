@@ -50,6 +50,12 @@ There is no RFC here either. These are our rules.
 - Not sampling such a reply at all is the other option, and it is worse. `choose`
   prefers an upstream with no sample over every measured one. So that one buys an upstream
   which only ever fails a permanent place at the front.
+- A socket error after the query left is a sample at the timeout value too. On a connected
+  datagram socket it is how an ICMP port unreachable arrives, which RFC 9520 section 2.3 counts
+  with the timeouts as a server that is not there. Without the sample, a router whose DNS port
+  closed kept its last average and took the first attempt of every resolution. A socket error
+  before anything left, such as a bind that failed, is this machine's own and is no sample. Found
+  by the plan pass of the rest below.
 - Neither a timeout nor a failure code reaches the latency histogram. There is no
   measurement in either, and a REFUSED that arrived at once is not a ten second answer.
   The difference between the query counter and the histogram's count says how many
@@ -240,14 +246,24 @@ cost us a socket and a task. It is already paid for, which is a different thing.
 
 ## Tasks
 
-- [ ] Per-upstream failure entries, consulted when choosing where to send a
-      query: 60 seconds, doubling on repeat, capped at the 5 minutes RFC 9520
-      section 3.2 allows, cleared by one success. Moved here from
-      `03-negative-caching.md`, which argues it belongs with the choosing rather
-      than with the cache: it is health state, read at the same moment as the
-      latency this file measures. The keying is the open question, because
-      `CacheKey` has nowhere for an address and widening it would cost every key
-      in the cache.
+- [x] Per-upstream failure entries, first part: an exchange says whether its server replied
+      (`Exchange::replied`). An answer, a failure code, a reply in another case, and a datagram
+      with TC before a stream that then timed out are replies. A socket error after a query left,
+      such as an ICMP port unreachable, is a sample at the timeout, and one before anything left
+      records nothing. The entries are 60 seconds, doubling on repeat, capped at the 5 minutes RFC
+      9520 section 3.2 allows, cleared by one success. Moved here from `03-negative-caching.md`,
+      which argues they belong with the choosing rather than with the cache. The key is the
+      configured destination of one route, not the question. With the question in the key, a dead
+      upstream keeps its explore share, because every new question explores it again. The
+      destinations of a route are fixed by its configuration, so one atomic each bounds the state.
+      Split into four lines on 2026-10-30, after the plan pass.
+- [ ] The rest of an upstream: three attempts in a row that heard nothing for a whole timeout
+      start a rest of 60 seconds. A probe claimed with a token, and only a probe that was sent and
+      not answered, doubles it, to 300 seconds at most. A reply of any kind ends it.
+- [ ] The order reads the rest: the upstreams at rest go after the others. A route whose every
+      upstream rests sends one probe, and its other questions fail at once. The log line names the
+      route.
+- [ ] `/api/health` names the upstreams at rest and when each rest ends. It needs `crates/api`.
 
 - [x] `UpstreamHealth` in `resolver`, one rolling average per address and
       protocol, not per upstream. The entries are a vector fixed at
