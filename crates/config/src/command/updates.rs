@@ -12270,6 +12270,78 @@ pub(super) mod tests {
         assert!(recovered, "the recovery ends");
     }
 
+    /// The applier reads the text that a bump replaced through held directories. The zone
+    /// directory swapped for a link to a place out of the config root that holds the edit, right
+    /// before the read opens it, is no text of the root, so the thaw bound to the digest of the
+    /// edit is refused. A read by the path followed the link and took the edit outside for the
+    /// text of the root.
+    #[test]
+    fn the_applier_reads_the_text_a_bump_replaced_through_no_link() {
+        use sha2::Digest as _;
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (edit, bumped) = bump_edit(&dir, frozen);
+        let thaw = crate::generation::ThawRecord {
+            bumped_from: Some(<[u8; 32]>::from(sha2::Sha256::digest(edit.as_bytes()))),
+            ..thaw_of(frozen, frozen.serial + 1)
+        };
+        let zone = dir.path().join("config/zones/example-test");
+        let outside = dir.path().join("outside");
+        let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+        let _hooked = {
+            let (zone, outside, raised) = (zone.clone(), outside.clone(), fired.clone());
+            crate::walk::hook(move |path, point| {
+                if !raised.get() && point == crate::walk::Point::Directory && path == zone {
+                    raised.set(true);
+                    std::fs::rename(&zone, &outside).unwrap();
+                    std::os::unix::fs::symlink(&outside, &zone).unwrap();
+                }
+            })
+        };
+        let error = manager
+            .submit(thaw_command("thaw-1", bumped, thaw), 400)
+            .expect_err("the link was followed")
+            .to_string();
+        assert!(fired.get(), "the hook never ran");
+        assert!(error.contains("does not hold"), "{error}");
+    }
+
+    /// A start with no record writes the bumped text through held directories: the zone
+    /// directory swapped for a link to a place out of the config root right before the start reads
+    /// the edit leaves the place out of the root as it was. A write by the path wrote there.
+    #[test]
+    fn a_start_with_no_record_writes_the_bump_through_no_swapped_link() {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (edit, _bumped) = bump_edit(&dir, frozen);
+        thaw_crashing(manager, super::super::CrashBefore::Projection);
+        std::fs::remove_file(dir.path().join("state/projected.toml")).unwrap();
+        let zone = dir.path().join("config/zones/example-test");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("records.zone"), &edit).unwrap();
+        let moved = dir.path().join("moved");
+        let fired = std::rc::Rc::new(std::cell::Cell::new(false));
+        let _hooked = {
+            let (zone, outside, raised) = (zone.clone(), outside.clone(), fired.clone());
+            crate::walk::hook(move |path, point| {
+                if !raised.get()
+                    && point == crate::walk::Point::File
+                    && path == zone.join("records.zone")
+                {
+                    raised.set(true);
+                    std::fs::rename(&zone, &moved).unwrap();
+                    std::os::unix::fs::symlink(&outside, &zone).unwrap();
+                }
+            })
+        };
+        let _ = restarted(&dir);
+        assert!(fired.get(), "the hook never ran");
+        assert_eq!(
+            std::fs::read_to_string(outside.join("records.zone")).unwrap(),
+            edit,
+            "the file out of the config root is unchanged"
+        );
+    }
+
     /// A crash before the record of a bumped thaw writes nothing: the start finds the zone frozen
     /// and the edit in the config root, and a thaw with the bump then takes it.
     #[test]

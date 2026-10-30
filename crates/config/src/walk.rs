@@ -1,4 +1,5 @@
-//! Reads below a root through held directories, with no link followed at any step (ADR-030).
+//! Reads and writes below a root through held directories, with no link followed at any step
+//! (ADR-030).
 //!
 //! A [`Directory`] is one directory held open. Every step below it opens relative to it with
 //! `O_NOFOLLOW`, so no path below the root is resolved twice, and a directory swapped for a link
@@ -122,6 +123,8 @@ pub(crate) enum Point {
     File,
     /// After a directory was read, before [`Directory::still_named`] looks at its name.
     Listed,
+    /// After the temporary file of a write is flushed, before it is renamed over its name.
+    Renaming,
 }
 
 #[cfg(test)]
@@ -247,6 +250,72 @@ pub(crate) fn read_bounded(
     Ok(contents)
 }
 
+/// The directories from a root down to the parent of one file, each opened relative to the one
+/// before it, with the names between them, so a write can look at every step again once it is
+/// done.
+struct Chain {
+    held: Vec<Directory>,
+    names: Vec<OsString>,
+    last: OsString,
+}
+
+impl Chain {
+    /// The chain of `relative` under `root`, with each missing directory on the way made.
+    fn made(root: &Path, relative: &Path) -> Result<Self, Refused> {
+        let mut names = names_of(root, relative)?;
+        let last = names.pop().unwrap_or_default();
+        let mut held = vec![Directory::root(root)?];
+        for name in &names {
+            let below = held
+                .last()
+                .map_or_else(|| Directory::root(root), |above| above.open_or_make(name))?;
+            held.push(below);
+        }
+        Ok(Self { held, names, last })
+    }
+
+    /// The directory that holds the file.
+    fn parent(&self) -> Option<&Directory> {
+        self.held.last()
+    }
+
+    /// Each name of the chain still names the directory that was opened by it, from the deepest
+    /// up. A write into a directory that was moved away is a write nobody can read at its path.
+    fn still_held(&self) -> Result<(), Refused> {
+        for (index, name) in self.names.iter().enumerate().rev() {
+            if let (Some(above), Some(below)) = (self.held.get(index), self.held.get(index + 1)) {
+                below.still_named(above, name)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Write `contents` to `relative` under `root`, all of it or none of it, with the missing
+/// directories on the way made with [`crate::DIRECTORY_MODE`]. The mode of the file is `mode`,
+/// narrowed to the mode of a regular file already there, so a file somebody made `0600` stays
+/// `0600`. Each directory on the way is looked at again after the write, so a write into a
+/// directory moved away in the middle is refused rather than reported done.
+pub(crate) fn write_below(
+    root: &Path,
+    relative: &Path,
+    contents: &[u8],
+    mode: u32,
+) -> Result<(), Refused> {
+    let chain = Chain::made(root, relative)?;
+    let parent = chain
+        .parent()
+        .ok_or_else(|| Refused::NotInside(root.join(relative)))?;
+    parent.replace_file(&chain.last, contents, mode)?;
+    chain.still_held()
+}
+
+/// Remove the file at `relative` under `root`. A link there is removed, not what it points at.
+pub(crate) fn remove_below(root: &Path, relative: &Path) -> Result<(), Refused> {
+    let (directory, name) = parent_of(root, relative)?;
+    directory.remove(&name)
+}
+
 #[cfg(unix)]
 pub(crate) use os::Directory;
 
@@ -257,6 +326,7 @@ pub(crate) use fallback::Directory;
 mod os {
     use std::cell::Cell;
     use std::ffi::{OsStr, OsString};
+    use std::io::Write as _;
     use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
@@ -297,6 +367,30 @@ mod os {
             stat.st_ctime as i64,
             stat.st_ctime_nsec as i64,
         )
+    }
+
+    // `mode_t` is a `u32` on Linux and a `u16` on macOS.
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    fn mode_bits(raw: rustix::fs::RawMode) -> u32 {
+        u32::from(raw)
+    }
+
+    #[allow(clippy::unnecessary_cast)]
+    fn raw_mode(mode: u32) -> Mode {
+        Mode::from_raw_mode((mode & 0o7777) as rustix::fs::RawMode)
+    }
+
+    /// Flush the entries of a directory, and warn where that fails: the change is made, and the
+    /// flush decides only whether a power failure in the next moment loses it.
+    fn flush(directory: &OwnedFd, shown: &Path) {
+        if let Err(errno) = rustix::fs::fsync(directory) {
+            tracing::warn!(
+                directory = %shown.display(),
+                error = %std::io::Error::from(errno),
+                "could not flush the directory; the change is made, and a power failure can \
+                 still lose it"
+            );
+        }
     }
 
     fn io(path: &Path, errno: Errno) -> Refused {
@@ -388,6 +482,27 @@ mod os {
             Self::from_held(held, shown)
         }
 
+        /// [`Directory::open`], with the directory made where nothing is there. A directory this
+        /// makes gets [`crate::DIRECTORY_MODE`] whatever the umask is, and this directory is
+        /// flushed so its new entry survives a power failure.
+        pub(crate) fn open_or_make(&self, name: &OsStr) -> Result<Self, Refused> {
+            match self.open(name) {
+                Err(Refused::Missing(_)) => {}
+                other => return other,
+            }
+            let mode = raw_mode(crate::DIRECTORY_MODE);
+            match rustix::fs::mkdirat(&self.held, name, mode) {
+                Ok(()) => {
+                    let made = self.open(name)?;
+                    rustix::fs::fchmod(&made.held, mode).map_err(|errno| io(&made.shown, errno))?;
+                    flush(&self.held, &self.shown);
+                    Ok(made)
+                }
+                Err(Errno::EXIST) => self.open(name),
+                Err(errno) => Err(io(&self.shown.join(name), errno)),
+            }
+        }
+
         /// The names in this directory, without `.` and `..`. The listing opens `.` relative to
         /// the held descriptor, so it lists this directory and never a path. The times of the
         /// directory are taken first, for [`Directory::still_named`].
@@ -466,6 +581,78 @@ mod os {
                 _ => Ok(()),
             }
         }
+
+        /// Replace `name` in this directory with `contents`, all or nothing: a temporary file
+        /// beside it, under a name nobody can guess, made fresh and never through a link,
+        /// flushed, renamed over the name, and the directory flushed. The name is looked at after
+        /// the rename, and must name the temporary that was written, or the write is refused. The
+        /// mode is `mode`, narrowed to that of a regular file already there.
+        ///
+        /// The look after the rename finds a temporary that somebody replaced, and it cannot undo
+        /// the rename: what they put there is published, and the file before it is gone. It does
+        /// not try. A writer who can replace the temporary in this directory can write the file
+        /// itself, so a restore would protect nothing, and the refusal says the write was not this
+        /// one.
+        pub(crate) fn replace_file(
+            &self,
+            name: &OsStr,
+            contents: &[u8],
+            mode: u32,
+        ) -> Result<(), Refused> {
+            let shown = self.shown.join(name);
+            let mode = match rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
+                    mode_bits(stat.st_mode) & 0o777 & mode
+                }
+                _ => mode,
+            };
+            let temporary = format!(
+                ".{}.{}.{:016x}.tmp",
+                name.to_string_lossy(),
+                std::process::id(),
+                rand::random::<u64>()
+            );
+            reached(&shown, Point::File);
+            let fresh = rustix::fs::openat(
+                &self.held,
+                temporary.as_str(),
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                raw_mode(mode),
+            )
+            .map_err(|errno| io(&shown, errno))?;
+            let mut fresh = std::fs::File::from(fresh);
+            let written = fresh
+                .write_all(contents)
+                .and_then(|()| fresh.sync_all())
+                .map_err(|error| Refused::Io(shown.clone(), error))
+                .and_then(|()| {
+                    reached(&shown, Point::Renaming);
+                    rustix::fs::renameat(&self.held, temporary.as_str(), &self.held, name)
+                        .map_err(|errno| io(&shown, errno))
+                });
+            if let Err(refused) = written {
+                let _ = rustix::fs::unlinkat(&self.held, temporary.as_str(), AtFlags::empty());
+                return Err(refused);
+            }
+            let published = rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW);
+            let wrote = rustix::fs::fstat(&fresh);
+            match (published, wrote) {
+                (Ok(published), Ok(wrote)) if id(&published) == id(&wrote) => {}
+                _ => return Err(Refused::Changed(shown)),
+            }
+            // Past the rename the file holds the bytes, so a flush that fails warns, as
+            // `atomic::write_bytes` does.
+            flush(&self.held, &self.shown);
+            Ok(())
+        }
+
+        /// Remove `name` from this directory. A link there is removed, not what it points at.
+        pub(crate) fn remove(&self, name: &OsStr) -> Result<(), Refused> {
+            let shown = self.shown.join(name);
+            reached(&shown, Point::File);
+            rustix::fs::unlinkat(&self.held, name, AtFlags::empty())
+                .map_err(|errno| io(&shown, errno))
+        }
     }
 
     /// The names of one held directory, as [`Directory::names`] lists them.
@@ -536,6 +723,19 @@ mod fallback {
             directory(self.shown.join(name))
         }
 
+        pub(crate) fn open_or_make(&self, name: &OsStr) -> Result<Self, Refused> {
+            match self.open(name) {
+                Err(Refused::Missing(_)) => {}
+                other => return other,
+            }
+            let path = self.shown.join(name);
+            match std::fs::create_dir(&path) {
+                Ok(()) => self.open(name),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => self.open(name),
+                Err(error) => Err(io(&path, error)),
+            }
+        }
+
         pub(crate) fn names(&self) -> Result<Names, Refused> {
             let listing = std::fs::read_dir(&self.shown).map_err(|error| io(&self.shown, error))?;
             Ok(Names {
@@ -594,6 +794,24 @@ mod fallback {
             reached(&self.shown, Point::Listed);
             Ok(())
         }
+
+        pub(crate) fn replace_file(
+            &self,
+            name: &OsStr,
+            contents: &[u8],
+            mode: u32,
+        ) -> Result<(), Refused> {
+            let path = self.shown.join(name);
+            reached(&path, Point::File);
+            crate::atomic::write_bytes(&path, contents, mode)
+                .map_err(|error| Refused::Io(path, std::io::Error::other(error.problem)))
+        }
+
+        pub(crate) fn remove(&self, name: &OsStr) -> Result<(), Refused> {
+            let path = self.shown.join(name);
+            reached(&path, Point::File);
+            std::fs::remove_file(&path).map_err(|error| io(&path, error))
+        }
     }
 
     pub(crate) struct Names {
@@ -619,10 +837,12 @@ mod fallback {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
 
     use super::{Directory, Point, Refused, hook, parent_of, read_below};
+    use super::{remove_below, write_below};
 
     /// A root with `zones/home/records.zone`, and beside it a directory outside the root that holds
     /// a file of the same name with other bytes.
@@ -786,6 +1006,150 @@ mod tests {
         assert_eq!(
             read_below(&root, Path::new("./zones/home/records.zone"), 64).unwrap(),
             b"inside\n"
+        );
+    }
+
+    /// A write whose directory is moved away between the open of the directory and the write of
+    /// the file is refused, whether a link or a fresh directory takes its name, and the target of
+    /// the link is left as it was. The bytes land in the directory that was moved, which nobody
+    /// reads at the path. A write by the path wrote `outside`, and one that did not look at the
+    /// names again reported the write done.
+    #[test]
+    fn a_write_into_a_directory_moved_away_is_refused() {
+        for linked in [true, false] {
+            let (dir, root, outside) = tree();
+            let at = root.join("zones/home");
+            let moved = dir.path().join("moved");
+            let _hooked = {
+                let (at, outside, moved) = (at.clone(), outside.clone(), moved.clone());
+                hook(move |path, point| {
+                    if path == at.join("records.zone") && point == Point::File && !moved.exists() {
+                        if linked {
+                            swap(&at, &moved, &outside);
+                        } else {
+                            std::fs::rename(&at, &moved).unwrap();
+                            std::fs::create_dir(&at).unwrap();
+                        }
+                    }
+                })
+            };
+            let done = write_below(&root, Path::new("zones/home/records.zone"), b"new\n", 0o640);
+            match (linked, done) {
+                (true, Err(Refused::Link(path))) | (false, Err(Refused::Changed(path))) => {
+                    assert_eq!(path, at);
+                }
+                (_, other) => panic!("linked {linked}: the write was not refused: {other:?}"),
+            }
+            assert_eq!(
+                std::fs::read(outside.join("records.zone")).unwrap(),
+                b"outside\n"
+            );
+            assert_eq!(std::fs::read(moved.join("records.zone")).unwrap(), b"new\n");
+        }
+    }
+
+    /// A temporary file replaced after its flush and before its rename is published by the rename,
+    /// and the look at the name afterwards refuses the write. Without that look the write said it
+    /// put the bytes there.
+    #[test]
+    fn a_temporary_replaced_before_its_rename_is_refused() {
+        let (_dir, root, _) = tree();
+        let home = root.join("zones/home");
+        let _hooked = {
+            let home = home.clone();
+            hook(move |path, point| {
+                if point == Point::Renaming && path == home.join("records.zone") {
+                    for entry in std::fs::read_dir(&home).unwrap() {
+                        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                        if name.starts_with(".records.zone.") && name.ends_with(".tmp") {
+                            std::fs::remove_file(home.join(&name)).unwrap();
+                            std::fs::write(home.join(&name), "intruder\n").unwrap();
+                        }
+                    }
+                }
+            })
+        };
+        match write_below(&root, Path::new("zones/home/records.zone"), b"new\n", 0o640) {
+            Err(Refused::Changed(path)) => assert_eq!(path, home.join("records.zone")),
+            other => panic!("a replaced temporary was published as the write: {other:?}"),
+        }
+        // The rename published what took the place of the temporary, and the write does not undo
+        // it: the writer who replaced the temporary can write the file itself.
+        assert_eq!(
+            std::fs::read(home.join("records.zone")).unwrap(),
+            b"intruder\n"
+        );
+    }
+
+    /// A directory that a write makes is `0750` whatever the umask is. The check runs in a child
+    /// process under umask `077`, where `mkdir` alone gives `0700`, so it holds the `fchmod`. The
+    /// child writes a mark, so a child that ran no test fails the parent.
+    #[test]
+    fn a_made_directory_is_0750_under_any_umask() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Some(mark) = std::env::var_os("TADORU_WALK_MODE_MARK") {
+            let (_dir, root, _) = tree();
+            write_below(&root, Path::new("zones/lab/zone.toml"), b"x\n", 0o640).unwrap();
+            let made = std::fs::metadata(root.join("zones/lab")).unwrap();
+            assert_eq!(made.permissions().mode() & 0o777, 0o750);
+            std::fs::write(mark, "ran\n").unwrap();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("mark");
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("umask 077 && exec \"$0\" --exact \"$1\" --test-threads 1 --quiet")
+            .arg(std::env::current_exe().unwrap())
+            .arg("walk::tests::a_made_directory_is_0750_under_any_umask")
+            .env("TADORU_WALK_MODE_MARK", &mark)
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child said {status}");
+        assert!(mark.exists(), "the child ran no test");
+    }
+
+    /// A write makes the directories it needs with `0750` and keeps a file mode narrower than the
+    /// one asked for, and a removal of a link removes the link and not its target.
+    #[test]
+    fn a_write_makes_its_directories_keeps_a_narrow_mode_and_a_removal_keeps_link_targets() {
+        let (_dir, root, outside) = tree();
+        write_below(
+            &root,
+            Path::new("zones/lab/zone.toml"),
+            b"name = \"lab\"\n",
+            0o640,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(root.join("zones/lab/zone.toml")).unwrap(),
+            b"name = \"lab\"\n"
+        );
+        let made = std::fs::metadata(root.join("zones/lab")).unwrap();
+        assert_eq!(made.permissions().mode() & 0o777, 0o750);
+
+        let file = root.join("zones/home/records.zone");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write_below(
+            &root,
+            Path::new("zones/home/records.zone"),
+            b"again\n",
+            0o640,
+        )
+        .unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let link = root.join("zones/home/linked.zone");
+        symlink(outside.join("records.zone"), &link).unwrap();
+        remove_below(&root, Path::new("zones/home/linked.zone")).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link).is_err(),
+            "the link is still there"
+        );
+        assert_eq!(
+            std::fs::read(outside.join("records.zone")).unwrap(),
+            b"outside\n"
         );
     }
 }

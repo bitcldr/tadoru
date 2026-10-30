@@ -438,11 +438,25 @@ timing, and a failure in one file would reject the other.
       config root now holds each directory, and looks at the name of each directory again once it
       has read it, so a directory moved or replaced in the middle stops the pass. Tests make each
       swap with a hook between two steps of the walk.
-- [ ] The same for the reads and writes that run under the lock of the applier:
-      `hand_edit::owned_or_absent`, `ConfigManager::edits_in_root`, `ConfigManager::project`,
-      `thaw::check_bumped` and `ConfigManager::project_bound`. Each looks at the steps with
-      `lstat` and then opens or writes by path, and `owned_or_absent` reads with no bound and can
-      wait on a pipe while it holds the lock.
+- [x] The same for the reads and writes that run under the lock of the applier:
+      `ConfigManager::edits_in_root`, `ConfigManager::project`, `ConfigManager::restore_missing`,
+      `thaw::check_bumped` and `ConfigManager::project_bound`. Each looked at the steps with
+      `lstat` and then opened or wrote by path. Each now reads, writes and removes through held
+      directories, and `safe_to_write` is gone. A write makes each missing directory `0750` and
+      flushes its parent, writes a temporary file under a name nobody can guess, and after the
+      rename checks that the name holds that file and that each directory on the way still has
+      its name. That check refuses a temporary that somebody replaced, and it does not undo the
+      rename: a writer who can replace the temporary can write the file itself, so a restore
+      would protect nothing.
+- [ ] The same for the looks at the zones of the config root under that lock:
+      `hand_edit::owned_or_absent`, `freeze::directory_there`, `Waiting::saw_directories` and the
+      names that a refused thaw gives. `owned_or_absent` reads with no bound and waits on a pipe
+      while it holds the lock, and each follows a link at `zones`.
+- [ ] Keep a copy of an overwritten edit through held directories. `ConfigManager::rescue`
+      writes into `run/overwritten/` of the runtime root by path, so a link at the runtime root's
+      `overwritten` directory puts the copy outside the runtime root, and `unique_name` picks a
+      name before the write, so two writers can take one name. Found by the review of the walk
+      through held directories.
 - [ ] The same for the files of a generation: `generation::verify`, `link_unchanged`,
       `zone_unchanged`, `running_anchors`, `read_recorded` and `zone_files_in`. `verify` and
       `link_unchanged` read with no bound after their look.
