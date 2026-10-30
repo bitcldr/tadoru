@@ -175,8 +175,8 @@ struct AcmeEntries {
 /// session of one listener resumes on another
 /// (`08-encrypted-transports/02-doh.md`, `10-web-console/01-console-listener.md`).
 struct Configurations {
-    dot: Arc<rustls::ServerConfig>,
-    doh: Arc<rustls::ServerConfig>,
+    dot: Arc<server::tls::Config>,
+    doh: Arc<server::tls::Config>,
     /// The doors of `api_listen` and `console_listen`, which share it.
     management: Arc<rustls::ServerConfig>,
     quic: Quic,
@@ -1396,7 +1396,7 @@ impl Listeners {
 
     /// The TLS configuration served now, for a test that checks whether a revision replaced it.
     #[cfg(test)]
-    fn served_configuration(&self) -> Option<Arc<rustls::ServerConfig>> {
+    fn served_configuration(&self) -> Option<Arc<server::tls::Config>> {
         self.slots()
             .served
             .as_ref()
@@ -2747,7 +2747,7 @@ pub(crate) mod tests {
             "DoT and DoH share one configuration"
         );
         assert_eq!(
-            lives.doh.load_full().unwrap().alpn_protocols,
+            lives.doh.load_full().unwrap().alpn_protocols(),
             [b"h2".to_vec(), b"http/1.1".to_vec()]
         );
         let before = lives.doh.load_full().unwrap();
