@@ -26,13 +26,6 @@
 //! On a platform without `openat` the same calls look at each step by its path and then open it,
 //! which leaves the race. The server is built for Unix, and this says so.
 
-// The callers come in the next commits of the series in `05-file-watcher.md`, each with its own
-// tests. The expectation fails once they all use this module, so it cannot outlive them.
-#![expect(
-    dead_code,
-    reason = "the readers of the config root move here one commit at a time"
-)]
-
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
