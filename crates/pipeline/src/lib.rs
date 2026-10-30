@@ -2945,10 +2945,15 @@ struct AliasExit {
 /// went through. A name passed twice is a loop, and a step past [`zone::MAX_CHAIN`] is a chain
 /// longer than any that a zone of this server may hold. Review found the chase across routes
 /// bounded by its records and with no check of a loop.
+///
+/// A chase that `ask_elsewhere` starts on a route that validates carries the one deadline and the
+/// one budget of its question too, which every route of the chase spends from (ADR-179). Every
+/// other chase carries none, and each of its routes resolves as before.
 #[derive(Debug, Clone)]
 struct ChaseState {
     visited: Vec<Name<'static>>,
     steps: usize,
+    spend: Option<Arc<Spend>>,
 }
 
 impl ChaseState {
@@ -2957,6 +2962,15 @@ impl ChaseState {
         Self {
             visited: vec![name.clone().into_owned()],
             steps: 0,
+            spend: None,
+        }
+    }
+
+    /// The same chase, spending from `spend`.
+    fn with_spend(self, spend: Arc<Spend>) -> Self {
+        Self {
+            spend: Some(spend),
+            ..self
         }
     }
 
@@ -2969,6 +2983,77 @@ impl ChaseState {
         }
         self.visited.push(next.clone().into_owned());
         true
+    }
+}
+
+/// The work that one client question can still do across the routes that its aliases cross: one
+/// deadline, and the chain questions and the crypto budget that its chases share (ADR-179). Without
+/// it, each crossing had a deadline, 24 questions and a crypto budget of its own, so eight crossings
+/// gave nine of each. The halves of a chase run one after another, so the share moves from one
+/// chase to the next. The first half resolves as any question does: only a later half is bound by
+/// the deadline. A half that joins the flight of another question spends nothing of it.
+#[derive(Debug)]
+struct Spend {
+    deadline: tokio::time::Instant,
+    /// Whether a half of the question began, so the next one is a later half.
+    begun: std::sync::atomic::AtomicBool,
+    /// The share, `None` while a chase holds it.
+    left: std::sync::Mutex<Option<resolver::Share>>,
+}
+
+impl Spend {
+    /// The whole budget, until `deadline`.
+    fn until(deadline: tokio::time::Instant) -> Self {
+        Self {
+            deadline,
+            begun: std::sync::atomic::AtomicBool::new(false),
+            left: std::sync::Mutex::new(Some(resolver::Share::default())),
+        }
+    }
+
+    /// Note that the chase follows the alias of the first half, so every resolution under this
+    /// spend from now on is a later half. Only the chase calls it, as it follows: a refresh of the
+    /// first half that runs behind a stale answer is still the first half. Review found a stale
+    /// answer that made its own refresh a later half.
+    fn follow(&self) {
+        self.begun.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a resolution under this spend is a later half, which the deadline binds.
+    fn later(&self) -> bool {
+        self.begun.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The share, for one chase. A second chase of the same question at the same moment, which a
+    /// question does not start, gets nothing.
+    fn take(&self) -> resolver::Share {
+        self.left
+            .lock()
+            .ok()
+            .and_then(|mut left| left.take())
+            .unwrap_or_else(Self::spent)
+    }
+
+    /// What `chase` left, or nothing where the chase was lost at its deadline.
+    fn give_back(&self, chase: Option<resolver::Chase>) {
+        let left = match chase {
+            Some(chase) => resolver::Share {
+                asked: chase.asked(),
+                budget: chase.into_budget(),
+            },
+            None => Self::spent(),
+        };
+        if let Ok(mut held) = self.left.lock() {
+            *held = Some(left);
+        }
+    }
+
+    /// A share with nothing left.
+    fn spent() -> resolver::Share {
+        resolver::Share {
+            asked: resolver::MOST_QUESTIONS,
+            budget: resolver::CryptoBudget::spent(),
+        }
     }
 }
 
@@ -6587,15 +6672,27 @@ impl DnsService {
             },
             ..outside
         };
-        let chased = self
-            .resolve(
-                &forwarder,
-                &outside,
-                policy,
-                deciding.origin,
-                deciding.asker(),
-            )
-            .await;
+        // A chase that `ask_elsewhere` started spends from the one budget of the question, and waits
+        // for its target until the one deadline at most, a flight that it joins included
+        // (ADR-179). A deadline spent here is this server's, so nothing holds it. Every other chase
+        // resolves its target as before.
+        let resolved = self.resolve(
+            &forwarder,
+            &outside,
+            policy,
+            deciding.origin,
+            deciding.asker(),
+            state.spend.as_ref(),
+        );
+        let chased = match &state.spend {
+            Some(spend) => tokio::time::timeout_at(spend.deadline, resolved)
+                .await
+                .unwrap_or_else(|_| Answer {
+                    costly: Some(Cost::Machine),
+                    ..Answer::code(Rcode::SERVFAIL)
+                }),
+            None => resolved.await,
+        };
         let chased = self.guarded(
             policy,
             &forwarder,
@@ -6840,6 +6937,14 @@ impl DnsService {
         {
             return held;
         }
+        // Where this route can start a chase across routes, the question has one deadline and one
+        // budget for all of it (ADR-179 point 5). The first half spends from the budget and is not
+        // bound by the deadline: it resolves as any question does.
+        let spend = chases.then(|| {
+            Arc::new(Spend::until(
+                tokio::time::Instant::now() + forwarder.resolution.deadline(),
+            ))
+        });
         let answer = self
             .resolve(
                 &forwarder,
@@ -6847,6 +6952,7 @@ impl DnsService {
                 policy,
                 deciding.origin,
                 deciding.asker(),
+                spend.as_ref(),
             )
             .await;
         let answer = self.guarded(
@@ -6870,7 +6976,14 @@ impl DnsService {
             };
         }
         let name = forward.question.name.clone().into_owned();
-        let state = ChaseState::starting_at(&name);
+        // Every half from here on is a later half, whoever led the flight of the first one.
+        let state = match spend {
+            Some(spend) => {
+                spend.follow();
+                ChaseState::starting_at(&name).with_spend(spend)
+            }
+            None => ChaseState::starting_at(&name),
+        };
         let chased = self
             .continue_chain(
                 request,
@@ -7393,6 +7506,7 @@ impl DnsService {
         policy: &Arc<Policy>,
         origin: Origin,
         asker: Option<scoped::Asker>,
+        spend: Option<&Arc<Spend>>,
     ) -> Answer<'static> {
         let bypass = bypassed(request, forwarder);
         // The server's own lookup claims no prefetch, marks no name asked, is held off nothing, and
@@ -7508,11 +7622,11 @@ impl DnsService {
         }
         if let (Some(old), Some(client)) = (stale, client) {
             return self
-                .race(forwarder, request, policy, client, asker, old)
+                .race(forwarder, request, policy, client, asker, old, spend)
                 .await;
         }
         let answer = self
-            .resolve_new(forwarder, request, policy, origin, asker, bypass)
+            .resolve_new(forwarder, request, policy, origin, asker, bypass, spend)
             .await;
         if let Some(client) = suppressible
             && answer.costly.is_some()
@@ -7525,6 +7639,7 @@ impl DnsService {
 
     /// The part of [`Self::resolve`] after the cache and the suppression: the single flight, and
     /// the resolution itself.
+    #[allow(clippy::too_many_arguments)]
     async fn resolve_new(
         &self,
         forwarder: &Arc<Forwarder>,
@@ -7533,6 +7648,7 @@ impl DnsService {
         origin: Origin,
         asker: Option<scoped::Asker>,
         bypass: bool,
+        spend: Option<&Arc<Spend>>,
     ) -> Answer<'static> {
         let request = request.clone().into_owned();
         match self.refresh(
@@ -7544,6 +7660,7 @@ impl DnsService {
                 Origin::Client { address, .. } => Trigger::Query { client: address },
                 Origin::Server => Trigger::Background,
             },
+            spend.cloned(),
         ) {
             Refresh::Leader(mut answer) => received(heard(&mut answer, origin).await),
             Refresh::Waiter(mut answer) => {
@@ -7609,6 +7726,7 @@ impl DnsService {
             policy,
             false,
             Trigger::Prefetch { client },
+            None,
         ) {
             Refresh::Leader(_) => return,
             Refresh::Waiter(_) => "joined",
@@ -7636,6 +7754,10 @@ impl DnsService {
     /// A refresh that does not start, because the client is past a limit or the server is at its
     /// cap, sends the stale answer with no refresh. A stale answer is from the cache, and a client
     /// past its limit is still answered from the cache.
+    ///
+    /// `spend` is the budget of a chase across routes that this refresh is a half of, which it
+    /// spends from as `resolve_new` does (ADR-179).
+    #[allow(clippy::too_many_arguments)]
     async fn race(
         &self,
         forwarder: &Arc<Forwarder>,
@@ -7644,6 +7766,7 @@ impl DnsService {
         client: std::net::IpAddr,
         asker: Option<scoped::Asker>,
         old: resolver::CachedAnswer,
+        spend: Option<&Arc<Spend>>,
     ) -> Answer<'static> {
         let until = tokio::time::Instant::now() + policy.settings.stale_wait;
         let request = request.clone().into_owned();
@@ -7657,6 +7780,7 @@ impl DnsService {
             policy,
             false,
             Trigger::Stale { client },
+            spend.cloned(),
         ) {
             Refresh::Leader(answer) | Refresh::Waiter(answer) => answer,
             Refresh::Refused(refusal) => {
@@ -7783,6 +7907,7 @@ impl DnsService {
         policy: &Arc<Policy>,
         bypass: bool,
         trigger: Trigger,
+        spend: Option<Arc<Spend>>,
     ) -> Refresh {
         let joined = policy.asking.join_admitted(request, || match trigger {
             Trigger::Query { client } | Trigger::Stale { client } => {
@@ -7841,7 +7966,14 @@ impl DnsService {
                 });
                 tokio::spawn(async move {
                     let fetched = service
-                        .fetch(&forwarder, &request, bypass, policy, trigger)
+                        .fetch(
+                            &forwarder,
+                            &request,
+                            bypass,
+                            policy,
+                            trigger,
+                            spend.as_deref(),
+                        )
                         .await;
                     // A plain miss is counted by the miss counter, so only a refresh is counted
                     // here, by what triggered it.
@@ -8066,12 +8198,13 @@ impl DnsService {
         bypass: bool,
         policy: Arc<Policy>,
         trigger: Trigger,
+        spend: Option<&Spend>,
     ) -> Answer<'static> {
         // Read before the resolution starts, so a flush while it runs drops what it stores below
         // (`06-advanced-cache/04-cache-api.md`). The walk reads the same count at its own start.
         let seen = self.flushes.seen();
         let answer = forwarder
-            .forward(request, &policy, Some((seen, &self.flushes)))
+            .forward(request, &policy, Some((seen, &self.flushes)), spend)
             .await;
         // The rebinding check reads the answer as it arrived, because a volunteered record with a
         // private address in it is what says this upstream is hostile. A refusal for the whole
@@ -8527,22 +8660,42 @@ impl Forwarder {
     ///
     /// Where this route validates, the reply is judged by the chain of trust before `cacheable`
     /// reads it (`07-dnssec-validation/01-chain-of-trust.md`). `policy` routes the chain questions.
+    ///
+    /// `spend` is the deadline and the budget of the client question this resolution answers a
+    /// part of, where it can cross routes (ADR-179). Its chase spends from that budget. A later half
+    /// ends at that deadline at the latest, as an upper bound of the resolution's own clock.
     async fn forward(
         &self,
         request: &Request<'_>,
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
+        spend: Option<&Spend>,
     ) -> Answer<'static> {
+        // The deadline of the question, where this is a later half of it.
+        let until = spend
+            .filter(|spend| spend.later())
+            .map(|spend| spend.deadline);
         if let Some(walk) = &self.walk {
-            return self.recurse(walk, request, policy, seen).await;
+            return self
+                .recurse(walk, request, policy, seen, spend, until)
+                .await;
         }
         // One deadline for the resolution and the chase of its reply.
-        let deadline = tokio::time::Instant::now() + self.resolution.deadline();
-        match self
-            .resolution
-            .resolve(request, &self.upstreams, &self.health)
-            .await
-        {
+        let own = tokio::time::Instant::now() + self.resolution.deadline();
+        let deadline = until.map_or(own, |until| until.min(own));
+        let resolved = match until {
+            Some(until) => {
+                self.resolution
+                    .resolve_before(request, &self.upstreams, &self.health, until)
+                    .await
+            }
+            None => {
+                self.resolution
+                    .resolve(request, &self.upstreams, &self.health)
+                    .await
+            }
+        };
+        match resolved {
             Ok(reply) => {
                 let arrived = Instant::now();
                 // A chain that leaves this route with nothing at its end, or with a denial of the
@@ -8577,7 +8730,7 @@ impl Forwarder {
                             None => resolver::Chase::new(&reply, &request.question, speaker),
                         };
                         match self
-                            .chase(validator, chase, request, policy, seen, deadline)
+                            .chase(validator, chase, request, policy, seen, deadline, spend)
                             .await
                         {
                             Ok(verdict) => Some(verdict),
@@ -8670,13 +8823,18 @@ impl Forwarder {
                 // own, and say nothing about the upstreams. Caching one answered every client
                 // SERVFAIL for a failure one client's flood caused, so they are costly instead,
                 // which holds off that client's prefix alone. Found by review.
-                let own = matches!(
-                    error,
-                    resolver::UpstreamError::NoSocketsLeft { .. }
-                        | resolver::UpstreamError::DeadlineSpent { .. }
-                );
-                answer.failed = !own;
-                answer.costly = own.then_some(Cost::Machine);
+                // So is the deadline of the question of a later half, where it came first: the
+                // name did not fail, this question ran out (ADR-179).
+                let cut =
+                    until.is_some_and(|until| until < own && tokio::time::Instant::now() >= until);
+                let ours = cut
+                    || matches!(
+                        error,
+                        resolver::UpstreamError::NoSocketsLeft { .. }
+                            | resolver::UpstreamError::DeadlineSpent { .. }
+                    );
+                answer.failed = !ours;
+                answer.costly = ours.then_some(Cost::Machine);
                 answer
             }
         }
@@ -8726,7 +8884,35 @@ impl Forwarder {
     /// the reply proved, so a waiter that wakes reads the store first. The questions run inside
     /// the resolution's deadline, and they take no permit of their own, because they run in the
     /// task of the leader.
+    #[allow(clippy::too_many_arguments)]
     async fn chase(
+        &self,
+        validator: &Arc<resolver::Validator>,
+        chase: resolver::Chase,
+        request: &Request<'_>,
+        policy: &Arc<Policy>,
+        seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
+        deadline: tokio::time::Instant,
+        spend: Option<&Spend>,
+    ) -> Result<resolver::Verdict, Unjudged> {
+        let Some(spend) = spend else {
+            return self
+                .chase_spending(validator, chase, request, policy, seen, deadline)
+                .await
+                .0;
+        };
+        let share = spend.take();
+        let chase = chase.with_asked(share.asked).with_budget(share.budget);
+        let (judged, chase) = self
+            .chase_spending(validator, chase, request, policy, seen, deadline)
+            .await;
+        spend.give_back(chase);
+        judged
+    }
+
+    /// The chase of [`Forwarder::chase`], with the chase back where it is not lost: a step that ran
+    /// past the deadline takes the chase with it, and its budget is spent.
+    async fn chase_spending(
         &self,
         validator: &Arc<resolver::Validator>,
         mut chase: resolver::Chase,
@@ -8734,7 +8920,7 @@ impl Forwarder {
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
         deadline: tokio::time::Instant,
-    ) -> Result<resolver::Verdict, Unjudged> {
+    ) -> (Result<resolver::Verdict, Unjudged>, Option<resolver::Chase>) {
         use resolver::{Chased, Joined};
         let system_time = std::time::SystemTime::now();
         let wall = validator.wall(&request.question.name, system_time, Instant::now());
@@ -8771,7 +8957,7 @@ impl Forwarder {
         let mut taken: Option<Chased> = None;
         loop {
             if tokio::time::Instant::now() >= deadline {
-                return Err(Unjudged::Unknown);
+                return (Err(Unjudged::Unknown), Some(chase));
             }
             let next = match taken.take() {
                 Some(next) => next,
@@ -8781,13 +8967,13 @@ impl Forwarder {
                         chase = back;
                         next
                     }
-                    Err(_) => return Err(Unjudged::Unknown),
+                    Err(_) => return (Err(Unjudged::Unknown), None),
                 },
             };
             let question = match next {
                 Chased::Ask(question) => question,
-                Chased::Done(verdict) => return Ok(verdict),
-                Chased::Unresolvable => return Err(Unjudged::Unknown),
+                Chased::Done(verdict) => return (Ok(verdict), Some(chase)),
+                Chased::Unresolvable => return (Err(Unjudged::Unknown), Some(chase)),
             };
             // A zone this server holds answers no chain question. It is unsigned until phase 13,
             // and it takes the place of a signed parent, so the zone the question is about reads
@@ -8799,7 +8985,7 @@ impl Forwarder {
                     chase.hear_local(&question);
                     continue;
                 }
-                ChainRoute::Unreachable => return Err(Unjudged::Unknown),
+                ChainRoute::Unreachable => return (Err(Unjudged::Unknown), Some(chase)),
             };
             let asked = || async {
                 tokio::time::timeout_at(deadline, route.ask_chain(&question))
@@ -8835,11 +9021,11 @@ impl Forwarder {
                                     .await
                                     .is_err()
                                 {
-                                    return Err(Unjudged::Unknown);
+                                    return (Err(Unjudged::Unknown), Some(chase));
                                 }
                             }
                             Ok(None) => {}
-                            Err(_) => return Err(Unjudged::Unknown),
+                            Err(_) => return (Err(Unjudged::Unknown), Some(chase)),
                         }
                     }
                     // The flights are full. The question goes out on this resolution alone.
@@ -8856,7 +9042,7 @@ impl Forwarder {
                 if let Some(leader) = led {
                     leader.finish(None);
                 }
-                return Err(Unjudged::StubExpired);
+                return (Err(Unjudged::StubExpired), Some(chase));
             }
             let heard = heard.ok();
             chase.hear(&question, heard.as_deref());
@@ -8864,7 +9050,7 @@ impl Forwarder {
                 // A late step stored nothing yet, and the waiters judge the reply themselves.
                 let Ok((back, next)) = step(chase).await else {
                     leader.finish(heard);
-                    return Err(Unjudged::Unknown);
+                    return (Err(Unjudged::Unknown), None);
                 };
                 chase = back;
                 taken = Some(next);
@@ -9010,7 +9196,7 @@ impl Forwarder {
             };
             let chase = resolver::Chase::new(&reply, question, resolver::Speaker::Resolver);
             match self
-                .chase(&validator, chase, &request, policy, None, deadline)
+                .chase(&validator, chase, &request, policy, None, deadline, None)
                 .await
             {
                 Ok(verdict) => states.push(Some(verdict.validation)),
@@ -9031,14 +9217,20 @@ impl Forwarder {
     /// a full socket budget and a root that could not be primed say nothing about the name, and
     /// caching one denies a name that works (RFC 9520 section 3,
     /// `05-recursive-resolver/01-iterative-resolution.md`).
+    ///
+    /// `spend` and `until` are those of [`Forwarder::forward`]: the walk ends at `until` at the
+    /// latest, and the chase of a stub's reply spends from `spend` (ADR-179).
     async fn recurse(
         &self,
         walk: &RouteWalk,
         request: &Request<'_>,
         policy: &Arc<Policy>,
         seen: Option<(tadoru_core::Seen, &Arc<tadoru_core::Flushes>)>,
+        spend: Option<&Spend>,
+        until: Option<tokio::time::Instant>,
     ) -> Answer<'static> {
-        let deadline = tokio::time::Instant::now() + self.resolution.deadline();
+        let own = tokio::time::Instant::now() + self.resolution.deadline();
+        let deadline = until.map_or(own, |until| until.min(own));
         let walked = match walk {
             RouteWalk::Root(walk) => walk.resolve(request, deadline).await,
             RouteWalk::Stub(walk) => walk.resolve(request, deadline).await,
@@ -9073,7 +9265,7 @@ impl Forwarder {
                             }
                         };
                         match self
-                            .chase(validator, chase, request, policy, seen, deadline)
+                            .chase(validator, chase, request, policy, seen, deadline, spend)
                             .await
                         {
                             Ok(verdict) => Some(verdict),
@@ -22320,7 +22512,7 @@ mod tests {
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let before = Instant::now();
-        let answer = forwarder.forward(&request, &policy, None).await;
+        let answer = forwarder.forward(&request, &policy, None, None).await;
         assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
         // Taken when the reply came, before the chase asked its three questions.
         assert!(answer.arrived.is_some_and(|arrived| arrived >= before));
@@ -22342,7 +22534,7 @@ mod tests {
         .await;
         let policy = service.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
-        let answer = forwarder.forward(&request, &policy, None).await;
+        let answer = forwarder.forward(&request, &policy, None, None).await;
         assert_eq!(
             answer.validation(),
             tadoru_core::Validation::Bogus(tadoru_core::Fault::Signature)
@@ -31915,7 +32107,7 @@ mod tests {
             });
 
             let before = Instant::now();
-            let answer = forwarder.forward(&request, &policy, None).await;
+            let answer = forwarder.forward(&request, &policy, None, None).await;
             let ended = Instant::now();
 
             assert!(
@@ -40098,7 +40290,7 @@ mod tests {
                     })
                 };
                 let fetched = service
-                    .fetch(&forwarder, &request, false, old, Trigger::Background)
+                    .fetch(&forwarder, &request, false, old, Trigger::Background, None)
                     .await;
                 assert!(!fetched.failed, "the old route answered");
                 let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
@@ -41290,6 +41482,7 @@ mod tests {
                         false,
                         Arc::clone(&policy),
                         Trigger::Background,
+                        None,
                     )
                     .await;
                 assert!(!fetched.failed, "the stub answered");
@@ -41306,6 +41499,7 @@ mod tests {
                         false,
                         Arc::clone(&policy),
                         Trigger::Background,
+                        None,
                     )
                     .await;
                 assert!(!control.scoped.is_empty(), "the control stored nothing");
@@ -43028,6 +43222,199 @@ mod tests {
                             .held_chase(&forwarder, &question, &policy, None)
                             .is_none()
                     );
+                }
+
+                /// The chain questions that `served` heard: DS, DNSKEY and SOA.
+                fn chain_heard(served: &Served) -> usize {
+                    let heard = served.heard.lock().unwrap();
+                    heard
+                        .iter()
+                        .filter(|(_, qtype, ..)| {
+                            matches!(
+                                *qtype,
+                                RecordType::DS | RecordType::DNSKEY | RecordType::SOA
+                            )
+                        })
+                        .count()
+                }
+
+                /// A chain of aliases that crosses between the ordinary route and the forward
+                /// `crossings` times, each alias alone. Each name sits in two signed zones of its
+                /// own, `g<i>` and `h<i>` below `example` or `corp.test`, so each half costs four
+                /// chain questions, and the last name holds the address. Gives the two servers and
+                /// the service.
+                async fn crossings(crossings: usize) -> (Served, Served, DnsService) {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                    let example = delegated(&root, &public, "example", &[&public]);
+                    let base = |at: usize| match at % 2 {
+                        0 => "example",
+                        _ => "corp.test",
+                    };
+                    let names: Vec<String> = (0..=crossings)
+                        .map(|at| format!("n.h{at}.g{at}.{}", base(at)))
+                        .collect();
+                    for (at, owner) in names.iter().enumerate() {
+                        let (parent, server) = match at % 2 {
+                            0 => (&example, &public),
+                            _ => (&corp, &dc),
+                        };
+                        let g =
+                            delegated(parent, server, &format!("g{at}.{}", base(at)), &[server]);
+                        let h =
+                            delegated(&g, server, &format!("h{at}.g{at}.{}", base(at)), &[server]);
+                        let data = match names.get(at + 1) {
+                            Some(next) => RData::Cname(name(next)),
+                            None => RData::A(GOOD),
+                        };
+                        server.put(h.sign(vec![record(owner, data)]));
+                    }
+                    let service = forward_over(&root, &public, &dc).await;
+                    (public, dc, service)
+                }
+
+                /// One question has one budget of chain questions across all its crossings. Two
+                /// crossings fit in it, and answer the address with AD. Eight crossings need more
+                /// than 24 chain questions, which a budget for each crossing would give: the chase
+                /// stops inside the one budget with SERVFAIL, and holds nothing, because the
+                /// failure is this server's (ADR-179).
+                #[tokio::test]
+                async fn eight_crossings_stay_inside_one_budget() {
+                    let (public, dc, service) = crossings(2).await;
+                    let query =
+                        query_with_dnssec_ok(b"\x01n\x02h0\x02g0\x07example\x00", RecordType::A);
+                    let answer = answer_from(&service, &query).await;
+                    assert_eq!(answer.rcode(), Rcode::NOERROR);
+                    assert!(answer.flags.authentic_data());
+                    assert_eq!(data_of(&answer).last(), Some(&RData::A(GOOD)));
+                    assert!(chain_heard(&public) + chain_heard(&dc) <= resolver::MOST_QUESTIONS);
+                    let (public, dc, service) = crossings(8).await;
+                    let answer = answer_from(&service, &query).await;
+                    assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+                    let spent = chain_heard(&public) + chain_heard(&dc);
+                    assert!(spent <= resolver::MOST_QUESTIONS, "{spent} chain questions");
+                    assert!(
+                        spent >= resolver::MOST_QUESTIONS - 4,
+                        "{spent} chain questions"
+                    );
+                    let first = public.heard("n.h0.g0.example", RecordType::A);
+                    answer_from(&service, &query).await;
+                    assert_eq!(
+                        public.heard("n.h0.g0.example", RecordType::A),
+                        first + 1,
+                        "a failure of this server held"
+                    );
+                }
+
+                /// A later half of a chase whose upstream is silent ends at its own deadline, where
+                /// the deadline of the question comes later. It is a failure of the name as any
+                /// timeout is: `failed`, a failure entry that holds the next question, and a sample
+                /// of the upstream. Review found an outer timer that made it costly, with no entry
+                /// and no sample.
+                #[tokio::test]
+                async fn a_later_half_that_times_out_on_its_own_clock_fails_the_name() {
+                    let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                    // One attempt, whose own timeout is longer than the deadline, so the deadline
+                    // ends it.
+                    let mut settings = service.settings();
+                    settings.forwarding.resolution = Resolution::new(
+                        resolver::UpstreamClient::new().with_timeout(Duration::from_secs(1)),
+                        resolver::RetryPolicy {
+                            deadline: Duration::from_millis(300),
+                            max_retries: 0,
+                            ..resolver::RetryPolicy::default()
+                        },
+                    );
+                    let service = service.built_with(settings);
+                    dc.silent.store(true, Ordering::SeqCst);
+                    let policy = service.policy.load_full();
+                    let forwarder = Arc::clone(&policy.by_suffix[0].1);
+                    let spend = Spend::until(tokio::time::Instant::now() + Duration::from_secs(10));
+                    spend.follow();
+                    let request = Request {
+                        dnssec_ok: true,
+                        checking_disabled: true,
+                        ..Request::new(Question {
+                            name: name("www.corp.test"),
+                            qtype: RecordType::A,
+                            qclass: Class::IN,
+                        })
+                    };
+                    let fetched = service
+                        .fetch(
+                            &forwarder,
+                            &request,
+                            false,
+                            Arc::clone(&policy),
+                            Trigger::Background,
+                            Some(&spend),
+                        )
+                        .await;
+                    assert!(fetched.failed, "a failure of the name");
+                    assert_eq!(fetched.costly, None);
+                    assert!(forwarder.health.smoothed(0).is_some(), "no sample");
+                    let asked = dc.heard("www.corp.test", RecordType::A);
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(dc.heard("www.corp.test", RecordType::A), asked, "no entry");
+                }
+
+                /// Only the chase makes a later half. A resolution under a spend that no chase
+                /// followed is the first half, so the spend's deadline does not bind it, even one
+                /// already past: a silent upstream is a failure of the name on its own clock. Once
+                /// the chase follows, the same spend ends the next resolution at once, costly.
+                /// Review found the first half made a later half before its refresh began.
+                #[tokio::test]
+                async fn only_the_chase_makes_a_later_half() {
+                    let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
+                    let mut settings = service.settings();
+                    settings.forwarding.resolution = Resolution::new(
+                        resolver::UpstreamClient::new().with_timeout(Duration::from_secs(1)),
+                        resolver::RetryPolicy {
+                            deadline: Duration::from_millis(300),
+                            max_retries: 0,
+                            ..resolver::RetryPolicy::default()
+                        },
+                    );
+                    let service = service.built_with(settings);
+                    dc.silent.store(true, Ordering::SeqCst);
+                    let policy = service.policy.load_full();
+                    let forwarder = Arc::clone(&policy.by_suffix[0].1);
+                    let request = |text: &str| Request {
+                        dnssec_ok: true,
+                        checking_disabled: true,
+                        ..Request::new(Question {
+                            name: name(text),
+                            qtype: RecordType::A,
+                            qclass: Class::IN,
+                        })
+                    };
+                    let spend = Spend::until(tokio::time::Instant::now());
+                    let fetch = |request: Request<'static>| {
+                        let (service, forwarder, policy) =
+                            (service.clone(), Arc::clone(&forwarder), Arc::clone(&policy));
+                        let spend = &spend;
+                        async move {
+                            service
+                                .fetch(
+                                    &forwarder,
+                                    &request,
+                                    false,
+                                    policy,
+                                    Trigger::Background,
+                                    Some(spend),
+                                )
+                                .await
+                        }
+                    };
+                    let first = fetch(request("www.corp.test")).await;
+                    assert!(first.failed, "the first half failed the name");
+                    assert_eq!(first.costly, None);
+                    spend.follow();
+                    let later = fetch(request("ftp.corp.test")).await;
+                    assert!(!later.failed);
+                    assert_eq!(later.costly, Some(Cost::Machine));
                 }
 
                 /// The rule of an alias alone over every chain of up to three links from a name of
