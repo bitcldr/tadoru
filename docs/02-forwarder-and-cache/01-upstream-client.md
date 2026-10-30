@@ -161,8 +161,12 @@ of plain queries, which never carry a DO bit or an option a request needed,
 because `edns_required` gates every read and write of a mark. A plain query that
 failed as well marks nothing: that server dislikes the question. A datagram and
 the stream after it are two transports, so a server that refuses the record over
-the stream alone keeps it on the datagram. The walk keeps no such memory, because
-its servers come from the namespace and validation is on by default.
+the stream alone keeps it on the datagram. A refusal falls back where the query
+it answered carried the record, as that query was sent. Reading the mark again
+after the reply was wrong: another request can mark the server while this one
+waits, and this one then lost the retry its refusal needs (R-UF2-002). The walk
+keeps no such memory, because its servers come from the namespace and validation
+is on by default.
 
 The RFC words this as a server that "does not support EDNS(0)". Section 7 says
 such a responder answers FORMERR with no OPT record. That NOTIMP with no OPT
@@ -479,11 +483,14 @@ queued behind a close and a resend whose new connection failed counted wrongly.
       the walk asks the question again without the option, as it does after REFUSED, and marks
       the server only where that question answered (`05-recursive-resolver/08-ecs.md`). Split from
       the line below on 2026-10-30, after the plan pass.
-- [ ] Remember which upstreams are EDNS-blind. Today every query to one pays two
-      round trips, because nothing records that the first one failed. A bounded
-      cache per address and transport, expiring, would pay it once. Found by
-      review. The key is the address and the transport, with a life of its own,
-      not the rest of `05-latency-based-selection.md`.
+- [x] Remember which upstreams are EDNS-blind. Every query to one paid two round
+      trips, because nothing recorded that the first one failed. `EdnsMarks` holds
+      a mark per address and transport for five minutes, written only where the
+      query without the record answered, and read and written only where
+      `edns_required` allows. Each transport reads its own mark, so a mark of the
+      stream leaves the datagram its record and a mark of the datagram leaves the
+      stream after it its record (R-UF-004). The `DnsService` keeps one table for its
+      life, so a reload keeps it. At most 4,096 marks. Found by review.
 - [x] `Request::from_query` accepts a message the pipeline should already have
       rejected: several questions, a response, an opcode we do not serve, an
       EDNS version above zero. Decided: it documents the caller's obligation and

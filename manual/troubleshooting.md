@@ -1721,6 +1721,26 @@ Some upstreams do not rest, and the latency choice moves them down instead:
 - an upstream whose port refuses the query, because a forged packet can say that;
 - an upstream whose query the deadline cut short, because that query had no whole timeout.
 
+## An upstream that does not take EDNS
+
+An old resolver can refuse the OPT record of EDNS (the Extension Mechanisms for DNS,
+[RFC 6891](https://datatracker.ietf.org/doc/html/rfc6891)). It answers FORMERR or NOTIMP, and it
+answers the same question without the record. With `dnssec_validation = false` in `server.toml`, the
+server then asks it without the record, and remembers that for five minutes, per address and per
+transport. The log says so once each time:
+
+```
+INFO a server refused the OPT record and answered without it, so it is asked without one for five minutes server=192.168.1.1:53 protocol=udp
+```
+
+`dns_upstream_edns_marks_total` counts these marks, and `dns_upstream_edns_fallbacks_total` falls to
+one fallback each five minutes for such an upstream. A question with DNSSEC OK, or with a client
+subnet option, always keeps the record. With validation on, which is the default, every query keeps
+it, so such an upstream answers nothing this server can use. It does not rest, because it replies
+([An upstream that is asked after the others](#an-upstream-that-is-asked-after-the-others)). The
+latency choice moves it down, and each question it gets goes on to the next upstream. Point the
+route at an upstream that takes EDNS, or turn validation off.
+
 ## A name that answers SERVFAIL because of its aliases
 
 One name answers SERVFAIL for every client, whatever its group, and a query with an OPT record

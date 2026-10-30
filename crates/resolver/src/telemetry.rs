@@ -51,6 +51,11 @@ pub const TCP_FALLBACKS: &str = "dns_upstream_tcp_fallbacks_total";
 /// EDNS, which is what a modern deployment looks like.
 pub const EDNS_FALLBACKS: &str = "dns_upstream_edns_fallbacks_total";
 
+/// Servers marked as refusing the OPT record, by `protocol`: a refusal with no OPT record, then an
+/// answer to the same question without one. The server is then asked without the record over that
+/// transport for five minutes (`02-forwarder-and-cache/01-upstream-client.md`).
+pub const EDNS_MARKS: &str = "dns_upstream_edns_marks_total";
+
 /// Replies whose response code says the upstream failed rather than answered,
 /// so the resolver asked the next one. Labelled by that code.
 ///
