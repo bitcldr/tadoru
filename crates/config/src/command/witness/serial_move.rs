@@ -4,7 +4,10 @@
 //! A zone that the serve gate judged `MovePast` waits, stopped, for its move. The move runs as any
 //! writer of a journal, under one hold of the lock of the applier: the owed result first, the stop
 //! checks, the repair of a missing journal, the stop checks again, the candidate, and the judgment
-//! again. A zone at its row, or ahead of it, serves with no move. The write of a move is task 8d.
+//! again. A zone at its row, or ahead of it, serves with no move. Else the move writes
+//! (`write.rs`): the plan, the row of the ledger, the first journal of a zone that has none, the
+//! group, its append, the row of the witness, the publish, and the finish of the ledger. Only the
+//! last step serves, and the zone stays stopped until then.
 
 use std::sync::Arc;
 
@@ -17,6 +20,8 @@ use super::super::updates::{Head, Writing};
 use super::super::{ConfigManager, Owed};
 use super::gate::{served_row, system_time, witnessed_of};
 use super::{STOP_WAITS, WaitKind, apex_of};
+
+mod write;
 
 /// What one move of a serial came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,10 +148,12 @@ impl ConfigManager {
             scheme,
             system_time(at),
         ) {
-            // The write of a move lands with task 8d.
-            Judgment::MovePast { to, .. } => MoveOutcome::Waits(format!(
-                "the move of zone {id} to serial {to}, asked at {now}, is written by task 8d"
-            )),
+            Judgment::MovePast { to, reason } => self.write_move(
+                (&applying, &live),
+                id,
+                (&candidate, to, reason),
+                (row.as_ref(), now, at),
+            ),
             Judgment::Same => self.lift(id, &live, candidate, None),
             Judgment::Ahead => {
                 let written = served_row(&candidate, row.as_ref(), at);
@@ -416,6 +423,19 @@ impl ConfigManager {
         if let Some(held) = self.witness_lock().as_mut() {
             held.waits.remove(id);
         }
+    }
+
+    /// A check refused the move of zone `id` for `reason`, before any write of its source: the
+    /// zone keeps its wait, of the kind `Refused`, which a generation turns back into `Move`
+    /// (R-W8-004).
+    fn refused(&self, id: &zone::ZoneId, reason: &str) -> MoveOutcome {
+        let text = format!(
+            "{STOP_WAITS}: the move of the serial of zone {id} is refused, and the zone serves \
+             again after a change of the configuration that lets it move: {reason}"
+        );
+        tracing::error!(zone = %id, %reason, "a zone serves nothing: its serial cannot move past the serial it served");
+        self.set_wait(id, WaitKind::Refused, &text);
+        MoveOutcome::Refused(text)
     }
 
     /// A write of the move of zone `id` whose outcome is not clear failed for `reason`: the zone

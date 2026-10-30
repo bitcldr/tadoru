@@ -1871,11 +1871,15 @@ impl ConfigManager {
         else {
             return Ok(Held::default());
         };
+        // The stop of a zone that waits for its `SerialMove` is the move's own (R-W8A-003).
+        let own = matches!(writing, Writing::SerialMove)
+            && served.stopped().is_some()
+            && self.witness_wait_of(updated).as_deref() == served.stopped();
         if writing.refused(
             applying,
             served,
             published.server.zone_defaults().query_from(),
-        ) || served.stopped().is_some()
+        ) || (served.stopped().is_some() && !own)
             || served.frozen().is_some()
             || !served.enabled()
             || matches!(self.head(updated), Some(Head::Unsettled { .. }))
@@ -5189,6 +5193,60 @@ impl OpenJournal {
         };
         let digest = journal_digest(command);
         self.append_change_at(intended, digest, (serial_before, serial_after), now, change)
+    }
+
+    /// The change transactions of `steps` as the next transactions of this journal, made by the
+    /// command whose digest is `digest` at `now`, each checked and encoded, with nothing written
+    /// (W8-005). A refusal here comes before the row of the witness.
+    pub(super) fn encode_steps(
+        &self,
+        digest: [u8; 16],
+        steps: &[zone::MoveStep],
+        now: i64,
+    ) -> Result<(Vec<Transaction>, crate::journal::Encoded), Append> {
+        let mut sequence = self.journal.sequence();
+        let mut transactions = Vec::with_capacity(steps.len());
+        for step in steps {
+            sequence = sequence.checked_add(1).ok_or_else(|| {
+                Append::Refused("the journal is at the highest sequence there is".to_string())
+            })?;
+            transactions.push(
+                Transaction::change(
+                    sequence,
+                    (step.before, step.after),
+                    u64::try_from(now).unwrap_or(0),
+                    digest,
+                    &step.change,
+                )
+                .map_err(|error| Append::Refused(error.to_string()))?,
+            );
+        }
+        let encoded = self
+            .journal
+            .encode(&transactions)
+            .map_err(|error| Append::Refused(error.to_string()))?;
+        Ok((transactions, encoded))
+    }
+
+    /// Append `transactions`, which [`OpenJournal::encode_steps`] encoded as `encoded`, in one
+    /// write and one sync, and give the place of each and the digest of the journal after the
+    /// last.
+    pub(super) fn append_steps(
+        &mut self,
+        transactions: &[Transaction],
+        encoded: crate::journal::Encoded,
+    ) -> Result<(Vec<JournalPlace>, [u8; 32]), Append> {
+        let checksums = self.journal.append_encoded(encoded).map_err(append_error)?;
+        let mut places = Vec::with_capacity(transactions.len());
+        for (transaction, checksum) in transactions.iter().zip(&checksums) {
+            self.history = history_step(self.history, transaction.sequence, checksum);
+            self.after.append(transaction);
+            places.push(JournalPlace {
+                journal: self.id,
+                sequence: transaction.sequence,
+            });
+        }
+        Ok((places, self.history))
     }
 
     /// Append the change at the place `intended`, as the transaction of the command whose digest

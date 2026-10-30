@@ -354,28 +354,9 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         };
         assert_eq!(witness.found, expected, "{fault:?}");
         assert_eq!(stop_in(&live, "other-test"), Some(None), "{fault:?}");
-        let (serial, digest) = served(&live, "lab-test");
-        assert_eq!(serial, 0, "{fault:?}");
-        drop(manager);
-        let after = rows_of(&dir);
-        let now = row(&after, "lab.test").unwrap();
-        match &wrote {
-            Some(wrote) => {
-                assert_eq!(
-                    now, wrote,
-                    "{fault:?}: the row stays as the first start wrote it"
-                );
-                assert_eq!((now.first, now.serial), (1, 1), "{fault:?}");
-                assert_ne!(now.digest, Some(digest), "{fault:?}");
-            }
-            None => assert_eq!(
-                (now.first, now.serial, now.digest),
-                (0, 0, Some(digest)),
-                "{fault:?}"
-            ),
-        }
         // A kept row stops the zone that serves behind it: the serve gate holds it until its
-        // serial moves past the row (RW7-001). A zone with no row is seeded, and serves.
+        // serial moves past the row, and the move lands it at serial 2, the next of the row
+        // (RW7-001). A zone with no row is seeded, and serves at 0.
         let lab = stop_in(&live, "lab-test").unwrap();
         match &wrote {
             Some(_) => assert!(
@@ -386,6 +367,31 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
                 "{fault:?}: {lab:?}"
             ),
             None => assert_eq!(lab, None, "{fault:?}"),
+        }
+        manager.run_serial_moves(NOW + 100);
+        assert_eq!(stop_in(&live, "lab-test"), Some(None), "{fault:?}");
+        let (serial, digest) = served(&live, "lab-test");
+        drop(manager);
+        let after = rows_of(&dir);
+        let now = row(&after, "lab.test").unwrap();
+        match &wrote {
+            Some(wrote) => {
+                assert_eq!(serial, 2, "{fault:?}");
+                assert_eq!(
+                    (now.first, now.serial, now.digest),
+                    (1, 2, Some(digest)),
+                    "{fault:?}: the row moves ahead with the zone"
+                );
+                assert_ne!(wrote.digest, Some(digest), "{fault:?}");
+            }
+            None => {
+                assert_eq!(serial, 0, "{fault:?}");
+                assert_eq!(
+                    (now.first, now.serial, now.digest),
+                    (0, 0, Some(digest)),
+                    "{fault:?}"
+                );
+            }
         }
         // A marked store takes no seed: the serve gate writes that row, as the seed does
         // (RW7-001).
@@ -906,4 +912,5 @@ fn a_remake_that_fails_names_what_it_moved() {
 }
 
 mod gate;
+mod moves;
 mod waits;

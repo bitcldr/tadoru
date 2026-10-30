@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use state::{WitnessRow, WitnessState, WitnessWrite};
 use tadoru_core::CommandId;
-use zone::{ContentDigest, Judgment, RowState, WitnessStop, Witnessed};
+use zone::{ContentDigest, Judgment, MoveReason, RowState, WitnessStop, Witnessed};
 
 use super::super::updates::Head;
 use super::super::{CommandError, ConfigManager};
@@ -32,6 +32,10 @@ pub(in crate::command) enum WaitKind {
     /// The zone is turned off, so the queue does no work for it. A generation that turns it on
     /// makes the wait `Move` again (R-W8-005).
     Off,
+    /// The move was refused before any write of its source, by a check that a change of the
+    /// configuration can pass: the room, the checks across the zones, a candidate that does not
+    /// replay. A generation makes the wait `Move` again (R-W8-004).
+    Refused,
     /// A write whose outcome is not clear failed: the row of the ledger, the first journal, or
     /// the row of the witness. It waits for a restart, so a store that refuses is not tried in a
     /// loop (Q4 of the plan pass).
@@ -114,6 +118,16 @@ pub(in crate::command) fn system_time(now: i64) -> SystemTime {
         .ok()
         .and_then(|seconds| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
         .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+/// The words of a reason of a move, as the log names it.
+pub(in crate::command) fn reason_word(reason: MoveReason) -> &'static str {
+    match reason {
+        MoveReason::Behind => "behind",
+        MoveReason::SameSerialOtherRecords => "same-serial-other-records",
+        MoveReason::Undefined => "undefined",
+        MoveReason::DigestVersion => "digest-version",
+    }
 }
 
 /// The row that a zone served at its candidate writes: F of the row where one stands, W the
@@ -378,8 +392,9 @@ impl ConfigManager {
     /// goes, and the move reads the zone again.
     ///
     /// The kind follows what the generation changed. A zone turned off waits `Off`, which the
-    /// queue skips, and turned on it waits `Move` again (R-W8-005). `Frozen`, `Owed` and `Failed`
-    /// stay: a thaw, a settle and a restart end them.
+    /// queue skips, and turned on it waits `Move` again (R-W8-005). A wait `Refused` waits `Move`
+    /// again, since the generation can have made room or mended the zone (R-W8-004). `Frozen`,
+    /// `Owed` and `Failed` stay: a thaw, a settle and a restart end them.
     pub(in crate::command) fn refresh_waits(&self, snapshot: &crate::live::Snapshot) {
         let mut held = self.witness_lock();
         let Some(held) = held.as_mut() else {
@@ -399,8 +414,8 @@ impl ConfigManager {
                 wait.head = None;
             }
             wait.kind = match (&wait.kind, zone.enabled()) {
-                (WaitKind::Move, false) => WaitKind::Off,
-                (WaitKind::Off, true) => WaitKind::Move,
+                (WaitKind::Move | WaitKind::Refused, false) => WaitKind::Off,
+                (WaitKind::Off | WaitKind::Refused, true) => WaitKind::Move,
                 (kind, _) => kind.clone(),
             };
         }
