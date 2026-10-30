@@ -7535,6 +7535,15 @@ pass of Codex (TS-001 to TS-010).
      place that resumed ones leave, and a cold store holds 4096 new ones, but a flood of full
      handshakes pushes out new sessions alone. `dns_tls_sessions_evicted_total` gains a
      `reason` label, `capacity_new` or `capacity_resumed`.
+  7. One address holds 32 sessions at most. It is the client a PROXY header named on DoT, the
+     sender of the header on DoH, or the peer of the socket, and the view of the handshake
+     carries it. A new session of an address that holds 32 pushes out the new session of that
+     address that ends first, counted as `address`. Where the address holds 32 resumed sessions
+     alone, as behind a NAT of many phones, it pushes out the resumed one of that address that
+     ends first, counted as `address_resumed`. So the clients of one address compete among
+     themselves, no other address loses a session through this limit, and no put is refused. A
+     TLS 1.2 session that a client resumes from another address moves to that address, by the
+     same rule, under the one lock, so the session counts where its client is.
 - **Why not a time inside the session data:** the store would have to read the private format
   of rustls to find it, as ADR-175 says of a ticketer of our own.
 - **Why not a fixed part for new sessions:** after a start, a new certificate or a quiet night,
@@ -7552,5 +7561,6 @@ pass of Codex (TS-001 to TS-010).
   - A client that resumed once is safe from a flood of new clients. One that has not resumed
     yet is not, and pays one full handshake more after a flood.
   - Many addresses that each make a full handshake and a resumption still fill the resumed part,
-    at two handshakes an entry, as ADR-175 says of a flood. A limit per address and per prefix
-    is still open.
+    at two handshakes an entry, as ADR-175 says of a flood. A limit per prefix is still open.
+  - Behind a load balancer that relays TLS without a PROXY header, every client is the address
+    of the load balancer, and all of them share 32 sessions.
