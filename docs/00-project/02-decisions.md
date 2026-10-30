@@ -7488,3 +7488,43 @@ that follow ADR-199. Findings DI-01 to DI-09 of the plan pass.
   - The history shows each attempt as a row of its own, and its command carries `#<revision>`.
   - A request with no key whose answer was lost, sent again after its revision moved, has a new
     name, as before. A key makes that exact, and a later task gives `tadoru config rollback` one.
+
+## ADR-305: A TLS session of DoT and DoH ends 12 hours after the full handshake that began its chain (amends ADR-175 points 3 and 4)
+
+Decided 2026-10-30, with the tasks of `08-encrypted-transports/01-dot.md` that bound a chain of
+TLS 1.3 resumptions. The maintainer chose a bound in time of 12 hours. The lane folded in the plan
+pass of Codex (TS-001 to TS-010).
+
+- **Context:**
+  - ADR-175 ends each TLS 1.3 ticket 12 hours after the handshake that issued it. A resumption
+    issues a new ticket, so a client that resumes inside every 12 hours never makes a full
+    handshake again. Each resumption runs a new key exchange, which RFC 9325 section 3.4 asks
+    for. RFC 8446 section 4.6.1 asks for a limit on such a chain as a whole.
+  - rustls calls a store of sessions with a key and a value alone. It can take a ticket and then
+    refuse it, for its server name, its cipher suite or its binder, and go on to a full
+    handshake. So the take alone does not say that a ticket resumed.
+- **Decision:**
+  1. Every session ends 12 hours after the full handshake that began its chain, and never after.
+     The chain ages by the later of the wall clock and the monotonic clock, so a sleep of the
+     machine, which the monotonic clock of Linux does not count, still ends it, and a wall clock
+     set back does not keep it alive. A TLS 1.2 session is its own chain, so its rule of ADR-175 stays. A TLS 1.3 ticket that a
+     resumption stores carries the chain of the ticket it resumed. So every client makes a full
+     handshake at least once in 12 hours. This is a limit in time, chosen in place of a count of
+     resumptions. 7 days is the longest life RFC 8446 allows one ticket, not a limit of a chain.
+  2. Each handshake reaches the store through a view of its own, `sessions::Handshake`.
+     `tls::Config::handshake` copies the rustls configuration for the handshake with the view as
+     its store. The template keeps no session, so no handshake skips the view.
+  3. The view stores a ticket in the earliest chain of the tickets it took, or in a new chain
+     where it took none. That can only end the ticket sooner than its true chain.
+  4. The store drops the entry that ends first, in place of the oldest (ADR-175 point 4). For an
+     entry of a new chain the two are the same.
+- **Why not a time inside the session data:** the store would have to read the private format
+  of rustls to find it, as ADR-175 says of a ticketer of our own.
+- **Consequences:**
+  - A client that is always active makes two full handshakes a day, about 0.3 ms of CPU each.
+  - A full handshake that took a ticket and refused it, for its name or its cipher suite,
+    stores its own ticket in the chain of the refused one, so that ticket ends sooner than it
+    needs to. A task of `01-dot.md` sets the chain once the handshake has finished.
+  - The rule depends on one more habit of rustls: it calls the store of the configuration of the
+    handshake. Tests fail if a later rustls changes it.
+  - The limits per peer and per rate of handshakes of ADR-175 point 5 are still open.

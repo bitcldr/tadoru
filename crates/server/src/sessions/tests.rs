@@ -1,8 +1,10 @@
 use super::*;
 use std::sync::Arc;
 
+use rustls::client::{ClientSessionMemoryCache, ClientSessionStore, Resumption};
+use rustls::pki_types::ServerName;
 use rustls::server::StoresServerSessions;
-use rustls::{ClientConfig, ClientConnection, HandshakeKind, ServerConnection};
+use rustls::{ClientConfig, ClientConnection, HandshakeKind, NamedGroup, ServerConnection};
 
 use crate::tls::Config;
 
@@ -24,7 +26,7 @@ fn view(sessions: &Arc<Sessions>) -> Handshake {
 }
 
 /// Put `value` under `mark` at `at`, as the first session of a chain.
-fn put(store: &mut Store, at: Instant, mark: u8, value: Vec<u8>) {
+fn put(store: &mut Store, at: Moment, mark: u8, value: Vec<u8>) {
     store.put(at, id(mark), value, at);
 }
 
@@ -50,8 +52,8 @@ fn a_full_store_evicts_its_oldest_entry_and_counts_it() {
 }
 
 /// A time to count from.
-fn start() -> Instant {
-    Instant::now()
+fn start() -> Moment {
+    Moment::now()
 }
 
 /// A put of a key that the store holds replaces its value and makes it the newest.
@@ -76,7 +78,10 @@ fn a_get_keeps_the_entry_and_a_take_removes_it() {
     put(&mut store, at, 1, vec![1]);
     assert_eq!(store.get(at, &id(1)), Some(vec![1]));
     assert_eq!(store.get(at, &id(1)), Some(vec![1]));
-    assert_eq!(store.take(at, &id(1)), Some(vec![1]));
+    assert_eq!(
+        store.take(at, &id(1)).map(|(value, _)| value),
+        Some(vec![1])
+    );
     assert_eq!(store.take(at, &id(1)), None);
     assert_eq!(store.get(at, &id(1)), None);
 }
@@ -91,7 +96,7 @@ fn an_entry_ends_at_12_hours_to_the_instant() {
     put(&mut store, at, 2, vec![2]);
     let last = at + LIFETIME - Duration::from_nanos(1);
     assert_eq!(store.get(last, &id(1)), Some(vec![1]));
-    assert_eq!(store.take(last, &id(2)), Some(vec![2]));
+    assert!(store.take(last, &id(2)).is_some());
     put(&mut store, at, 2, vec![2]);
     assert_eq!(store.get(at + LIFETIME, &id(1)), None);
     assert_eq!(store.take(at + LIFETIME, &id(2)), None);
@@ -122,6 +127,46 @@ fn an_entry_ends_with_its_chain_and_not_with_its_put() {
     assert_eq!(store.get(later, &id(1)), Some(vec![1]));
 }
 
+/// A chain ends 12 hours after it began by either clock: the wall clock alone, as across a sleep
+/// that the monotonic clock does not count, the monotonic clock alone, or both. A wall clock set
+/// back a day does not keep a chain alive past 12 hours of the monotonic clock. Each case has its
+/// control a second before.
+#[test]
+fn a_chain_ends_at_12_hours_by_either_clock() {
+    fn wall_by(at: Moment, seconds: u64, back: bool) -> Moment {
+        let by = Duration::from_secs(seconds);
+        Moment {
+            monotonic: at.monotonic,
+            wall: if back { at.wall - by } else { at.wall + by },
+        }
+    }
+    fn monotonic_by(at: Moment, seconds: u64) -> Moment {
+        Moment {
+            monotonic: at.monotonic + Duration::from_secs(seconds),
+            wall: at.wall,
+        }
+    }
+    type Moves = fn(Moment, u64) -> Moment;
+    let end = LIFETIME.as_secs();
+    let cases: [(&str, Moves); 4] = [
+        ("wall", |at, s| wall_by(at, s, false)),
+        ("monotonic", monotonic_by),
+        ("both", |at, s| at + Duration::from_secs(s)),
+        ("wall back", |at, s| {
+            wall_by(monotonic_by(at, s), 86_400, true)
+        }),
+    ];
+    for (case, moved) in cases {
+        for (seconds, fresh) in [(end - 1, true), (end, false)] {
+            let at = start();
+            let mut store = Store::new(4);
+            put(&mut store, at, 1, vec![1]);
+            let read = store.get(moved(at, seconds), &id(1));
+            assert_eq!(read.is_some(), fresh, "{case} at {seconds}");
+        }
+    }
+}
+
 /// A key that this server did not draw, and a value larger than any session of these
 /// listeners, are refused, and nothing stored changes.
 #[test]
@@ -142,6 +187,39 @@ fn a_key_of_another_length_and_a_large_value_are_refused() {
     );
     assert!(view(&sessions).put(key(2), vec![2; VALUE_MAX]));
     assert_eq!(view(&sessions).get(&key(2)), Some(vec![2; VALUE_MAX]));
+}
+
+/// The chain of the entry under `mark`.
+fn chain_of(sessions: &Sessions, mark: u8) -> Option<Instant> {
+    let store = sessions.locked();
+    let serial = store.keys.get(&id(mark))?;
+    Some(store.entries.get(serial)?.chain.monotonic)
+}
+
+/// A view that took two tickets stores its own in the earlier of their chains, whichever it took
+/// first, and a view that took none begins a chain at its put.
+#[tokio::test(start_paused = true)]
+async fn a_session_stored_after_two_takes_keeps_the_earliest_chain() {
+    for order in [[1, 2], [2, 1]] {
+        let sessions = Arc::new(Sessions::new("tls"));
+        let begun = start().monotonic;
+        assert!(view(&sessions).put(key(1), vec![1]));
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        assert!(view(&sessions).put(key(2), vec![2]));
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let resuming = view(&sessions);
+        for mark in order {
+            assert!(resuming.take(&key(mark)).is_some());
+        }
+        assert!(resuming.put(key(3), vec![3]));
+        assert!(view(&sessions).put(key(4), vec![4]));
+        assert_eq!(chain_of(&sessions, 3), Some(begun), "{order:?}");
+        assert_eq!(
+            chain_of(&sessions, 4),
+            Some(begun + Duration::from_secs(3660)),
+            "{order:?}"
+        );
+    }
 }
 
 /// A builder of the configuration of a listener.
@@ -189,15 +267,27 @@ fn carry<A, B>(
     !wire.is_empty()
 }
 
-/// One connection, in memory and on this thread, so the store reads the clock of the test. It
-/// runs until neither side has more to send, so a TLS 1.3 ticket reaches the client. What kind
-/// of handshake the server made.
-fn connect(served: &Config, client: &Arc<ClientConfig>) -> HandshakeKind {
+/// One connection to `name`, in memory and on this thread, so the store reads the clock of the
+/// test. It runs until neither side has more to send, so a TLS 1.3 ticket reaches the client.
+/// What kind of handshake the server made, and whether it sent a HelloRetryRequest on the way.
+fn connect_to(
+    served: &Config,
+    client: &Arc<ClientConfig>,
+    name: ServerName<'static>,
+) -> (HandshakeKind, bool) {
     let mut server = ServerConnection::new(served.handshake()).unwrap();
-    let mut client = ClientConnection::new(Arc::clone(client), server_name()).unwrap();
-    while carry(&mut client, &mut server) | carry(&mut server, &mut client) {}
+    let mut client = ClientConnection::new(Arc::clone(client), name).unwrap();
+    let mut retried = false;
+    while carry(&mut client, &mut server) | carry(&mut server, &mut client) {
+        retried |= server.handshake_kind() == Some(HandshakeKind::FullWithHelloRetryRequest);
+    }
     assert!(!server.is_handshaking() && !client.is_handshaking());
-    server.handshake_kind().unwrap()
+    (server.handshake_kind().unwrap(), retried)
+}
+
+/// [`connect_to`] the name of the certificate.
+fn connect(served: &Config, client: &Arc<ClientConfig>) -> HandshakeKind {
+    connect_to(served, client, server_name()).0
 }
 
 /// The first flight a client sends: its ClientHello, with the session it would resume.
@@ -247,38 +337,73 @@ async fn a_tls12_session_resumes_for_12_hours_from_its_full_handshake() {
     }
 }
 
-/// A TLS 1.3 ticket resumes for 12 hours from the handshake that issued it and not after.
+/// A chain of TLS 1.3 resumptions ends 12 hours after the full handshake that began it, on DoT
+/// and on DoH, however often the client resumed in between: each hour, then a second before the
+/// end. At the end the client makes a full handshake, and its next connection resumes the new
+/// chain. Before ADR-305, each resumption began the 12 hours again.
 #[tokio::test(start_paused = true)]
-async fn a_tls13_ticket_resumes_inside_12_hours_and_not_past_them() {
+async fn a_tls13_chain_ends_12_hours_after_its_full_handshake() {
     for (listener, build, alpn) in listeners() {
-        // Two servers, each with a client of its own: one for the control and one past the bound.
-        let (served, inside) = pair(build, alpn, &rustls::version::TLS13);
-        let (served_past, past) = pair(build, alpn, &rustls::version::TLS13);
-        assert_eq!(connect(&served, &inside), HandshakeKind::Full, "{listener}");
+        let (served, client) = pair(build, alpn, &rustls::version::TLS13);
+        assert_eq!(connect(&served, &client), HandshakeKind::Full, "{listener}");
+        for hour in 1..12 {
+            tokio::time::advance(Duration::from_secs(3600)).await;
+            assert_eq!(
+                connect(&served, &client),
+                HandshakeKind::Resumed,
+                "{listener}: hour {hour}"
+            );
+        }
+        tokio::time::advance(Duration::from_secs(3600 - 1)).await;
         assert_eq!(
-            connect(&served_past, &past),
-            HandshakeKind::Full,
-            "{listener}"
-        );
-        tokio::time::advance(LIFETIME - Duration::from_secs(1)).await;
-        assert_eq!(
-            connect(&served, &inside),
+            connect(&served, &client),
             HandshakeKind::Resumed,
             "{listener}: the control, a second inside the bound"
         );
-        tokio::time::advance(Duration::from_secs(2)).await;
-        // `inside` holds the ticket of its resumption, a second old. `past` holds the ticket of
-        // its full handshake, 12 hours and a second old.
+        tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(
-            connect(&served_past, &past),
+            connect(&served, &client),
             HandshakeKind::Full,
-            "{listener}: a ticket past its 12 hours resumed"
+            "{listener}: a chain resumed past its 12 hours"
         );
+        tokio::time::advance(Duration::from_secs(3600)).await;
         assert_eq!(
-            connect(&served, &inside),
+            connect(&served, &client),
             HandshakeKind::Resumed,
-            "{listener}"
+            "{listener}: the new chain"
         );
+    }
+}
+
+/// A resumption after a HelloRetryRequest continues the chain: the take of rustls comes in the
+/// second ClientHello. The client sends its key share for P-384
+/// while it prefers X25519, so the server asks again, which the test sees. The chain still ends
+/// at 12 hours.
+#[tokio::test(start_paused = true)]
+async fn a_chain_goes_on_through_a_hello_retry_request() {
+    let (served, plain) = pair(
+        |key| crate::tls::server_config(key).unwrap(),
+        b"dot",
+        &rustls::version::TLS13,
+    );
+    let cache = Arc::new(ClientSessionMemoryCache::new(256));
+    let mut client = (*plain).clone();
+    client.resumption = Resumption::store(Arc::clone(&cache) as Arc<dyn ClientSessionStore>);
+    let client = Arc::new(client);
+    assert_eq!(connect(&served, &client), HandshakeKind::Full);
+    for (advance, expected) in [
+        (3600, HandshakeKind::Resumed),
+        (LIFETIME.as_secs() - 3600 - 1, HandshakeKind::Resumed),
+        (1, HandshakeKind::FullWithHelloRetryRequest),
+    ] {
+        tokio::time::advance(Duration::from_secs(advance)).await;
+        cache.set_kx_hint(server_name(), NamedGroup::secp384r1);
+        let (kind, retried) = connect_to(&served, &client, server_name());
+        assert!(
+            retried,
+            "{advance}: no HelloRetryRequest, so the test proves nothing"
+        );
+        assert_eq!(kind, expected, "{advance}");
     }
 }
 
@@ -375,15 +500,20 @@ fn sized(body: &[u8]) -> Vec<u8> {
 }
 
 /// A TLS 1.3 ClientHello written by hand, as a client that picks its own identities would send
-/// it: X25519, ECDSA P-256 with SHA-256 (the fixture key), AES-128-GCM, no server name, and a
-/// pre-shared key extension that offers each of `identities` with a binder of 32 zeros. In
-/// records of 16384 octets at most.
-fn hello_offering(identities: &[Vec<u8>]) -> Vec<u8> {
+/// it: X25519, ECDSA P-256 with SHA-256 (the fixture key), AES-128-GCM, the server name `name`
+/// where given, and a pre-shared key extension that offers each of `identities` with a binder
+/// of 32 zeros. In records of 16384 octets at most.
+fn hello_offering(identities: &[Vec<u8>], name: Option<&str>) -> Vec<u8> {
     let mut extensions = Vec::new();
     let mut extension = |kind: u16, body: &[u8]| {
         extensions.extend_from_slice(&kind.to_be_bytes());
         extensions.extend_from_slice(&sized(body));
     };
+    if let Some(name) = name {
+        let mut entry = vec![0];
+        entry.extend_from_slice(&sized(name.as_bytes()));
+        extension(0x0000, &sized(&entry));
+    }
     extension(0x002b, &[2, 0x03, 0x04]);
     extension(0x000a, &[0, 2, 0x00, 0x1d]);
     extension(0x000d, &[0, 2, 0x04, 0x03]);
@@ -442,7 +572,7 @@ async fn a_hello_with_many_or_long_identities_gets_a_full_handshake() {
             &rustls::version::TLS13,
         );
         assert_eq!(connect(&served, &client), HandshakeKind::Full);
-        let flood = hello_offering(&identities);
+        let flood = hello_offering(&identities, None);
         assert!(
             flood.len() > 50000,
             "{offer}: the hello is not the size the test means"
@@ -464,6 +594,57 @@ async fn a_hello_with_many_or_long_identities_gets_a_full_handshake() {
             HandshakeKind::Resumed,
             "{offer}: the hello cost another client its session"
         );
+    }
+}
+
+/// A TLS 1.3 client that trusts `roots`, offers `dot` and `suite` alone, and keeps its sessions
+/// in `store`.
+fn client_of_suite(
+    roots: &Arc<rustls::RootCertStore>,
+    suite: rustls::SupportedCipherSuite,
+    store: Arc<dyn ClientSessionStore>,
+) -> Arc<ClientConfig> {
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.cipher_suites = vec![suite];
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(Arc::clone(roots))
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"dot".to_vec()];
+    config.resumption = Resumption::store(store);
+    Arc::new(config)
+}
+
+/// A hello that offers a real ticket under its own server name with a wrong binder ends the
+/// handshake with an alert. The ticket is gone, as a ticket that served is, and nothing new is
+/// stored, so its client makes a full handshake. The control offers the same ticket with no
+/// server name: rustls refuses it for the name before the binder and goes on to a full
+/// handshake, and the ticket is gone too.
+#[tokio::test]
+async fn a_hello_with_a_wrong_binder_stores_nothing() {
+    for name in [Some("example.test"), None] {
+        let (certified, root) = another_certified();
+        let served = crate::tls::server_config(certified).unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(root).unwrap();
+        // The suite of the hand-written hello, so rustls reaches the binder of its ticket.
+        let client = client_of_suite(
+            &Arc::new(roots),
+            rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256,
+            Arc::new(ClientSessionMemoryCache::new(256)),
+        );
+        let sessions = Arc::clone(served.sessions());
+        assert_eq!(connect(&served, &client), HandshakeKind::Full);
+        let ticket = sessions.locked().keys.keys().next().copied().unwrap();
+        let mut server = ServerConnection::new(served.handshake()).unwrap();
+        let flood = hello_offering(&[ticket.to_vec()], name);
+        let mut rest = &flood[..];
+        server.read_tls(&mut rest).unwrap();
+        let processed = server.process_new_packets();
+        assert_eq!(processed.is_err(), name.is_some(), "{name:?}");
+        assert_eq!(sessions.locked().len(), 0, "{name:?}");
+        assert_eq!(connect(&served, &client), HandshakeKind::Full, "{name:?}");
     }
 }
 
@@ -563,9 +744,9 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
     let mut now = origin;
     let mut store = Store::new(8);
     let mut last: HashMap<u8, Vec<u8>> = HashMap::new();
-    let value = |mark: u8, at: Instant| {
+    let value = |mark: u8, at: Moment| {
         let mut value = vec![mark];
-        let nanos = u64::try_from((at - origin).as_nanos()).unwrap();
+        let nanos = u64::try_from((at.monotonic - origin.monotonic).as_nanos()).unwrap();
         value.extend_from_slice(&nanos.to_be_bytes());
         value
     };
@@ -588,7 +769,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
             }
             1 => store.get(now, &id(mark)),
             2 => {
-                let taken = store.take(now, &id(mark));
+                let taken = store.take(now, &id(mark)).map(|(value, _)| value);
                 if let Some(taken) = &taken {
                     assert_eq!(
                         last.get(&mark),
@@ -600,7 +781,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                 None
             }
             _ => {
-                now += Duration::from_secs(below(LIFETIME.as_secs() / 4));
+                now = now + Duration::from_secs(below(LIFETIME.as_secs() / 4));
                 None
             }
         };
@@ -612,7 +793,7 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
                 "step {step}: not the last value"
             );
             assert!(
-                now - stored_at(&found) < LIFETIME,
+                stored_at(&found).age_at(now) < LIFETIME,
                 "step {step}: a stale value"
             );
         }
