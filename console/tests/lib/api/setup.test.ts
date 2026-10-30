@@ -1,9 +1,10 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { readSetup } from "../../../lib/api/setup.ts"
-import { json, stubFetch } from "../../helpers.ts"
+import { json, problem, stubFetch } from "../../helpers.ts"
 
 test("readSetup sends GET /api/setup and gives the state", async () => {
   const { calls, send } = stubFetch(() => json({ needed: true, token_usable: false }))
@@ -27,11 +28,27 @@ test("readSetup refuses a body without a boolean needed", async () => {
 })
 
 test("readSetup stops at its deadline with a network problem", async () => {
-  const send = ((_input: RequestInfo | URL, init: RequestInit = {}) =>
+  const send = ((request: Request) =>
     new Promise<Response>((_resolve, reject) => {
-      init.signal?.addEventListener("abort", () => reject(new Error("the read took too long")))
+      request.signal.addEventListener("abort", () => reject(new Error("the read took too long")))
     })) as typeof fetch
   const result = await readSetup(undefined, send, 20)
   assert.equal(result.ok, false)
   if (!result.ok) assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
+})
+
+// The setup pages read it with no session, so a 401 is no ended session.
+test("readSetup answers a 401 without running the 401 handler", async () => {
+  let runs = 0
+  setUnauthorizedHandler(() => {
+    runs += 1
+  })
+  try {
+    const { send } = stubFetch(() => problem(401, { type: "/problems/401", title: "Not logged in" }))
+    const result = await readSetup(undefined, send)
+    assert.equal(result.ok, false)
+    assert.equal(runs, 0)
+  } finally {
+    setUnauthorizedHandler(null)
+  }
 })

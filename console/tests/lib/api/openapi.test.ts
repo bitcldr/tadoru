@@ -3,17 +3,15 @@ import { test } from "node:test"
 
 import { readOpenApi } from "../../../lib/api/openapi.ts"
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
+import { json, stubFetch } from "../../helpers.ts"
 
 test("readOpenApi reads GET /api/openapi.json and gives the schema", async () => {
-  const calls: { url: string; method: string | undefined }[] = []
-  const send: typeof fetch = async (input, init) => {
-    calls.push({ url: String(input), method: init?.method })
-    return new Response(JSON.stringify({ info: { version: "1" }, paths: {} }), {
-      headers: { "content-type": "application/json" },
-    })
-  }
+  const { calls, send } = stubFetch(() => json({ info: { version: "1" }, paths: {} }))
   const result = await readOpenApi(send)
-  assert.deepEqual(calls, [{ url: "/api/openapi.json", method: "GET" }])
+  assert.deepEqual(
+    calls.map((call) => [call.url, call.init.method]),
+    [["/api/openapi.json", "GET"]],
+  )
   assert.deepEqual(result, { ok: true, data: { info: { version: "1" }, paths: {} }, etag: undefined })
 })
 

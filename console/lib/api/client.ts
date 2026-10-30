@@ -1,13 +1,28 @@
-// The one function that calls the server. Only lib/api/ calls fetch.
+// The client of the server. It configures the one client that the generator
+// makes, and keeps request for the routes that have not moved to the SDK yet.
+// Only lib/api/ calls fetch.
 import * as session from "../session/store.ts"
+import { client } from "./gen/client.gen.ts"
+import type { ClientMeta } from "./gen/core/types.gen.ts"
 import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
   endsSession,
   NETWORK_PROBLEM_TYPE,
   type Problem,
+  problemOf,
   toProblem,
 } from "./problem.ts"
+
+// The options of the console for one call of the SDK. A call gives them in
+// meta, such as meta: { ignoreUnauthorized: true }.
+declare module "./gen/core/types.gen.ts" {
+  interface ClientMeta {
+    // A 401 to this call means wrong credentials, not an ended session. So
+    // the 401 handler does not run. The login and setup routes set it.
+    ignoreUnauthorized?: boolean
+  }
+}
 
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE"
 
@@ -38,6 +53,84 @@ let onUnauthorized: UnauthorizedHandler | null = null
 // the router. Give null to remove it.
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
   onUnauthorized = handler
+}
+
+// The calls go to the origin of the page, and never to another origin. Node
+// has no page, and a Request in Node needs a whole URL, so the tests use an
+// address that cannot resolve.
+const BASE_URL = typeof location === "undefined" ? "http://console.invalid" : location.origin
+
+// The generation of the session store when each call went out, keyed by the
+// options of the call. The client gives the same options object to both
+// interceptors, so the generation holds even where an interceptor gives a
+// new Request.
+const generations = new WeakMap<object, number>()
+
+client.setConfig({ baseUrl: BASE_URL, throwOnError: false })
+
+// Every call asks for JSON, unless it asks for another type. A change to the
+// origin of the console sends the forgery token of the store, which lives in
+// memory only (ADR-003). A call can name another base URL or a whole URL, and
+// the token never goes there.
+client.interceptors.request.use((request, options) => {
+  generations.set(options, session.generation())
+  if (!request.headers.has("accept")) request.headers.set("accept", "application/json")
+  const own = new URL(request.url).origin === new URL(BASE_URL).origin
+  if (own && request.method !== "GET" && request.method !== "HEAD") {
+    const csrf = session.get()?.csrf
+    if (csrf) request.headers.set("x-csrf-token", csrf)
+  }
+  return request
+})
+
+// A 401, or a 403 that refuses the forgery token, runs the handler with the
+// generation of the call. So a late answer never ends a newer session. A
+// call with no generation runs no handler, so it fails safe. The type of a
+// 403 comes from a clone, so the client still reads the body.
+client.interceptors.response.use(async (response, _request, options) => {
+  const meta: ClientMeta | undefined = (options as { meta?: ClientMeta }).meta
+  const generation = generations.get(options)
+  if (meta?.ignoreUnauthorized || generation === undefined) return response
+  if (response.status === 401 || (response.status === 403 && endsSession(await toProblem(response.clone())))) {
+    onUnauthorized?.(generation)
+  }
+  return response
+})
+
+// What a call of the SDK gives when throwOnError is false.
+type Answer<T> = { data?: T; error?: unknown; response?: Response }
+
+// Turns the promise of a call of the SDK into a Result. It never throws.
+// - A body of a success that does not parse throws a SyntaxError in the
+//   client: a bad body.
+// - Any other throw, such as no answer, or an abort or a break in the middle
+//   of the body: a network problem (ADR-023). This holds for the body of an
+//   answer that is not 2xx too, so a 503 cut by a deadline stays unknown.
+// - An answer that is not 2xx: the problem of its body. The client gives the
+//   body as a JSON value or a string, never as an Error.
+// - A 204, or a length of 0: no data. The client gives {} there.
+export async function call<T>(answer: Promise<Answer<T>>): Promise<Result<T>> {
+  let result: Answer<T>
+  try {
+    result = await answer
+  } catch (error) {
+    return { ok: false, problem: thrown(error) }
+  }
+  const { data, error, response } = result
+  if (response && error === undefined) {
+    const empty = response.status === 204 || response.headers.get("content-length") === "0"
+    // An empty ETag is no tag, so a change never sends it as an empty If-Match.
+    return { ok: true, data: (empty ? undefined : data) as T, etag: response.headers.get("etag") || undefined }
+  }
+  if (response && !response.ok && !(error instanceof Error || error instanceof DOMException)) {
+    return { ok: false, problem: problemOf(error, response) }
+  }
+  return { ok: false, problem: thrown(error) }
+}
+
+function thrown(error: unknown): Problem {
+  const detail = error instanceof Error ? error.message : String(error)
+  return consoleProblem(error instanceof SyntaxError ? BAD_BODY_PROBLEM_TYPE : NETWORK_PROBLEM_TYPE, detail)
 }
 
 // Sends one request and gives back the data or one Problem. Tests give

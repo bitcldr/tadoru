@@ -30,8 +30,12 @@ const GEN_IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*["'`](?:[^"'`]*\/)?api\/(?:\.\/)
 
 // This file loads the output to prove that Node runs it. The test of the stubs of fetch sends
 // calls through the generated client, to prove that the stubs keep its calls as they keep those of
-// request.
-const LOADERS = [join("tests", "lib", "api", "gen.test.ts"), join("tests", "helpers.test.ts")]
+// request. The test of the client sends calls through the client that lib/api/client.ts configures.
+const LOADERS = [
+  join("tests", "lib", "api", "gen.test.ts"),
+  join("tests", "helpers.test.ts"),
+  join("tests", "lib", "api", "client.test.ts"),
+]
 
 test("no file outside lib/api/ imports lib/api/gen/", () => {
   const files = [...sourceFiles(), ...sourceFiles(join(ROOT, "tests"))]

@@ -81,12 +81,18 @@ export function consoleProblem(type: ConsoleProblemType, detail: string): Proble
 // Any other body becomes a problem of the type about:blank with the HTTP
 // status, so the caller always gets one shape.
 export async function toProblem(response: Response): Promise<Problem> {
+  return problemOf(isProblemDocument(response) ? await readJson(response) : undefined, response)
+}
+
+// The same rules for a body that the client of the SDK has parsed already.
+export function problemOf(body: unknown, response: Response): Problem {
+  const problem = isProblemDocument(response) ? readProblem(body) : undefined
+  return problem ?? { type: "about:blank", title: response.statusText, status: response.status }
+}
+
+function isProblemDocument(response: Response): boolean {
   const contentType = response.headers.get("content-type") ?? ""
-  if (contentType.split(";")[0]?.trim().toLowerCase() === PROBLEM_CONTENT_TYPE) {
-    const problem = readProblem(await readJson(response))
-    if (problem) return problem
-  }
-  return { type: "about:blank", title: response.statusText, status: response.status }
+  return contentType.split(";")[0]?.trim().toLowerCase() === PROBLEM_CONTENT_TYPE
 }
 
 async function readJson(response: Response): Promise<unknown> {

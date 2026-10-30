@@ -4,7 +4,8 @@
 import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
 import type { Identity, Role } from "../session/store.ts"
-import { type Result, request } from "./client.ts"
+import { call, type Result } from "./client.ts"
+import * as sdk from "./gen/sdk.gen.ts"
 import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
@@ -34,6 +35,16 @@ let running: AbortController | null = null
 
 // The logout that runs, so a second click gets the same answer.
 let leaving: { promise: Promise<Result<undefined>>; controller: AbortController } | null = null
+
+// The document of the server names the cookie as a header of the read and
+// of the logout, and the forgery token as a header of the logout. The
+// browser sends the cookie, and the interceptor of client.ts sets the token.
+// So a route function sets neither.
+const SET_ELSEWHERE = {} as { cookie: string; "x-csrf-token": string }
+
+// A 401 to the read, the login or setup means no session or wrong words, not
+// an ended session.
+const IGNORE_UNAUTHORIZED = { ignoreUnauthorized: true }
 
 const SUPERSEDED: Result<never> = {
   ok: false,
@@ -91,7 +102,7 @@ async function readBack(send: typeof fetch | undefined, deadline: number): Promi
   session.beginRead()
   const generation = session.generation()
   const signal = AbortSignal.timeout(deadline)
-  const answer = await request<unknown>("GET", "/api/session", { ignoreUnauthorized: true, signal }, send)
+  const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send, meta: IGNORE_UNAUTHORIZED }))
   if (session.generation() !== generation) return
   if (!answer.ok && notReached(answer.problem)) {
     session.unreachable(generation, answer.problem)
@@ -113,7 +124,7 @@ function notReached(problem: Problem): boolean {
 // identity, the forgery token and the end of the session in the store.
 export async function logIn(login: Gen.Login, send?: typeof fetch): Promise<Result<Identity>> {
   const { isNewest, signal } = startSessionCall()
-  const answer = await request<unknown>("POST", "/api/session", { body: login, ignoreUnauthorized: true, signal }, send)
+  const answer = await call(sdk.logIn({ body: login, signal, fetch: send, meta: IGNORE_UNAUTHORIZED }))
   if (!isNewest()) return SUPERSEDED
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
@@ -138,7 +149,7 @@ function toSession(identity: Identity, answer: unknown): session.Session {
 // and the user logs in next.
 export async function setUp(setup: Gen.Setup, send?: typeof fetch): Promise<Result<Identity>> {
   const { isNewest, signal } = startSessionCall()
-  const answer = await request<unknown>("POST", "/api/setup", { body: setup, ignoreUnauthorized: true, signal }, send)
+  const answer = await call(sdk.setup({ body: setup, signal, fetch: send, meta: IGNORE_UNAUTHORIZED }))
   if (!isNewest()) return SUPERSEDED
   if (!answer.ok) return answer
   return toIdentity(answer.data)
@@ -159,7 +170,7 @@ export function logOut(send?: typeof fetch): Promise<Result<undefined>> {
   return entry.promise
 }
 
-// The request function sends the forgery token. The store is cleared when
+// The interceptor of the client sends the forgery token. The store is cleared when
 // the server ends the session, or answers 401 because the session ended
 // before. A 403 that refuses the forgery token also clears it: a login in
 // another tab replaced the cookie, so this session is over. On any other
@@ -171,7 +182,7 @@ export function logOut(send?: typeof fetch): Promise<Result<undefined>> {
 async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Result<undefined>> {
   const generation = session.generation()
   session.beginLogout()
-  const answer = await request<undefined>("DELETE", "/api/session", { signal }, send)
+  const answer = await call(sdk.logOut({ headers: SET_ELSEWHERE, signal, fetch: send }))
   if (answer.ok || endsSession(answer.problem)) {
     session.clear(generation)
     return { ok: true, data: undefined, etag: undefined }

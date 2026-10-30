@@ -102,9 +102,9 @@ test("readSession gives the state unreachable on a network failure and on a serv
 })
 
 test("readSession stops at its deadline and gives the state unreachable", async () => {
-  const send = ((_input: RequestInfo | URL, init: RequestInit = {}) =>
+  const send = ((request: Request) =>
     new Promise<Response>((_resolve, reject) => {
-      init.signal?.addEventListener("abort", () => reject(new Error("the read took too long")))
+      request.signal.addEventListener("abort", () => reject(new Error("the read took too long")))
     })) as typeof fetch
   await readSession(send, 20)
   assert.equal(session.state().kind, "unreachable")
@@ -373,8 +373,8 @@ test("a newer login or setup stops the request of the older one", async () => {
   const older = logIn({ user: "alice", password: "a long enough passphrase" }, first.send)
   const second = heldFetch()
   const middle = setUp({ token: "aa11.bb22", user: "bob", password: "a long enough passphrase" }, second.send)
-  assert.equal(first.calls[0]?.init.signal?.aborted, true)
-  assert.equal(second.calls[0]?.init.signal?.aborted, false)
+  assert.equal((await first.nextCall()).init.signal?.aborted, true)
+  assert.equal((await second.nextCall()).init.signal?.aborted, false)
   await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
     json({ ...BOB, csrf: "token-2" })) as typeof fetch)
   assert.equal(second.calls[0]?.init.signal?.aborted, true)
@@ -391,7 +391,7 @@ test("stopSessionCalls stops the running login, and its answer changes nothing",
   const first = heldFetch()
   const older = logIn({ user: "alice", password: "a long enough passphrase" }, first.send)
   stopSessionCalls()
-  assert.equal(first.calls[0]?.init.signal?.aborted, true)
+  assert.equal((await first.nextCall()).init.signal?.aborted, true)
   first.answer(json({ ...ADMIN, csrf: "token-1" }))
   const result = await older
   assert.ok(!result.ok)
@@ -437,9 +437,12 @@ test("a logout that answers after a newer login keeps the newer session", async 
 test("a logout stopped by a newer login is superseded, and keeps the newer session", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
   const leaving = logOut(
-    (async (_input: RequestInfo | URL, init: RequestInit = {}) =>
+    // As fetch does, it refuses a signal that was aborted before the call.
+    (async (request: Request) =>
       new Promise<Response>((_resolve, reject) => {
-        init.signal?.addEventListener("abort", () => reject(new DOMException("stopped", "AbortError")))
+        const stop = () => reject(new DOMException("stopped", "AbortError"))
+        if (request.signal.aborted) stop()
+        request.signal.addEventListener("abort", stop)
       })) as typeof fetch,
   )
   session.clear()
@@ -466,6 +469,7 @@ test("a login or setup ends the stored session before its request goes out", asy
       during = session.state()
       return held.send(input, init)
     }) as typeof fetch)
+    await held.nextCall()
     assert.deepEqual(during, { kind: "none", reason: "start" })
     stopSessionCalls()
     held.answer(json({ ...BOB, csrf: "token-2" }))
