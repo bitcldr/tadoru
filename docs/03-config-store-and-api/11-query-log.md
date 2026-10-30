@@ -33,6 +33,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 
 | Column        | Holds                                                |
 | ------------- | ---------------------------------------------------- |
+| `id`          | The identifier of the row, which no other row ever gets, from phase 10 |
 | `at`          | When the query arrived, in milliseconds since epoch   |
 | `client`      | The address, subject to `12-privacy-levels.md`        |
 | `client_name` | The client this query is, subject to the same          |
@@ -58,6 +59,11 @@ moment the answer was written. That is what this server can see. The time on
 the wire either side of that is not in it, and the same boundary is where the
 latency metric is taken. Review asked for the column to say so rather than to
 claim the whole of what the client waited.
+
+`id` is `INTEGER PRIMARY KEY AUTOINCREMENT`, so it is the rowid itself, and SQLite never gives it
+twice, also after a prune that removed every row. Migration 10 copied the table to add it, with
+each old row under its old rowid and its `name` in lower case. The folding of `13-stats.md` and the
+cursor of `10-web-console/06-query-log.md` stand on it.
 
 The last five are empty until phase 04 and the columns exist now. Adding a
 column later is a migration; having the shape right from the start is free.

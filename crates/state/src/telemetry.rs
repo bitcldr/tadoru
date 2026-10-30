@@ -30,6 +30,8 @@ use crate::open::{Durability, Migration, open};
 pub mod gate;
 
 #[cfg(test)]
+mod migration_tests;
+#[cfg(test)]
 mod start_tests;
 
 /// Outside the tests, and outside the feature `test-support` in a build with debug assertions, a
@@ -741,6 +743,83 @@ const MIGRATIONS: &[Migration] = &[
         -- (`09-authoritative-zones/05-dynamic-updates.md`). `query` by default, which is what
         -- every row before this migration recorded: no older build wrote a row for an update.
         ALTER TABLE queries ADD COLUMN kind TEXT NOT NULL DEFAULT 'query';
+    ",
+    },
+    Migration {
+        version: 10,
+        statements: "
+        -- An identifier that no row gets twice (`10-web-console/06-query-log.md`). The table had
+        -- no `INTEGER PRIMARY KEY`, so a new row took the largest rowid plus one, and a prune that
+        -- removed the largest rowid let the next row take it again. The watermark of the folding
+        -- then skipped the new rows. `AUTOINCREMENT` keeps the largest identifier ever given.
+        --
+        -- SQLite cannot add a primary key to a table, so the table is copied whole, in the one
+        -- transaction of this step: the file is at version 9 with the old table, or at 10 with
+        -- the new one, and never between.
+        CREATE TABLE queries_new (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            at              INTEGER NOT NULL,
+            client          TEXT,
+            name            TEXT,
+            qtype           INTEGER NOT NULL,
+            rcode           INTEGER NOT NULL,
+            answers         INTEGER NOT NULL,
+            elapsed_us      INTEGER NOT NULL,
+            source          TEXT    NOT NULL,
+            upstream        TEXT,
+            dnssec          TEXT,
+            block_group     TEXT,
+            block_list      TEXT,
+            block_rule      TEXT,
+            block_name      TEXT,
+            chain           TEXT,
+            policy          TEXT    NOT NULL DEFAULT 'applied',
+            client_name     TEXT,
+            block_origin    TEXT,
+            extended_errors TEXT,
+            via             TEXT,
+            kind            TEXT    NOT NULL DEFAULT 'query'
+        ) STRICT;
+
+        -- Each row keeps its rowid as its identifier, so the watermark still names the same row.
+        -- The name goes to lower case, as `lower` folds it: ASCII alone, as DNS compares names
+        -- (RFC 4343). Both lists name every column, so no value lands in another column by its
+        -- place.
+        INSERT INTO queries_new
+            (id, at, client, name, qtype, rcode, answers, elapsed_us, source, upstream, dnssec,
+             block_group, block_list, block_rule, block_name, chain, policy, client_name,
+             block_origin, extended_errors, via, kind)
+        SELECT rowid, at, client, lower(name), qtype, rcode, answers, elapsed_us, source,
+               upstream, dnssec, block_group, block_list, block_rule, block_name, chain, policy,
+               client_name, block_origin, extended_errors, via, kind
+          FROM queries ORDER BY rowid;
+
+        -- The indexes after the copy, so SQLite sorts each once rather than inserting into it
+        -- row by row.
+        DROP TABLE queries;
+        ALTER TABLE queries_new RENAME TO queries;
+        CREATE INDEX queries_by_time ON queries (at);
+        CREATE INDEX queries_by_client ON queries (client, at);
+        CREATE INDEX queries_by_name ON queries (name, at);
+
+        -- The high-water mark: the larger of the largest identifier and the watermark. So no new
+        -- row gets an identifier at or below the watermark, in an empty table too. Written here
+        -- rather than left to the copy and the rename, so the row does not hang on how SQLite
+        -- carries the sequence through a rename.
+        DELETE FROM sqlite_sequence WHERE name IN ('queries', 'queries_new');
+        INSERT INTO sqlite_sequence (name, seq)
+        SELECT 'queries',
+               MAX(COALESCE((SELECT MAX(id) FROM queries), 0),
+                   COALESCE((SELECT folded_rowid FROM stats_watermark WHERE id = 1), 0));
+
+        -- The repair. A watermark past every row of a table that has rows means the defect hit
+        -- this store: rows took old rowids, and the folding skipped them. From 0, the next passes
+        -- rebuild every hour that has rows. An empty table has nothing to fold, and the sequence
+        -- above keeps its new rows past the watermark.
+        UPDATE stats_watermark SET folded_rowid = 0
+         WHERE id = 1
+           AND EXISTS (SELECT 1 FROM queries)
+           AND folded_rowid > (SELECT MAX(id) FROM queries);
     ",
     },
 ];
@@ -1606,7 +1685,7 @@ impl Reader {
                                 extended_errors, via, kind
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
-                         ORDER BY at DESC, rowid DESC LIMIT ?4",
+                         ORDER BY at DESC, id DESC LIMIT ?4",
                     )
                     .map_err(|error| StoreError::failed("reading the query log", &error))?;
                 let found = statement
@@ -1631,7 +1710,7 @@ impl Reader {
                                 extended_errors, via, kind
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
-                         ORDER BY at DESC, rowid DESC LIMIT ?3",
+                         ORDER BY at DESC, id DESC LIMIT ?3",
                     )
                     .map_err(|error| StoreError::failed("reading the query log", &error))?;
                 let found = statement
@@ -2206,8 +2285,8 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> bool {
     // rows in it is a stall the queue pays for. What is left goes on the next
     // pass, one minute later. Found by review.
     if let Err(error) = connection.execute(
-        "DELETE FROM queries WHERE rowid IN
-             (SELECT rowid FROM queries WHERE at < ?1 LIMIT ?2)",
+        "DELETE FROM queries WHERE id IN
+             (SELECT id FROM queries WHERE at < ?1 LIMIT ?2)",
         params![cutoff, PRUNE_ROWS],
     ) {
         tracing::warn!(%error, "could not prune the query log by age");
@@ -2230,8 +2309,8 @@ fn prune(connection: &Connection, retention: Retention, path: &Path) -> bool {
     while live_bytes(connection, path) > retention.max_bytes && removed_total < PRUNE_ROWS {
         let mut removed = connection
             .execute(
-                "DELETE FROM queries WHERE rowid IN
-                     (SELECT rowid FROM queries ORDER BY at LIMIT 1000)",
+                "DELETE FROM queries WHERE id IN
+                     (SELECT id FROM queries ORDER BY at LIMIT 1000)",
                 [],
             )
             .unwrap_or(0);
@@ -4200,7 +4279,7 @@ mod tests {
         let folded = telemetry.store.fold_now(&telemetry.log).unwrap();
         assert_eq!(folded.hours, 1, "the hour of the update is read once");
         let newest: i64 = raw
-            .query_row("SELECT MAX(rowid) FROM queries", [], |row| row.get(0))
+            .query_row("SELECT MAX(id) FROM queries", [], |row| row.get(0))
             .unwrap();
         assert_eq!(folded.folded_to, newest, "the watermark passes the update");
         let reader = telemetry.store.reader().unwrap();
@@ -4882,6 +4961,8 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
         });
     }
 
+    // `folded_rowid` keeps the name it had before migration 10, and it names an `id` of
+    // `queries`: the identifier that no row gets twice (`10-web-console/06-query-log.md`).
     let watermark: i64 = connection
         .query_row(
             "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
@@ -4913,8 +4994,8 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
     {
         let mut statement = connection
             .prepare(
-                "SELECT at / ?1 * ?1 AS hour, MIN(rowid) AS first FROM queries
-                 WHERE rowid > ?2 GROUP BY hour ORDER BY first LIMIT ?3",
+                "SELECT at / ?1 * ?1 AS hour, MIN(id) AS first FROM queries
+                 WHERE id > ?2 GROUP BY hour ORDER BY first LIMIT ?3",
             )
             .map_err(|error| StoreError::failed("looking for hours to fold", &error))?;
         let found = statement
@@ -4947,7 +5028,7 @@ fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, Store
     // row of the hour that ended it.
     let newest: i64 = connection
         .query_row(
-            "SELECT MAX(rowid) FROM queries WHERE rowid > ?1 AND rowid < ?2",
+            "SELECT MAX(id) FROM queries WHERE id > ?1 AND id < ?2",
             params![watermark, stop.unwrap_or(i64::MAX)],
             |row| row.get::<_, Option<i64>>(0),
         )
