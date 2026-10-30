@@ -78,6 +78,9 @@ pub struct UpstreamHealth {
     rests: Vec<AtomicU64>,
     /// The instant the rests count their seconds from.
     base: Instant,
+    /// The route these upstreams serve, for the log lines and the counter of a rest: `ordinary`, or
+    /// the suffix of a `[[forward]]`. Two routes can list one address, and each keeps its own rest.
+    route: std::sync::Arc<str>,
 }
 
 impl UpstreamHealth {
@@ -99,7 +102,21 @@ impl UpstreamHealth {
             alpha: DEFAULT_ALPHA_PERCENT,
             rests: (0..upstreams.len()).map(|_| AtomicU64::new(0)).collect(),
             base: Instant::now(),
+            route: std::sync::Arc::from("ordinary"),
         }
+    }
+
+    /// The same, naming `route` in the log lines and the counter of a rest: the suffix of a
+    /// `[[forward]]`, or `ordinary` (the default).
+    #[must_use]
+    pub fn with_route(mut self, route: &str) -> Self {
+        self.route = std::sync::Arc::from(route);
+        self
+    }
+
+    /// The route the log lines and the counter of a rest name.
+    pub fn route(&self) -> &str {
+        &self.route
     }
 
     /// How far one measurement moves an average, in hundredths.
@@ -244,12 +261,22 @@ impl UpstreamHealth {
         .increment(1);
     }
 
-    /// Record what one attempt against `upstream` heard, for its rest, at `now`. Answers the rest
-    /// before and after, which is what a log line of a change reads.
+    /// Record what one attempt against `upstream`, at `socket` over `protocol`, heard, for its
+    /// rest, at `now`. Answers the rest before and after.
     ///
     /// A reply of any kind ends the rest. Three silent attempts in a row make the upstream suspect,
-    /// and only the server's own probe that holds the claim starts a rest or lengthens one. A probe of another upstream is no probe here.
-    pub fn heard(&self, upstream: usize, heard: Heard, now: Instant) -> (Rest, Rest) {
+    /// and only the server's own probe that holds the claim starts a rest or lengthens one. A probe
+    /// of another upstream is no probe here. A suspicion, a rest that starts or lengthens, and the
+    /// reply that ends one are each counted and logged once, so an upstream at rest writes a line a
+    /// minute at most.
+    pub fn heard(
+        &self,
+        upstream: usize,
+        socket: SocketAddr,
+        protocol: &'static str,
+        heard: Heard,
+        now: Instant,
+    ) -> (Rest, Rest) {
         let Some(cell) = self.rests.get(upstream) else {
             return (Rest::default(), Rest::default());
         };
@@ -264,7 +291,54 @@ impl UpstreamHealth {
             })
             .unwrap_or_else(|bits| bits);
         let before = Rest::from_bits(before);
-        (before, before.after(heard, at))
+        let after = before.after(heard, at);
+        let route = &*self.route;
+        let seconds = after.until().saturating_sub(at);
+        if before.settled_by(heard) {
+            // Every failed probe is counted, the ones at the longest rest as well: a count that
+            // stops at the cap says the upstream recovered when it did not (R-UFA-003).
+            match before.level() {
+                0 => tracing::warn!(
+                    route,
+                    upstream = %socket,
+                    protocol,
+                    seconds,
+                    "an upstream answered nothing, nor the server's own question, so it is asked \
+                     after the others until its rest ends"
+                ),
+                _ => tracing::warn!(
+                    route,
+                    upstream = %socket,
+                    protocol,
+                    seconds,
+                    "the probe of an upstream at rest got no answer, so it rests again"
+                ),
+            }
+            self.count_rest(telemetry::UPSTREAM_RESTS, socket, protocol);
+        } else if after.suspect() && !before.suspect() {
+            tracing::info!(
+                route,
+                upstream = %socket,
+                protocol,
+                "an upstream answered nothing three times in a row, so the server asks it a \
+                 question of its own"
+            );
+            self.count_rest(telemetry::UPSTREAM_SUSPECTS, socket, protocol);
+        } else if before.level() > 0 && after.level() == 0 {
+            tracing::info!(route, upstream = %socket, protocol, "an upstream at rest answered again");
+        }
+        (before, after)
+    }
+
+    /// One more of `metric` for the upstream at `socket`, under the route.
+    fn count_rest(&self, metric: &'static str, socket: SocketAddr, protocol: &'static str) {
+        counter!(
+            metric,
+            "route" => self.route.to_string(),
+            "upstream" => socket.to_string(),
+            "protocol" => protocol,
+        )
+        .increment(1);
     }
 
     /// Whether `upstream` rests at `now`, the lease of a probe included.
@@ -730,7 +804,7 @@ mod tests {
         let list = upstreams(1);
         let health = UpstreamHealth::new(&list);
         for _ in 0..3 {
-            health.heard(0, Heard::Silence(None), at(&health, 0));
+            health.heard(0, address(0), "udp", Heard::Silence(None), at(&health, 0));
         }
         let now = at(&health, 60);
         let lease = Duration::from_secs(2);
@@ -754,7 +828,13 @@ mod tests {
         let health = UpstreamHealth::new(&list);
         for upstream in [0, 1] {
             for _ in 0..3 {
-                health.heard(upstream, Heard::Silence(None), at(&health, 0));
+                health.heard(
+                    upstream,
+                    address(0),
+                    "udp",
+                    Heard::Silence(None),
+                    at(&health, 0),
+                );
             }
         }
         assert!(health.suspect(0) && health.suspect(1));
@@ -769,12 +849,24 @@ mod tests {
             health.claim(1, at(&health, 0), lease).map(|p| p.upstream),
             Some(1)
         );
-        let (_, other) = health.heard(1, Heard::Silence(Some(probe)), at(&health, 1));
+        let (_, other) = health.heard(
+            1,
+            address(1),
+            "udp",
+            Heard::Silence(Some(probe)),
+            at(&health, 1),
+        );
         assert_eq!(other.level(), 0, "not this upstream's probe");
-        let (_, own) = health.heard(0, Heard::Silence(Some(probe)), at(&health, 1));
+        let (_, own) = health.heard(
+            0,
+            address(0),
+            "udp",
+            Heard::Silence(Some(probe)),
+            at(&health, 1),
+        );
         assert_eq!(own.level(), 1, "its own failed probe");
         assert!(health.resting(0, at(&health, 60)) && !health.resting(0, at(&health, 61)));
-        health.heard(0, Heard::Reply, at(&health, 62));
+        health.heard(0, address(0), "udp", Heard::Reply, at(&health, 62));
         assert!(
             !health.suspect(0) && !health.resting(0, at(&health, 62)),
             "a reply ends it"
@@ -782,6 +874,52 @@ mod tests {
         assert!(
             !health.resting(5, at(&health, 0)),
             "out of range is healthy"
+        );
+    }
+
+    /// A suspicion, the rest its probe starts and every failed probe after it are counted once
+    /// each, under the route, the address and the protocol, the probes at the longest rest
+    /// included. The silences of a live rest are not. Break: count a probe only where the level
+    /// grows, and the probe at the cap is not counted: 4 rests, not 5.
+    #[test]
+    fn a_rest_is_counted_under_its_route() {
+        let list = upstreams(1);
+        let health = UpstreamHealth::new(&list).with_route("home.lan.");
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let lease = Duration::from_secs(2);
+        metrics::with_local_recorder(&recorder, || {
+            for _ in 0..8 {
+                health.heard(0, address(0), "udp", Heard::Silence(None), at(&health, 0));
+            }
+            let mut now = 0;
+            for _ in 0..5 {
+                let probe = health.claim(0, at(&health, now), lease);
+                assert!(probe.is_some(), "due at {now}");
+                health.heard(
+                    0,
+                    address(0),
+                    "udp",
+                    Heard::Silence(probe),
+                    at(&health, now),
+                );
+                now += 300;
+            }
+        });
+        let rendered = handle.render();
+        // Sorted, because the recorder renders its series in no fixed order.
+        let mut series: Vec<&str> = rendered
+            .lines()
+            .filter(|line| line.starts_with("dns_upstream_"))
+            .collect();
+        series.sort_unstable();
+        let labels = "{route=\"home.lan.\",upstream=\"192.0.2.1:53\",protocol=\"udp\"}";
+        assert_eq!(
+            series,
+            [
+                format!("dns_upstream_rests_total{labels} 5"),
+                format!("dns_upstream_suspects_total{labels} 1"),
+            ]
         );
     }
 

@@ -127,6 +127,11 @@ impl Rest {
         self.suspect
     }
 
+    /// The second after the start of the health at which the rest, or the lease of a probe, ends.
+    pub(crate) const fn until(self) -> u32 {
+        self.until
+    }
+
     /// The number of the last claim, which a probe holds while it is live.
     pub(crate) const fn claim_number(self) -> u16 {
         self.claim
