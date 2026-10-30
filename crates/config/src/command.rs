@@ -2740,6 +2740,19 @@ pub fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
 /// returns `Ok`.
 pub(crate) fn walk_set(
     directory: &std::path::Path,
+    visit: impl FnMut(PathBuf, Vec<u8>, Scope) -> Result<(), ConfigError>,
+) -> Result<(), ConfigError> {
+    walk_set_seeing(directory, |_| {}, visit)
+}
+
+/// [`walk_set`], and `saw` called with the path of each directory that the walk read whole, an
+/// empty one too, once its name was looked at again. For a caller that must know the directories
+/// of the same walk as the files, rather than of a listing of its own before it: a directory
+/// renamed between the two was seen twice under two names. Found by review of the walk through
+/// held directories.
+pub(crate) fn walk_set_seeing(
+    directory: &std::path::Path,
+    mut saw: impl FnMut(&std::path::Path),
     mut visit: impl FnMut(PathBuf, Vec<u8>, Scope) -> Result<(), ConfigError>,
 ) -> Result<(), ConfigError> {
     let mut total = 0u64;
@@ -2753,6 +2766,7 @@ pub(crate) fn walk_set(
         std::path::Path::new(""),
         0,
         (&mut total, &mut count),
+        &mut saw,
         &mut |path, contents, scope| {
             sizes.push((path.clone(), contents.len() as u64));
             visit(path, contents, scope)
@@ -2790,6 +2804,7 @@ fn collect_into(
     within: &std::path::Path,
     depth: usize,
     (total, count): (&mut u64, &mut usize),
+    saw: &mut dyn FnMut(&std::path::Path),
     visit: &mut Visit<'_>,
 ) -> Result<(), ConfigError> {
     use crate::walk::Kind;
@@ -2842,6 +2857,7 @@ fn collect_into(
                     &relative,
                     depth + 1,
                     (&mut *total, &mut *count),
+                    &mut *saw,
                     visit,
                 )?;
                 // The name still names the directory that was read, and its times are those of the
@@ -2850,6 +2866,7 @@ fn collect_into(
                 // the new one: a set that never stood on the disk. An entry added, removed or
                 // renamed in it while it was read is the same set that never stood.
                 below.still_named(directory, &name).map_err(refused)?;
+                saw(&relative);
                 continue;
             }
             // A socket or a pipe. Reading one can block for as long as nobody

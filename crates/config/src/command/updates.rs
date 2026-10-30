@@ -11371,6 +11371,38 @@ pub(super) mod tests {
         (dir, manager, live, frozen)
     }
 
+    /// A thaw whose `zones` in the config root is a link to a tree outside it names nothing of that
+    /// tree: the look at the directory of the zone and the list of the zones it can have moved to
+    /// go through held directories, and the link refuses both. The look and the list by path read
+    /// the tree outside, and the refusal named its zone.
+    #[test]
+    fn a_thaw_names_no_zone_of_a_tree_behind_a_link() {
+        let (dir, manager, _live, _frozen) = frozen_serving();
+        let zones = dir.path().join("config/zones");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(outside.join("outside-test")).unwrap();
+        std::fs::write(
+            outside.join("outside-test/zone.toml"),
+            "name = \"outside.test\"\n",
+        )
+        .unwrap();
+        std::fs::rename(&zones, dir.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, &zones).unwrap();
+        let error = manager
+            .thaw(
+                &example_test(),
+                id("thaw-1"),
+                operator(),
+                400,
+                crate::ThawSerial::AsWritten,
+            )
+            .map(|_| ())
+            .expect_err("a thaw through a link")
+            .to_string();
+        assert!(!error.contains("outside-test"), "{error}");
+        assert!(error.contains("symbolic link"), "{error}");
+    }
+
     /// The `records.zone` of `example-test` in the config root.
     fn root_records(dir: &tempfile::TempDir) -> std::path::PathBuf {
         dir.path().join("config/zones/example-test/records.zone")
