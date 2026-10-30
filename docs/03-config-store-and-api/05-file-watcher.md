@@ -397,10 +397,28 @@ timing, and a failure in one file would reject the other.
 - [x] One open per file rather than a look and then an open, with `O_NOFOLLOW` and
       `O_NONBLOCK`, and the kind, the size and the total read from the descriptor. Review found
       each of those.
+- [x] A held directory, `walk::Directory` in `crates/config/src/walk.rs`, and a traversal to one
+      file through held directories, with a bounded read relative to the held directory
+      (ADR-030). Each refusal names its path and says what it met: a link, no directory, no
+      regular file, a file past its bound, or a directory that changed while it was read. The four
+      tasks below move each reader onto it, and the first of them that writes brings the writes.
+      The plan pass of the first one found the readers and writers beside the walk that open by
+      path as well.
 - [ ] One descriptor per step for the directories above the file, which is the shape ADR-030's
       walk has. `O_NOFOLLOW` holds the last step alone, so a directory swapped for a link
       between the `read_dir` and the open is still followed. Review found it, and the paragraph
       above says how small the window is.
+- [ ] The same for the reads and writes that run under the lock of the applier:
+      `hand_edit::owned_or_absent`, `ConfigManager::edits_in_root`, `ConfigManager::project`,
+      `thaw::check_bumped` and `ConfigManager::project_bound`. Each looks at the steps with
+      `lstat` and then opens or writes by path, and `owned_or_absent` reads with no bound and can
+      wait on a pipe while it holds the lock.
+- [ ] The same for the files of a generation: `generation::verify`, `link_unchanged`,
+      `zone_unchanged`, `running_anchors`, `read_recorded` and `zone_files_in`. `verify` and
+      `link_unchanged` read with no bound after their look.
+- [ ] The same for the zones of the config root that `tadoru zone import` and
+      `tadoru zone check` read: `zones::parts_in_root`, `parts_under`, `parts_of` and `text_of`.
+      A swap there can hide an edit that the import then writes over.
 - [x] A record that cannot be used stops the pass instead of guessing. If the
       config root holds exactly what is running, the pass rebuilds the record. In
       every other case a command through the write path rebuilds it.

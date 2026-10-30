@@ -29,6 +29,7 @@ pub mod raw;
 pub mod roots;
 pub mod rules;
 pub mod server;
+mod walk;
 pub mod watcher;
 pub mod zone_defaults;
 pub mod zone_import;
