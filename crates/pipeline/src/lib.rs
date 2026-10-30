@@ -2268,6 +2268,8 @@ fn build_suffix_forwarders(
                 if running.settings.forwarding.latency_alpha != settings.forwarding.latency_alpha
                     || running.settings.forwarding.resolution.upstream_timeout()
                         != settings.forwarding.resolution.upstream_timeout()
+                    || running.settings.forwarding.resolution.deadline()
+                        != settings.forwarding.resolution.deadline()
                 {
                     return None;
                 }
@@ -5029,11 +5031,15 @@ impl DnsService {
         // upstream that did not answer is the timeout itself, so raising the
         // timeout leaves averages that were taken against a smaller one, and a
         // silent upstream then looks faster than a healthy one. Found by review.
+        // So is the deadline: a suspicion and a rest count only attempts that had their whole
+        // timeout, and the deadline decides which ones did (R-UFA-002).
         let unchanged = running.forwarder.as_ref().filter(|old| {
             old.upstreams == settings.forwarding.upstreams
                 && running.settings.forwarding.latency_alpha == settings.forwarding.latency_alpha
                 && running.settings.forwarding.resolution.upstream_timeout()
                     == settings.forwarding.resolution.upstream_timeout()
+                && running.settings.forwarding.resolution.deadline()
+                    == settings.forwarding.resolution.deadline()
         });
         let aggressive = settings
             .dnssec
@@ -7075,7 +7081,9 @@ impl DnsService {
             tadoru_core::Validation::Bogus(fault) => Some(fault),
             _ => None,
         };
-        let failed = (chased.failed || fault.is_some())
+        // A route at rest is a failure of the network the chase met, as a target that timed out
+        // is, though it writes no failure entry of its own question (R-UF-003).
+        let failed = (chased.failed || chased.resting || fault.is_some())
             && chased.costly.is_none()
             && !chased.limited
             && !chased.skipped;
@@ -8835,6 +8843,7 @@ impl Forwarder {
                     extended: Vec::new(),
                     exit: exit.map(|exit| exit.target),
                     spent: false,
+                    resting: false,
                     rcode,
                     source: Source::Forwarded,
                     // Which upstream answered is not in the reply. `resolve`
@@ -8885,7 +8894,10 @@ impl Forwarder {
                 // the question still answers, as for any refresh that failed
                 // (`02-forwarder-and-cache/05-latency-based-selection.md`).
                 if matches!(error, resolver::UpstreamError::Resting) {
-                    return Answer::code(Rcode::SERVFAIL);
+                    return Answer {
+                        resting: true,
+                        ..Answer::code(Rcode::SERVFAIL)
+                    };
                 }
                 let mut answer = Answer::code(Rcode::SERVFAIL);
                 // A full socket budget and a deadline spent before any attempt are this server's
@@ -9401,6 +9413,7 @@ impl Forwarder {
                 Answer {
                     exit: None,
                     spent: false,
+                    resting: false,
                     arrived: walked.arrived,
                     extended: Vec::new(),
                     scope,
@@ -10191,6 +10204,7 @@ fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answer<'static> 
     Answer {
         exit: None,
         spent: false,
+        resting: false,
         arrived: None,
         extended,
         rcode: found.rcode,
@@ -10791,6 +10805,11 @@ struct Answer<'a> {
     /// no failure entry, no hold and no hold-off of the prefix, and a client that waited on it asks
     /// again on its own.
     spent: bool,
+    /// Every upstream of the route rests, so nothing was asked (`UpstreamError::Resting`). Not a
+    /// failure of the question, so no failure entry and no prefix hold, but a failure of the network
+    /// that the hold of a chase across routes keeps, as it keeps a target that timed out
+    /// (ADR-179, R-UF-003).
+    resting: bool,
 }
 
 /// What a blocked answer tells the query log.
@@ -12211,6 +12230,7 @@ impl<'a> Answer<'a> {
         Self {
             exit: None,
             spent: false,
+            resting: false,
             arrived: None,
             extended: Vec::new(),
             rcode,
@@ -12406,6 +12426,7 @@ impl<'a> Answer<'a> {
         Self {
             exit: None,
             spent: false,
+            resting: false,
             arrived: None,
             extended: Vec::new(),
             rcode: Rcode::NOERROR,
@@ -12588,6 +12609,7 @@ impl<'a> Answer<'a> {
         Self {
             exit: None,
             spent: false,
+            resting: false,
             arrived: None,
             extended: Vec::new(),
             rcode: Rcode::NOERROR,
@@ -26435,6 +26457,25 @@ mod tests {
         );
         assert_eq!(kept.health.smoothed(0), Some(measured));
 
+        // The deadline is: a suspicion and a rest count only the attempts that had their whole
+        // timeout, which the deadline decides. Break: leave it out of the check, and the health
+        // is kept.
+        let mut settings = service.settings();
+        settings.forwarding.resolution = Resolution::new(
+            resolver::UpstreamClient::new().with_timeout(before.resolution.upstream_timeout()),
+            resolver::RetryPolicy {
+                deadline: Duration::from_secs(4),
+                ..resolver::RetryPolicy::default()
+            },
+        );
+        service.reload(2, settings);
+        let other = service.policy.load().forwarder.clone().expect("forwarding");
+        assert!(
+            !Arc::ptr_eq(&kept.health, &other.health),
+            "rests learned under another deadline were kept"
+        );
+        let kept = other;
+
         // The timeout is. A sample of a silent upstream is the timeout, so the
         // old averages stop being comparable with the new ones.
         let mut settings = service.settings();
@@ -33780,6 +33821,77 @@ mod tests {
                 started.elapsed() < Duration::from_millis(600),
                 "{:?}",
                 started.elapsed()
+            );
+        }
+
+        /// A route whose one upstream rests answers SERVFAIL at once and asks nothing, and a
+        /// question with stale data behind it gets the stale answer. The failure is the rest's
+        /// alone: once the upstream answers again, the question that met the rest resolves, while
+        /// one that timed out keeps its failure entry for `failure_ttl`.
+        ///
+        /// Break: answer `resting` as any other failure, with `failed` set, and the question that
+        /// met the rest stays SERVFAIL after the upstream is back.
+        #[tokio::test]
+        async fn a_route_at_rest_fails_at_once_and_stale_data_still_answers() {
+            let (upstream, mode, asked) = switchable([192, 0, 2, 7]).await;
+            let service = serving_stale(upstream, true);
+            let ask_for = |label: &'static str| {
+                let service = &service;
+                async move {
+                    let mut wire = vec![u8::try_from(label.len()).unwrap()];
+                    wire.extend_from_slice(label.as_bytes());
+                    wire.extend_from_slice(b"\x07example\x03com\x00");
+                    let mut out = Vec::new();
+                    service
+                        .handle(
+                            &query_for(&wire, RecordType::A),
+                            context(Transport::Udp),
+                            &mut out,
+                        )
+                        .await;
+                    Message::parse(&out).unwrap().into_owned()
+                }
+            };
+            assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+            tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+            mode.store(SILENT, Ordering::SeqCst);
+            for label in ["n1", "n2", "n3"] {
+                assert_eq!(ask_for(label).await.rcode(), Rcode::SERVFAIL);
+            }
+            // Three silences make the upstream suspect. The next question sends the server's own
+            // probe first, which hears nothing too, so the route rests.
+            assert_eq!(ask_for("n4").await.rcode(), Rcode::SERVFAIL, "the probe");
+            let before = asked.load(Ordering::SeqCst);
+            assert_eq!(
+                ask_for("n5").await.rcode(),
+                Rcode::SERVFAIL,
+                "the route rests"
+            );
+            let stale = ask(&service).await;
+            assert_eq!(address_in(&stale), Some(([192, 0, 2, 7].into(), 30)));
+            assert_eq!(asked.load(Ordering::SeqCst), before, "nothing was asked");
+
+            // The probe at the end of the rest answers, here by hand.
+            let forwarder = Arc::clone(service.policy.load().forwarder.as_ref().unwrap());
+            let socket = forwarder.upstreams[0].addresses()[0].socket();
+            forwarder.health.heard(
+                0,
+                socket,
+                "udp",
+                resolver::health::Heard::Reply,
+                tokio::time::Instant::now(),
+            );
+            mode.store(ANSWER, Ordering::SeqCst);
+            assert_eq!(
+                ask_for("n5").await.rcode(),
+                Rcode::NOERROR,
+                "no failure was kept"
+            );
+            assert_eq!(
+                ask_for("n3").await.rcode(),
+                Rcode::SERVFAIL,
+                "its failure entry"
             );
         }
 
@@ -43189,6 +43301,74 @@ mod tests {
                         (all_heard(&public), all_heard(&dc)),
                         heard,
                         "a question went upstream"
+                    );
+                }
+
+                /// Every upstream of `service`'s forward rests, after three silences and a probe
+                /// that heard nothing.
+                fn rest_the_forward(service: &DnsService) {
+                    let policy = service.policy.load();
+                    let forward = &policy.by_suffix[0].1;
+                    let socket = forward.upstreams[0].addresses()[0].socket();
+                    let health = &forward.health;
+                    let now = tokio::time::Instant::now();
+                    for _ in 0..3 {
+                        health.heard(
+                            0,
+                            socket,
+                            "udp",
+                            resolver::health::Heard::Silence(None),
+                            now,
+                        );
+                    }
+                    let probe = health.claim(0, now, Duration::from_secs(2));
+                    assert!(probe.is_some(), "a suspect is due its probe");
+                    health.heard(
+                        0,
+                        socket,
+                        "udp",
+                        resolver::health::Heard::Silence(probe),
+                        now,
+                    );
+                }
+
+                /// An alias of the ordinary route into a forward whose every upstream rests ends
+                /// SERVFAIL, and the chase holds it, so the second question of the alias sends
+                /// nothing upstream. A question for the target itself writes no failure entry:
+                /// once the forward answers again, it resolves (R-UF-003). Break: hold only a
+                /// failure that sets `failed`, and the second alias question asks the ordinary
+                /// route again.
+                #[tokio::test]
+                async fn a_target_on_a_route_at_rest_holds_the_question_of_its_alias_off() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(alias_into_corp(&example));
+                    dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+                    let service = forward_over(&root, &public, &dc).await;
+                    rest_the_forward(&service);
+                    let first = answer_from(&service, &alias_query()).await;
+                    assert_eq!(first.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(all_heard(&dc), 0, "the forward rests");
+                    let heard = all_heard(&public);
+                    let again = answer_from(&service, &alias_query()).await;
+                    assert_eq!(again.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(all_heard(&public), heard, "the hold answered");
+
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::SERVFAIL);
+                    let policy = service.policy.load();
+                    let forward = &policy.by_suffix[0].1;
+                    let socket = forward.upstreams[0].addresses()[0].socket();
+                    forward.health.heard(
+                        0,
+                        socket,
+                        "udp",
+                        resolver::health::Heard::Reply,
+                        tokio::time::Instant::now(),
+                    );
+                    assert_eq!(
+                        data_of(&answer_from(&service, &www).await),
+                        [RData::A(GOOD)],
+                        "no failure entry was written for the target"
                     );
                 }
 

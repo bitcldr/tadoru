@@ -1687,6 +1687,40 @@ A loop is the case no check can catch. If the router forwards that suffix back t
 side waits for the other and the client sees the timeout. Nothing in this server can see the other
 half, so the answer is a rule on the router.
 
+## An upstream that is asked after the others
+
+An upstream that answers nothing three times in a row is suspect. The server then asks it a question
+of its own, `. NS`, before the next client question. If that question gets an answer, nothing more
+happens. If it gets no answer, the upstream rests. For 60 seconds the server asks it only after the
+other upstreams of its route, and only where they all failed the question. At the end of the rest,
+the same question asks it again. If that gets no answer, the rest doubles: 120 seconds, then 240,
+then 300 seconds at most. Any reply ends the rest. A client's own questions never rest an upstream,
+so a client that asks for names that time out cannot take a route down. The log says when an
+upstream is suspect, when a rest starts or grows, and when it ends. Each line names the route, which
+is `ordinary` or the suffix of a `[[forward]]`:
+
+```
+INFO an upstream answered nothing three times in a row, so the server asks it a question of its own route=ordinary upstream=192.0.2.1:53 protocol=udp
+WARN an upstream answered nothing, nor the server's own question, so it is asked after the others until its rest ends route=ordinary upstream=192.0.2.1:53 protocol=udp seconds=60
+WARN the probe of an upstream at rest got no answer, so it rests again route=home.lan. upstream=192.168.1.1:53 protocol=udp seconds=120
+INFO an upstream at rest answered again route=ordinary upstream=192.0.2.1:53 protocol=udp
+```
+
+A route can have every upstream at rest, and a route with one upstream always does when that one
+rests. Then the route sends one question of its own at the end of each rest, and it answers every
+other question SERVFAIL at once. Where serve-stale is on and the cache holds an expired answer to
+the question, the client gets that answer instead. So the names behind a router that was down for a
+moment can fail for up to a minute after it comes back. After a long outage, they can fail for up to
+five minutes. `dns_upstream_suspects_total` counts the suspicions, `dns_upstream_rests_total` the
+probes that got no answer, and `dns_forward_failures_total{reason="resting"}` the questions that
+failed at once because their route rests.
+
+Some upstreams do not rest, and the latency choice moves them down instead:
+
+- an upstream that answers with an error, such as SERVFAIL or REFUSED, because it is there;
+- an upstream whose port refuses the query, because a forged packet can say that;
+- an upstream whose query the deadline cut short, because that query had no whole timeout.
+
 ## A name that answers SERVFAIL because of its aliases
 
 One name answers SERVFAIL for every client, whatever its group, and a query with an OPT record
