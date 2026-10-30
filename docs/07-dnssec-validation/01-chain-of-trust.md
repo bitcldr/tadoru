@@ -877,9 +877,11 @@ target is a name that another route answers: a `[[forward]]`, a stub, or the ord
 from a forward. Such a reply proves nothing at the target, and the target is not its to answer.
 So where the route validates, `Policy::exit_of` finds the first name of the chain that another
 route answers, and `Forwarder::forward` judges the aliases before it alone, with `Chase::aliases`.
-Nothing of the reply goes in the cache. `DnsService::ask_elsewhere` reads the same rule with the
-same bits and gives the answer to `continue_chain`, which asks the target on its own route and
-joins the two halves (ADR-179). A zone of this server does not count as another route here, as in
+Nothing of the reply goes in the cache. The answer keeps the aliases before that name alone, with
+NOERROR and no authority section, for every client, and `Answer::exit` marks the name.
+`DnsService::ask_elsewhere` follows the mark and gives the answer to `continue_chain`, which asks
+the target on its own route and joins the two halves (ADR-179). A mark that no route takes, under
+the policy in force, gives SERVFAIL. A zone of this server does not count as another route here, as in
 `continue_chain`. A question of type CNAME, ANY or RRSIG never starts it. With validation off the
 answer is the alias alone, as before.
 
@@ -1630,13 +1632,22 @@ The order is the build order. Each line is one commit.
       is not cached, so a second question asks the ordinary route again, and reads the target from
       the forward's part. With validation off, and from a forward with `dnssec = "insecure"`, the
       answer is the alias alone, as before (ADR-042).
-- [ ] An answer whose chain leaves its route keeps only the half of that route (ADR-179 point 2).
+- [x] An answer whose chain leaves its route keeps only the half of that route (ADR-179 point 2).
       The aliases before the name of the other route go out, with NOERROR and no authority
       section, to every client, a client with CD and a failure entry included. The answer carries
       that name, and `ask_elsewhere` follows the mark rather than reading the rule again. Where the
       policy in force cannot chase it, the answer is SERVFAIL, costly. The rule reads the chain in
       the class of the question. A chase whose target is the walk from the root sends the client
-      subnet option, as a question for the target does.
+      subnet option, as a question for the target does. What was built: `Answer::exit` holds the
+      mark, which `Forwarder::forward` sets with the trimmed half and `continue_chain` clears on the
+      half it follows; a mark still there after the chase gives `unvalidated`. `alias_step` takes
+      the class, for `exit_of`, `continue_chain` and `held_within` alike. `chase_outside` sets the
+      client subnet option where the target's route is the walk from the root, which also holds
+      for the chase out of a zone or a stub. Four tests hold it: a client with CD gets the alias
+      alone, fresh and from the failure entry; a waiter under a policy where the target is a zone
+      of this server gets SERVFAIL, not the alias with AD; the rule reads the class, the order, a
+      DNAME and class ANY; and a stub's alias to a name of the walk reads the tailored answer of
+      the client's network.
 - [ ] Each half of the chase of an alias alone keeps its own state: a Bogus alias is not chased, a
       Bogus target answers SERVFAIL with its code, a client with CD gets the data of the half that
       failed, the check of rebinding stops the chase before the target is asked, an alias out of a
