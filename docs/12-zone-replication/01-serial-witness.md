@@ -1609,7 +1609,7 @@ sees. Its line says so with "(ADR-194)".
         (RW7-001): in `config/src/command/witness/tests.rs`, the test of a fault at each step of
         the first start asserts that a kept row of `lab.test` stays while the zone serves serial 0
         with other records, and that a marked store gives `other.test` no row. The serve gate moves
-        the first zone past its row and writes the row of the second.
+        the first zone past its row and writes the row of the second. Tasks 8b and 8d turn them.
 - [x] 8a. `zone`, `core`, `state` and `config`: the plan of a move, the origin `witness`, and the
       append of a group.
       - `MovePlan::new`, as "How a serial moves" says (W8-001), with a test of each prefix whose

@@ -25,8 +25,10 @@ use zone::Origin;
 use super::{CommandError, ConfigManager};
 
 mod gate;
+mod serial_move;
 
-use gate::Wait;
+use gate::{Wait, WaitKind};
+pub use serial_move::MoveOutcome;
 
 /// The reason of a stop for a row past the bound.
 pub const STOP_BOUND: &str = "witness-bound";

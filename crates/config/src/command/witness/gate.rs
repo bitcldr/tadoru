@@ -11,19 +11,45 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use state::{WitnessRow, WitnessState, WitnessWrite};
+use tadoru_core::CommandId;
 use zone::{ContentDigest, Judgment, RowState, WitnessStop, Witnessed};
 
+use super::super::updates::Head;
 use super::super::{CommandError, ConfigManager};
-use super::{Held, STOP_BOUND, STOP_WAITS, apex_of, witnessed};
+use super::{Held, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, apex_of, witnessed};
+
+/// Why a zone waits for the witness before it serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) enum WaitKind {
+    /// Its serial moves past its row by a `SerialMove`, which the queue runs.
+    Move,
+    /// It is frozen, and a freeze holds every writer: `tadoru zone thaw --serial-bump` moves it
+    /// (task 10). No move is queued.
+    Frozen,
+    /// Its move waits for the result of a change of records that the zone owes (ADR-095 Decision
+    /// 6), the command where it is known. The settle of that result wakes it (W8-003).
+    Owed { command: Option<CommandId> },
+    /// The zone is turned off, so the queue does no work for it. A generation that turns it on
+    /// makes the wait `Move` again (R-W8-005).
+    Off,
+    /// A write whose outcome is not clear failed: the row of the ledger, the first journal, or
+    /// the row of the witness. It waits for a restart, so a store that refuses is not tried in a
+    /// loop (Q4 of the plan pass).
+    Failed,
+}
 
 /// A zone that the serve gate holds stopped until its serial moves past its row.
 #[derive(Debug, Clone)]
 pub(in crate::command) struct Wait {
+    pub(in crate::command) kind: WaitKind,
     /// The reason that the zone publishes as its stop.
     pub(in crate::command) reason: Arc<str>,
     /// The zones as the replay or the generation built them, before any stop took their records:
     /// the candidate of the wait is the zone of its id there, which the move moves.
     pub(in crate::command) zones: Arc<zone::Zones>,
+    /// The head of the zone when the candidate was built, `None` for a zone with no journal or
+    /// where a generation built it, whose head comes with its publish.
+    pub(in crate::command) head: Option<Head>,
     /// The revision that ran when the candidate was built.
     pub(in crate::command) revision: u64,
 }
@@ -38,6 +64,15 @@ pub(in crate::command) struct StartGate {
     /// The zones that a candidate past the bound stops, with the reason, for as long as the
     /// process runs, as the other stops of the start.
     pub(in crate::command) stops: Vec<(zone::ZoneId, String)>,
+}
+
+impl Wait {
+    /// The candidate of the wait of zone `id`: its zone as it was built, not stopped.
+    pub(in crate::command) fn candidate(&self, id: &zone::ZoneId) -> Option<&zone::Zone> {
+        self.zones
+            .iter()
+            .find(|zone| zone.id() == id && zone.stopped().is_none())
+    }
 }
 
 impl StartGate {
@@ -128,14 +163,49 @@ enum Gated {
 }
 
 impl Held {
+    /// The reason of a stop `stop` that the judgment of `zone` against `row` gives, with its way
+    /// out: the gate and the move share it (R-W8A-006).
+    pub(in crate::command) fn stop_text(
+        &self,
+        zone: &zone::Zone,
+        row: Option<&WitnessRow>,
+        stop: WitnessStop,
+    ) -> String {
+        let name = zone.apex();
+        let (first, witness) = row.map_or((0, 0), |row| (row.first, row.serial));
+        match stop {
+            WitnessStop::Bound => format!(
+                "{STOP_BOUND}: zone {} serves serial {}, and the serial witness holds the first \
+                 serial {first} and the serial {witness} for {name}: the zone cannot serve or \
+                 move inside 2^31 from its first serial, so it serves nothing. Stop the server, \
+                 and run `tadoru zone witness reset {name}` to start its history again on purpose",
+                zone.id(),
+                zone.soa().serial
+            ),
+            WitnessStop::Fenced => format!(
+                "{STOP_FENCED}: the row of {name} in the serial witness came from a restore, and \
+                 nothing says which serials its secondaries hold. Stop the server, and run \
+                 `tadoru zone witness accept`, or `tadoru zone witness raise {name} <serial>` \
+                 with the serial that its secondaries hold"
+            ),
+            WitnessStop::HistoryLost => format!(
+                "{STOP_HISTORY_LOST}: the serial witness was lost, so nothing says which serials \
+                 {name} served. Stop the server, and run `tadoru zone witness raise {name} \
+                 <serial>` with the serial that its secondaries hold, or `tadoru zone witness \
+                 accept` where none holds a serial ahead of the one that the zone serves now"
+            ),
+        }
+    }
+
     /// The judgment of `zone` against its row at `now`, with the scheme `scheme`, and what the
-    /// gate does with it. `frozen` says that the zone is frozen. `revision` goes with a wait.
+    /// gate does with it. `frozen` says that the zone is frozen. `head` and `revision` go with a
+    /// wait.
     fn gate(
         &self,
         (zone, zones): (&zone::Zone, &Arc<zone::Zones>),
         scheme: zone::SerialScheme,
         frozen: bool,
-        revision: u64,
+        (head, revision): (Option<Head>, u64),
         now: i64,
     ) -> Gated {
         let apex = apex_of(zone);
@@ -154,32 +224,17 @@ impl Held {
             Judgment::MovePast { .. } => {
                 let witness = row.map_or(candidate.0, |row| row.serial);
                 Gated::Wait(Wait {
+                    kind: match frozen {
+                        true => WaitKind::Frozen,
+                        false => WaitKind::Move,
+                    },
                     reason: move_reason(zone, witness, frozen),
                     zones: Arc::clone(zones),
+                    head,
                     revision,
                 })
             }
-            Judgment::Stop(stop) => {
-                let name = zone.apex();
-                let (first, witness) = row.map_or((0, 0), |row| (row.first, row.serial));
-                Gated::Stop(match stop {
-                    WitnessStop::Bound => format!(
-                        "{STOP_BOUND}: zone {} serves serial {}, and the serial witness holds the \
-                         first serial {first} and the serial {witness} for {name}: the zone \
-                         cannot serve or move inside 2^31 from its first serial, so it serves \
-                         nothing. Stop the server, and run `tadoru zone witness reset {name}` to \
-                         start its history again on purpose",
-                        zone.id(),
-                        candidate.0
-                    ),
-                    // The stops of task 7 hold such a zone before the gate.
-                    WitnessStop::Fenced | WitnessStop::HistoryLost => format!(
-                        "{STOP_WAITS}: the serial witness holds no history that zone {} can serve \
-                         from",
-                        zone.id()
-                    ),
-                })
-            }
+            Judgment::Stop(stop) => Gated::Stop(self.stop_text(zone, row, stop)),
         }
     }
 }
@@ -189,13 +244,14 @@ impl ConfigManager {
     /// `snapshot` as the replay leaves it, before any stop takes its records. A zone that another
     /// stop holds, `held_back` or its own, is not judged: it does not go to serving (W8-006). A
     /// zone with no row while the seed of a first start is owed is the seed's. `frozen` names the
-    /// zones whose journal ends in a freeze. Nothing is written. Nothing where the process holds
-    /// no witness.
+    /// zones whose journal ends in a freeze, and `head_of` gives the head that the replay gives a
+    /// zone. Nothing is written. Nothing where the process holds no witness.
     pub(in crate::command) fn judge_start(
         &self,
         snapshot: &crate::live::Snapshot,
         held_back: &[(zone::ZoneId, String)],
         frozen: &[(zone::ZoneId, zone::journal::Frozen)],
+        head_of: &dyn Fn(&zone::ZoneId) -> Option<Head>,
     ) -> StartGate {
         let held = self.witness_lock();
         let Some(held) = held.as_ref() else {
@@ -222,7 +278,7 @@ impl ConfigManager {
                 (zone, &snapshot.zones),
                 scheme,
                 is_frozen,
-                snapshot.revision,
+                (head_of(id), snapshot.revision),
                 now,
             );
             match gated {
@@ -318,22 +374,35 @@ impl ConfigManager {
     /// Take the candidate of each wait from `snapshot`, a generation that this process is about
     /// to publish, before its stops take the records of its zones: the move then builds from what
     /// the generation serves. A zone that the snapshot no longer holds keeps its wait until
-    /// [`ConfigManager::forget_gone_waits`]. The head and the revision of a wait move only with
-    /// the publish, so a move whose head or revision is not the one of its wait builds again.
+    /// [`ConfigManager::forget_gone_waits`]. The head of a wait moves only with the publish, so it
+    /// goes, and the move reads the zone again.
+    ///
+    /// The kind follows what the generation changed. A zone turned off waits `Off`, which the
+    /// queue skips, and turned on it waits `Move` again (R-W8-005). `Frozen`, `Owed` and `Failed`
+    /// stay: a thaw, a settle and a restart end them.
     pub(in crate::command) fn refresh_waits(&self, snapshot: &crate::live::Snapshot) {
         let mut held = self.witness_lock();
         let Some(held) = held.as_mut() else {
             return;
         };
         for (id, wait) in held.waits.iter_mut() {
-            if snapshot
+            let Some(zone) = snapshot
                 .zones
                 .iter()
-                .any(|zone| zone.id() == id && zone.stopped().is_none())
-            {
+                .find(|zone| zone.id() == id && zone.origin() == zone::Origin::Operator)
+            else {
+                continue;
+            };
+            if zone.stopped().is_none() {
                 wait.zones = Arc::clone(&snapshot.zones);
                 wait.revision = snapshot.revision;
+                wait.head = None;
             }
+            wait.kind = match (&wait.kind, zone.enabled()) {
+                (WaitKind::Move, false) => WaitKind::Off,
+                (WaitKind::Off, true) => WaitKind::Move,
+                (kind, _) => kind.clone(),
+            };
         }
     }
 

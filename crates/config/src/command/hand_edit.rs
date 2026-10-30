@@ -718,7 +718,8 @@ fn edited_paths<'a>(payload: &'a Payload, out: &mut Vec<&'a Path>) {
         | Payload::Adopt
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
-        | Payload::RecordChange(_) => {}
+        | Payload::RecordChange(_)
+        | Payload::SerialMove { .. } => {}
     }
 }
 

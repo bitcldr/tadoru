@@ -236,6 +236,11 @@ pub enum Payload {
     /// writes the journal of its zone, as an update does, makes no revision, and goes through
     /// `submit_record_change` alone (Decision 1).
     RecordChange(record_change::RecordChange),
+    /// Move the serial of zone `zone` past the serial that its apex served, as the serve gate
+    /// asks: the eighth writer of a journal (ADR-194). The target, the plan and the candidate are
+    /// decided under the lock of the applier, so a queued move never writes a stale plan. It goes
+    /// through `submit_serial_move` alone, and makes no revision.
+    SerialMove { zone: zone::ZoneId },
 }
 
 /// The files of one revision under a name that the walk of the config root skips
@@ -480,7 +485,8 @@ pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 pub use witness::{
-    STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, WitnessStartError, WitnessStarted,
+    MoveOutcome, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, WitnessStartError,
+    WitnessStarted,
 };
 
 /// The one writer of every config file.
@@ -3340,7 +3346,8 @@ fn is_hand_edit(payload: &Payload) -> bool {
         | Payload::Adopt
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
-        | Payload::RecordChange(_) => false,
+        | Payload::RecordChange(_)
+        | Payload::SerialMove { .. } => false,
     }
 }
 
@@ -3360,6 +3367,9 @@ fn no_revision_reason(payload: &Payload) -> Option<&'static str> {
         Payload::RecordChange(_) => Some(
             "a change of records through the API changes no file, and goes through \
              submit_record_change",
+        ),
+        Payload::SerialMove { .. } => Some(
+            "a move of the serial of a zone changes no file, and goes through submit_serial_move",
         ),
         Payload::Batch(members) | Payload::Thaw { files: members, .. } => {
             members.iter().find_map(no_revision_reason)
@@ -3406,6 +3416,7 @@ fn touched_paths(payload: &Payload, paths: &mut impl Extend<PathBuf>) {
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
+        | Payload::SerialMove { .. }
         | Payload::Rollback { .. } => {}
     }
 }
@@ -3578,6 +3589,17 @@ fn apply_payload(
                     "a change of the records of zone {} changes no file, and goes through \
                      submit_record_change",
                     change.zone()
+                ),
+            )));
+        }
+        // And for a move of a serial, which the serve gate alone asks for (ADR-194).
+        Payload::SerialMove { zone } => {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path,
+                "payload",
+                format!(
+                    "a move of the serial of zone {zone} changes no file, and goes through \
+                     submit_serial_move"
                 ),
             )));
         }
@@ -3773,7 +3795,8 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
         | Payload::Adopt
         | Payload::ZoneUpdate { .. }
         | Payload::AcmeRecord(_)
-        | Payload::RecordChange(_) => Err(CommandError::Invalid(ConfigError::invalid(
+        | Payload::RecordChange(_)
+        | Payload::SerialMove { .. } => Err(CommandError::Invalid(ConfigError::invalid(
             file,
             "payload",
             "is not a change of one setting, so it does not edit the text of a file",
@@ -4676,6 +4699,10 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
         }
         Payload::AcmeRecord(record) => record.hash(hasher),
         Payload::RecordChange(change) => change.hash(hasher),
+        Payload::SerialMove { zone } => {
+            hasher.update(b"serial-move");
+            field(zone.as_str().as_bytes(), hasher);
+        }
     }
 }
 
@@ -4851,6 +4878,9 @@ fn summarize(payload: &Payload) -> String {
         }
         Payload::AcmeRecord(record) => record.summary(),
         Payload::RecordChange(change) => change.summary(),
+        Payload::SerialMove { zone } => {
+            format!("move the serial of zone {zone} past the serial that it served")
+        }
     }
 }
 

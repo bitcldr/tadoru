@@ -1,0 +1,207 @@
+//! The checks, the lift and the kinds of the wait of a `SerialMove` (task 8c of
+//! `01-serial-witness.md`).
+
+use super::*;
+
+/// Add the zone `lab.test` at serial `serial`, by the scheme `scheme`.
+pub(super) fn add_lab(manager: &ConfigManager, serial: u32, scheme: &str, now: i64) {
+    let files = |name: &str, content: String| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/lab-test/{name}")),
+        content,
+    };
+    generation(
+        manager,
+        &format!("add-lab-{now}"),
+        Payload::Batch(vec![
+            files(
+                "zone.toml",
+                format!("name = \"lab.test\"\nkind = \"primary\"\nserial = \"{scheme}\"\n"),
+            ),
+            files(
+                "records.zone",
+                format!(
+                    "$TTL 300\n@ IN SOA ns.lab.test. admin.lab.test. ({serial} 3600 600 604800 \
+                     300)\n@ IN NS ns.lab.test.\nns IN A 192.0.2.7\n"
+                ),
+            ),
+        ]),
+        now,
+    );
+}
+
+/// The records of `lab.test` at `serial`, with the host `ns` at `192.0.2.<host>`, through a
+/// generation.
+pub(super) fn edit_lab(manager: &ConfigManager, serial: u32, host: u8, now: i64) {
+    generation(
+        manager,
+        &format!("edit-lab-{serial}-{host}-{now}"),
+        Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/lab-test/records.zone"),
+            content: format!(
+                "$TTL 300\n@ IN SOA ns.lab.test. admin.lab.test. ({serial} 3600 600 604800 300)\n\
+                 @ IN NS ns.lab.test.\nns IN A 192.0.2.{host}\n"
+            ),
+        },
+        now,
+    );
+}
+
+/// The serials before and after each transaction of the journal of `lab-test` in `dir`.
+pub(super) fn lab_transactions(dir: &tempfile::TempDir) -> Vec<(u32, u32)> {
+    let zones = state_root(dir).join(crate::zones::DIR);
+    match crate::journal::Journal::open_reading(&zones, &zone::ZoneId::new("lab-test").unwrap()) {
+        Ok((_, reading)) => reading
+            .transactions
+            .iter()
+            .map(|(transaction, _)| (transaction.serial_before, transaction.serial_after))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// A start of `lab.test` that serves serial 1 and seeded its row, then a hand edit that keeps
+/// serial 1 with other records, so the next start judges the zone `MovePast`.
+pub(super) fn waiting() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, _live) = serving();
+    add_lab(&manager, 1, "increment", 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
+        edit_lab(manager, 1, 9, NOW + 100)
+    });
+    replayed.unwrap();
+    assert!(stop_in(&live, "lab-test").unwrap().is_some());
+    (dir, manager, live)
+}
+
+/// A start of `example.test`, which has a journal from an update, with its row moved ahead of it
+/// by hand, so the start makes it wait. Where `frozen`, the zone is frozen before the start.
+pub(super) fn example_waiting(frozen: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    example_waiting_with(frozen, false)
+}
+
+/// [`example_waiting`], with the zone checkpointed after its update where `checkpointed`, so its
+/// journal holds nothing past the files and a missing one is made again rather than lost.
+pub(super) fn example_waiting_with(
+    frozen: bool,
+    checkpointed: bool,
+) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(
+            crate::command::updates::tests::command(
+                "u1",
+                crate::command::updates::tests::add("a", 1),
+            ),
+            200,
+        )
+        .unwrap();
+    if checkpointed {
+        manager
+            .checkpoint(&example(), crate::command::tests::by_hand(), 220)
+            .unwrap();
+    }
+    if frozen {
+        manager
+            .freeze(
+                &zone::ZoneId::new("example-test").unwrap(),
+                crate::command::tests::id("freeze-1"),
+                crate::command::tests::by_hand(),
+                250,
+            )
+            .unwrap();
+    }
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let mut ahead = row(&store.read_all().unwrap(), "example.test")
+        .unwrap()
+        .clone();
+    ahead.serial += 5;
+    store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();
+    drop(store);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    assert!(stop_in(&live, "example-test").unwrap().is_some());
+    (dir, manager, live)
+}
+
+/// The id of `lab-test`.
+pub(super) fn lab() -> zone::ZoneId {
+    zone::ZoneId::new("lab-test").unwrap()
+}
+
+/// The id of `example-test`.
+pub(super) fn example() -> zone::ZoneId {
+    zone::ZoneId::new("example-test").unwrap()
+}
+
+/// A judgment under the lock that finds the zone at its row lifts the wait with no move: no frame,
+/// no row written, and the zone serves. The control: the same wait with the row as it stood does
+/// not lift.
+#[test]
+fn a_move_whose_zone_is_at_its_row_lifts_its_wait() {
+    for at_row in [true, false] {
+        let (dir, manager, live) = waiting();
+        if at_row {
+            let (serial, digest) = {
+                let held = manager.witness_lock();
+                let wait = held.as_ref().unwrap().waits.get(&lab()).unwrap();
+                let zone = wait.candidate(&lab()).unwrap();
+                (zone.soa().serial, zone.digest().octets())
+            };
+            let mut held = manager.witness_lock();
+            let row = held
+                .as_mut()
+                .unwrap()
+                .rows
+                .get_mut(&wire("lab.test"))
+                .unwrap();
+            row.serial = serial;
+            row.digest = Some(digest);
+        }
+        let moved = manager.run_serial_moves(NOW + 150);
+        assert_eq!(moved[0].1 == MoveOutcome::Lifted, at_row, "{moved:?}");
+        if at_row {
+            assert_eq!(stop_in(&live, "lab-test"), Some(None));
+            assert_eq!(lab_transactions(&dir), []);
+        }
+    }
+}
+
+/// A row of a change of records that a start left for a later build never settles in this
+/// process, so the move stops its zone with the reason of the row, which names the way out
+/// (R-W8A-004). The control: the same move with no such row does not stop for it.
+#[test]
+fn a_row_left_for_a_later_build_stops_the_waiting_zone() {
+    for held in [true, false] {
+        let (_dir, manager, live) = example_waiting(false);
+        if held {
+            manager.owed.lock().unwrap().insert(
+                Some(example()),
+                crate::command::Owed::started(
+                    crate::command::tests::id("rc:held"),
+                    crate::command::Until::LaterBuild,
+                ),
+            );
+        }
+        let moved = manager.run_serial_moves(NOW + 150);
+        let stop = stop_in(&live, "example-test").unwrap();
+        match held {
+            true => {
+                assert!(
+                    matches!(&moved[0].1, MoveOutcome::Stopped(reason)
+                        if reason.contains("rc:held") && reason.contains("later build")),
+                    "{moved:?}"
+                );
+                assert!(stop.is_some());
+                assert!(manager.witness_wait_of(&example()).is_none());
+            }
+            false => assert!(!matches!(moved[0].1, MoveOutcome::Stopped(_)), "{moved:?}"),
+        }
+    }
+}

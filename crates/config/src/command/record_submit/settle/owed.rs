@@ -281,11 +281,15 @@ impl ConfigManager {
                     return Tried::Settled;
                 }
                 self.forget_owed(id, &result.command);
+                // A move of the serial that waited for this result wakes, where its candidate
+                // still stands (W8-003).
+                self.wake_owed_move(id, &result.command, gone);
                 Tried::Settled
             }
             Found::Disagrees(what) if gone => {
                 tracing::error!(zone = %id, command = %result.command, %what, "a change of records of a zone that is gone and the ledger disagree");
                 self.forget_owed(id, &result.command);
+                self.wake_owed_move(id, &result.command, gone);
                 Tried::Settled
             }
             Found::Disagrees(what) => {
