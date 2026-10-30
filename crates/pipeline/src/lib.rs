@@ -42263,6 +42263,320 @@ mod tests {
                         Some(("s1.lab.".to_owned(), vec![0]))
                     );
                 }
+
+                /// A signed root, `corp.test` on `dc` and `example` on `public`, with nothing at
+                /// `www.corp.test` yet. Gives the root, the two servers and the two zones.
+                fn two_zones() -> (Signed, Served, Served, Signed, Signed) {
+                    let root = Signed::around_now(".");
+                    let (public, dc) = (Served::at(60), Served::at(61));
+                    let corp = delegated(&root, &public, "corp.test", &[&dc]);
+                    let example = delegated(&root, &public, "example", &[&public]);
+                    dc.remove("www.corp.test", RecordType::A);
+                    (root, public, dc, corp, example)
+                }
+
+                fn alias_into_corp(example: &Signed) -> Vec<Record<'static>> {
+                    example.sign(vec![record(
+                        "alias.example",
+                        RData::Cname(name("www.corp.test")),
+                    )])
+                }
+
+                /// `alias_query` with CD set too.
+                fn alias_query_unchecked() -> Vec<u8> {
+                    let mut query = alias_query();
+                    query[3] |= 0x10;
+                    query
+                }
+
+                /// An alias that is Bogus is not followed: SERVFAIL with the code of its fault, and
+                /// the forward is never asked. A client with CD gets the alias that failed, and
+                /// still no target.
+                #[tokio::test]
+                async fn a_bogus_alias_alone_is_not_chased() {
+                    let (root, public, dc, _, _) = two_zones();
+                    // The signed zone `example` sends its alias without a signature.
+                    public.put(vec![record(
+                        "alias.example",
+                        RData::Cname(name("www.corp.test")),
+                    )]);
+                    let service = forward_over(&root, &public, &dc).await;
+                    let answer = answer_from(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+                    assert_eq!(codes(&answer), [10], "RRSIGs missing");
+                    let unchecked = answer_from(&service, &alias_query_unchecked()).await;
+                    assert_eq!(unchecked.rcode(), Rcode::NOERROR);
+                    assert_eq!(data_of(&unchecked), [RData::Cname(name("www.corp.test"))]);
+                    assert!(!unchecked.flags.authentic_data());
+                    assert_eq!(dc.heard_under("corp.test"), 0, "the forward asked");
+                }
+
+                /// A target that is Bogus makes the whole answer SERVFAIL, with the code that the
+                /// forward gives for the target itself. A client with CD gets the alias and the
+                /// target that failed, in that order. A target that is Secure behind a Secure alias
+                /// carries AD, which the test of the line holds.
+                #[tokio::test]
+                async fn a_bogus_target_of_an_alias_alone_fails_the_answer() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(alias_into_corp(&example));
+                    dc.put(tampered(corp.sign(vec![host_in("www", &corp.apex)])));
+                    let service = forward_over(&root, &public, &dc).await;
+                    let answer = answer_from(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    let direct = answer_from(&service, &www).await;
+                    assert_eq!(direct.rcode(), Rcode::SERVFAIL);
+                    assert!(!codes(&direct).is_empty());
+                    assert_eq!(codes(&answer), codes(&direct));
+                    let unchecked = answer_from(&service, &alias_query_unchecked()).await;
+                    assert_eq!(unchecked.rcode(), Rcode::NOERROR);
+                    assert_eq!(
+                        data_of(&unchecked),
+                        [RData::Cname(name("www.corp.test")), RData::A(BAD)]
+                    );
+                    assert!(!unchecked.flags.authentic_data());
+                }
+
+                /// The check of rebinding reads the alias before the target is followed. With the
+                /// check of the forward on, the target is asked and answers. With it off, the alias
+                /// into the forward is refused and the forward is never asked for the target, and
+                /// `rebind_allow` with the question lets it through.
+                #[tokio::test]
+                async fn the_check_of_rebinding_stops_the_chase_of_an_alias_alone() {
+                    for (rebind_protection, allowed, want) in [
+                        (true, Vec::new(), Rcode::NOERROR),
+                        (false, Vec::new(), Rcode::SERVFAIL),
+                        (false, vec![name("alias.example")], Rcode::NOERROR),
+                    ] {
+                        let label =
+                            format!("rebind_protection {rebind_protection}, allowed {allowed:?}");
+                        let (root, public, dc, corp, example) = two_zones();
+                        public.put(alias_into_corp(&example));
+                        dc.put(corp.sign(vec![host_in("www", &corp.apex)]));
+                        let service =
+                            forward_over_checking(&root, &public, &dc, rebind_protection, allowed)
+                                .await;
+                        let answer = answer_from(&service, &alias_query()).await;
+                        assert_eq!(answer.rcode(), want, "{label}");
+                        let asked = dc.heard("www.corp.test", RecordType::A);
+                        match want {
+                            Rcode::NOERROR => {
+                                assert_eq!(
+                                    data_of(&answer),
+                                    [RData::Cname(name("www.corp.test")), RData::A(GOOD)],
+                                    "{label}"
+                                );
+                                assert_eq!(asked, 1, "{label}");
+                            }
+                            _ => assert_eq!(asked, 0, "{label}"),
+                        }
+                    }
+                }
+
+                /// An alias out of a validating forward to a public name, with nothing at its
+                /// target, is chased on the ordinary route, and both halves Secure give AD.
+                #[tokio::test]
+                async fn an_alias_alone_out_of_a_forward_is_chased_on_the_ordinary_route() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(example.sign(vec![record("pub.example", RData::A(GOOD))]));
+                    dc.put(corp.sign(vec![record(
+                        "www.corp.test",
+                        RData::Cname(name("pub.example")),
+                    )]));
+                    let service = forward_over(&root, &public, &dc).await;
+                    let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
+                    let answer = answer_from(&service, &www).await;
+                    assert_eq!(answer.rcode(), Rcode::NOERROR);
+                    assert_eq!(
+                        data_of(&answer),
+                        [RData::Cname(name("pub.example")), RData::A(GOOD)]
+                    );
+                    assert!(answer.flags.authentic_data());
+                    assert_eq!(public.heard("pub.example", RecordType::A), 1);
+                    assert_eq!(dc.heard("pub.example", RecordType::A), 0);
+                }
+
+                /// An alias of the ordinary route into the forward, whose alias leads back to the
+                /// name asked, is a loop across the routes: SERVFAIL, with each route asked once.
+                #[tokio::test]
+                async fn an_alias_alone_back_out_of_the_forward_is_a_loop() {
+                    let (root, public, dc, corp, example) = two_zones();
+                    public.put(alias_into_corp(&example));
+                    dc.put(corp.sign(vec![record(
+                        "www.corp.test",
+                        RData::Cname(name("alias.example")),
+                    )]));
+                    let service = forward_over(&root, &public, &dc).await;
+                    let answer = answer_from(&service, &alias_query()).await;
+                    assert_eq!(answer.rcode(), Rcode::SERVFAIL);
+                    assert!(answer.answers.is_empty(), "{:?}", answer.answers);
+                    assert_eq!(public.heard("alias.example", RecordType::A), 1);
+                    assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
+                    assert_eq!(dc.heard("alias.example", RecordType::A), 0);
+                }
+
+                /// The rule of an alias alone over every chain of up to three links from a name of
+                /// the ordinary route, through names of the ordinary route, a forward, a stub and a
+                /// zone of this server, with every end, each with and without signatures, and four
+                /// types. It names a target exactly where the answer is NOERROR with no SOA and
+                /// nothing at the end, the question is for an address, and a name of the forward or
+                /// the stub is on the chain; the target is the first such name, and the aliases
+                /// before it are kept with their signatures. A zone of this server is never a
+                /// crossing out of the ordinary route.
+                #[tokio::test]
+                async fn the_rule_of_an_alias_alone_holds_over_every_short_chain() {
+                    let root = Signed::around_now(".");
+                    let (public, dc, lab) = (Served::at(60), Served::at(61), Served::at(62));
+                    delegated(&root, &public, "corp.test", &[&dc]);
+                    let example = delegated(&root, &public, "example", &[&public]);
+                    let settings =
+                        signed_settings(&root, &public, &[("lab", &[&lab])], Vec::new(), zoned())
+                            .await;
+                    let at = dc.serve().await;
+                    let forward = tadoru_core::Forward::new(
+                        name("corp.test"),
+                        tadoru_core::Forwarder::Plain(at),
+                        Vec::new(),
+                        tadoru_core::Dnssec::Validate,
+                        true,
+                    );
+                    let service = DnsService::new().built_with(Settings {
+                        forwards: tadoru_core::Forwards::of(vec![forward]),
+                        ..settings
+                    });
+                    let policy = service.policy.load_full();
+                    // The names, and whether each is of another route than the ordinary one.
+                    let pool = [
+                        ("o1.example", false),
+                        ("o2.example", false),
+                        ("f1.corp.test", true),
+                        ("f2.corp.test", true),
+                        ("s1.lab", true),
+                        ("z1.example.test", false),
+                    ];
+                    let mut chains: Vec<Vec<usize>> = Vec::new();
+                    for a in 0..pool.len() {
+                        chains.push(vec![a]);
+                        for b in (0..pool.len()).filter(|b| *b != a) {
+                            chains.push(vec![a, b]);
+                            for c in (0..pool.len()).filter(|c| *c != a && *c != b) {
+                                chains.push(vec![a, b, c]);
+                            }
+                        }
+                    }
+                    let soa = soa_at(&name("example"));
+                    let mut checked = 0;
+                    for chain in &chains {
+                        for (end, signed) in [
+                            ("answered", false),
+                            ("alone", false),
+                            ("alone", true),
+                            ("soa", false),
+                            ("nxdomain", false),
+                        ] {
+                            for qtype in [
+                                RecordType::A,
+                                RecordType::CNAME,
+                                RecordType::ANY,
+                                RecordType::RRSIG,
+                            ] {
+                                let mut owner = "q.example".to_owned();
+                                let mut records = Vec::new();
+                                for at in chain {
+                                    let link = record(&owner, RData::Cname(name(pool[*at].0)));
+                                    match signed {
+                                        true => records.extend(example.sign(vec![link])),
+                                        false => records.push(link),
+                                    }
+                                    owner = pool[*at].0.to_owned();
+                                }
+                                if end == "answered" {
+                                    records.push(record(&owner, RData::A(GOOD)));
+                                }
+                                let authorities = match end {
+                                    "soa" | "nxdomain" => vec![soa.clone()],
+                                    _ => Vec::new(),
+                                };
+                                let rcode = match end {
+                                    "nxdomain" => Rcode::NXDOMAIN,
+                                    _ => Rcode::NOERROR,
+                                };
+                                let question = Question {
+                                    name: name("q.example"),
+                                    qtype,
+                                    qclass: Class::IN,
+                                };
+                                let found = policy.exit_of(
+                                    &records,
+                                    &authorities,
+                                    rcode,
+                                    &question,
+                                    true,
+                                    &RouteKind::Ordinary,
+                                );
+                                let first = chain.iter().position(|at| pool[*at].1);
+                                let applies = end == "alone" && qtype == RecordType::A;
+                                let case = format!("{chain:?} {end} {signed} {qtype}");
+                                match (applies, first) {
+                                    (true, Some(cut)) => {
+                                        let exit = found.expect(&case);
+                                        assert_eq!(exit.target, name(pool[chain[cut]].0), "{case}");
+                                        let kept = kept_before(&records, &exit.used);
+                                        let links = cut + 1;
+                                        let want = match signed {
+                                            true => links * 2,
+                                            false => links,
+                                        };
+                                        assert_eq!(kept.len(), want, "{case}");
+                                        assert_eq!(kept, records[..want], "{case}");
+                                    }
+                                    _ => assert_eq!(found, None, "{case}"),
+                                }
+                                checked += 1;
+                            }
+                        }
+                    }
+                    assert!(checked > 2_000, "{checked}");
+                    // A loop names nothing, and is judged whole.
+                    let looped = [
+                        record("q.example", RData::Cname(name("f1.corp.test"))),
+                        record("f1.corp.test", RData::Cname(name("q.example"))),
+                    ];
+                    let question = Question {
+                        name: name("q.example"),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    };
+                    let found = policy.exit_of(
+                        &looped,
+                        &[],
+                        Rcode::NOERROR,
+                        &question,
+                        true,
+                        &RouteKind::Ordinary,
+                    );
+                    assert_eq!(found, None);
+                    // Out of the forward, the ordinary route is the other route, and the forward's
+                    // own names are not.
+                    let question = Question {
+                        name: name("q.corp.test"),
+                        qtype: RecordType::A,
+                        qclass: Class::IN,
+                    };
+                    let forward = RouteKind::Forward(name("corp.test"));
+                    for (target, want) in [("o1.example", true), ("f1.corp.test", false)] {
+                        let records = [record("q.corp.test", RData::Cname(name(target)))];
+                        let found = policy.exit_of(
+                            &records,
+                            &[],
+                            Rcode::NOERROR,
+                            &question,
+                            true,
+                            &forward,
+                        );
+                        assert_eq!(found.is_some(), want, "{target}");
+                    }
+                }
             }
         }
 
