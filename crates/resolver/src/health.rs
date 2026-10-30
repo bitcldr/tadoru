@@ -272,6 +272,11 @@ impl UpstreamHealth {
         self.rest(upstream).resting(self.seconds(now))
     }
 
+    /// Whether three silent attempts in a row made `upstream` suspect, and no probe settled it yet.
+    pub fn suspect(&self, upstream: usize) -> bool {
+        self.rest(upstream).suspect()
+    }
+
     /// Claim the probe of `upstream` at `now`, where it is suspect or its rest is over, and nobody
     /// probes it, for `lease`: the time its attempt may take. Its level stays, so a probe that is
     /// cancelled, or that sends nothing, settles nothing, and the next one claims it when the
@@ -709,6 +714,75 @@ mod tests {
             assert!(samples < 100, "recovery took more than the policy allows");
         }
         assert_eq!(samples, 21, "the number the file works out from alpha");
+    }
+
+    /// `now`, `seconds` after the start of `health`.
+    fn at(health: &UpstreamHealth, seconds: u64) -> Instant {
+        health.base + Duration::from_secs(seconds)
+    }
+
+    /// Two claims that read one word, in a fixed interleaving: the first swap wins, the second
+    /// finds the word moved, and from the word it finds there is nothing left to claim. So two
+    /// resolutions never probe one upstream at once. Break: write the claim with a store rather
+    /// than a compare-and-swap, and the second claim wins too.
+    #[test]
+    fn two_claims_from_one_word_give_one_probe() {
+        let list = upstreams(1);
+        let health = UpstreamHealth::new(&list);
+        for _ in 0..3 {
+            health.heard(0, Heard::Silence(None), at(&health, 0));
+        }
+        let now = at(&health, 60);
+        let lease = Duration::from_secs(2);
+        let seen = health.rests[0].load(Ordering::Relaxed);
+
+        let first = health.claim_step(0, seen, now, lease);
+        assert!(matches!(first, Ok(Some(_))), "{first:?}");
+        let second = health.claim_step(0, seen, now, lease);
+        let Err(current) = second else {
+            panic!("the second claim won from an old word: {second:?}");
+        };
+        assert_eq!(health.claim_step(0, current, now, lease), Ok(None));
+        assert_eq!(health.claim(0, now, lease), None, "the probe is out");
+    }
+
+    /// The rest belongs to the upstream it was heard of, and a probe of another upstream is no
+    /// probe of this one. Break: skip the check of the probe's upstream, and the other one rests.
+    #[test]
+    fn a_rest_is_the_upstream_s_own() {
+        let list = upstreams(2);
+        let health = UpstreamHealth::new(&list);
+        for upstream in [0, 1] {
+            for _ in 0..3 {
+                health.heard(upstream, Heard::Silence(None), at(&health, 0));
+            }
+        }
+        assert!(health.suspect(0) && health.suspect(1));
+        assert!(
+            !health.resting(0, at(&health, 0)),
+            "a suspect does not rest"
+        );
+
+        let lease = Duration::from_secs(2);
+        let probe = health.claim(0, at(&health, 0), lease).expect("a suspect");
+        assert_eq!(
+            health.claim(1, at(&health, 0), lease).map(|p| p.upstream),
+            Some(1)
+        );
+        let (_, other) = health.heard(1, Heard::Silence(Some(probe)), at(&health, 1));
+        assert_eq!(other.level(), 0, "not this upstream's probe");
+        let (_, own) = health.heard(0, Heard::Silence(Some(probe)), at(&health, 1));
+        assert_eq!(own.level(), 1, "its own failed probe");
+        assert!(health.resting(0, at(&health, 60)) && !health.resting(0, at(&health, 61)));
+        health.heard(0, Heard::Reply, at(&health, 62));
+        assert!(
+            !health.suspect(0) && !health.resting(0, at(&health, 62)),
+            "a reply ends it"
+        );
+        assert!(
+            !health.resting(5, at(&health, 0)),
+            "out of range is healthy"
+        );
     }
 
     #[test]
