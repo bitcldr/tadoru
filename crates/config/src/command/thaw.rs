@@ -324,8 +324,7 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         files: &crate::generation::FileSet,
     ) -> Result<(), CommandError> {
-        let zones = self.roots.config.path.join(crate::zones::DIR);
-        let meta = |id: &str| zones.join(id).join(crate::zones::META);
+        let root = &self.roots.config.path;
         // Only a directory that is not there is gone. A directory without its `zone.toml` keeps the
         // refusal of a zone that does not read, and a look that fails says why.
         let unread = |error: std::io::Error| {
@@ -335,12 +334,26 @@ impl ConfigManager {
                 &format!("its directory in the configuration root cannot be looked at: {error}"),
             )
         };
-        if super::freeze::directory_there(&self.roots.config.path, zone).map_err(unread)? {
+        if super::freeze::directory_there(root, zone).map_err(unread)? {
             return Ok(());
         }
+        // The names through held directories, so a link at `zones` cannot put the names of a tree
+        // outside the root into the refusal.
+        let listed = |problem: crate::walk::Refused| {
+            refused(
+                self,
+                zone,
+                &format!(
+                    "its directory in the configuration root cannot be looked at: {}",
+                    problem.into_config("zones")
+                ),
+            )
+        };
+        let zones =
+            crate::walk::directory_below(root, Path::new(crate::zones::DIR)).map_err(listed)?;
         let mut moved: Vec<String> = Vec::new();
-        for entry in std::fs::read_dir(&zones).map_err(unread)? {
-            let Ok(id) = entry.map_err(unread)?.file_name().into_string() else {
+        for name in zones.names().map_err(listed)? {
+            let Ok(id) = name.map_err(listed)?.into_string() else {
                 continue;
             };
             let held = Path::new(crate::zones::DIR)
@@ -348,7 +361,7 @@ impl ConfigManager {
                 .join(crate::zones::META);
             if zone::ZoneId::new(&id).is_ok()
                 && !files.contains_key(&held)
-                && std::fs::symlink_metadata(meta(&id)).is_ok()
+                && crate::walk::there_below(root, &held).unwrap_or(false)
             {
                 moved.push(id);
             }

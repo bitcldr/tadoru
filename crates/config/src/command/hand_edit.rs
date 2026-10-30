@@ -259,17 +259,44 @@ impl ConfigManager {
         let Some(record) = crate::projected::Record::read(&self.roots.state.path).usable() else {
             return Ok(false);
         };
+        // Through held directories, with no link followed and each file bounded, because this
+        // runs under the lock of the applier: a pipe here held every command, a link read a file
+        // outside the root, and a file of any size was read whole. Found by the plan pass of the
+        // walk through held directories.
         let inside = Path::new(crate::zones::DIR).join(id.as_str());
-        for entry in std::fs::read_dir(root.join(&inside)).map_err(unread)? {
-            let entry = entry.map_err(unread)?;
-            let path = inside.join(entry.file_name());
-            let Ok(bytes) = std::fs::read(root.join(&path)) else {
+        let looked = |refused: crate::walk::Refused| {
+            let error = refused.into_config("zones");
+            refusal(
+                self,
+                id,
+                &format!("the directory of zone {id} cannot be looked at ({error})"),
+            )
+        };
+        let top = crate::walk::Directory::root(root).map_err(looked)?;
+        let zones = top
+            .open(std::ffi::OsStr::new(crate::zones::DIR))
+            .map_err(looked)?;
+        let directory = zones
+            .open(std::ffi::OsStr::new(id.as_str()))
+            .map_err(looked)?;
+        for name in directory.names().map_err(looked)? {
+            let name = name.map_err(looked)?;
+            let path = inside.join(&name);
+            let Ok(bytes) = directory.read_file(&name, crate::max_bytes_of(&path)) else {
                 return Ok(false);
             };
             if !record.matches(&path, Some(&bytes)) {
                 return Ok(false);
             }
         }
+        // The answer is about the directory at the path, so the names must still name what was
+        // read: a zone directory replaced after its open was answered from the one moved away.
+        directory
+            .still_named(&zones, std::ffi::OsStr::new(id.as_str()))
+            .map_err(looked)?;
+        zones
+            .still_named(&top, std::ffi::OsStr::new(crate::zones::DIR))
+            .map_err(looked)?;
         Ok(true)
     }
 
@@ -726,4 +753,128 @@ fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> ConfigE
         "zones",
         problem.to_string(),
     )
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod held_tests {
+    use super::super::tests::manager;
+
+    /// A pipe in the directory of a zone does not hold the look at whether a person moved a zone
+    /// there: it is no file this server wrote, so the answer is no, at once. The read by path
+    /// waited on the pipe for a writer, holding the lock of the applier.
+    #[test]
+    fn a_pipe_in_a_zone_directory_does_not_hold_the_look_at_it() {
+        let (dir, manager) = manager();
+        assert_eq!(manager.adopt(100).unwrap(), Some(1));
+        // The look reads the files only where a record is there to compare them with.
+        assert!(
+            crate::projected::Record::read(&dir.path().join("state"))
+                .usable()
+                .is_some()
+        );
+        let zone = dir.path().join("config/zones/lab-arpa");
+        std::fs::create_dir_all(&zone).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(zone.join("records.zone"))
+            .status()
+            .expect("mkfifo runs on every Unix");
+        assert!(made.success(), "mkfifo said {made}");
+
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let id = zone::ZoneId::new("lab-arpa").unwrap();
+            let _ = sent.send(
+                manager
+                    .owned_or_absent(&id)
+                    .map_err(|error| error.to_string()),
+            );
+            drop(dir);
+        });
+        let answer = got
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the look waited on the pipe");
+        assert_eq!(answer, Ok(false));
+    }
+
+    /// A manager whose running revision holds the zone `lab-arpa`, which this server wrote into
+    /// the config root, so the look says the directory is its own.
+    fn with_a_zone() -> (
+        tempfile::TempDir,
+        crate::command::ConfigManager,
+        zone::ZoneId,
+    ) {
+        use crate::command::Payload;
+        use crate::command::tests::command;
+        let (dir, manager) = manager();
+        assert_eq!(manager.adopt(100).unwrap(), Some(1));
+        let create = |path: &str, content: &str| Payload::CreateFile {
+            path: std::path::PathBuf::from(path),
+            content: content.into(),
+        };
+        manager
+            .submit(
+                command(
+                    "c1",
+                    Payload::Batch(vec![
+                        create("zones/lab-arpa/zone.toml", "name = \"lab.arpa\"\n"),
+                        create(
+                            "zones/lab-arpa/records.zone",
+                            "$TTL 300\n@ IN SOA ns.lab.arpa. admin.lab.arpa. ( 1 3600 600 604800 \
+                             300 )\n@ IN NS ns.lab.arpa.\nns IN A 192.168.1.2\n",
+                        ),
+                    ]),
+                ),
+                200,
+            )
+            .unwrap();
+        let id = zone::ZoneId::new("lab-arpa").unwrap();
+        assert!(manager.owned_or_absent(&id).unwrap());
+        (dir, manager, id)
+    }
+
+    /// The directory of a zone swapped for a link to a copy of itself before its open, or replaced
+    /// by another directory after its open, is not answered as this server's. The look by path
+    /// followed the link and read the copy, and a look that did not name the directory again
+    /// answered from the directory moved away. Breaking both the open without a link and the look
+    /// at the names again answers `true`.
+    #[test]
+    fn a_zone_directory_swapped_or_replaced_is_not_this_servers() {
+        for (point, linked) in [
+            (crate::walk::Point::Directory, true),
+            (crate::walk::Point::File, false),
+        ] {
+            let (dir, manager, id) = with_a_zone();
+            let zone = dir.path().join("config/zones/lab-arpa");
+            let moved = dir.path().join("moved");
+            let at = match point {
+                crate::walk::Point::Directory => zone.clone(),
+                _ => zone.join("zone.toml"),
+            };
+            let _hooked = {
+                let mut once = true;
+                crate::walk::hook(move |path, reached| {
+                    if once && reached == point && path == at {
+                        once = false;
+                        std::fs::rename(&zone, &moved).unwrap();
+                        if linked {
+                            std::os::unix::fs::symlink(&moved, &zone).unwrap();
+                        } else {
+                            std::fs::create_dir(&zone).unwrap();
+                        }
+                    }
+                })
+            };
+            let error = manager
+                .owned_or_absent(&id)
+                .expect_err("the swap was not seen")
+                .to_string();
+            let said = if linked {
+                "symbolic link"
+            } else {
+                "changed while it was read"
+            };
+            assert!(error.contains(said), "{point:?}: {error}");
+        }
+    }
 }

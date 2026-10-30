@@ -448,10 +448,14 @@ timing, and a failure in one file would reject the other.
       its name. That check refuses a temporary that somebody replaced, and it does not undo the
       rename: a writer who can replace the temporary can write the file itself, so a restore
       would protect nothing.
-- [ ] The same for the looks at the zones of the config root under that lock:
+- [x] The same for the looks at the zones of the config root under that lock:
       `hand_edit::owned_or_absent`, `freeze::directory_there`, `Waiting::saw_directories` and the
-      names that a refused thaw gives. `owned_or_absent` reads with no bound and waits on a pipe
-      while it holds the lock, and each follows a link at `zones`.
+      names that a refused thaw gives. `owned_or_absent` read with no bound and waited on a pipe
+      while it held the lock, and each followed a link at `zones`. Each now lists and reads
+      through held directories, and `owned_or_absent` looks at the names of `zones` and of the
+      zone again once it has read the files. The directories of zones that a pass sees now come
+      from the walk of its files (`walk_set_seeing`), so a pass lists `zones/` once: a listing of
+      its own before the walk saw a frozen zone renamed in between under both names.
 - [ ] Keep a copy of an overwritten edit through held directories. `ConfigManager::rescue`
       writes into `run/overwritten/` of the runtime root by path, so a link at the runtime root's
       `overwritten` directory puts the copy outside the runtime root, and `unique_name` picks a
