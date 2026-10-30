@@ -151,6 +151,27 @@ while it rests it is asked after the others.
   suspicions and `dns_upstream_rests_total` every failed probe, the ones at the longest rest
   included, by the same three labels, a set the configuration bounds.
 
+How the order reads it:
+
+- The upstreams that do not rest go first, the first of them by the latency choice, and an upstream
+  at rest takes no explore turn. The ones at rest go after them, so one is still asked where every
+  other upstream failed the question. A resolution fails after every upstream that does not rest
+  was tried. That replaces the rule of `03-negative-caching.md` that it fails after every upstream
+  was tried. Without the order, the rest bought nothing.
+- A suspect upstream does not rest, so it keeps its place. Where an upstream is suspect, or its
+  rest is over, the resolution that sees it first claims its probe and sends `. NS` before the
+  client's question. The probe goes out whatever is left of the deadline. Its reply ends the rest,
+  and only its silence for a whole timeout settles one, so a short deadline cannot keep a route at
+  rest (R-UFA-002). Then the order is read again, with no second claim.
+- Where the claim of a route at rest finds nothing left to take, a reply moved a rest after the
+  rests were read. The rests are read again, and the question does not fail (R-UF-006).
+- A route whose every upstream rests sends one probe at a time. Its lease is claimed with a
+  compare-and-swap before the probe's upstream is, so two resolutions never probe two upstreams of
+  that route at once. Every other question fails at once with `resting`, and nothing is asked. A
+  route with one upstream is such a route whenever its upstream rests. The maintainer chose this
+  on 2026-10-30, over asking every upstream anyway, because a dead upstream otherwise cost a
+  timeout on each new question.
+
 These are Tadoru's rules. RFC 9520 section 3.2 asks a resolver to cache resolution failures and
 leaves the key to the implementation. Its own example keys an unresponsive server by its address
 alone. The rest takes its five-minute ceiling and its backoff from that section. The cache entry per
