@@ -503,6 +503,198 @@ fn an_address_list_gives_its_room_back() {
     store.check();
 }
 
+/// The prefix of an address keeps its first 24 bits for IPv4 and its first 56 for IPv6.
+#[test]
+fn a_prefix_is_a_slash_24_or_a_slash_56() {
+    for (address, prefix) in [
+        ("192.0.2.77", "192.0.2.0"),
+        ("192.0.3.0", "192.0.3.0"),
+        ("2001:db8:1:2ff:1:2:3:4", "2001:db8:1:200::"),
+        ("2001:db8:1:100::", "2001:db8:1:100::"),
+    ] {
+        assert_eq!(
+            prefix_of(address.parse().unwrap()),
+            prefix.parse::<IpAddr>().unwrap(),
+            "{address}"
+        );
+    }
+}
+
+/// A prefix that holds 256 sessions pushes out its own new session that ends first for a 257th,
+/// and counts it under `prefix`, for a `/24` and a `/56`. A session of the next prefix stays. The
+/// control holds 255, and the 256th pushes out nothing.
+#[test]
+fn a_prefix_at_its_quota_pushes_out_its_own_new_session() {
+    // For each family: the address of the session numbered `n` inside the prefix, and an
+    // address of the next prefix.
+    type Inside = fn(u32) -> IpAddr;
+    let families: [(Inside, IpAddr); 2] = [
+        (
+            |n| IpAddr::V4(Ipv4Addr::new(192, 0, 2, u8::try_from(n / 32).unwrap())),
+            "192.0.3.1".parse().unwrap(),
+        ),
+        (
+            |n| {
+                IpAddr::V6(Ipv6Addr::from(
+                    0x2001_0db8_0000_0000_0000_0000_0000_0000_u128 | u128::from(n / 32) << 8,
+                ))
+            },
+            "2001:db8:0:100::1".parse().unwrap(),
+        ),
+    ];
+    for (inside, next) in families {
+        for held in [255, 256] {
+            let at = start();
+            let mut store = Store::new(CAPACITY);
+            for n in 0..held {
+                put_from(
+                    &mut store,
+                    at + Duration::from_secs(u64::from(n)),
+                    numbered(n),
+                    inside(n),
+                );
+            }
+            put_from(&mut store, at, numbered(1000), next);
+            // The next address of the prefix holds fewer than 32, so the prefix pushes out.
+            let (_, evicted) = put_from(
+                &mut store,
+                at + Duration::from_secs(999),
+                numbered(999),
+                inside(held),
+            );
+            assert_eq!(
+                evicted.of(Reason::Prefix),
+                u64::from(held == 256),
+                "{next} {held}"
+            );
+            let now = at + Duration::from_secs(1000);
+            assert_eq!(
+                store.get(now, &numbered(0)).is_none(),
+                held == 256,
+                "{next} {held}"
+            );
+            assert!(store.get(now, &numbered(1000)).is_some(), "{next} {held}");
+            store.check();
+        }
+    }
+}
+
+/// A session of an address at its quota, in a prefix at its quota, pushes out one session, of its
+/// own address, because that also makes room in the prefix.
+#[test]
+fn one_eviction_makes_room_for_the_address_and_the_prefix() {
+    let at = start();
+    let mut store = Store::new(CAPACITY);
+    for n in 0..256 {
+        let address = IpAddr::V4(Ipv4Addr::new(192, 0, 2, u8::try_from(n / 32).unwrap()));
+        put_from(
+            &mut store,
+            at + Duration::from_secs(u64::from(n)),
+            numbered(n),
+            address,
+        );
+    }
+    let (_, evicted) = put_from(&mut store, at, numbered(999), "192.0.2.7".parse().unwrap());
+    let mut expected = Evicted::default();
+    expected.add(Reason::Address);
+    assert_eq!(evicted, expected);
+    assert_eq!(store.entries.len(), 256);
+    store.check();
+}
+
+/// A newcomer of a network whose 256 sessions are all resumed still gets its session: the resumed
+/// session of that prefix that ends first goes, counted as `prefix_resumed`, and a session of the
+/// next prefix stays (ADR-305). The control holds 255 resumed sessions, and nothing goes.
+#[test]
+fn a_newcomer_of_a_prefix_of_resumed_sessions_gets_its_session() {
+    for held in [255, 256] {
+        let at = start();
+        let mut store = Store::new(CAPACITY);
+        let (stays, _) = put_from(&mut store, at, numbered(5000), "192.0.3.1".parse().unwrap());
+        store.promote(stays, "192.0.3.1".parse().unwrap());
+        for n in 0..held {
+            let address = IpAddr::V4(Ipv4Addr::new(192, 0, 2, u8::try_from(n / 32).unwrap()));
+            let (serial, _) = put_from(
+                &mut store,
+                at + Duration::from_secs(u64::from(n)),
+                numbered(n),
+                address,
+            );
+            store.promote(serial, address);
+        }
+        let (_, evicted) = put_from(
+            &mut store,
+            at + Duration::from_secs(999),
+            numbered(999),
+            "192.0.2.8".parse().unwrap(),
+        );
+        let now = at + Duration::from_secs(1000);
+        assert!(store.get(now, &numbered(999)).is_some(), "{held}");
+        assert_eq!(
+            evicted.of(Reason::PrefixResumed),
+            u64::from(held == 256),
+            "{held}"
+        );
+        assert_eq!(
+            store.get(now, &numbered(0)).is_none(),
+            held == 256,
+            "{held}"
+        );
+        assert!(store.get(now, &numbered(5000)).is_some(), "{held}");
+        store.check();
+    }
+}
+
+/// A TLS 1.2 session that moves to another address of its own prefix stays in the count of the
+/// prefix, so a full prefix loses nothing for it. The control moves it to another prefix, which
+/// takes it, and the prefix it left has room again.
+#[test]
+fn a_move_inside_a_prefix_pushes_out_nothing_of_it() {
+    for (to, inside) in [("192.0.2.9", true), ("192.0.3.9", false)] {
+        let at = start();
+        let mut store = Store::new(CAPACITY);
+        for n in 0..256 {
+            let address = IpAddr::V4(Ipv4Addr::new(192, 0, 2, u8::try_from(n / 32).unwrap()));
+            put_from(&mut store, at, numbered(n), address);
+        }
+        let serial = store.keys[&numbered(0)];
+        let evicted = store.promote(serial, to.parse().unwrap());
+        assert_eq!(evicted, Evicted::default(), "{to}");
+        let prefix: IpAddr = "192.0.2.0".parse().unwrap();
+        assert_eq!(
+            store.prefixes[&prefix].len(),
+            256 - usize::from(!inside),
+            "{to}"
+        );
+        assert_eq!(store.entries.len(), 256, "{to}");
+        store.check();
+    }
+}
+
+/// A list of a prefix gives its room back as it empties, so a prefix that once held 256 and now
+/// holds one costs one place, not 256.
+#[test]
+fn a_prefix_list_gives_its_room_back() {
+    let at = start();
+    let mut store = Store::new(CAPACITY);
+    for n in 0..256 {
+        let address = IpAddr::V4(Ipv4Addr::new(192, 0, 2, u8::try_from(n / 32).unwrap()));
+        put_from(&mut store, at, numbered(n), address);
+    }
+    let prefix: IpAddr = "192.0.2.0".parse().unwrap();
+    assert!(store.prefixes[&prefix].capacity() >= 256);
+    for n in 1..256 {
+        assert!(store.take(at, &numbered(n)).is_some());
+    }
+    assert_eq!(store.prefixes[&prefix].len(), 1);
+    assert!(
+        store.prefixes[&prefix].capacity() <= 4,
+        "{}",
+        store.prefixes[&prefix].capacity()
+    );
+    store.check();
+}
+
 /// A store that starts empty holds 4096 new sessions, and the 4097th pushes out the new one that
 /// ends first under `capacity_new`.
 #[test]
@@ -551,7 +743,7 @@ fn a_flood_leaves_the_protected_resumed_sessions() {
             );
             store.promote(serial, spread(n));
         }
-        let mut counted = [0; 4];
+        let mut counted = [0; Reason::ALL.len()];
         for n in 10_000..15_000 {
             let (_, evicted) = put_from(
                 &mut store,
@@ -1358,11 +1550,90 @@ async fn a_resumed_session_takes_no_early_data() {
     }
 }
 
-/// Over a seeded run of puts from 30 addresses, reads, takes, moves of chains and parts, and steps
-/// of the clock, on a store of 600 with 800 keys: a value comes back only under its own key, as
-/// the last one put there and not taken, and under 12 hours after its chain began; a put is read
-/// back at once unless the store refused it; and after every step each index agrees with the
-/// entries and every bound holds, of the store and of an address.
+/// What each entry of `store` is, by key: its part, its address and its chain.
+fn shadow(store: &Store) -> Vec<(Key, (Part, IpAddr, Moment))> {
+    store
+        .entries
+        .values()
+        .map(|entry| (entry.key, (entry.part, entry.address, entry.chain)))
+        .collect()
+}
+
+/// Check what one call that brought in an entry of `address` dropped, against `evicted`: the fresh
+/// entries of `before` that are gone, other than `kept`, by part, equal the counts by reason, and
+/// an eviction for the address or the prefix took an entry of it, a resumed one only where it held
+/// no new one.
+fn check_drops(
+    before: &[(Key, (Part, IpAddr, Moment))],
+    store: &Store,
+    evicted: Evicted,
+    (address, kept, now): (IpAddr, Key, Moment),
+    step: u64,
+) {
+    let gone: Vec<(Part, IpAddr)> = before
+        .iter()
+        .filter(|(key, (_, _, chain))| {
+            *key != kept && !store.keys.contains_key(key) && chain.age_at(now) < LIFETIME
+        })
+        .map(|(_, (part, owner, _))| (*part, *owner))
+        .collect();
+    let of = |part: Part| {
+        gone.iter()
+            .filter(|(gone_part, _)| *gone_part == part)
+            .count()
+    };
+    let new =
+        evicted.of(Reason::Address) + evicted.of(Reason::Prefix) + evicted.of(Reason::CapacityNew);
+    let resumed = evicted.of(Reason::AddressResumed)
+        + evicted.of(Reason::PrefixResumed)
+        + evicted.of(Reason::CapacityResumed);
+    assert_eq!(of(Part::New) as u64, new, "step {step}: new ones gone");
+    assert_eq!(
+        of(Part::Resumed) as u64,
+        resumed,
+        "step {step}: resumed ones gone"
+    );
+    let fresh_new = |inside: &dyn Fn(IpAddr) -> bool| {
+        before.iter().any(|(key, (part, owner, chain))| {
+            *key != kept && *part == Part::New && inside(*owner) && chain.age_at(now) < LIFETIME
+        })
+    };
+    let same_address = |owner: IpAddr| owner == address;
+    let same_prefix = |owner: IpAddr| prefix_of(owner) == prefix_of(address);
+    for (reason, part, inside) in [
+        (
+            Reason::Address,
+            Part::New,
+            &same_address as &dyn Fn(IpAddr) -> bool,
+        ),
+        (Reason::AddressResumed, Part::Resumed, &same_address),
+        (Reason::Prefix, Part::New, &same_prefix),
+        (Reason::PrefixResumed, Part::Resumed, &same_prefix),
+    ] {
+        if evicted.of(reason) == 0 {
+            continue;
+        }
+        assert!(
+            gone.iter()
+                .any(|(gone_part, owner)| *gone_part == part && inside(*owner)),
+            "step {step}: {reason:?} took no entry of its own"
+        );
+        if part == Part::Resumed {
+            assert!(
+                !fresh_new(inside),
+                "step {step}: {reason:?} while a new one was there"
+            );
+        }
+    }
+}
+
+/// Over a seeded run of puts from 30 addresses in three prefixes, reads, takes, moves of chains,
+/// parts and addresses, and steps of the clock, on a store of 600 with 800 keys: a value comes
+/// back only under its own key, as the last one put there and not taken, and under 12 hours
+/// after its chain began; a put is read back at once; what a put or a move drops matches its
+/// counts by reason and the part rules of an address and a prefix; and after every step each
+/// index agrees with the entries and every bound holds, of the store, of an address and of a
+/// prefix.
 #[test]
 fn a_drawn_run_of_the_store_keeps_its_bounds() {
     let mut draw = 0x9e37_79b9_7f4a_7c15_u64;
@@ -1372,90 +1643,117 @@ fn a_drawn_run_of_the_store_keeps_its_bounds() {
         draw ^= draw << 17;
         (draw >> 11) % bound
     };
-    let origin = start();
-    let mut now = origin + LIFETIME;
-    let mut store = Store::new(600);
     let key_of = |mark: u64| {
         let mut key = [0; KEY_LENGTH];
         key[..8].copy_from_slice(&mark.to_be_bytes());
         key
     };
-    // The value last put under each mark, and the chain the test last gave it.
-    let mut last: HashMap<u64, (Vec<u8>, Moment)> = HashMap::new();
-    for step in 0..20_000_u64 {
-        let mark = below(800);
-        let found = match below(6) {
-            0 | 1 => {
-                let chain = now - Duration::from_secs(below(LIFETIME.as_secs()));
-                let address = IpAddr::V4(Ipv4Addr::new(198, 51, below(3) as u8, below(10) as u8));
-                let mut value = mark.to_be_bytes().to_vec();
-                value.extend_from_slice(&step.to_be_bytes());
-                let put = Put {
-                    key: key_of(mark),
-                    value: value.clone(),
-                    chain,
-                    marker: 0,
-                    address,
-                };
-                let serial = store.put(now, put).0;
-                assert_eq!(
-                    store
-                        .get(now, &key_of(mark))
-                        .map(|(value, _)| value)
-                        .as_ref(),
-                    Some(&value),
-                    "step {step}"
-                );
-                last.insert(mark, (value.clone(), chain));
-                // A settle into a chain no later than the put, as a finish does, or a promotion
-                // from another address, as a TLS 1.2 resumption does.
-                match below(3) {
-                    0 => {
-                        let moved = now - Duration::from_secs(below(LIFETIME.as_secs()));
-                        store.settle(serial, moved, Part::Resumed);
-                        last.insert(mark, (value, moved));
+    // How often each reason came up, so the run is known to reach each rule.
+    let mut seen = [0_u64; Reason::ALL.len()];
+    // Three profiles: the size of the store, how many of four puts end resumed, and whether one
+    // busy address sends a third of the puts. Each reaches other rules.
+    for (capacity, resumed, busy, steps) in [
+        (400, 2, true, 3_000_u64),
+        (260, 2, true, 3_000),
+        (300, 4, true, 3_000),
+        (300, 4, false, 6_000),
+    ] {
+        let mut now = start() + LIFETIME;
+        let mut store = Store::new(capacity);
+        // The value last put under each mark, and the chain the test last gave it.
+        let mut last: HashMap<u64, (Vec<u8>, Moment)> = HashMap::new();
+        for step in 0..steps {
+            let mark = below(800);
+            let found = match below(6) {
+                0 | 1 => {
+                    let chain = now - Duration::from_secs(below(3600));
+                    // A third of the puts come from one busy address, so its limit comes up.
+                    let address = if busy && below(3) == 0 {
+                        IpAddr::V4(Ipv4Addr::new(198, 51, 0, 1))
+                    } else {
+                        let prefix = u8::from(below(3) == 0);
+                        IpAddr::V4(Ipv4Addr::new(198, 51, prefix, 2 + below(10) as u8))
+                    };
+                    let mut value = mark.to_be_bytes().to_vec();
+                    value.extend_from_slice(&step.to_be_bytes());
+                    let put = Put {
+                        key: key_of(mark),
+                        value: value.clone(),
+                        chain,
+                        marker: 0,
+                        address,
+                    };
+                    let before = shadow(&store);
+                    let (serial, evicted) = store.put(now, put);
+                    check_drops(&before, &store, evicted, (address, key_of(mark), now), step);
+                    for reason in Reason::ALL {
+                        seen[reason.index()] += evicted.of(reason);
                     }
-                    1 => {
-                        let to = IpAddr::V4(Ipv4Addr::new(198, 51, 0, below(30) as u8));
-                        store.promote(serial, to);
-                    }
-                    _ => {}
-                }
-                None
-            }
-            2 => store
-                .get(now, &key_of(mark))
-                .map(|(value, serial)| (value, store.entries[&serial].chain)),
-            3 => {
-                let taken = store.take(now, &key_of(mark));
-                if let Some(taken) = &taken {
                     assert_eq!(
-                        last.get(&mark).map(|(value, _)| value),
-                        Some(&taken.value),
-                        "step {step}: not the last value"
+                        store
+                            .get(now, &key_of(mark))
+                            .map(|(value, _)| value)
+                            .as_ref(),
+                        Some(&value),
+                        "step {step}"
                     );
+                    last.insert(mark, (value.clone(), chain));
+                    // A settle into a chain no later than the put, as a finish does, or a promotion
+                    // from another address, as a TLS 1.2 resumption does.
+                    match below(4) {
+                        1 => {
+                            let to = IpAddr::V4(Ipv4Addr::new(198, 51, 0, below(30) as u8));
+                            let before = shadow(&store);
+                            let evicted = store.promote(serial, to);
+                            check_drops(&before, &store, evicted, (to, key_of(mark), now), step);
+                        }
+                        turn if turn < resumed => {
+                            let moved = now - Duration::from_secs(below(LIFETIME.as_secs()));
+                            store.settle(serial, moved, Part::Resumed);
+                            last.insert(mark, (value, moved));
+                        }
+                        _ => {}
+                    }
+                    None
                 }
-                last.remove(&mark);
-                None
+                2 => store
+                    .get(now, &key_of(mark))
+                    .map(|(value, serial)| (value, store.entries[&serial].chain)),
+                3 => {
+                    let taken = store.take(now, &key_of(mark));
+                    if let Some(taken) = &taken {
+                        assert_eq!(
+                            last.get(&mark).map(|(value, _)| value),
+                            Some(&taken.value),
+                            "step {step}: not the last value"
+                        );
+                    }
+                    last.remove(&mark);
+                    None
+                }
+                _ => {
+                    now = now + Duration::from_secs(below(60));
+                    None
+                }
+            };
+            if let Some((value, chain)) = found {
+                assert_eq!(
+                    value[..8],
+                    mark.to_be_bytes(),
+                    "step {step}: under another key"
+                );
+                let (expected, expected_chain) = &last[&mark];
+                assert_eq!(expected, &value, "step {step}: not the last value");
+                assert_eq!(*expected_chain, chain, "step {step}: not its chain");
+                assert!(chain.age_at(now) < LIFETIME, "step {step}: a stale value");
             }
-            _ => {
-                now = now + Duration::from_secs(below(LIFETIME.as_secs() / 4));
-                None
-            }
-        };
-        if let Some((value, chain)) = found {
-            assert_eq!(
-                value[..8],
-                mark.to_be_bytes(),
-                "step {step}: under another key"
-            );
-            let (expected, expected_chain) = &last[&mark];
-            assert_eq!(expected, &value, "step {step}: not the last value");
-            assert_eq!(*expected_chain, chain, "step {step}: not its chain");
-            assert!(chain.age_at(now) < LIFETIME, "step {step}: a stale value");
+            store.check();
         }
-        store.check();
     }
+    assert!(
+        seen.iter().all(|&count| count > 0),
+        "a reason never came up: {seen:?}"
+    );
 }
 
 /// What a flood costs, what the lock costs and what an expiry costs, printed rather than held,

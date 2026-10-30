@@ -440,7 +440,8 @@ new session of that address that ends first. Where all 32 are resumed, as behind
 phones, it pushes out the resumed one that ends first. So the clients behind one address compete
 among themselves, and no other address loses a session. A household behind one address holds one
 session for each phone that resumes. A phone that resumes a TLS 1.2 session from a new address
-moves the session to that address. Behind a load balancer, the address is the client
+moves the session to that address. A network, a `/24` of IPv4 or a `/56` of IPv6, holds 256
+sessions at most by the same rule. Behind a load balancer, the address is the client
 that the PROXY header names, so send the header: without it, every client counts as the address
 of the load balancer and shares its 32 sessions. A restart and a new certificate drop them all, so each client makes one full
 handshake then.
@@ -457,6 +458,7 @@ The count stays at 0 on a home network whose few clients resume as they normally
   that never resumes, or many clients behind one address.
 - `address_resumed`: an address that held 32 resumed sessions dropped its own resumed one for a
   newcomer. More phones that come back sit behind that address than it holds.
+- `prefix` and `prefix_resumed`: the same for a network that held 256 sessions.
 
 A session that went costs its client one full handshake when it comes back, and nothing breaks.
 

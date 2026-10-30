@@ -235,7 +235,8 @@ Four metrics:
   `reason` label: the sessions that the store dropped before their 12 hours (ADR-175).
   `capacity_new` is a new session that a full store dropped, `capacity_resumed` a resumed one,
   `address` a new session of an address that held its 32, and `address_resumed` a resumed one of
-  an address that held 32 resumed ones (ADR-305).
+  an address that held 32 resumed ones, and `prefix` and `prefix_resumed` the same for a prefix
+  that held 256 (ADR-305).
 - `dns_tcp_connections_open` gains a `transport` label, `tcp` or `tls`. The name stays, because a
   dashboard reads it.
 
@@ -372,7 +373,8 @@ holds that the answer arrives with no second query behind it.
   that ends first, and where the address holds 32 resumed ones alone, its resumed one that ends
   first. A probe that never resumes then pushes out its own sessions alone, and the phones
   behind one NAT compete among themselves. A TLS 1.2 session that a client resumes from another
-  address moves to that address. A list of an address gives its room back as it empties.
+  address moves to that address. A prefix, a `/24` or a `/56` as in the rate limits, holds 256
+  by the same rule. A list of an address or a prefix gives its room back as it empties.
   `dns_tls_sessions_evicted_total` counts each fresh entry that the store drops, by reason,
   and nothing else: a restart and a new certificate drop sessions without a count, and an entry
   it counts may be one its client had left. The store wipes a session when it
@@ -566,8 +568,19 @@ packaging test, which holds `LimitNOFILE` to four listening addresses, now count
       stay, a newcomer of an address of 32 resumed sessions beside a control of 31, a TLS 1.2
       session resumed from another address and from a crowded one, a list that gives its room
       back, the count, and the address of a relayed client on a DoT and a DoH listener.
-- [ ] Limit the sessions that one prefix, a `/24` or a `/56`, can store, 256 at most, by the same
-      rule (ADR-305).
+- [x] Limit the sessions that one prefix, a `/24` or a `/56`, can store, 256 at most, by the same
+      rule (ADR-305). A host can take any address of its network, and an IPv6 host has a whole
+      `/64`. The prefixes and the eight times are those of the rate limits. A new session pushes
+      out the new one of its prefix that ends first, and where the prefix holds resumed ones
+      alone, its resumed one that ends first, counted as `prefix` and `prefix_resumed`. The two
+      limits choose what goes before anything goes, and an entry of the address that goes makes
+      room in the prefix too. A TLS 1.2 session that moves to another prefix moves its count;
+      inside one prefix it stays. Tests hold the prefix of an address by hand, the 257th session
+      of a `/24` and of a `/56` beside a control of 256, a session of the next prefix that stays,
+      a newcomer of a prefix of resumed sessions beside a control of 255, one eviction that makes
+      room for both limits, a move inside a prefix that pushes out nothing beside a move out of
+      it, a list that gives its room back, and a seeded run of four profiles that reaches every
+      reason and checks what each put and each move dropped, by reason and by part.
 - [ ] Count the stored sessions by part in a gauge, and measure the memory and the lock of the
       store with every index (ADR-305).
 - [ ] For the machine of phase 10 (ADR-100): the ring ticketer of the doors of the API changes its

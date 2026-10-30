@@ -29,11 +29,11 @@
 //! resumed part once a handshake has resumed from it: a TLS 1.3 ticket that a resumption stores,
 //! and a TLS 1.2 session that a client resumed. A new session pushes out a resumed one only where
 //! more than three quarters of the store are resumed, so a flood of full handshakes cannot push
-//! out the clients that come back. Each address holds [`PER_ADDRESS`] sessions at most, so one
-//! peer cannot fill the store. A session of an address that holds its limit pushes out the new
-//! session of that address that ends first, and where the address holds resumed ones alone, its
-//! resumed one that ends first: the clients behind one address compete among themselves, and no
-//! other address loses a session (ADR-305).
+//! out the clients that come back. Each address holds [`PER_ADDRESS`] sessions at most and each
+//! prefix [`PER_PREFIX`], so one peer cannot fill the store. A session of an address or a prefix
+//! that holds its limit pushes out the new session of it that ends first, and where it holds
+//! resumed ones alone, its resumed one that ends first: the clients behind one address or one
+//! network compete among themselves, and no other one loses a session (ADR-305).
 //!
 //! The store wipes a session when it drops it, and drops an old session at its next call rather
 //! than on a timer. No call returns an old session, so a quiet store only holds old secrets in
@@ -42,7 +42,7 @@
 //! See `docs/08-encrypted-transports/01-dot.md`, "TLS settings".
 
 use std::collections::{BTreeSet, HashMap};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -136,6 +136,11 @@ const fn protected_of(capacity: usize) -> usize {
 /// that resumes, holds one entry per device, and a probe that never resumes holds these alone.
 const PER_ADDRESS: usize = 32;
 
+/// How many sessions one prefix holds: a `/24` for IPv4 and a `/56` for IPv6, the prefixes and
+/// the eight times of the rate limits (`pipeline::rate`), so a host that walks the addresses of
+/// its network still meets a bound.
+const PER_PREFIX: usize = 8 * PER_ADDRESS;
+
 /// The length of every key that rustls stores here: a TLS 1.2 session ID and the ID of a TLS 1.3
 /// ticket, both 32 random octets that this server drew.
 ///
@@ -156,6 +161,15 @@ type Key = [u8; KEY_LENGTH];
 /// name of up to 253 octets, a master secret of 48, an ALPN name of eight and a marker of eight,
 /// under 400 in all. rustls stores no client certificate here, because the listeners ask for none.
 const VALUE_MAX: usize = 512;
+
+/// The prefix an address counts in beside itself: a `/24` for IPv4 and a `/56` for IPv6, held as
+/// its first address. The same prefixes as `pipeline::rate`.
+fn prefix_of(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V4(four) => IpAddr::V4(Ipv4Addr::from(u32::from(four) & 0xffff_ff00)),
+        IpAddr::V6(six) => IpAddr::V6(Ipv6Addr::from(u128::from(six) & !((1u128 << 72) - 1))),
+    }
+}
 
 /// The part of the store an entry is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +196,10 @@ enum Reason {
     Address,
     /// The address held [`PER_ADDRESS`] resumed sessions alone, and the one that ends first went.
     AddressResumed,
+    /// The prefix of the new session held [`PER_PREFIX`], and a new session of it went.
+    Prefix,
+    /// The prefix held [`PER_PREFIX`] resumed sessions alone, and the one that ends first went.
+    PrefixResumed,
     /// The store was full, and a new session went.
     CapacityNew,
     /// The store was full with more than three quarters of it resumed, and a resumed session
@@ -190,9 +208,11 @@ enum Reason {
 }
 
 impl Reason {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 6] = [
         Self::Address,
         Self::AddressResumed,
+        Self::Prefix,
+        Self::PrefixResumed,
         Self::CapacityNew,
         Self::CapacityResumed,
     ];
@@ -201,6 +221,8 @@ impl Reason {
         match self {
             Self::Address => "address",
             Self::AddressResumed => "address_resumed",
+            Self::Prefix => "prefix",
+            Self::PrefixResumed => "prefix_resumed",
             Self::CapacityNew => "capacity_new",
             Self::CapacityResumed => "capacity_resumed",
         }
@@ -210,15 +232,17 @@ impl Reason {
         match self {
             Self::Address => 0,
             Self::AddressResumed => 1,
-            Self::CapacityNew => 2,
-            Self::CapacityResumed => 3,
+            Self::Prefix => 2,
+            Self::PrefixResumed => 3,
+            Self::CapacityNew => 4,
+            Self::CapacityResumed => 5,
         }
     }
 }
 
 /// How many fresh entries one put pushed out, by reason.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct Evicted([u64; 4]);
+struct Evicted([u64; 6]);
 
 impl Evicted {
     fn add(&mut self, reason: Reason) {
@@ -548,7 +572,8 @@ struct Put {
     address: IpAddr,
 }
 
-/// The entries, by serial, by key, by the time their chain began in each part, and by address.
+/// The entries, by serial, by key, by the time their chain began in each part, and by address and
+/// prefix.
 ///
 /// `ends` holds the chain and the serial of every entry of a part, so its first is the entry of
 /// that part that ends first. Serials rise with each put, so of two entries of one chain the
@@ -557,9 +582,10 @@ struct Store {
     entries: HashMap<u64, Entry>,
     keys: HashMap<Key, u64>,
     ends: [BTreeSet<(Instant, u64)>; 2],
-    /// The serials of each address. At most [`PER_ADDRESS`] long, so a scan for the entry to push
-    /// out is short.
+    /// The serials of each address, and of each prefix. At most [`PER_ADDRESS`] and
+    /// [`PER_PREFIX`] long, so a scan for the entry to push out is short.
     addresses: HashMap<IpAddr, Vec<u64>>,
+    prefixes: HashMap<IpAddr, Vec<u64>>,
     next: u64,
     capacity: usize,
     protected: usize,
@@ -615,6 +641,7 @@ impl Store {
             keys: HashMap::new(),
             ends: [BTreeSet::new(), BTreeSet::new()],
             addresses: HashMap::new(),
+            prefixes: HashMap::new(),
             next: 0,
             capacity,
             protected: protected_of(capacity),
@@ -627,7 +654,7 @@ impl Store {
         self.expire(now);
         self.remove(&put.key);
         let mut evicted = Evicted::default();
-        self.make_room(put.address, &mut evicted);
+        self.make_room(put.address, true, &mut evicted);
         while self.entries.len() >= self.capacity {
             let resumed = self.ends[Part::Resumed.index()].len();
             let (part, reason) =
@@ -647,6 +674,10 @@ impl Store {
         self.keys.insert(put.key, serial);
         self.ends[Part::New.index()].insert((put.chain.monotonic, serial));
         self.addresses.entry(put.address).or_default().push(serial);
+        self.prefixes
+            .entry(prefix_of(put.address))
+            .or_default()
+            .push(serial);
         self.entries.insert(
             serial,
             Entry {
@@ -661,17 +692,32 @@ impl Store {
         (serial, evicted)
     }
 
-    /// Make room for one more entry of `address` where it holds its limit: its new entry that ends
-    /// first goes, and where it holds resumed ones alone, its resumed one that ends first.
-    fn make_room(&mut self, address: IpAddr, evicted: &mut Evicted) {
-        if let Some((serial, part)) =
-            self.first_over(self.addresses.get(&address), PER_ADDRESS, None)
-        {
-            self.drop_serial(serial);
-            evicted.add(match part {
-                Part::New => Reason::Address,
-                Part::Resumed => Reason::AddressResumed,
-            });
+    /// Make room for one more entry of `address` where it holds its limit, then in its prefix
+    /// where `in_prefix` says the entry joins the prefix too: the new entry of each that ends first
+    /// goes, and where it holds resumed ones alone, its resumed one that ends first. Both are chosen
+    /// before anything goes, and an entry of the address that goes makes room in the prefix too.
+    fn make_room(&mut self, address: IpAddr, in_prefix: bool, evicted: &mut Evicted) {
+        let by_address = self.first_over(self.addresses.get(&address), PER_ADDRESS, None);
+        let by_prefix = if in_prefix {
+            self.first_over(
+                self.prefixes.get(&prefix_of(address)),
+                PER_PREFIX,
+                by_address.map(|(serial, _)| serial),
+            )
+        } else {
+            None
+        };
+        for (found, new, resumed) in [
+            (by_address, Reason::Address, Reason::AddressResumed),
+            (by_prefix, Reason::Prefix, Reason::PrefixResumed),
+        ] {
+            if let Some((serial, part)) = found {
+                self.drop_serial(serial);
+                evicted.add(match part {
+                    Part::New => new,
+                    Part::Resumed => resumed,
+                });
+            }
         }
     }
 
@@ -723,7 +769,7 @@ impl Store {
     }
 
     /// Move the entry `serial`, where it is still here, into the chain that began at `chain` and
-    /// into `part`. The count of its address does not change.
+    /// into `part`. The counts of its address and prefix do not change.
     fn settle(&mut self, serial: u64, chain: Moment, part: Part) {
         let Some(entry) = self.entries.get_mut(&serial) else {
             return;
@@ -748,9 +794,18 @@ impl Store {
             return evicted;
         };
         if from != address {
-            self.make_room(address, &mut evicted);
+            // Within one prefix the entry stays in the count of the prefix.
+            let other_prefix = prefix_of(from) != prefix_of(address);
+            self.make_room(address, other_prefix, &mut evicted);
             unlist(&mut self.addresses, from, serial);
             self.addresses.entry(address).or_default().push(serial);
+            if other_prefix {
+                unlist(&mut self.prefixes, prefix_of(from), serial);
+                self.prefixes
+                    .entry(prefix_of(address))
+                    .or_default()
+                    .push(serial);
+            }
             if let Some(entry) = self.entries.get_mut(&serial) {
                 entry.address = address;
             }
@@ -770,6 +825,7 @@ impl Store {
         self.keys.remove(&entry.key);
         self.ends[entry.part.index()].remove(&(entry.chain.monotonic, serial));
         unlist(&mut self.addresses, entry.address, serial);
+        unlist(&mut self.prefixes, prefix_of(entry.address), serial);
         Some(entry)
     }
 
@@ -810,16 +866,19 @@ impl Store {
             assert_eq!(self.keys.get(&entry.key), Some(serial));
             assert!(self.ends[entry.part.index()].contains(&(entry.chain.monotonic, *serial)));
             assert!(self.addresses[&entry.address].contains(serial));
+            assert!(self.prefixes[&prefix_of(entry.address)].contains(serial));
         }
-        assert_eq!(
-            self.addresses.values().map(Vec::len).sum::<usize>(),
-            self.entries.len()
-        );
-        assert!(
-            self.addresses
-                .values()
-                .all(|list| !list.is_empty() && list.len() <= PER_ADDRESS)
-        );
+        for (lists, limit) in [(&self.addresses, PER_ADDRESS), (&self.prefixes, PER_PREFIX)] {
+            assert_eq!(
+                lists.values().map(Vec::len).sum::<usize>(),
+                self.entries.len()
+            );
+            assert!(
+                lists
+                    .values()
+                    .all(|list| !list.is_empty() && list.len() <= limit)
+            );
+        }
     }
 }
 
