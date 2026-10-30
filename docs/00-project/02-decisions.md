@@ -7503,6 +7503,9 @@ pass of Codex (TS-001 to TS-010).
   - rustls calls a store of sessions with a key and a value alone. It can take a ticket and then
     refuse it, for its server name, its cipher suite or its binder, and go on to a full
     handshake. So the take alone does not say that a ticket resumed.
+  - tokio-rustls has a callback, `StartHandshake::into_stream_with`. It runs after rustls handled
+    the ClientHello and chose its ticket, so it cannot refuse one. After a HelloRetryRequest it
+    runs before the second ClientHello, where rustls chooses.
 - **Decision:**
   1. Every session ends 12 hours after the full handshake that began its chain, and never after.
      The chain ages by the later of the wall clock and the monotonic clock, so a sleep of the
@@ -7516,15 +7519,23 @@ pass of Codex (TS-001 to TS-010).
      its store. The template keeps no session, so no handshake skips the view.
   3. The view stores a ticket in the earliest chain of the tickets it took, or in a new chain
      where it took none. That can only end the ticket sooner than its true chain.
-  4. The store drops the entry that ends first, in place of the oldest (ADR-175 point 4). For an
+  4. The callback writes a marker of the handshake into every session it stores, through
+     `set_resumption_data`. Once the handshake has finished, the view reads the kind of the
+     handshake and `received_resumption_data`, the marker of the ticket that rustls resumed. A
+     resumption moves the new ticket into the chain of that ticket. A full handshake moves it
+     into a chain that begins at its put. A handshake that fails leaves its ticket in the chain
+     of point 3.
+  5. The store drops the entry that ends first, in place of the oldest (ADR-175 point 4). For an
      entry of a new chain the two are the same.
 - **Why not a time inside the session data:** the store would have to read the private format
   of rustls to find it, as ADR-175 says of a ticketer of our own.
+- **Why not end the connection in the callback:** the callback comes after rustls chose the
+  ticket. A client would see a failed connection rather than a full handshake.
 - **Consequences:**
   - A client that is always active makes two full handshakes a day, about 0.3 ms of CPU each.
-  - A full handshake that took a ticket and refused it, for its name or its cipher suite,
-    stores its own ticket in the chain of the refused one, so that ticket ends sooner than it
-    needs to. A task of `01-dot.md` sets the chain once the handshake has finished.
-  - The rule depends on one more habit of rustls: it calls the store of the configuration of the
-    handshake. Tests fail if a later rustls changes it.
+  - A ticket that another handshake takes before the first one finished keeps the chain of
+    point 3, which ends it sooner.
+  - The rules depend on two more habits of rustls: it calls the store of the configuration of
+    the handshake, and it hands back the data of the session it resumed. Tests fail if a later
+    rustls changes either.
   - The limits per peer and per rate of handshakes of ADR-175 point 5 are still open.
