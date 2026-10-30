@@ -2301,7 +2301,7 @@ fn build_suffix_forwarders(
                     })
                 });
             // A validating route sets DO and CD on every query it sends.
-            let base = forwarder_of(&forwarding, keep);
+            let base = forwarder_on(&forwarding, keep, &forward.suffix().to_string());
             let resolution = base.resolution.clone().with_dnssec(validator.is_some());
             let epoch = forward_epoch(running, forward.suffix(), validator.as_deref(), epochs);
             let client = Arc::new(Forwarder {
@@ -3531,10 +3531,19 @@ fn build_forwarder(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Option<
 /// always names a destination, because `config` refuses one without, so there is no empty case to
 /// answer for and a fallback there would be dead code beside a second copy of this.
 fn forwarder_of(forwarding: &Forwarding, keep: Option<&Forwarder>) -> Forwarder {
+    forwarder_on(forwarding, keep, "ordinary")
+}
+
+/// [`forwarder_of`] for the route that `route` names in the log lines and the counter of a rest
+/// of its upstreams: the suffix of a `[[forward]]`, or `ordinary`. A router that two routes list
+/// rests on each apart, and a line that named no route sent an operator to the wrong one.
+fn forwarder_on(forwarding: &Forwarding, keep: Option<&Forwarder>, route: &str) -> Forwarder {
     let health = match keep {
         Some(old) => Arc::clone(&old.health),
         None => Arc::new(
-            UpstreamHealth::new(&forwarding.upstreams).with_alpha(forwarding.latency_alpha),
+            UpstreamHealth::new(&forwarding.upstreams)
+                .with_alpha(forwarding.latency_alpha)
+                .with_route(route),
         ),
     };
     Forwarder {
@@ -25616,6 +25625,15 @@ mod tests {
             !Arc::ptr_eq(&policy.by_suffix[0].1.health, &policy.by_suffix[1].1.health),
             "two suffixes share no health"
         );
+        // Each names its suffix in the log lines and the counter of a rest. Break: build each
+        // forward with `forwarder_of`, and both say `ordinary`.
+        let mut routes: Vec<&str> = policy
+            .by_suffix
+            .iter()
+            .map(|(_, forward)| forward.health.route())
+            .collect();
+        routes.sort_unstable();
+        assert_eq!(routes, ["home.lan.", "iot.example."]);
         // And neither shares with the ordinary list, where there is one.
         assert!(policy.forwarder.is_none(), "this test writes no upstreams");
     }

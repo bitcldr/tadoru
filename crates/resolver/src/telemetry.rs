@@ -114,6 +114,18 @@ pub const UPSTREAM_DURATION: &str = "dns_upstream_duration_seconds";
 /// share does not fall is a selection that is not working.
 pub const UPSTREAM_CHOSEN: &str = "dns_upstream_chosen_total";
 
+/// Upstreams of a forwarding route put to rest, or kept at rest by a probe that heard nothing,
+/// labelled by the route (`ordinary` or the suffix of a `[[forward]]`), the configured address and
+/// the protocol. One that keeps counting is an upstream that is down
+/// (`02-forwarder-and-cache/05-latency-based-selection.md`).
+pub const UPSTREAM_RESTS: &str = "dns_upstream_rests_total";
+
+/// Upstreams of a forwarding route that answered nothing three times in a row, labelled as
+/// [`UPSTREAM_RESTS`]. A suspect upstream is asked a question of the server's own, `. NS`, and
+/// only the silence of that probe rests it, so a client's questions alone never do
+/// (`02-forwarder-and-cache/05-latency-based-selection.md`).
+pub const UPSTREAM_SUSPECTS: &str = "dns_upstream_suspects_total";
+
 /// Replies whose question came back in another case than the one sent
 /// (draft-vixie-dnsext-dns0x20). An attack, or a server or middlebox that rewrites the case, and
 /// the warning line beside each names the server.
