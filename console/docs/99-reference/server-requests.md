@@ -9,6 +9,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | -------------------------------------------------------------------------- | ------- | ------------------------------------- |
 | `console_listen` with TLS, and the console embedded behind a Cargo feature | A1, A2  | Every page                            |
 | SHA-256 of inline scripts in `script-src`, Sonner's style in `style-src`   | none    | Every page                            |
+| `immutable` for the files of `assets/`, as for `_next/static/` (ADR-045)   | none    | Every page, after the move to Vite    |
 | A dry run of a change: the forms use it, and wait for the server release   | C5      | The forms of phase 04                 |
 | What each revision changed: History uses it, and waits for the release     | C8      | The What column of the History page   |
 | What a rollback changes: History uses it, and waits for the release        | C8      | The question of a History rollback    |
@@ -55,6 +56,18 @@ maintainer decides where each request goes there. This file only tracks what the
 | The sessions of every account, and a token for another account (16.02)     | E11     | The Accounts page                     |
 | 2FA, OIDC and LDAP login (16.03, 16.04, 16.07)                             | none    | Log in, Your account, Sign-in         |
 | A query of the audit log (16.05)                                           | none    | The History page                      |
+
+## The cache of the console files
+
+The move to Vite (console ADR-045) writes the files with a hash in their names under `assets/`, not
+under `_next/static/`. `cache_control` in `crates/api/src/console.rs` marks only `_next/static/` as
+`immutable`. Until it marks `assets/` too, the browser asks for each file again on each load, and
+gets a 304. The server change also updates three places of `docs/10-web-console/01-console-listener.md`:
+
+- The lines on the export with `trailingSlash` and the 308, at about 1121 to 1125.
+- The line on `Cache-Control`, at about 1146.
+- The request for a map of script hashes per page, at about 1182 to 1189. The console
+  of ADR-045 has no inline script, so that request can close.
 
 ## What phase 02 learned
 

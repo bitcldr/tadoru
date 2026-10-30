@@ -1,0 +1,446 @@
+# Server State: TanStack Query and a Generated Client
+
+## What
+
+Every read and every change of the server goes through TanStack Query. A read is a query with a
+key, and a change is a mutation that marks the keys it makes stale. Hey API generates the client
+and the types from the OpenAPI document of the server. It replaces `openapi-typescript` and the
+paths that the console writes by hand. The rules of the console stay where they are now, in pure
+functions of `lib/`: the key of a save, the resends, the merge after a conflict, the pages.
+
+The maintainer decided this on 2026-10-30 (ADR-046). It follows the move to a single-page app in
+`06-single-page-app.md`, and it moves one group of pages at a time.
+
+## Why
+
+Each page now holds its reads in its own state. It has its own abort, its own "Read again" and its
+own rule for the data after a failed read. Nothing tells the blocking switch of the top bar that a save of `blocking.toml` changed it. A cache of queries gives one place for each answer and one rule for a
+stale answer. It also gives one way to say "this change makes these answers stale".
+
+The paths of the API are strings in `lib/api/`, such as `` `/api/zones/${id}/records` ``. A route
+that the server renames fails only at run time. A generated SDK (software development kit, here
+one function per route) fails the type check instead.
+
+## Routes
+
+The task calls no new route. Each route of `lib/api/` moves onto the generated SDK, and keeps the
+function of the console that calls it, such as `readZone` and `saveSettings`. The table in "Query
+keys" names each read, and the table in "Changes" names each change.
+
+The server has no 412 answer. A stale `If-Match` gives 409 `stale-revision` on a settings file, and
+409 `version-moved` on the records of a zone. The flows below handle those two.
+
+## Design
+
+### Versions
+
+| Package                         | Version at 2026-10-30 | Job                                                                                                    |
+| ------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------ |
+| `@tanstack/react-query`         | 5.105                 | The cache of queries, `useQuery`, `useMutation`                                                        |
+| `@hey-api/openapi-ts`           | 0.99.0, exact         | The generator. It writes the fetch client into the output, so the console has no client package to run |
+| `@tanstack/eslint-plugin-query` | 5.105                 | Lint rules: a stable query key, no rest spread of a query                                              |
+
+Hey API is not at version 1 yet, and a minor version can change its output. So `package.json`
+pins the exact version, and a change of the version is a task of its own. The devtools of
+TanStack Query do not ship. They add a script, and the console has no use for them in a release.
+
+### The generator
+
+`openapi-ts.config.ts` at the root of the repository:
+
+```ts
+import { defineConfig } from "@hey-api/openapi-ts"
+
+export default defineConfig({
+  input: process.env.TADORU_OPENAPI ?? "http://127.0.0.1:8080/api/openapi.json",
+  output: { path: process.env.TADORU_API_OUT ?? "lib/api/gen", importFileExtension: ".ts", clean: true },
+  plugins: [{ name: "@hey-api/client-fetch", throwOnError: false }, "@hey-api/typescript", "@hey-api/sdk"],
+})
+```
+
+- `pnpm api:types` runs `openapi-ts`. The name of the script stays, so the steering files and the
+  habits stay. `TADORU_OPENAPI=tests/fixtures/openapi.json pnpm api:types` gives the committed
+  output, as now.
+- The output is `lib/api/gen/`: `types.gen.ts`, `sdk.gen.ts`, `client.gen.ts`, and the folders
+  `client/` and `core/` of the fetch client. It replaces `lib/api/schema.d.ts`. Nobody edits it.
+  Prettier and ESLint skip it. Its lines do not count against the 400 lines of a pull request, as
+  `schema.d.ts` does not now.
+- `tests/scripts/api-types.test.ts` runs the generator on the fixture into a temporary folder,
+  through `TADORU_API_OUT`, and compares it with `lib/api/gen/`. So an edit by hand, or a new
+  version that writes other code, fails `pnpm test:run`.
+- `importFileExtension: ".ts"` makes every import of the output end in `.ts`, also in `client/` and
+  `core/`. So `node --test` loads the output with type stripping, as it loads `lib/`. The first
+  task proves it with a test that imports `client.gen.ts`.
+- The `@hey-api/typescript` plugin writes types and unions, and no `enum`. Type stripping cannot run
+  an `enum` (`06-typescript-style.md`).
+- The console does not use the TanStack Query plugin of Hey API. Its query functions give only the
+  data, and the console needs the `ETag` of a read too. Its keys are objects of the generator. A
+  family of them can be matched only with a function over those objects, and the console wants
+  short keys that a reader can see. The console also needs its own `Problem` for each failure.
+- The console uses no validator of the answers, such as Zod. The types say what the server
+  promises, and `console/bad-body` stays the answer for a body that does not parse.
+
+### Files that use the generated types
+
+Task 1 moves every import of `lib/api/schema.d.ts` to `lib/api/gen/types.gen.ts`. Outside
+`lib/api/`, these files import it now: `lib/revisions/preview.ts`, `lib/revisions/changes.ts`,
+`lib/zones/stub.ts` and `tests/lib/zones/stub.test.ts`. They import it through `lib/api/` after the
+task, so the scan of task 14 passes. `tests/lib/blocklists/sources.test.ts` and
+`tests/lib/settings/rules.test.ts` read the schemas of the fixture, not `schema.d.ts`, so they need
+no change, but the task runs them.
+
+### The hard rules
+
+- Only `lib/api/` calls `fetch`. The fetch client of Hey API is in `lib/api/gen/client/`, so the
+  rule holds as it is. A new source scan refuses an import of `lib/api/gen/` outside `lib/api/`. So
+  a component never calls the SDK, and every call gets the headers and the problem rules of
+  `lib/api/client.ts`.
+- API types come from the OpenAPI document. They now come from `lib/api/gen/types.gen.ts`, and
+  `lib/api/<domain>.ts` gives them the names of the console, as now: `export type ZoneRow = ...`.
+- `Problem` in `lib/api/problem.ts` stays written by hand, for the same reason as now: a body that
+  is not a problem document still becomes a problem.
+- The forgery token stays in memory, in `lib/session/store.ts` (ADR-003). An interceptor of the
+  client reads it for each change. The cache of queries lives in memory only. The console adds no
+  persister, so no answer of the server goes to web storage.
+
+### The client
+
+`lib/api/client.ts` configures the one client that `client.gen.ts` makes. It stays the one
+module-level singleton of the API, as now.
+
+- `baseUrl` is the origin of the page. In Node there is no page, so it is
+  `http://console.invalid`. A `Request` in Node needs a whole URL.
+- `throwOnError: false`.
+- A request interceptor sets `Accept: application/json` where the call set no `Accept`. On a
+  method other than `GET` and `HEAD`, it sets `x-csrf-token` from the session store. It keeps the
+  generation of the session store for the request, in a `WeakMap` keyed by the `Request`.
+- A response interceptor runs the handler of `setUnauthorizedHandler` on a 401, and on a 403 of
+  the type `/problems/forgery-token`. It reads the type from a clone of the answer. It gives the
+  handler the generation of the request, so a late 401 never ends a newer session. A call that
+  sets `ignoreUnauthorized` skips it, as now. The interceptor reads the flag from the options of
+  the call, through a typed wrapper of the options.
+- `If-Match`, `Idempotency-Key`, a text body and an `Accept` of another type are headers and
+  options of the one call, set by its route function.
+
+`call(answer)` takes the promise of an SDK function and gives the `Result` of today:
+`{ ok: true, data, etag } | { ok: false, problem }`. It awaits the promise in a `try`, so a throw
+anywhere in the SDK or in an interceptor still gives a `Result`. A route function therefore never
+throws, as now.
+
+- A `SyntaxError`, thrown or in `error`: `console/bad-body`. A 2xx body of broken JSON makes the client throw it.
+- Any other throw, and any `error` with no answer: `console/network`. This covers no answer, an
+  abort before the answer, and an abort or a break in the middle of the body. ADR-023.4 needs an
+  abort to give the network problem.
+- An answer that is not 2xx: `problemOf(error, response)` of `lib/api/problem.ts`. It reads the
+  body that the client parsed, and the status and the content type of the answer, by the rules of
+  `toProblem` now.
+- A 2xx with the status 204, or with `Content-Length: 0`: the data is `undefined`. The client gives
+  `{}` there, and the console gave `undefined` before. A 2xx with an empty body and no length
+  still gives `{}`. No route of the server answers so, because the server sends the length of
+  each body.
+- A 202 with a problem body is still a success. The route functions of the blocklists keep their
+  `PassAnswer`.
+
+A route function keeps its name and its parameters. Its last parameter stays `send`, the `fetch`
+of a test, and it goes to the SDK as the `fetch` option of the one call.
+
+### The test helpers of `fetch`
+
+The client of Hey API calls `fetch(request)` with one `Request`. The stubs of `tests/helpers.ts`
+(`stubFetch`, `heldFetch` and `headersOf`) keep `{ url, init }` of a call. About 136 assertions in
+25 files read them. A task before the client changes the helpers, so those assertions stay:
+
+- A call with a `Request` gives `url` as the path and the query, with no origin. It gives `init`
+  as `{ method, headers, body, signal }` of the `Request`. The stub reads the body as text with
+  `await request.clone().text()` before it records the call. A call with a string and an `init`
+  stays as it is now.
+- A test that reads a call before the answer awaits `nextCall()` of the stub. The body is read
+  before the call is recorded, so a call can show one tick later than now.
+- The `signal` of a `Request` is a new object that follows the signal of the call. About 23
+  assertions compare the signal itself. They change to `followsSignal(call, controller)`, which
+  aborts the controller and checks that `init.signal` aborts too.
+- `tests/helpers.test.ts` sends the same requests through `request` of today and through the new
+  client. It checks that the helper records the same `url`, method, headers and body for each.
+
+### Queries
+
+`app/main.tsx` makes one `QueryClient` and gives it to `QueryClientProvider` and to the context of
+the router. The defaults:
+
+| Option                         | Value      | Why                                                                                    |
+| ------------------------------ | ---------- | -------------------------------------------------------------------------------------- |
+| `queries.retry`                | `false`    | A failed read shows its error and "Try again"                                          |
+| `queries.refetchOnWindowFocus` | `false`    | A page reads on open, on "Read again", and on its poll (ADR-009)                       |
+| `queries.refetchOnReconnect`   | `false`    | The same                                                                               |
+| `queries.networkMode`          | `"always"` | A read while the browser says "offline" still runs, and gives `console/network`        |
+| `queries.staleTime`            | `0`        | A key that a change marks reads again at once                                          |
+| `queries.gcTime`               | `0`        | A page opened again shows its loading state, as today                                  |
+| `mutations.retry`              | `0`        | The resends of a save are the rules of ADR-023, in `sendGuarded`                       |
+| `mutations.networkMode`        | `"always"` | A change while the browser says "offline" still goes out, and its outcome is `unknown` |
+
+A mutation that answers a secret, such as a new token, or that sends a password, sets `gcTime: 0`.
+The page copies the secret into the state of its component and calls `reset()` of the mutation. So
+the secret lives only as long as the dialog that shows it, as now.
+
+`Register` gives every query and every mutation the error type `Problem`. A query function throws
+the `Problem` of a failed `Result` with `unwrap`, so `query.error` is a `Problem`, and
+`problemMessage` shows it as now.
+
+A query keeps its data after a failed read again. So `nextPanel` of `lib/polling/panel.ts` goes:
+a panel shows its data with the time of the last read, and only a panel without data shows its
+error. `pollFailure` reads the errors of the queries of the poll.
+
+### A page opened again, and drafts
+
+The maintainer decided on 2026-10-30: a page opened again shows its loading state until its new
+read lands, as today. It shows no answer from the cache, and this holds for pages and forms alike.
+
+- The default `gcTime` of a query is 0. When the last component that watches a query unmounts,
+  TanStack Query drops the query. So a page that opens again finds no data, shows its loading
+  state, and reads.
+- This is the simplest way. It is one default, in one place. The other way is to keep the
+  answers and hide them on each new mount. That needs a check in every hook of a page, and a
+  hook that forgets the check shows an old answer.
+- A query that a mounted component watches keeps its data. So a poll, "Read again" and a change
+  still show the last answer while they read, as today.
+- A form or a draft starts only from a read of this visit, because no other answer exists. So a
+  draft never starts from an old tag.
+- A new answer can still land under a draft with edits while the form is open: a read again, a
+  poll, or a change that marks the key stale, such as a rollback. The hook then runs the merge of
+  "Read again" of today, `mergeAfterConflict` of `lib/settings/merge.ts`, or the rule of ADR-038
+  for the records. The base and the tag of the draft change together, in one step. So the draft
+  never holds the values of one read and the tag of another.
+- `tests/lib/settings/draft.test.ts` gets a test: a draft with an edit takes a new read, and keeps
+  its edit, the new base and the new tag together.
+
+### The end of a session
+
+The session store keeps its generation. A login, a log out, a setup and a 401 that ends the session change it.
+Then the cache must lose every answer of the old session. The order matters.
+A query that a page still watches reads again as soon as the cache drops it. That read goes out
+with no session and gets a 401.
+
+1. The frame moves to the login page first, with `ignoreBlocker: true`. The dashboard and its
+   queries unmount.
+2. Then `queryClient.removeQueries()` removes every query except `["session"]`, and
+   `queryClient.getMutationCache().clear()` drops the mutations.
+
+After a login, the same step runs before the move to `next`. `tests/lib/api/end-session.test.ts`
+mounts a `QueryObserver` of `@tanstack/query-core`, which needs no React. It runs the end of a
+session, and makes sure that no read goes out after it.
+
+### Query keys
+
+`lib/api/keys.ts` holds every key, as data and functions, with no React. Each key starts with the
+family of its routes.
+
+| Read                                                                        | Key                                                              | Carries `ETag`   |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------- | ---------------- |
+| `GET /api/openapi.json`                                                     | `["openapi"]`                                                    | no               |
+| `GET /api/session`, `GET /api/setup`                                        | `["session"]`, `["setup"]`                                       | no               |
+| `GET /api/health`, `GET /api/info`                                          | `["health"]`, `["info"]`                                         | no               |
+| `GET /api/stats/hourly`, the top lists                                      | `["stats", "hourly", span]`, `["stats", "top", list, span]`      | no               |
+| `GET /api/blocking/state`                                                   | `["blocking", "state"]`                                          | no               |
+| `GET /api/blocking/sources`                                                 | `["blocking", "sources"]`                                        | no               |
+| `GET /api/queries`                                                          | `["queries", filters]`                                           | no               |
+| `GET /api/cache/...`                                                        | `["cache", name]`, its pages under it                            | no               |
+| `GET /api/server`, `/api/node`, `/api/clients`, the read of `blocking.toml` | `["settings", file]`                                             | yes              |
+| `GET /api/revisions`, a difference                                          | `["revisions", "list"]`, `["revisions", "difference", revision]` | no               |
+| `GET /api/accounts`, the history, tokens                                    | `["accounts", "list"]`, `["accounts", "history"]`, `["tokens"]`  | no               |
+| `GET /api/zones`                                                            | `["zones", "list"]`                                              | no               |
+| `GET /api/zones/{id}`                                                       | `["zones", "one", id]`                                           | yes              |
+| `GET /api/zones/{id}/records`                                               | `["zones", "records", id]`                                       | yes, the version |
+| `GET /api/zones/{id}/export`                                                | not a query: a mutation of a download                            | no               |
+
+The devices page reads `/api/clients`, the file of the devices, so its key is
+`["settings", "clients"]`. A read that carries an `ETag` gives `{ data, etag }` as its query data.
+The zones keep the list, one zone and the records apart under their second part. So a change of a
+zone can read the zone again with no read of its records.
+
+Each `lib/api/<domain>.ts` gives the options of its reads, such as `zoneQuery(id)`, which hold the
+key and the query function. It imports the types of TanStack Query with `import type` only. So
+`lib/` keeps no import of React, and a test of `lib/` still runs in Node.
+
+### Changes
+
+Each change is a `useMutation` in the hook of its page. After it, the hook runs the actions that
+`afterChange` of `lib/api/keys.ts` gives for the change. Each action names a key, what to do, and
+whether the key matches exactly or as a prefix:
+
+- `invalidate` marks the answer stale, and a page that watches it reads again. It is for a plain
+  query.
+- `reset` drops the answer and reads the first page again. It is for an infinite query, so no
+  older page is read again with an old cursor or an old version.
+- `set` writes the answer of the change into the key, with no read.
+
+| Change                                              | Actions                                                                                                                                             |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, reset `["revisions", "list"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
+| Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, reset `["revisions", "list"]`                                                                           |
+| Rollback                                            | reset each infinite family, invalidate every other key except `["openapi"]` and `["session"]`                                                       |
+| Blocking switch                                     | set `["blocking", "state"]` from the answer                                                                                                         |
+| Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`                                                                                 |
+| Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                            |
+| Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                           |
+| Account added, changed, removed                     | invalidate `["accounts", "list"]` exact, reset `["accounts", "history"]`                                                                            |
+| Token added, removed                                | invalidate `["tokens"]` exact                                                                                                                       |
+| Zone added or removed                               | invalidate `["zones", "list"]` exact, reset `["revisions", "list"]`                                                                                 |
+| Zone turned, frozen, thawed                         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, reset `["revisions", "list"]`                                                      |
+| Zone imported or replaced                           | the same, and reset `["zones", "records", id]`                                                                                                      |
+| Records of a zone                                   | invalidate `["zones", "one", id]` and `["zones", "list"]` exact, reset `["zones", "records", id]`                                                   |
+| Login, setup, log out                               | "The end of a session"                                                                                                                              |
+
+The dry run of a settings file is a mutation too, but it has no action. `tests/lib/api/keys.test.ts`
+holds the table: each change gives its actions and no other, and no change invalidates a family
+of pages.
+
+### What each rule of today becomes
+
+- ETag and `If-Match` (ADR-029). The draft takes the tag from the query data of a read of this
+  visit, and a save sends it as it came. The tag stays opaque.
+- `Idempotency-Key` (ADR-023, ADR-038). The key belongs to the draft, not to TanStack Query.
+  `keyFor`, `pendingAfter` and `recordsPendingAfter` stay. The variables of a mutation hold the
+  body, the tag and the key.
+- Outcomes. The function of a save mutation returns the outcome union of today: `saved`,
+  `refused`, `conflict`, `unknown`, `failed` or `aborted`. It never throws, because `sendGuarded`
+  calls route functions that never throw. So `onSuccess` gets each outcome, and the hook runs
+  `afterSave` as now. Only a mutation with no outcome union, such as the add of a token, throws its
+  `Problem`.
+- Problem documents. A failed read throws its `Problem` into `query.error`. A failed change gives
+  its `Problem` in its outcome, or throws it into `mutation.error`. `problemMessage` and
+  `problemText` stay.
+- 409 `stale-revision` of a settings file (ADR-016, ADR-023.11). The outcome is `conflict`. The hook
+  marks `["settings", file]` stale. When the new read lands, the merge of "A page opened again, and drafts" runs, as now.
+- 409 `version-moved` of the records of a zone (ADR-038.2). The hook resets
+  `["zones", "records", id]`, and the draft stays.
+- The dry run (ADR-036). "Review and save" calls `mutate` of the check mutation. A mutation shows
+  the state of its last call only, so a late answer of an older check never shows. The token of
+  `lib/settings/check.ts` stays the rule, and its tests stay.
+- Pages of the History and of the account history (ADR-034, ADR-037). Each is a
+  `useInfiniteQuery`, with `before` as the page parameter. `getNextPageParam` uses the rules of
+  `lib/older-pages.ts`, and gives no parameter at the end of the list. "Read again" and each change
+  first cancel the read in flight, then reset the query. A reset drops the older pages and reads the
+  first page, so the rows after a restore never mix with the rows before it.
+- Pages of the records of a zone. A `useInfiniteQuery`, with `{ from, version }` as the page
+  parameter. A 409 of a page resets the query, and the reader starts from the first page.
+- Pages of "Below this name" of the cache. A `useInfiniteQuery` under the key of the name.
+- Polling (ADR-009, ADR-020). `usePolling` and `decide` stay, with their tests. The read step of a
+  poll calls `refetchQueries({ queryKey, type: "active" })` for the keys of the page, and waits for
+  them. A query that no page watches is not read. So the 15 seconds still count from the end of
+  the last read, a hidden tab still stops the poll, and the pause still holds. The queries set no
+  `refetchInterval`.
+- The query log (ADR-019). Its first page is a query under `["queries", filters]`. The poll never
+  refetches that key, because a refetch gives the first page again and drops the older rows. The
+  read step of the poll of the log is its own plan: `pollPlan` gives the newer read, the route
+  function reads it, and `setQueryData` applies `applyPoll`, built on `takeNewer` and
+  `mergeNewRows`. "Load older queries" does the same with `takeOlder`. Before each merge, the hook awaits `cancelQueries` of that key. So a read of the first page that
+  is still in flight cannot land over the merge. `tests/lib/queries/log.test.ts` checks that the older rows stay after a
+  poll. This is the one place where a read goes around a query function. An infinite query cannot hold
+  the overlap of one millisecond and the `skip` at both ends.
+- The blocking switch (ADR-020). Its query polls as above. The change is a mutation whose
+  `onMutate` awaits `cancelQueries(["blocking", "state"])`. Its answer sets the key. A read of the
+  poll that started before the last change drops its answer, as ADR-020.2 says. The hook keeps the
+  time of the start of the last change, and `takeRead` of `lib/blocking/state.ts` compares the
+  start of the read with it. `tests/lib/blocking/state.test.ts` holds a read over the `PUT`, lets the
+  `PUT` answer first, and checks that the late read changes nothing.
+- The session (ADR-030). The read at start is `fetchQuery` of `["session"]`, with a deadline of 10
+  seconds. Its answer fills the session store, as now. Login, setup and log out are mutations that
+  fill or clear the store. The store stays the source of the identity and the forgery token.
+- The contract (ADR-004). `ApiProvider` reads `["openapi"]` with `staleTime: Infinity`. The end of a
+  session removes it, so it reads again after a login.
+
+### What stays written by hand
+
+- `Problem`, `toProblem`, `problemOf` and the `console/` problem types.
+- `call` and `Result`, and one route function per route, with the name of the console.
+- The keys, the options of each read, and the table `afterChange`.
+- The sequences and the rules: `sendGuarded`, `sendKeyed`, `refreshAll`, the dry run, the paging
+  rules, the merges, `keyFor` and `newKey`.
+- The contract check and the capability helper, which read the OpenAPI document at run time.
+
+### Decisions on 2026-10-30
+
+Zeus decided these open points of the design, and the maintainer approved the design on 2026-10-30.
+
+1. A page opened again shows its loading state until its new read lands, as today. The maintainer
+   chose this. "A page opened again, and drafts" says how.
+2. The leave guard asks on the Back and Forward buttons and before a reload, with unsaved changes
+   (`06-single-page-app.md`). The maintainer approved it.
+3. The console has its own theme provider. The exception of the storage scan is one exact path and
+   the key `theme` only, with a test.
+4. The query log merges its rows outside a query function, with the cancel and the test above.
+5. The generated files do not count against the 400 lines of a pull request. The version is exact,
+   and a test compares a new run of the generator with the committed output.
+6. The branch of the PEM record fields waits, and is done again after the task of the path
+   addresses in `06-single-page-app.md`.
+
+## Tasks
+
+Each task is one commit that passes the five checks, after the tasks of `06-single-page-app.md`.
+Each group of pages moves in one task. Until its task, a group keeps `request` and its own
+state. The numbers in parentheses are the estimated changed lines, tests included. They do not
+count the generated files.
+
+- [ ] Generate the client with Hey API, at an exact version: `openapi-ts.config.ts`,
+      `pnpm api:types`, and `lib/api/gen/` from the fixture. Move the type names of
+      `lib/api/<domain>.ts` and the four files of "Files that use the generated types" to
+      `types.gen.ts`. Add the ignores of Prettier and ESLint, the test that Node loads the output,
+      and `tests/scripts/api-types.test.ts`. Remove `openapi-typescript` and `schema.d.ts`.
+      (about 230)
+- [ ] Teach the helpers of `tests/helpers.ts` a `Request`: `url`, `init`, `nextCall` and
+      `followsSignal`, with `tests/helpers.test.ts`. No test of a page changes yet. (about 160)
+- [ ] Configure the client: the interceptors, `call`, `problemOf`, and the move of the session,
+      setup, OpenAPI, health and info routes to the SDK. Rewrite `tests/lib/api/client.test.ts`.
+      Its new cases are broken JSON on a 200 and an abort in the middle of the body.
+      Two more are a 204 and a 401 of an old generation. (about 420)
+- [ ] Add the `QueryClient`, its defaults, `Register`, `lib/api/keys.ts` and `afterChange` with its
+      test. Add the end of a session with its test, and move the session read, `ApiProvider` and
+      the read step of `usePolling` onto queries. (about 400)
+- [ ] Move the blocking switch: its query, its mutation, the cancel and the test of a read held
+      over the `PUT`. (about 200)
+- [ ] Move the overview and the cache, with their route functions and their tests. (about 380)
+- [ ] Move the query log: its first page, its poll plan, "Load older queries", and the test that
+      the older rows stay after a poll. (about 320)
+- [ ] Move the filter pages: blocklists, rules and devices, except their settings form, with their
+      route functions and their tests. (about 380)
+- [ ] Move the reads of `useSettingsForm` for each file and each scope: the loading state of a page opened again, and the merge of a new answer under a draft, with its
+      test. (about 320)
+- [ ] Move the save and the dry run of `useSettingsForm` onto mutations, with their tests. (about 300)
+- [ ] Move the History page and the accounts: the revisions, the rollback, the accounts, their
+      history, the tokens with `gcTime: 0`, and Your account. (about 420)
+- [ ] Move the zones list and the actions of a zone: add, remove, turn, freeze, thaw, import,
+      replace and export. (about 380)
+- [ ] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
+      draft. (about 380)
+- [ ] Remove `request`, `nextPanel` and the reads that no page uses. Add the scan for
+      `lib/api/gen/`. Update "How a request travels", "Polling" and "State" of
+      `01-architecture.md`, `02-api-client.md`, and "The API client" and "Tests" of
+      `06-typescript-style.md`. Zeus adds the line of `lib/api/gen/` to the hard rules of
+      `AGENTS.md`, and the line of `pnpm api:types` in "Commands". (about 300)
+
+## Testing
+
+- `tests/lib/api/client.test.ts`: a read sends `Accept: application/json` and no forgery token. A
+  change sends `x-csrf-token`, `If-Match` and `Idempotency-Key`. A 401 and a forgery 403 run the
+  handler once, with the generation of the request. `ignoreUnauthorized` skips it. No answer gives
+  `console/network`, and so does an abort in the middle of the body. Broken JSON on a 200 gives
+  `console/bad-body`. A 204 gives `undefined`. A body that is not a problem document gives
+  `about:blank` with the status.
+- `tests/helpers.test.ts`: the helpers record the same calls through `request` and through the new
+  client.
+- `tests/lib/api/keys.test.ts`: each change of the table gives its actions, and no other.
+- `tests/lib/api/end-session.test.ts`: no read goes out after the end of a session, with an
+  observer mounted.
+- `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
+- `tests/lib/queries/log.test.ts`: the older rows stay after a poll.
+- `tests/lib/settings/draft.test.ts`: a new read under an edit keeps the edit and swaps the base
+  and the tag together.
+- The tests of the rules, such as `save.test.ts`, `key.test.ts`, `check.test.ts`, `paging.test.ts`
+  and `older-pages.test.ts`, stay and pass with no change.
+- A source scan finds an import of `lib/api/gen/` outside `lib/api/`.
+- By hand, against a live server: each page shows its loading state on open. It does so again on its next
+  open, and it shows a failed read with "Try again". "Read again" and a poll keep the last answer on the screen
+  while they read. A rollback while a form holds edits merges the edits into the new read. A conflict in two
+  tabs merges as before. A log out and a login as another user show no answer of the first user. The browser shows no 401
+  after the log out. A new token shows its secret once, and not after
+  the dialog closes and opens again.

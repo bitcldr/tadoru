@@ -4,7 +4,7 @@ Append-only. Newest at the bottom. Each entry gives the context, the decision an
 To change a decision, append a new entry that supersedes it, and name the old entry in its title.
 The entries below were made on 2026-10-17 with the maintainer, before the first line of a page.
 
-## ADR-001: Next.js 16 as a static export, with shadcn/ui on Base UI
+## ADR-001: Next.js 16 as a static export, with shadcn/ui on Base UI (the framework and the limit on route segments superseded by ADR-045)
 
 - **Context:** The console is a set of files that Tadoru embeds and serves. RustFS builds its
   console the same way, with Next.js and shadcn/ui, and that console works.
@@ -195,7 +195,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   first read, to compare it with the new revision. The list of restart settings is in the console
   until the schema carries it, which is a server request.
 
-## ADR-017: Style hashes in the content security policy, and no inline styles of our own
+## ADR-017: Style hashes in the content security policy, and no inline styles of our own (point 4 superseded by ADR-045)
 
 - **Context:** The server sends this policy:
   `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`. Task 9 of phase 01 built
@@ -1142,3 +1142,143 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     toast can then come before the run ends, and "Read again" shows the rest.
   - A run that takes more than 10 minutes ends the reads with "The run still goes on. Read again
     in a minute."
+
+## ADR-045: A Vite single-page app with TanStack Router (supersedes the framework of ADR-001, its limit on route segments, and point 4 of ADR-017)
+
+- **Context:** ADR-001 chose Next.js 16 with `output: "export"`, after a reference console that
+  uses Next.js. The evaluation of 2026-10-30 found that the console uses no feature that needs
+  Next.js. Every page draws in the browser, and the frame of the dashboard draws nothing before
+  the read of the session. The server already answers `index.html` for each unknown path with no
+  `.` in its last part, and `404.html` for one with a `.` (ADR-002). Next.js puts about four inline
+  scripts in each page. Their hashes bring the policy to about 3.7 KB. The server warns at
+  4 KiB, because a proxy with a buffer of 4 KiB refuses a longer header. Some code exists only for
+  the export. Examples are the Suspense wrappers, the rewrite of `/api` in development and the
+  build ID. Others are the scan of `scripts/inline-styles.ts` and the rule that a chart draws after
+  its data. Next.js is about 0.9 MB of the 2.85 MiB of `out/`. On 2026-10-30, the maintainer
+  decided to move now, before more pages, and to use TanStack Router for its typed parameters.
+- **Decision:**
+  1. Vite 8 builds the console as a single-page app into `out/`. `out/index.html` is the one page.
+     `out/404.html` is a copy of it. `out/csp-hashes.json` keeps its form, so the server reads it
+     as now. Vite inlines no file as a `data:` address, because the policy refuses one.
+  2. TanStack Router 1 routes in the browser, from one route table in code, `app/router.tsx`. It
+     uses `trailingSlash: "always"`, so the addresses keep their last `/`. A path without it opens
+     the same page, and the address takes the `/`.
+  3. A route can have a path parameter. This supersedes the consequence of ADR-001 that forbids a
+     dynamic route segment. ADR-047 says where the console uses one.
+  4. The router reads and writes the query string as plain text. Each route checks its search
+     parameters with the parser of `lib/` that it has now, and gives only the keys of the address.
+  5. No inline script. `pnpm build` stops on an inline script in `out/`, and `script-src` of
+     `csp-hashes.json` is an empty list. `style-src` keeps the hashes of Sonner (ADR-017.2).
+  6. `index.html` loads `/theme.js`, a file of `public/`, before the first paint. A provider of the
+     console replaces `next-themes`, and keeps its key `theme` in `localStorage`. The scan for web
+     storage allows that one key in that one file.
+  7. Two `@font-face` rules replace `next/font/local`, with the same two files.
+  8. The router draws the "not found" page and the error page of the console, as its defaults and
+     on the root route, with Tailwind classes and i18next strings. They replace
+     `app/not-found.tsx`, `app/error.tsx` and `app/global-error.tsx`. This supersedes ADR-017.4.
+     The rule of ADR-017 stays: the console writes no `style` attribute and no `<style>` element.
+  9. The leave guard uses the blocker of the router. It asks on a change of the path, also on the
+     Back and Forward buttons, and not on a change of the query string alone. A move that code
+     starts after an action, with nothing left to save, does not ask.
+  10. React 19, TypeScript 6, Tailwind CSS 4, shadcn/ui on Base UI, TanStack Table and Virtual,
+      Recharts, Sonner, i18next, `date-fns`, pnpm, Node 24 and the test runner of Node stay, as
+      ADR-001 says.
+- **Why not React Router:** it is the smaller move, but its search parameters are strings with no
+  type. The maintainer chose typed routes and typed search parameters.
+- **Why not keep Next.js:** the hash list grows with each page, and it passes the warning of the
+  server in about two pages. Then the only way out is a move under pressure.
+- **Consequences:**
+  - No page needs a Suspense boundary for its query string.
+  - The page is blank until the code runs. The frame then shows its gray bars, as now. On a local
+    server, that is a few milliseconds.
+  - `scripts/inline-styles.ts`, `scripts/build-id.ts`, `next.config.ts` and `eslint-config-next`
+    go. ESLint takes `typescript-eslint` and the hooks plugin of React.
+  - The server serves the new build with no change of its code. But it marks only the files of
+    `_next/static/` as `immutable`. Until it marks `assets/` the same way, the browser asks for each
+    file of `assets/` again on each load, and gets a 304. A row of
+    `docs/99-reference/server-requests.md` asks for the change. The console keeps the name
+    `assets/`.
+  - The branch of the PEM record fields waits, and is done again after the path addresses.
+  - `docs/01-foundation/06-single-page-app.md` holds the design and the tasks.
+
+## ADR-046: TanStack Query holds the answers, and Hey API generates the client (extends ADR-003, ADR-009, ADR-020, ADR-023 and ADR-029)
+
+- **Context:** Each page holds its reads in its own state, with its own abort and its own rule for
+  the data after a failed read. A change on one page does not tell another page that its answer is
+  stale. The paths of the API are strings in `lib/api/`, and only the types of the answers come from
+  the OpenAPI document. On 2026-10-30, the maintainer decided to use TanStack Query for every read
+  and change of the server. Hey API generates the client and the types.
+- **Decision:**
+  1. `@hey-api/openapi-ts`, at an exact version, generates the types, an SDK of one function per
+     route, and the fetch client into `lib/api/gen/`. `pnpm api:types` runs it. Nobody edits the
+     output, and a test compares a new run on the fixture with it. Its imports end in `.ts`, so
+     Node runs it in the tests.
+  2. Only `lib/api/` imports `lib/api/gen/`. So only `lib/api/` calls `fetch`, as the hard rule of
+     `AGENTS.md` says, and every call goes through the interceptors of `lib/api/client.ts`.
+  3. Interceptors of the client add `Accept`, the forgery token from the session store on a change,
+     and the 401 handler with the generation of the request. The forgery token stays in memory
+     (ADR-003).
+  4. A route function of the console keeps its name and its `Result`. `call` catches every throw of
+     the SDK and turns it into a `Problem`, so a route function never throws. Broken JSON gives
+     `console/bad-body`, and every other throw gives `console/network`. `Problem` stays written by
+     hand, with the `console/` problem types.
+  5. Every read is a query with a key of `lib/api/keys.ts`. A query function throws the `Problem`
+     of a failed read. Every change is a mutation. `afterChange` gives its actions: mark a plain
+     query stale, reset an infinite query, or set the answer, each on an exact key or a prefix.
+  6. The defaults: no retry of a query and no resend of a mutation, no read on focus or on
+     reconnect, `networkMode: "always"` for both, data stale at once, and `gcTime: 0`, in memory only. No persister. A mutation of a secret or a password keeps nothing in the cache.
+  7. At the end of a session, the console first leaves the dashboard, then removes every answer but
+     the session. So no page reads again with no session.
+  8. A page opened again shows its loading state until its new read lands, as today. With `gcTime: 0`,
+     a query goes after the last component that watches it unmounts. So no answer from the cache
+     shows. The maintainer
+     chose this on 2026-10-30. A new read under a draft with edits runs the merge of "Read again",
+     and the base and the tag of the draft change together.
+  9. The rules of today stay in `lib/` and keep their tests. A save mutation returns the outcome of
+     `sendGuarded`. The key of a save stays on the draft (ADR-023, ADR-038). A tag goes back as it
+     came (ADR-029). The dry run is a mutation, and its token stays (ADR-036).
+  10. The History, the account history, the records of a zone and the names below a name of the
+      cache are infinite queries. A reset drops the older pages (ADR-034, ADR-037).
+  11. Polls keep `usePolling` and `decide` (ADR-009). The read step of a poll refetches the active
+      queries of the page. No query sets `refetchInterval`. The query log is the one exception: its
+      poll reads the newer rows and merges them into its query, after a cancel of that query
+      (ADR-019).
+  12. The change of the blocking switch cancels the reads of the switch first. A read that started
+      before the last change drops its answer (ADR-020.2).
+- **Why not the TanStack Query plugin of Hey API:** its query functions give the data without the
+  `ETag`. Its keys are objects of the generator. A family of them can be matched only with a
+  function over those objects, and the console wants short keys that a reader can see. It also
+  throws the body of the server, not a `Problem`.
+- **Consequences:**
+  - A page opened again looks as it does today: its loading state, then its answer.
+  - A change marks stale the answers that a mounted component watches, such as the blocking switch
+    of the top bar after a save of `blocking.toml`.
+  - The helpers of `fetch` in `tests/helpers.ts` learn a `Request`, because the client sends one.
+  - `lib/api/schema.d.ts`, `openapi-typescript`, `request` and `nextPanel` go.
+  - `docs/01-foundation/07-server-state.md` holds the design and the tasks. It replaces the design
+    of `02-api-client.md` once its last task lands.
+
+## ADR-047: A page about one object takes the object from the path (uses point 3 of ADR-045)
+
+- **Context:** The export had no path parameter, so the page of one zone was
+  `/zones/zone/?id=<id>`. ADR-045 removes that limit. On 2026-10-30, the maintainer decided to use
+  path parameters, and to accept that a saved link can change.
+- **Decision:**
+  1. A page about one object takes its id from the path, but only where the id cannot hold a `.`.
+     The server answers `404.html` for a last segment with a `.` and no last `/`, and it refuses a
+     segment `.`. The page of a zone is `/zones/<id>/`, because the id of a zone has only
+     lower-case letters, digits and hyphens.
+  2. A view of a page stays in the query string: a tab, a range, a filter, a mark of a row, and
+     `next` of the login page. The cache keeps `?name=`, because a DNS name holds dots, and the
+     root is `.`.
+  3. An old address `/zones/zone/?id=<id>` redirects, with `replace`, to `/zones/<id>/`. The route
+     of a zone declares `id` as an optional search parameter for it. If the path parameter is
+     `zone` and the query string has `id`, the route redirects. A zone whose id is `zone` opens at
+     `/zones/zone/`.
+  4. Every other address stays the same.
+- **Why a redirect, not "not found":** it costs about ten lines and one test, and every saved link
+  to a zone keeps working.
+- **Consequences:**
+  - A page of the future about one object, such as a device or an account, uses the path where its
+    id cannot hold a `.`. Else it uses the query string.
+  - `05-page-map.md` loses its rule that an object goes in the query string.

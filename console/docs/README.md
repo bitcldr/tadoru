@@ -16,7 +16,7 @@ When a phase changes state, update this table. "Docs written" means that the fea
 
 | Phase         | Status      | Notes                                                                         |
 | ------------- | ----------- | ----------------------------------------------------------------------------- |
-| 01 foundation | in progress | All done except the first run of the release workflow                         |
+| 01 foundation | in progress | Next: the move to Vite and TanStack Query. The release workflow waits too     |
 | 02 monitor    | done        | Exit criteria met. The cache design waits for the maintainer                  |
 | 03 filter     | in progress | The edits of `blocking.toml` are done, ADR-040. The devices design is a draft |
 | 04 server     | done        | Exit criteria met. The history and accounts designs wait for the maintainer   |

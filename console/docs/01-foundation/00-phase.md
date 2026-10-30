@@ -16,6 +16,11 @@ release of the console is a zip file that the server can embed.
 - [x] The build writes the SHA-256 of each inline script, and the pages load under the content
       security policy of `01-architecture.md`.
 - [ ] A release workflow publishes the zip file and its SHA-256.
+- [ ] The console is a Vite single-page app with TanStack Router. `out/` holds `index.html`,
+      `404.html` and `csp-hashes.json`, and `script-src` has no hash (ADR-045).
+- [ ] The page of a zone is `/zones/<id>/`, and an old address of a zone redirects to it (ADR-047).
+- [ ] Every read and change of the server goes through TanStack Query, on a client that Hey API
+      generates (ADR-046).
 
 The release workflow and `pnpm release` exist, and a test makes sure that two runs give the same
 zip file. The workflow did not run yet, because this repository has no git remote. So the last
@@ -28,3 +33,11 @@ criterion stays open until the first tag runs it.
 3. `03-session.md` - setup, login, logout, the forgery token in memory, the session context.
 4. `04-feedback.md` - toasts, the question before an action, the loading, empty and error states.
 5. `05-release.md` - the hashes of the inline scripts, the zip file, the release workflow.
+6. `06-single-page-app.md` - the move from Next.js to Vite and TanStack Router, and the path
+   address of a zone.
+7. `07-server-state.md` - TanStack Query for the answers of the server, and the client that Hey
+   API generates.
+
+On 2026-10-30, the maintainer decided to move the console off Next.js before more pages. So
+features 6 and 7 come back into this phase after it was almost done. They come before the next
+task of every other phase, and feature 6 comes before feature 7.
