@@ -1,17 +1,9 @@
 "use client"
 
-import { Accounts } from "@/components/accounts/page"
-import { EmptyPage } from "@/components/shell/empty-page"
-import { useSession } from "@/contexts/session"
-import { ACCOUNTS_PATH, canOpen } from "@/lib/navigation"
+import { AccountsPage } from "@/components/accounts/admin-page"
 
-// The sidebar hides Accounts from a user who is not an administrator. A user
-// who opens the address anyway sees that the page is closed to them.
-export default function AccountsPage() {
-  const session = useSession()
-  // The dashboard layout shows no page without a session. The check on null
-  // is there for the type only.
-  const allowed = session ? canOpen(session.identity.role, ACCOUNTS_PATH) : false
-  if (!allowed) return <EmptyPage title="nav.accounts" emptyTitle="accounts.adminOnly" />
-  return <Accounts />
+// A client component, as before the page moved to components/, so the export keeps the same inline
+// scripts and the policy the same hashes. The router of the single-page app replaces it.
+export default function AccountsRoute() {
+  return <AccountsPage />
 }
