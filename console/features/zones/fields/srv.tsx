@@ -9,7 +9,7 @@ import {
   RecordInput,
   useFieldError,
   useNameWords,
-} from "@/components/zones/fields/parts"
+} from "@/features/zones/fields/parts"
 
 type SrvFieldsProps = FieldsProps<FormOf<"SRV">> & { apex: string }
 

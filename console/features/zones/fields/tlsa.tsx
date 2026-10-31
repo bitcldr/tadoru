@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
-import { type FieldsProps, type FormOf, HexInput, RecordSelect, useFieldError } from "@/components/zones/fields/parts"
+import { type FieldsProps, type FormOf, HexInput, RecordSelect, useFieldError } from "@/features/zones/fields/parts"
 import { TLSA_MATCHING, TLSA_SELECTORS, TLSA_USAGES } from "@/lib/zones/record-forms"
 
 // The fields of TLSA: the certificate usage, the selector and the matching

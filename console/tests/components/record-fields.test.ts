@@ -8,7 +8,7 @@ import { test } from "node:test"
 
 import { ROOT } from "../helpers.ts"
 
-const FIELDS = join(ROOT, "components", "zones", "fields")
+const FIELDS = join(ROOT, "features", "zones", "fields")
 
 // The text box that follows the mark in the file, from its tag to its end.
 function textBox(file: string, mark: string): string {

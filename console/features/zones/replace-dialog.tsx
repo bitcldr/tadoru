@@ -13,7 +13,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { ZoneFileField } from "@/components/zones/zone-file-field"
+import { ZoneFileField } from "@/features/zones/zone-file-field"
 import type { ReplaceShown } from "@/hooks/use-zone-change"
 import { type FileError, fileTooLarge, importText } from "@/lib/zones/import"
 

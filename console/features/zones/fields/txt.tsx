@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
-import { type FieldsProps, useRowFocus } from "@/components/zones/fields/parts"
+import { type FieldsProps, useRowFocus } from "@/features/zones/fields/parts"
 import { textOf } from "@/lib/phrase"
 import { type TxtForm, withSplit } from "@/lib/zones/record-forms"
 

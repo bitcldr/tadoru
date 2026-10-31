@@ -2,13 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
-import {
-  type FieldsProps,
-  type FormOf,
-  RecordInput,
-  useFieldError,
-  useNameWords,
-} from "@/components/zones/fields/parts"
+import { type FieldsProps, type FormOf, RecordInput, useFieldError, useNameWords } from "@/features/zones/fields/parts"
 
 type RpFieldsProps = FieldsProps<FormOf<"RP">> & { apex: string }
 

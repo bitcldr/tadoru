@@ -9,7 +9,7 @@ import {
   RecordInput,
   RecordSelect,
   useFieldError,
-} from "@/components/zones/fields/parts"
+} from "@/features/zones/fields/parts"
 import { DIGEST_TYPES, DS_ALGORITHMS } from "@/lib/zones/record-forms"
 
 // The fields of DS: the key tag, the algorithm, the digest type and the

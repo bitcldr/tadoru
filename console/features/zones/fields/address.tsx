@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
-import { type FieldsProps, type FormOf, RecordInput, useFieldError } from "@/components/zones/fields/parts"
+import { type FieldsProps, type FormOf, RecordInput, useFieldError } from "@/features/zones/fields/parts"
 
 // The field of A and AAAA: the address.
 export function AddressFields({ form, errors, onChange }: FieldsProps<FormOf<"A" | "AAAA">>) {

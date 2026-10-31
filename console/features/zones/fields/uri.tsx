@@ -8,7 +8,7 @@ import {
   PriorityWeight,
   RecordInput,
   useFieldError,
-} from "@/components/zones/fields/parts"
+} from "@/features/zones/fields/parts"
 
 // The fields of URI: the priority, the weight and the URI.
 export function UriFields({ form, errors, onChange }: FieldsProps<FormOf<"URI">>) {
