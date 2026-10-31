@@ -54,6 +54,10 @@ reads the same after you rewrite the file. A row written before this column exis
 name at all, because nothing recorded one. [Clients](clients.md) has the entries that give
 a name, and the order they are read in.
 
+Each query and each dynamic update also keeps `client_group`, the group whose policy the client
+ran under, and `default` for a client no group claims. A blocked row that migration 11 or later wrote repeats it in `block_group`. An older blocked row has `block_group` and no `client_group`.
+`store_clients` off leaves it out of new rows, and a redaction of `client` clears it from every row.
+
 A query that came through a load balancer or a proxy has a third column, `via`. A load balancer
 in `proxy_protocol_from` names the client in a PROXY header, and a proxy in `http_trust` names
 it in an HTTP header. The address column then holds that client, and `via` holds the machine that

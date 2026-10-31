@@ -309,9 +309,11 @@ check drops a name such as `a\.example.com.`, whose last dot before the suffix i
 not a boundary. `xexample.com.` never passes the first step, because `?2` begins with a dot.
 
 `group` reads a new column, `client_group`, by migration 11. `block_group` names the group of a
-blocked query alone, and no column names the group of a query that no rule blocked (gap D8). So
+blocked query alone, and before migration 11 no column named the group of a query that no rule
+blocked (gap D8). So
 "every query of the kids group" needs the group of every row. `row_for` fills `client_group` from
-`asker.group` for every question. A row of an older build has no `client_group`, and the filter does
+`asker.group` for every question, and the row of a dynamic update names the group of its client
+too, both under `store_clients`. A row of an older build has no `client_group`, and the filter does
 not match it.
 
 `client_name` is the filter for a device. The devices page of the console links each device to its
@@ -635,7 +637,7 @@ what it adds too.
       redaction, and counted by `carrying`. It folds the names that builds since migration 10
       wrote.
 - [x] The check of the room that the fold of migration 11 needs, and its `NoRoom`.
-- [ ] `client_group` in `api`: filled by `row_for` and by the row of a dynamic update, and
+- [x] `client_group` in `api`: filled by `row_for` and by the row of a dynamic update, and
       `Query::client_group`.
 - [ ] The note of a restore tells an upgrade that fails in the staging folder from an archive that
       this build cannot read, with restores of archives at versions 9 and 10.

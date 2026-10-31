@@ -873,6 +873,7 @@ fn unanswered(
     });
     state::QueryRow {
         client: settings.store_clients.then(|| ctx.client_ip()),
+        client_group: client.map(|client| settings.group_of(client).name.as_str().to_owned()),
         client_name: client.map(|client| {
             settings.clients.name(client).map_or_else(
                 || String::from(tadoru_core::ClientName::FALLBACK),
@@ -2453,21 +2454,40 @@ mod tests {
 
     /// The row of an update names its client the way the row of a question does: the address
     /// that a trusted proxy claimed, the name that the client table gives it, and the proxy in
-    /// `via`. With `store_clients` off, the row holds none of the three. A BADVERS answer, whose
+    /// `via`, and the group that client runs under. With `store_clients` off, the row holds none of the four. A BADVERS answer, whose
     /// upper bits are in the OPT record, is code 16 in the row.
     #[tokio::test]
-    async fn the_row_of_an_update_names_its_client() {
+    async fn an_update_names_the_group_of_its_client() {
         let mut clients = tadoru_core::Clients::default();
         let id = clients
             .add(
                 tadoru_core::ClientName::new("laptop").unwrap(),
-                tadoru_core::GroupId::DEFAULT,
+                tadoru_core::GroupId::at(1).unwrap(),
             )
             .unwrap();
         clients
             .claim_address("192.0.2.1".parse().unwrap(), id)
             .unwrap();
+        // The proxy is a client of another group, so a lookup by its address names that group
+        // and not the one of the client it relays.
+        let relay = clients
+            .add(
+                tadoru_core::ClientName::new("relay").unwrap(),
+                tadoru_core::GroupId::at(2).unwrap(),
+            )
+            .unwrap();
+        clients
+            .claim_address("192.0.2.200".parse().unwrap(), relay)
+            .unwrap();
         let clients = Arc::new(clients);
+        let named = |name: &str| crate::Group {
+            name: tadoru_core::GroupName::new(name).unwrap(),
+            ..crate::Group::default()
+        };
+        let groups = Arc::new(crate::Groups::new(
+            crate::Group::default(),
+            vec![named("kids"), named("other")],
+        ));
         let proxy: IpAddr = "192.0.2.200".parse().unwrap();
         let claimed = || {
             QueryContext {
@@ -2493,6 +2513,7 @@ mod tests {
                 crate::Settings {
                     zones: zones(),
                     clients: Arc::clone(&clients),
+                    groups: Arc::clone(&groups),
                     store_clients: stored,
                     ..crate::Settings::default()
                 },
@@ -2518,6 +2539,11 @@ mod tests {
                 false => (16, None, None, None),
             };
             assert_eq!(seen, want, "store_clients {stored}");
+            assert_eq!(
+                rows[0].client_group.as_deref(),
+                stored.then_some("kids"),
+                "the group follows store_clients"
+            );
         }
     }
 
