@@ -261,15 +261,19 @@ The table has one row for each record, in the order of the zone:
 - "Data": the rest of the record, as the server wrote it. Long data wraps to more lines.
 
 A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has
-no filter. It holds up to 100,000 records and draws only the rows you see, so it stays fast. On a
-phone, each record has two lines: the name and the type, then the TTL and the data. The page does
-not scroll sideways.
+no filter. On a phone, each record has two lines: the name and the type, then the TTL and the data.
+The page does not scroll sideways.
 
-The server sends at most 1000 records at a time. If the zone has more, the button "Load the next
-1000 records" shows under the table. Click it to add the next records. If the records change while
-they load, the page says "The records changed while they loaded. They are read again from the
-start." and starts again at the first record. If one page fails, the page keeps the records it has
-and shows the words of the server above the button. Click the button again to ask for the same page.
+The table shows 50 records at a time. If the zone has more, a line under the table says where you
+are, such as "51–100 of 230", with the buttons "Previous" and "Next". Click "Next" to see the next
+50 records. If you scrolled down past the top of the table, the page scrolls back to it.
+
+The server sends at most 1000 records at a time. If the zone has more, the line says "loaded", such
+as "1–50 of 1000 loaded". The button "Load the next 1000 records" then shows under the table. Click
+it to add the next records, then click "Next" to see them. If the records change while they load,
+the page says "The records changed while they loaded. They are read again from the start." and
+starts again at the first page. If one page fails, the page keeps the records it has and shows the
+words of the server above the button. Click the button again to ask for the same page.
 
 ## Change the records
 
@@ -401,7 +405,9 @@ actions for www A". The menu has these items:
 
 A record that you changed shows a word at the end of its row: "Removed", "Changed", "Turning off"
 or "Turning on". An edited record shows its old value struck through, with the new value under it.
-Click "Undo" to drop one change. The SOA record, an ANAME record and the records that signing makes
+Click "Undo" to drop one change. Do other pages of the table hold records that you changed? Then a
+line under the table says "Changes on pages", with the number of each such page. Click a number to
+go to that page. The SOA record, an ANAME record and the records that signing makes
 have no menu. Change them in the zone file on the server.
 
 The bar at the bottom of the page counts your changes, such as "3 changes". "Discard" drops them

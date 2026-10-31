@@ -235,6 +235,9 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 | @           NS      3600    ns.home.arpa.                                  |
 | ns          A       3600    192.168.1.2                                    |
 | printer     A       300     192.168.1.40                         Off       |
+| ...                                                                        |
+| 1–50 of 230                                         [< Previous] [Next >]  |
+| Changes on pages [3] [5]                                                   |
 |                                          [Load the next 1000 records]      |
 +----------------------------------------------------------------------------+
 ```
@@ -251,7 +254,9 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 - An off record shows "Off" in gray at the end of its row, and its text in `muted-foreground`.
 - On a phone, each record stacks in two lines: the owner and the type, then the TTL and the data.
   The data wraps, and the page does not scroll sideways.
-- The table is a virtual table (`lib/virtual.ts`), because a zone can hold 100,000 records.
+- The table shows 50 records a page, the same at every width. It pages over the records that the
+  page loaded, as the next section says. The maintainer asked for pages in place of one long
+  table that scrolls in its own box, on 2026-10-31.
 - "Download zone file" saves the text of `exportZone` as `home.arpa.zone`, the name without its
   final dot.
 
@@ -268,6 +273,33 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 - The button says "Load the next N records". N is the size of the page that came last. The server
   sends at most 1000 lines, and only the last page is short. When the next page loads, the line
   about a restart goes.
+
+The table shows the loaded records 50 at a time. A page of the table is a slice of the loaded
+lines, not a read of the route. The draft needs every loaded line. With them, it drops a stale edit
+and finds a set that no record keeps (`RecordsRead`). So the route keeps its pages of 1000, and one
+page of the route fills 20 pages of the table. `features/zones/record-pages.ts` holds the rules:
+
+- `pagePlace(index, total)` gives the first and the last record of the page and the count of
+  pages. A page past the end is the last page. This is only a defence. The table goes back to the
+  first page because it mounts again on each new read. "Read again" and a save give the records a
+  new key, and a 409 empties the list and shows the loading state. So a moved version starts again
+  from the first page, as `paging.ts` does. A load of the next 1000 records keeps the page.
+- `pagerShows(total, more)`: for more than one page of records, or for more records on the server,
+  a line shows under the table. It says "1–50 of 230", or "1–50 of 1000 loaded" while the server
+  holds more (`placePhrase`). It has "Previous" and "Next". `pageMoves(place)` gives the page of
+  each button. For a button that cannot go, it gives `null`, and the button is disabled.
+- `changedPages(lines, edits, shown)` gives each other page that holds a record that the draft
+  changes. A line under the pager says "Changes on pages", with a button for each page number. So
+  each change of the draft stays one click away. A new TTL is not in it, because "New TTLs" lists
+  each one with its own "Undo".
+- A move to another page moves the focus to the table, because the button that moved can be
+  disabled or gone. Did the page scroll past the top of the table? Then the move scrolls back to
+  it.
+- The table has no scroll box of its own. The page scrolls, and the header row sticks to the top of
+  the window. Its box clips its round corners with `overflow: clip`, which makes no scroll box, so
+  the header still sticks.
+- A page holds at most 50 rows, so the table needs no TanStack Virtual. `06-typescript-style.md`
+  says that a long table uses it. A table with pages is not a long table.
 
 ### Turn off, freeze, thaw
 
@@ -525,6 +557,14 @@ the zone.
 | `zones.loadMore_one`           | Load the next {{count}} record                                                                                                                        |
 | `zones.loadMore`               | Load the next {{count}} records                                                                                                                       |
 | `zones.recordsMoved`           | The records changed while they loaded. They are read again from the start.                                                                            |
+| `zones.pages.label`            | Pages of records                                                                                                                                      |
+| `zones.pages.place`            | {{first}}–{{last}} of {{total}}                                                                                                                       |
+| `zones.pages.placeMore`        | {{first}}–{{last}} of {{total}} loaded                                                                                                                |
+| `zones.pages.previous`         | Previous                                                                                                                                              |
+| `zones.pages.next`             | Next                                                                                                                                                  |
+| `zones.pages.changed_one`      | Changes on page                                                                                                                                       |
+| `zones.pages.changed`          | Changes on pages                                                                                                                                      |
+| `zones.pages.goTo`             | Go to page {{page}}                                                                                                                                   |
 | `zones.off`                    | Off                                                                                                                                                   |
 | `zones.owner`                  | Name                                                                                                                                                  |
 | `zones.type`                   | Type                                                                                                                                                  |
@@ -669,6 +709,9 @@ the zone.
 - [x] Add the save bar, the leave guard and the review, and show each answer of the route.
 - [x] Write ADR-038 and `manual/zones.md`, remove the request of the route from
       `server-requests.md`, and check the flow in Chrome against a scratch Tadoru.
+- [x] Show the records of a zone in a table with pages, with "Previous" and "Next" and the place
+      in the list, in place of one long table that scrolls. The maintainer asked for it on
+      2026-10-31.
 
 ## Testing
 
@@ -707,6 +750,10 @@ the zone.
   `view.test.ts`: each role, a stub, a frozen zone and `enabled`.
 - `tests/features/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
+- `tests/features/zones/record-pages.test.ts`: 50 records a page. The first and the last page of 230
+  records, a page past the end and before the start, and no records. More records keep the page.
+  When the pager shows. Where "Previous" and "Next" can go. The place with and without "loaded".
+  `changedPages` in order, once each, without the page that shows.
 - `tests/features/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no
   count. The file name of the download. The link target of `zoneHref`.
   `zoneGone` of a 404, a 400 and another status. `loadMoreCount` is in `paging.test.ts`.
