@@ -111,6 +111,8 @@ pub(in crate::command) struct GenerationGate {
     pub(in crate::command) lines: Vec<MovedLine>,
     /// Every zone that the gate judged, moved or not.
     pub(in crate::command) judged: Vec<zone::ZoneId>,
+    /// Each zone whose wait for its move ends, since the generation serves it (D3).
+    pub(in crate::command) ended: Vec<zone::ZoneId>,
 }
 
 /// The warning that a generation moved the serial of a zone past the serial that it served.
@@ -290,9 +292,26 @@ impl ConfigManager {
         let mut moved_zones: Vec<zone::Zone> = Vec::new();
         for zone in built.iter().filter(|zone| witnessed(zone)) {
             let id = zone.id();
-            if zone.stopped().is_some() || held_back.contains(id) || held.waits.contains_key(id) {
+            if zone.stopped().is_some() || held_back.contains(id) {
                 continue;
             }
+            // A zone that waits for its move is judged where the generation serves the text that
+            // it stages for it, changed or turned on: where that serves, the wait ends (D3). A
+            // wait for a thaw, an owed result or a restart stays.
+            let waiting = match held.waits.get(id) {
+                None => false,
+                Some(wait) => {
+                    let ends = match wait.kind {
+                        WaitKind::Move | WaitKind::Refused => !unchanged(id),
+                        WaitKind::Off => true,
+                        WaitKind::Frozen | WaitKind::Owed { .. } | WaitKind::Failed => false,
+                    };
+                    if !ends || !replay.serves_files_of(id) {
+                        continue;
+                    }
+                    true
+                }
+            };
             let apex = apex_of(zone);
             let row = held.rows.get(&apex);
             if held.past_bound.contains_key(&apex)
@@ -312,7 +331,7 @@ impl ConfigManager {
                         && apex_of(before) == apex
                 })
             });
-            if keeps_its_row(unchanged(id), before, zone) {
+            if !waiting && keeps_its_row(unchanged(id), before, zone) {
                 continue;
             }
             let class = class_for(payload, class, id);
@@ -337,6 +356,15 @@ impl ConfigManager {
                 scheme,
                 system_time(now),
             );
+            // The wait of a zone that this judgment serves, moved or not, ends with it.
+            let serves = match &judged {
+                Judgment::Same | Judgment::Ahead => true,
+                Judgment::MovePast { .. } => !frozen && replay.serves_files_of(id),
+                Judgment::Stop(_) => true,
+            };
+            if waiting && serves {
+                gate.ended.push(id.clone());
+            }
             match judged {
                 Judgment::Same => {}
                 Judgment::Ahead => gate.writes.push(served_row(zone, row, now)),
@@ -420,6 +448,10 @@ impl ConfigManager {
                         });
                         texts.push((records_path(id), text));
                         moved_zones.push(moved);
+                        continue;
+                    }
+                    // A zone that waits already keeps its wait.
+                    if waiting {
                         continue;
                     }
                     let wait = Wait {
@@ -641,6 +673,11 @@ impl ConfigManager {
                 .insert(id.clone(), Arc::from(reason.as_str()));
         }
         if let Some(held) = self.witness_lock().as_mut() {
+            for id in &gate.ended {
+                if held.waits.remove(id).is_some() {
+                    tracing::info!(zone = %id, "a generation serves a zone that waited for the serial witness");
+                }
+            }
             for (id, wait) in gate.waits {
                 tracing::info!(zone = %id, reason = %wait.reason, "a zone waits for the serial witness");
                 held.waits.insert(id, wait);

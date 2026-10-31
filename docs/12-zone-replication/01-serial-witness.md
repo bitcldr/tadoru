@@ -672,9 +672,13 @@ nobody judged (SWA-04). Its callers:
 - each stop of ADR-170 and ADR-172 that lifts inside the process
 - a `SerialMove` that lands, which lifts the stop `witness`
 
-`Same` and `Ahead` publish. `MovePast` in a generation moves the staged text. `MovePast` anywhere
-else publishes the zone stopped with the reason `witness`, and queues a `SerialMove`. `Stop`
-publishes the zone stopped with the reason of the stop.
+`Same` and `Ahead` publish. `MovePast` in a generation moves the staged text, where the
+generation serves the zone at its files. `MovePast` anywhere else publishes the zone stopped with
+the reason `witness`, and queues a `SerialMove`. That holds for a generation that serves a zone
+from its journal too, as the maintainer chose on 2026-10-30 (D2 of task 9), since its text is not
+what it serves. A zone whose journal holds no frame past the base that the generation marks serves
+its files, which hold every transaction of it, so its text moves, with no frame and no stopped
+window, as the maintainer chose the same day (R-W9A-002). `Stop` publishes the zone stopped with the reason of the stop.
 
 Each path that brings a zone to serve, and the task that holds it to the gate (W8-007). The plan
 pass of task 8 found that neither the settle of an owed result nor a stop of ADR-170 or ADR-172
@@ -1828,9 +1832,18 @@ sees. Its line says so with "(ADR-194)".
         a move that shrinks its text and one that grows another land together at the exact bound
         of the set, and a zone split by `$INCLUDE` beside an edit of another file at a start waits
         while the edit lands. A test lowers the two bounds (`LOWERED`).
-- [ ] 9e. `config`: the waits of a generation. A zone that the replay does not serve at its files
+- [x] 9e. `config`: the waits of a generation. A zone that the replay does not serve at its files
       waits for a `SerialMove` (D2). A generation that serves the staged text of a zone that waits
       `Move`, `Refused` or `Off` judges it, and the wait ends where it serves (D3).
+      - What it built. The gate judges a waiting zone where the generation serves its files and
+        changes its records or apex, for a wait `Move` or `Refused`, or turns it on, for a wait
+        `Off`. Where the judgment serves it, moved in its text or not, `hold_generation_gate`
+        drops the wait before `keep_stops`. A judgment that would wait again keeps the wait that
+        stands. `Frozen`, `Owed` and `Failed` stay. So the test of R-W8A-010 that a generation gives
+        a wait its candidate now holds a zone with a journal (`example.test`), and the test of a
+        static zone holds the end of its wait. Tests: a dynamic zone turned on past its row waits
+        and moves by a `SerialMove`, a hand edit of a waiting zone moves in its text with no frame,
+        and a wait `Failed` stays, each with its control.
 - [ ] 9f. `config`: the start finishes the projection of a moved text. Tests: a crash between the
       flip and the projection, and a projection that fails and a reconcile after it.
 - [ ] 9g. `config`: a generation over a kept frozen journal checks the bound from H. Test: an import

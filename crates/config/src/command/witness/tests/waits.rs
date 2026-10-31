@@ -196,19 +196,21 @@ fn a_move_whose_zone_is_at_its_row_lifts_its_wait() {
 }
 
 /// A waiting zone that a generation turns off waits `Off`, and the queue does no work for it,
-/// tick after tick (R-W8-005). The control: the generation that turns it on again makes the queue
-/// take it at its next run.
+/// tick after tick (R-W8-005). The control: the generation that turns it on again serves its text,
+/// so it moves its serial there and ends the wait (D3 of task 9), and the queue has nothing left.
 #[test]
 fn a_waiting_zone_turned_off_takes_no_work_of_the_queue() {
-    let (_dir, manager, _live) = waiting();
+    let (_dir, manager, live) = waiting();
     switch_lab(&manager, false, NOW + 120);
     for at in 0..3 {
         assert_eq!(manager.run_serial_moves(NOW + 130 + at), [], "tick {at}");
     }
     assert!(manager.witness_wait_of(&lab()).is_some());
     switch_lab(&manager, true, NOW + 140);
-    let moved = manager.run_serial_moves(NOW + 150);
-    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(manager.witness_wait_of(&lab()).is_none());
+    assert_eq!(manager.run_serial_moves(NOW + 150), []);
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    assert_eq!(served(&live, "lab-test").0, 2);
 }
 
 /// A frozen zone behind its row waits `Frozen`, which the queue skips. A thaw that lands turns the

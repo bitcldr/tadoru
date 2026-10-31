@@ -1162,3 +1162,57 @@ fn a_bystander_that_cannot_take_its_serial_waits() {
     );
     assert!(manager.witness_wait_of(&super::waits::lab()).is_some());
 }
+
+/// A zone that the replay of a generation serves from its journal is no text to move (W9-002):
+/// a dynamic zone with a transaction, turned off while its apex served past it and turned on
+/// again, waits for a `SerialMove`, serves nothing until then, and the move serves past the row
+/// (D2). The control: turned on with its row as it was, it serves at once.
+#[test]
+fn a_zone_that_serves_its_journal_waits_for_a_serial_move() {
+    for raised in [true, false] {
+        let (_dir, manager, live) = running(1);
+        manager
+            .submit_update(command("u1", add("a", 1)), NOW + 5)
+            .unwrap();
+        let meta = |enabled: bool| Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+            content: crate::command::tests::ZONE_META.replacen(
+                "kind = \"primary\"\n",
+                &format!("kind = \"primary\"\nenabled = {enabled}\n"),
+                1,
+            ),
+        };
+        generation(&manager, "off", meta(false), NOW + 10);
+        let served_serial = {
+            let mut witness = manager.witness_lock();
+            let held = witness.as_mut().unwrap();
+            let mut ahead = held.rows.get(&wire("example.test")).unwrap().clone();
+            if raised {
+                ahead.serial = 10;
+                held.store
+                    .record(&[state::WitnessWrite::Import(ahead.clone())])
+                    .unwrap();
+                held.rows.insert(ahead.apex.clone(), ahead.clone());
+            }
+            ahead.serial
+        };
+        generation(&manager, "on", meta(true), NOW + 20);
+        let stop = stop_in(&live, "example-test").unwrap();
+        match raised {
+            true => {
+                assert!(
+                    stop.as_deref()
+                        .is_some_and(|reason| reason.contains("past the serial 10")),
+                    "{stop:?}"
+                );
+                manager.run_serial_moves(NOW + 30);
+                assert_eq!(stop_in(&live, "example-test"), Some(None));
+                assert_eq!(served(&live, "example-test").0, served_serial + 1);
+            }
+            false => {
+                assert_eq!(stop, None);
+                assert_eq!(served(&live, "example-test").0, 2);
+            }
+        }
+    }
+}
