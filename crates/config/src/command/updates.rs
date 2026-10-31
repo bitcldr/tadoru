@@ -4661,7 +4661,9 @@ pub(super) struct GenerationReplay {
     /// The zones whose journal ends in a freeze that stands, with the freeze, published frozen.
     frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
     /// The zones that the generation serves at their files: the reading replayed no journal of
-    /// them, and this process holds none of them stopped (task 7a2a).
+    /// them, and this process holds none of them stopped (task 7a2a). A zone whose journal holds
+    /// no frame past the base that the generation marks is one of them, because its files hold
+    /// every transaction of it: the serve gate moves its serial in its text (R-W9A-002).
     at_files: Vec<zone::ZoneId>,
 }
 
@@ -4672,6 +4674,12 @@ impl GenerationReplay {
             .iter()
             .find(|(zone, _)| zone == id)
             .map(|(_, head)| *head)
+    }
+
+    /// Whether the generation serves zone `id` at its files: the reading replayed no journal of
+    /// it, and this process holds it not stopped.
+    pub(super) fn serves_files_of(&self, id: &zone::ZoneId) -> bool {
+        self.at_files.contains(id)
     }
 
     /// The freeze that the journal of zone `id` ends in, where one stands.
@@ -22665,6 +22673,7 @@ pub(super) mod tests {
                     zones: record.journals.clone(),
                     unmarked: record.unmarked.clone(),
                     thaws: Vec::new(),
+                    moves: Vec::new(),
                 },
                 false => crate::generation::Marks::default(),
             };
@@ -22751,6 +22760,7 @@ pub(super) mod tests {
             zones: record.journals,
             unmarked: record.unmarked,
             thaws: Vec::new(),
+            moves: Vec::new(),
         }
     }
 
@@ -27517,6 +27527,7 @@ pub(super) mod tests {
             }],
             unmarked: Vec::new(),
             thaws: Vec::new(),
+            moves: Vec::new(),
         };
         let staged = manager
             .generations

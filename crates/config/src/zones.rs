@@ -622,6 +622,21 @@ pub(crate) fn document_of(
     Ok((zone, document))
 }
 
+/// [`document_of`], with no warning in the log: for a text that the serve gate of a generation
+/// moves, whose reading by the generation logged its warnings already.
+pub(crate) fn document_quietly(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+) -> Result<(Zone, zone::Document), ConfigError> {
+    let (zone, document) = one_read(root, id, parts, true, Logging::Quiet)?;
+    let records_path = root.join(DIR).join(id.as_str()).join(RECORDS);
+    let document = document.ok_or_else(|| {
+        ConfigError::invalid(&records_path, "zones", "gave no document of its text")
+    })?;
+    Ok((zone, document))
+}
+
 /// [`one`], and the document of `records.zone` where `document` asks for it. A stub zone is
 /// refused, because it holds no records of this server for a command to read.
 fn one_read(
