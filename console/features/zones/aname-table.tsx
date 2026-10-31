@@ -2,9 +2,9 @@
 
 import { useTranslation } from "react-i18next"
 
-import { STATE_CLASS } from "@/components/zones/state-class"
+import { STATE_CLASS } from "@/features/zones/state-class"
 import { textOf } from "@/lib/phrase"
-import type { AnameLine } from "@/lib/zones/stub"
+import type { AnameLine } from "@/features/zones/stub"
 
 const DASH = "–"
 

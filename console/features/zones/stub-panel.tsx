@@ -2,8 +2,8 @@
 
 import { useTranslation } from "react-i18next"
 
-import { STATE_CLASS } from "@/components/zones/state-class"
-import type { StubPanel as Panel } from "@/lib/zones/stub"
+import { STATE_CLASS } from "@/features/zones/state-class"
+import type { StubPanel as Panel } from "@/features/zones/stub"
 import { textOf } from "@/lib/phrase"
 
 // The panel of a stub zone: where its servers come from, the servers, the

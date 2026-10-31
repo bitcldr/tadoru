@@ -8,7 +8,7 @@ import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
 import { StubServers } from "@/features/zones/stub-servers"
-import type { AddDraft, StubSourceKind } from "@/lib/zones/add"
+import type { AddDraft, StubSourceKind } from "@/features/zones/add"
 
 const SOURCES: { value: StubSourceKind; label: string; help: string }[] = [
   { value: "learned", label: "zones.stub.learned", help: "zones.stub.learnedHelp" },

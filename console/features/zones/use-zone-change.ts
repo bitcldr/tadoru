@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router"
 import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { useSavedToast } from "@/hooks/use-remove-zone"
+import { useSavedToast } from "@/features/zones/use-remove-zone"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
 import type { Problem } from "@/lib/api/problem"
@@ -13,11 +13,11 @@ import { changeZone, freezeZone, removeZone, replaceRecords, thawZone } from "@/
 import { failed, notify, saved } from "@/lib/feedback/toast"
 import { historyHref } from "@/lib/drafts/form"
 import { sendKeyed, type SentOutcome } from "@/lib/drafts/save"
-import { dropPending, keepPending, sentFor, startPending, type ZonePending } from "@/lib/zones/add"
-import type { ZoneAction } from "@/lib/zones/outcome"
-import { importProblem } from "@/lib/zones/import"
-import { noTagProblem } from "@/lib/zones/remove"
-import { type PageStep, pageStep, replaceDialogCloses, type Question } from "@/lib/zones/change"
+import { dropPending, keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
+import type { ZoneAction } from "@/features/zones/outcome"
+import { importProblem } from "@/features/zones/import"
+import { noTagProblem } from "@/features/zones/remove"
+import { type PageStep, pageStep, replaceDialogCloses, type Question } from "@/features/zones/change"
 
 type Options = {
   id: string

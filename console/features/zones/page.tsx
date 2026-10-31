@@ -10,13 +10,13 @@ import { AddZoneDialog } from "@/features/zones/add-dialog"
 import { ZoneTable } from "@/features/zones/table"
 import { useSession } from "@/contexts/session"
 import { useRead } from "@/hooks/use-read"
-import { useRemoveZone, useSavedToast } from "@/hooks/use-remove-zone"
+import { useRemoveZone, useSavedToast } from "@/features/zones/use-remove-zone"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { readZones } from "@/lib/api/zones"
 import { stampRead } from "@/lib/polling/panel"
 import { canWrite } from "@/lib/session/store"
-import type { ZonePending } from "@/lib/zones/add"
-import { zoneRows } from "@/lib/zones/view"
+import type { ZonePending } from "@/features/zones/add"
+import { zoneRows } from "@/features/zones/view"
 
 // The zones with the time of the read. The time of a freeze is counted from it.
 async function readZonesNow(signal: AbortSignal) {

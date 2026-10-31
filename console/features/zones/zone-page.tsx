@@ -23,16 +23,16 @@ import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
 import { useRead } from "@/hooks/use-read"
 import { useRecordsSave } from "@/features/zones/use-records-save"
-import { useZoneChange } from "@/hooks/use-zone-change"
-import { useZoneRecords } from "@/hooks/use-zone-records"
+import { useZoneChange } from "@/features/zones/use-zone-change"
+import { useZoneRecords } from "@/features/zones/use-zone-records"
 import { exportZone, type RecordLine, readZone } from "@/lib/api/zones"
 import { failed } from "@/lib/feedback/toast"
 import { textOf } from "@/lib/phrase"
-import type { ZonePending } from "@/lib/zones/add"
-import { questionKeys, stampZone } from "@/lib/zones/change"
-import { zoneFileName } from "@/lib/zones/download"
-import { zoneHeader } from "@/lib/zones/header"
-import { loadMoreCount } from "@/lib/zones/paging"
+import type { ZonePending } from "@/features/zones/add"
+import { questionKeys, stampZone } from "@/features/zones/change"
+import { zoneFileName } from "@/features/zones/download"
+import { zoneHeader } from "@/features/zones/header"
+import { loadMoreCount } from "@/features/zones/paging"
 import {
   absoluteName,
   changeCount,
@@ -47,7 +47,7 @@ import {
   withoutEdit,
 } from "@/features/zones/records-draft"
 import { reviewRows, shownRecord, shownSet } from "@/features/zones/review-rows"
-import { anameLines, stubPanel } from "@/lib/zones/stub"
+import { anameLines, stubPanel } from "@/features/zones/stub"
 import {
   canChangeRecords,
   draftWaits,
@@ -57,7 +57,7 @@ import {
   withoutFinalDot,
   zoneGone,
   zoneMenu,
-} from "@/lib/zones/view"
+} from "@/features/zones/view"
 
 // The page of one zone, /zones/<id>/: its header, its records page by page,
 // and "Download zone file". The id comes from the path (ADR-047). The page

@@ -2,10 +2,10 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { ZoneRow } from "../../../lib/api/zones.ts"
-import { zoneFileName } from "../../../lib/zones/download.ts"
-import { zoneHeader } from "../../../lib/zones/header.ts"
+import { zoneFileName } from "../../../features/zones/download.ts"
+import { zoneHeader } from "../../../features/zones/header.ts"
 import type { Problem } from "../../../lib/api/problem.ts"
-import { zoneGone, zoneHref } from "../../../lib/zones/view.ts"
+import { zoneGone, zoneHref } from "../../../features/zones/view.ts"
 import { english } from "../../helpers.ts"
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)

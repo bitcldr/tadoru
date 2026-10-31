@@ -3,7 +3,7 @@
 // file". The component holds the file, and these functions test it and read
 // it. The file API and TextDecoder are in Node too, so tests run them as they
 // are.
-import type { Problem } from "../api/problem.ts"
+import type { Problem } from "../../lib/api/problem.ts"
 
 // The most bytes that the server takes in a zone file: 16 MiB.
 export const IMPORT_LIMIT = 16 * 1024 * 1024

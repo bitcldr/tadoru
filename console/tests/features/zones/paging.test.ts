@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { RecordsPage } from "../../../lib/api/zones.ts"
-import { afterPage, firstPage, loadMoreCount, nextPage } from "../../../lib/zones/paging.ts"
+import { afterPage, firstPage, loadMoreCount, nextPage } from "../../../features/zones/paging.ts"
 
 const LINE_A = { record: "a.home.arpa. 300 IN A 192.168.1.1", off: false }
 const LINE_B = { record: "b.home.arpa. 300 IN A 192.168.1.2", off: true }

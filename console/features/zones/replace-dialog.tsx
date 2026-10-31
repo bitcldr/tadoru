@@ -14,8 +14,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { ZoneFileField } from "@/features/zones/zone-file-field"
-import type { ReplaceShown } from "@/hooks/use-zone-change"
-import { type FileError, fileTooLarge, importText } from "@/lib/zones/import"
+import type { ReplaceShown } from "@/features/zones/use-zone-change"
+import { type FileError, fileTooLarge, importText } from "@/features/zones/import"
 
 type ReplaceProps = {
   open: boolean

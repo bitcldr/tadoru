@@ -10,7 +10,7 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
 import { spacerHeights } from "@/lib/virtual"
 import { editedData, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
-import { type RecordMenuItem, splitRecord } from "@/lib/zones/view"
+import { type RecordMenuItem, splitRecord } from "@/features/zones/view"
 
 // The height of a row in pixels before the browser measures it. A record with
 // long data wraps, so the table measures each row it draws.

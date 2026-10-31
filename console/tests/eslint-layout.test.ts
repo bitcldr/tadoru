@@ -4,7 +4,7 @@
 // resolve proves nothing. Each case of the fixture first makes sure that
 // import/no-unresolved, with the same resolver, finds its file.
 import assert from "node:assert/strict"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
@@ -121,15 +121,9 @@ test("the config of the repository refuses an import of app/ in lib/", async () 
   assert.deepEqual(layers?.map(zoneMessage), [APP_ERROR])
 })
 
-test("each folder of features/ is in FEATURES", () => {
-  const folder = join(ROOT, "features")
-  const folders = existsSync(folder)
-    ? readdirSync(folder, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => entry.name)
-    : []
-  assert.deepEqual(
-    folders.filter((name) => !FEATURES.includes(name)),
-    [],
-  )
+test("the folders of features/ are the features of FEATURES", () => {
+  const folders = readdirSync(join(ROOT, "features"), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+  assert.deepEqual(folders.sort(), [...FEATURES].sort())
 })

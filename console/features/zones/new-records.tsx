@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import type { SetTtl } from "@/lib/api/zones"
 import { editId, type RecordEdit, setKey, ttlId } from "@/features/zones/records-draft"
-import { relativeOwner } from "@/lib/zones/view"
+import { relativeOwner } from "@/features/zones/view"
 
 type NewRecordsProps = {
   edits: readonly RecordEdit[]

@@ -1,9 +1,9 @@
 // The header of the page of one zone, as text. The component gives `t`, so a
 // test gives a stub and Node never loads i18next. The design is in
 // docs/06-serve/01-zones.md.
-import type { ZoneRow } from "../api/zones.ts"
-import type { Translate } from "../feedback/problem-message.ts"
-import { textOf } from "../phrase.ts"
+import type { ZoneRow } from "../../lib/api/zones.ts"
+import type { Translate } from "../../lib/feedback/problem-message.ts"
+import { textOf } from "../../lib/phrase.ts"
 import { kindWord, withoutFinalDot, zoneState } from "./view.ts"
 
 // `name` has no final dot. `line` is "Primary. Takes updates. Serial 7." or

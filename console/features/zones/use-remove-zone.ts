@@ -9,9 +9,9 @@ import { removeZone, readZone } from "@/lib/api/zones"
 import { failed, notify, saved } from "@/lib/feedback/toast"
 import { historyHref } from "@/lib/drafts/form"
 import { sendKeyed } from "@/lib/drafts/save"
-import { keepPending, sentFor, startPending, type ZonePending } from "@/lib/zones/add"
-import { zoneOutcome } from "@/lib/zones/outcome"
-import { afterZoneRead } from "@/lib/zones/remove"
+import { keepPending, sentFor, startPending, type ZonePending } from "@/features/zones/add"
+import { zoneOutcome } from "@/features/zones/outcome"
+import { afterZoneRead } from "@/features/zones/remove"
 
 // The zone that the question asks about, with the tag of its read.
 export type AskedZone = { id: string; name: string; tag: string }

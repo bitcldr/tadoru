@@ -1,4 +1,4 @@
-import type { StateWord } from "@/lib/zones/view"
+import type { StateWord } from "./view.ts"
 
 // The class of a state color. A zone with no state color is gray: nothing is
 // wrong, and nothing runs.

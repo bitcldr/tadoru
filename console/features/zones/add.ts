@@ -1,10 +1,10 @@
 // The rules of the Add dialog and of the keys of the zone changes. The design
 // is in docs/06-serve/01-zones.md, under "Add a zone". The component keeps
 // the text that the user typed, and these functions turn it into the body.
-import type { NewStubServer, NewZone, NewZoneKind } from "../api/zones.ts"
-import type { Pending } from "../drafts/draft.ts"
-import { keyFor, pendingAfter } from "../drafts/key.ts"
-import type { SentOutcome } from "../drafts/save.ts"
+import type { NewStubServer, NewZone, NewZoneKind } from "../../lib/api/zones.ts"
+import type { Pending } from "../../lib/drafts/draft.ts"
+import { keyFor, pendingAfter } from "../../lib/drafts/key.ts"
+import type { SentOutcome } from "../../lib/drafts/save.ts"
 import { nameFromFile } from "./import.ts"
 import type { ZoneAction } from "./outcome.ts"
 import { idFromName, insideZone, needsAddresses } from "./view.ts"

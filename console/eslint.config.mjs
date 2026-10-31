@@ -14,7 +14,7 @@ import react from "eslint-plugin-react"
 import reactHooks from "eslint-plugin-react-hooks"
 import tseslint from "typescript-eslint"
 
-// The features of ADR-048. A test makes sure that each folder of features/ is in this list.
+// The features of ADR-048. A test makes sure that the folders of features/ are this list.
 export const FEATURES = [
   "accounts",
   "blocklists",

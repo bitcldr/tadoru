@@ -19,7 +19,7 @@ import {
   withId,
   withName,
   type ZonePending,
-} from "../../../lib/zones/add.ts"
+} from "../../../features/zones/add.ts"
 
 // The kind of a stub, typed by the alias of the API.
 const STUB: NewZoneKind = "stub"

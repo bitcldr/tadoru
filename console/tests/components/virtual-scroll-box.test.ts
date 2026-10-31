@@ -5,18 +5,14 @@
 // row until something else draws it again. That was the empty records table
 // of a zone. The component that calls useVirtualizer must draw the box too.
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { test } from "node:test"
 
 import { ROOT, sourceFiles } from "../helpers.ts"
 
-// The folders that hold the components, the pages and the hooks. features/
-// fills during the move of ADR-048. Until the move ends, the scan leaves it
-// out where it is not there. Each other folder must be there.
-const FOLDERS = ["app", "components", "features", "hooks"].filter(
-  (folder) => folder !== "features" || existsSync(join(ROOT, folder)),
-)
+// The folders that hold the components, the pages and the hooks.
+const FOLDERS = ["app", "components", "features", "hooks"]
 
 // A top-level declaration: a function, async or not, exported or not, or a
 // const, such as a component written as an arrow function.

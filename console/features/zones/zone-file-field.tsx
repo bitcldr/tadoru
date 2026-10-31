@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
-import { type FileError, fileSize } from "@/lib/zones/import"
+import { type FileError, fileSize } from "@/features/zones/import"
 
 type ZoneFileFieldProps = {
   file: File | null

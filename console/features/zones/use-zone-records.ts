@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import type { Problem } from "@/lib/api/problem"
 import { type RecordLine, type RecordsCursor, readRecords } from "@/lib/api/zones"
 import type { Phrase } from "@/lib/phrase"
-import { afterPage, firstPage } from "@/lib/zones/paging"
+import { afterPage, firstPage } from "@/features/zones/paging"
 
 export type ZoneRecords = {
   records: readonly RecordLine[]

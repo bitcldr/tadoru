@@ -5,7 +5,7 @@
 import type { Phrase } from "../../lib/phrase.ts"
 import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"
 import { absoluteName, ipv6 } from "./records-draft.ts"
-import { relativeOwner } from "../../lib/zones/view.ts"
+import { relativeOwner } from "./view.ts"
 
 // The fields of one record type, as the user typed them.
 export type RecordForm =

@@ -8,8 +8,8 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { type AddDraft, addServer, MAX_SERVERS, removeServer, withServer } from "@/lib/zones/add"
-import { insideZone, oneLabel } from "@/lib/zones/view"
+import { type AddDraft, addServer, MAX_SERVERS, removeServer, withServer } from "@/features/zones/add"
+import { insideZone, oneLabel } from "@/features/zones/view"
 
 type StubServersProps = {
   draft: AddDraft

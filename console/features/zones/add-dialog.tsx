@@ -31,10 +31,10 @@ import {
   withId,
   withName,
   type ZonePending,
-} from "@/lib/zones/add"
-import { type FileError, fileTooLarge, importProblem, importText } from "@/lib/zones/import"
-import { zoneOutcome } from "@/lib/zones/outcome"
-import { needsAddresses } from "@/lib/zones/view"
+} from "@/features/zones/add"
+import { type FileError, fileTooLarge, importProblem, importText } from "@/features/zones/import"
+import { zoneOutcome } from "@/features/zones/outcome"
+import { needsAddresses } from "@/features/zones/view"
 
 const PROBLEM_ID = "add-zone-problem"
 const SERVER_ID = "add-zone-server"

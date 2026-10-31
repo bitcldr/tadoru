@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { ZoneRow } from "../../../lib/api/zones.ts"
-import { afterZoneRead } from "../../../lib/zones/remove.ts"
+import { afterZoneRead } from "../../../features/zones/remove.ts"
 
 const ZONE = { id: "home-arpa", name: "home.arpa." } as ZoneRow
 

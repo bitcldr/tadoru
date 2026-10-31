@@ -6,10 +6,10 @@ import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
 import { ZoneRowMenu } from "@/features/zones/row-menu"
-import { STATE_CLASS } from "@/components/zones/state-class"
+import { STATE_CLASS } from "@/features/zones/state-class"
 import { textOf } from "@/lib/phrase"
 import { canWrite, type Role } from "@/lib/session/store"
-import { rowMenu, type ZoneListRow, zoneHref } from "@/lib/zones/view"
+import { rowMenu, type ZoneListRow, zoneHref } from "@/features/zones/view"
 
 type ColumnId = "name" | "kind" | "state" | "records" | "serial" | "actions"
 

@@ -3,9 +3,9 @@
 // docs/06-serve/01-zones.md, under "The outcome of a change". The component
 // calls `t`, so this file gives keys of common.json and the problem of the
 // server.
-import type { Problem } from "../api/problem.ts"
-import type { Notice } from "../feedback/toast.ts"
-import type { SentOutcome } from "../drafts/save.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { Notice } from "../../lib/feedback/toast.ts"
+import type { SentOutcome } from "../../lib/drafts/save.ts"
 
 export type ZoneAction = "add" | "remove" | "turnOff" | "turnOn" | "freeze" | "thaw" | "replace"
 
