@@ -426,6 +426,14 @@ pub struct QueryRow {
     /// The name and not the id, because an id is where a name sits in one revision's
     /// table and a row outlives that revision. `default` is a name like any other.
     pub client_name: Option<String>,
+    /// The group whose policy the client that asked ran under, by the name that `clients.toml`
+    /// gave it when the query came: `default` for a client with no group. The name and not the
+    /// id, for the reason `client_name` gives, so a row keeps a group renamed or removed later.
+    ///
+    /// `store_clients` covers it, because a group of one machine is that machine's name
+    /// (`04-blocking-and-first-deploy/06-client-groups.md`). `None` for a row written with the
+    /// switch off, and for a row from before migration 11.
+    pub client_group: Option<String>,
     /// The peer that relayed the query, where a header named the client in `client`: a load
     /// balancer with a PROXY header, or a proxy with an HTTP header. `None` for a query that came
     /// from its client.
@@ -484,6 +492,7 @@ impl QueryRow {
             at,
             client: None,
             client_name: None,
+            client_group: None,
             via: None,
             name: None,
             qtype,
@@ -839,6 +848,25 @@ const MIGRATIONS: &[Migration] = &[
            AND folded_rowid > (SELECT MAX(id) FROM queries);
     ",
     },
+    Migration {
+        version: 11,
+        statements: "
+        -- The group of the client that asked, for every query, beside `block_group`, which names
+        -- the group of a blocked query alone (`10-web-console/06-query-log.md`, \"The filters\").
+        -- The name and not a number, as for `client_name`: a group has no number that outlives
+        -- its revision. Nullable, because `store_clients = false` leaves out who asked, and a row
+        -- written before this migration has no group to give. No index: a filter reads it inside
+        -- the walk of another index, and an index here sorts the whole table in this step.
+        ALTER TABLE queries ADD COLUMN client_group TEXT;
+
+        -- The names that builds since migration 10 wrote as the client sent them, before
+        -- `write_batch` folded each name (`10-web-console/06-query-log.md`, \"Names in lower
+        -- case\"). `lower` folds ASCII alone, as migration 10 and `write_batch` do. The `WHERE`
+        -- writes only a row that changes, so a log that holds none is read and not written. A
+        -- missing name stays missing, because `NULL <> NULL` is not true.
+        UPDATE queries SET name = lower(name) WHERE name <> lower(name);
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -1168,6 +1196,7 @@ impl QueryLog {
         cut(&mut row.block_rule, MAX_RULE_TEXT);
         cut(&mut row.block_name, MAX_NAME_TEXT);
         cut(&mut row.client_name, MAX_ROW_TEXT);
+        cut(&mut row.client_group, MAX_ROW_TEXT);
         cut(&mut row.chain, MAX_CHAIN_TEXT);
         // Rebuilt rather than truncated, for the reason `cut` gives.
         if let Some(codes) = &mut row.extended_errors
@@ -1588,7 +1617,8 @@ impl TelemetryStore {
                   WHERE client IS NOT NULL
                      OR client_name IS NOT NULL
                      OR via IS NOT NULL
-                     OR block_group IS NOT NULL"
+                     OR block_group IS NOT NULL
+                     OR client_group IS NOT NULL"
             }
         };
         let reader = self.reader()?;
@@ -1713,7 +1743,7 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors, via, kind
+                                extended_errors, via, kind, client_group
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, id DESC LIMIT ?4",
@@ -1738,7 +1768,7 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors, via, kind
+                                extended_errors, via, kind, client_group
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, id DESC LIMIT ?3",
@@ -2108,11 +2138,13 @@ fn redact_column(
         }
         Column::Client => {
             "UPDATE queries
-                SET client = NULL, client_name = NULL, via = NULL, block_group = NULL
+                SET client = NULL, client_name = NULL, via = NULL, block_group = NULL,
+                    client_group = NULL
               WHERE client IS NOT NULL
                  OR client_name IS NOT NULL
                  OR via IS NOT NULL
-                 OR block_group IS NOT NULL"
+                 OR block_group IS NOT NULL
+                 OR client_group IS NOT NULL"
         }
     };
     connection
@@ -2230,9 +2262,9 @@ fn write_batch(
             "INSERT INTO queries
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
                   upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
-                  policy, client_name, block_origin, extended_errors, via, kind)
+                  policy, client_name, block_origin, extended_errors, via, kind, client_group)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21)",
+                     ?17, ?18, ?19, ?20, ?21, ?22)",
         )?;
         for row in rows {
             // One read for the whole row rather than one per column. A switch covers
@@ -2294,6 +2326,9 @@ fn write_batch(
                     .map(|address| address.to_string()),
                 // Under neither switch: a kind of request, and neither a machine nor a name.
                 row.kind.label(),
+                // The group of every query follows the address, for the reason `block_group`
+                // gives.
+                row.client_group.as_deref().filter(|_| clients),
             ])?;
         }
         Ok(())
@@ -2595,6 +2630,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         // it beats losing the interval.
         client: client.and_then(|text| text.parse().ok()),
         client_name: row.get(16)?,
+        client_group: row.get(21)?,
         // Left out where it does not parse, for the reason `client` gives.
         via: via.and_then(|text| text.parse().ok()),
         name: row.get(2)?,
@@ -2808,6 +2844,7 @@ mod tests {
 
         telemetry.log.record(QueryRow {
             client_name: Some(huge.clone()),
+            client_group: Some(huge.clone()),
             upstream: Some(huge.clone()),
             dnssec: Some(huge.clone()),
             block_group: Some(huge.clone()),
@@ -2824,6 +2861,7 @@ mod tests {
         let stored = &answered.rows[0];
         for (column, held) in [
             ("client_name", stored.client_name.as_deref()),
+            ("client_group", stored.client_group.as_deref()),
             ("upstream", stored.upstream.as_deref()),
             ("dnssec", stored.dnssec.as_deref()),
             ("block_group", stored.block_group.as_deref()),
@@ -4317,6 +4355,125 @@ mod tests {
             .rows;
         assert_eq!(rows.len(), 1, "the row stays, and only the group goes");
         assert_eq!(rows[0].block_group, None);
+    }
+
+    /// A row with every column set reads back whole, with its group, through `between` and
+    /// through `page`, which read the columns by their place. Break: leave `client_group` out of
+    /// the `INSERT`, and it reads `None`. A second: read `id` at 21 in `page`, and the page fails
+    /// on the text of the group.
+    #[test]
+    fn a_group_is_written_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let written = QueryRow {
+            client: Some(std::net::IpAddr::from([192, 0, 2, 10])),
+            client_name: Some(String::from("kids-tablet")),
+            client_group: Some(String::from("kids")),
+            via: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+            name: Some(String::from("ads.example.")),
+            answers: 2,
+            elapsed_us: 1234,
+            upstream: Some(String::from("192.0.2.53:53")),
+            dnssec: Some(String::from("secure")),
+            block_group: Some(String::from("kids-block")),
+            block_origin: Some(Origin::Regex),
+            block_list: Some(String::from("list")),
+            block_rule: Some(String::from("rule")),
+            block_name: Some(String::from("Cdn.Example.")),
+            chain: Some(String::from("[\"x.example.\"]")),
+            extended_errors: Some(vec![15, 17]),
+            ..QueryRow::new(1000, 28, 3, Source::Blocked)
+        };
+        telemetry.log.record(written.clone());
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 1);
+
+        let between = reader.between(0, 2_000, None, 10).unwrap().rows;
+        assert_eq!(between, std::slice::from_ref(&written));
+        let page = reader
+            .page(0, 2_000, None, page::Cursor::Newest, 10)
+            .unwrap();
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].row, written);
+    }
+
+    /// The group of every query follows `store_clients` and not `store_names`, in the writer, the
+    /// count and the redaction, as `block_group` does. A redaction of the name leaves it, and a
+    /// redaction of the client clears it and counts the row that held it alone. Breaks: filter it
+    /// on `names` in `write_batch`, and the two first rows fail. Leave it out of the `SET` or the
+    /// `WHERE` of the redaction, and it stays, still counted. Leave it out of `carrying`, and the
+    /// count is 0.
+    #[test]
+    fn the_group_of_every_query_follows_the_switch_that_the_client_follows() {
+        let grouped = || QueryRow {
+            client_group: Some(String::from("kids")),
+            ..QueryRow::new(1000, 1, 0, Source::Forwarded)
+        };
+        let stored = |telemetry: &Telemetry| {
+            telemetry
+                .store
+                .reader()
+                .unwrap()
+                .between(0, i64::MAX, None, 10)
+                .unwrap()
+                .rows
+        };
+
+        // Clients off: the row of the queue at the switch is written without its group.
+        let dir = tempfile::tempdir().unwrap();
+        let early = opened(dir.path(), Retention::default());
+        early.store.reload(Retention::default(), true, false);
+        early.log.record(grouped());
+        wait_for_rows(&early.store.reader().unwrap(), 1);
+        let rows = stored(&early);
+        assert_eq!(rows.len(), 1, "the row went as well as the group");
+        assert_eq!(
+            rows[0].client_group, None,
+            "a group was written with clients off"
+        );
+
+        // Names off and clients on: the group is kept.
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.store.reload(Retention::default(), false, true);
+        telemetry.log.record(grouped());
+        wait_for_rows(&telemetry.store.reader().unwrap(), 1);
+        assert_eq!(stored(&telemetry)[0].client_group.as_deref(), Some("kids"));
+        assert_eq!(
+            telemetry.store.carrying(Column::Client).unwrap(),
+            1,
+            "a group is who asked, with nothing else of the client in the row"
+        );
+
+        // The name goes, and the group stays.
+        telemetry
+            .log
+            .redact(Column::Name, false, "alice", 2000)
+            .unwrap();
+        assert_eq!(stored(&telemetry)[0].client_group.as_deref(), Some("kids"));
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 1);
+
+        // The client goes, and the group with it, from the row that held the group alone.
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 3000)
+            .unwrap();
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
+        let rows = stored(&telemetry);
+        assert_eq!(rows.len(), 1, "the row stays, and only the group goes");
+        assert_eq!(rows[0].client_group, None);
+        let counted: i64 = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .connection
+            .query_row(
+                "SELECT rows FROM redactions WHERE column_name = 'client'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(counted, 1, "the record of the redaction counts the row");
     }
 
     /// The redaction is written down: when, which column, how many rows, and who
