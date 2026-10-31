@@ -30,6 +30,9 @@ use crate::setting_rules::SettingRules;
 use crate::settings_file::SettingsFile;
 use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 
+#[path = "routes/query_cursor.rs"]
+mod query_cursor;
+
 /// Every route under `/api`.
 pub fn router() -> Router<ApiState> {
     let router = Router::new()
@@ -4238,26 +4241,40 @@ async fn replace_clients(
 
 /// What a range query asks for.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct Range {
     /// From this moment, in milliseconds since the Unix epoch. Left out, it means the
     /// oldest row the log still holds.
     #[param(example = 1789134000000_i64)]
     pub from: Option<i64>,
-    /// To this moment, in milliseconds since the Unix epoch. The default is now.
+    /// To this moment, in milliseconds since the Unix epoch. Left out, there is no upper end, so a
+    /// row of the current second, or one with an `at` ahead of the clock of this server, comes
+    /// too.
     #[param(example = 1789137600000_i64)]
     pub to: Option<i64>,
     /// One client's address. Leave it out for every client.
     #[param(example = "192.0.2.10")]
     pub client: Option<String>,
-    /// How many rows at most, newest first. A thousand by default, which is also the
-    /// most one answer carries: read a page at a time by moving `to` back.
+    /// How many rows at most, newest first, from 1 to 1000. A thousand by default. 0 reads as 1,
+    /// and more than 1000 as 1000. The answer says the number it used in `limit`.
     #[param(example = 100)]
     pub limit: Option<usize>,
+    /// Walk on to older rows: the `before` of the answer before, sent back as it came. It holds
+    /// the place that the walk reached and the newest row it can give, so a row written since is
+    /// left to `after`, and each row comes once. Not with `after`.
+    #[param(example = "v1.1789137500000.120.130")]
+    pub before: Option<String>,
+    /// Read the rows written since: the `after` of the answer before, sent back as it came. A row
+    /// that the server wrote late comes here whatever its `at`. Not with `before`.
+    pub after: Option<String>,
 }
 
 /// One row of the query log, as the API answers it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Query {
+    /// The identifier of the row. The server gives a larger one to each row it writes, and never
+    /// gives one twice.
+    pub id: i64,
     /// When the query arrived, in milliseconds since the Unix epoch.
     pub at: i64,
     /// Absent for a row written with `store_clients` off.
@@ -4363,18 +4380,35 @@ pub struct Queries {
     /// Not zero means the answer is incomplete, and by how much. A log with gaps
     /// and no way to know is worse than one that says how many rows it lost.
     pub dropped_in_range: u64,
+    /// Send this as `before` for the next older page. Absent where the walk reached `from`, and
+    /// in the answer of an `after` read, which keeps the `before` it had.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "v1.1789137428125.99.130")]
+    pub before: Option<String>,
+    /// Send this as `after` to read the rows written since this answer. On a `before` read, it is
+    /// the `after` of the first page of the walk, so a client that polls keeps the `after` of its
+    /// own last poll rather than take this one.
+    #[schema(example = "v1.130")]
+    pub after: String,
+    /// Whether the log held no row past `after` at this read, so a poll with `after` has nothing
+    /// more to read yet. `false` means more rows wait: ask again with `after` at once. On a
+    /// `before` read, it says so of the `after` of the first page of the walk.
+    pub caught_up: bool,
+    /// The most rows that this answer holds, from 1 to 1000: the `limit` asked for, as the
+    /// server read it.
+    pub limit: usize,
+    /// How many rows this answer passed over because this build cannot read them, such as a row
+    /// that a newer build wrote. The cursors still move past them. Not zero means the rows are
+    /// incomplete, and by how much.
+    pub unreadable: u64,
 }
 
-/// The most rows one question answers with.
+/// What was asked, and answered, between two moments, a page at a time.
 ///
-/// A month of a busy server is millions of rows, and a caller asking for all of
-/// them asks this server to read them into memory. A page at a time, with the
-/// caller moving `to` to one millisecond before the oldest row it has: rows are
-/// ordered by time and then by their own identifier, so a `to` on the same
-/// millisecond as a row shows that row twice (`11-query-log.md`).
-pub const MAX_QUERY_ROWS: usize = 1000;
-
-/// What was asked, and answered, between two moments.
+/// A first read sends no cursor and gets the newest rows. Send the `before` of an answer for the
+/// next older page, and its `after` to poll for the rows written since. Each row comes once
+/// across the pages of one walk. A cursor carries no filter: change a filter, and an old cursor
+/// reads the new filter from its place.
 ///
 /// Role: any role.
 #[utoipa::path(
@@ -4383,8 +4417,8 @@ pub const MAX_QUERY_ROWS: usize = 1000;
     tag = "query log",
     params(Range),
     responses(
-        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a client this cannot read"),
+        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"id": 99, "at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0, "after": "v1.130", "caught_up": true, "limit": 100, "unreadable": 0})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a client this cannot read, a cursor that is not one of this server (`bad-cursor`), or both `before` and `after`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
@@ -4395,21 +4429,31 @@ async fn queries(
     State(state): State<ApiState>,
     headers: HeaderMap,
     client: crate::guard::Client,
-    axum::extract::Query(asked): axum::extract::Query<Range>,
+    asked: Result<axum::extract::Query<Range>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
     // Every role reads the log, including `viewer`. That is what `viewer` is for
     // (`10-auth-tokens.md`).
     if let Err(problem) = auth::reader(&state, &headers, client, now_seconds()) {
         return problem.into_response();
     }
+    // A query that does not read at all, such as `before` sent twice or a `limit` that is not a
+    // number, is a problem document too, and it comes after the credentials.
+    let Ok(axum::extract::Query(asked)) = asked else {
+        return Problem::bad_request(
+            "the query log is asked with from, to, client, limit, before and after, each once \
+             and each a value of its kind",
+        )
+        .into_response();
+    };
 
     let Some(store) = state.queries.clone() else {
         return Problem::unavailable(NOTHING_TO_READ).into_response();
     };
 
-    let to = asked
-        .to
-        .unwrap_or_else(|| now_seconds().saturating_mul(1000));
+    // No upper end where `to` is left out. A default of now, from the clock of this server, drops a
+    // row of the current second, and a row whose `at` is ahead of that clock, from the first read
+    // and then from every poll, which moves past its `id`. Found by review.
+    let to = asked.to.unwrap_or(i64::MAX);
     let from = asked.from.unwrap_or(0);
     if from > to {
         return Problem::bad_request(format!("{from} is after {to}, so that range holds nothing"))
@@ -4422,20 +4466,27 @@ async fn queries(
             return Problem::bad_request("the client has to be an IP address").into_response();
         }
     };
-    let limit = asked.limit.unwrap_or(MAX_QUERY_ROWS).min(MAX_QUERY_ROWS);
+    let cursor = match query_cursor::cursor_of(asked.before.as_deref(), asked.after.as_deref()) {
+        Ok(cursor) => cursor,
+        Err(problem) => return problem.into_response(),
+    };
+    // The reader reads 0 as 1 and caps the rest at its most.
+    let limit = asked.limit.unwrap_or(state::telemetry::MAX_PAGE);
 
     // On a blocking thread, and through the read-only connection: a month of
     // history is a slow query and it must not stall ingestion
     // (`08-state-stores.md`).
     let read =
-        tokio::task::spawn_blocking(move || store.reader()?.between(from, to, client, limit)).await;
+        tokio::task::spawn_blocking(move || store.reader()?.page(from, to, client, cursor, limit))
+            .await;
 
     match read {
-        Ok(Ok(answered)) => Json(Queries {
-            rows: answered
+        Ok(Ok(page)) => Json(Queries {
+            rows: page
                 .rows
                 .into_iter()
-                .map(|row| Query {
+                .map(|state::Logged { id, row }| Query {
+                    id,
                     at: row.at,
                     client: row.client.map(|address| address.to_string()),
                     client_name: row.client_name,
@@ -4465,7 +4516,12 @@ async fn queries(
                     kind: row.kind.label().to_string(),
                 })
                 .collect(),
-            dropped_in_range: answered.dropped_in_range,
+            dropped_in_range: page.dropped_in_range,
+            before: page.before.map(query_cursor::before_text),
+            after: query_cursor::after_text(page.after),
+            caught_up: page.caught_up,
+            limit: page.limit,
+            unreadable: page.unreadable,
         })
         .into_response(),
         Ok(Err(error)) => {
@@ -12584,6 +12640,287 @@ mod tests {
 
         let (status, body) = call(&router, get("/api/queries?client=not-an-address")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    /// The answer of one read of the query log, as JSON.
+    async fn page_of(router: &Router, path: &str) -> serde_json::Value {
+        let (status, body) = call(router, get(path)).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    /// The names of the rows of one answer, in its order.
+    fn names_of(page: &serde_json::Value) -> Vec<String> {
+        page["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["name"].as_str().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    /// Each parameter of the cursor, on the two rows of the test server: ids 1 and 2, at 1000
+    /// and 2000 (`06-query-log.md`, "The cursor"). Break: a route that drops the ceiling of
+    /// `before`, or reads `limit` past the reader's bound, fails here.
+    #[tokio::test]
+    async fn the_query_log_answers_each_cursor_parameter() {
+        let (_dir, router, _) = served();
+
+        let first = page_of(&router, "/api/queries?limit=1").await;
+        assert_eq!(first["rows"][0]["id"], 2, "{first}");
+        assert_eq!(first["before"], "v1.2000.2.2", "{first}");
+        assert_eq!(first["after"], "v1.2", "{first}");
+        assert_eq!(first["caught_up"], true, "{first}");
+        assert_eq!(first["limit"], 1, "{first}");
+        assert_eq!(first["unreadable"], 0, "{first}");
+
+        // The next older page is the last, so it has no `before`.
+        let older = page_of(&router, "/api/queries?limit=1&before=v1.2000.2.2").await;
+        assert_eq!(names_of(&older), ["one.example."], "{older}");
+        assert_eq!(older["rows"][0]["id"], 1, "{older}");
+        assert!(older.get("before").is_none(), "{older}");
+        // A full last page leaves `before` out too: the reader takes one row past `limit`.
+        let whole = page_of(&router, "/api/queries?limit=2").await;
+        assert_eq!(names_of(&whole), ["two.example.", "one.example."]);
+        assert!(whole.get("before").is_none(), "{whole}");
+
+        // Nothing is newer than the first read, and from the start both rows are.
+        let newer = page_of(&router, "/api/queries?after=v1.2").await;
+        assert!(names_of(&newer).is_empty(), "{newer}");
+        assert!(newer.get("before").is_none(), "{newer}");
+        assert_eq!(newer["after"], "v1.2");
+        assert_eq!(newer["caught_up"], true);
+        let all = page_of(&router, "/api/queries?after=v1.0&limit=1").await;
+        assert_eq!(names_of(&all), ["one.example."], "{all}");
+        assert_eq!(all["after"], "v1.1");
+        assert_eq!(all["caught_up"], false);
+
+        // A cursor past every id of this log is from another log, so the read starts again.
+        let other = page_of(&router, "/api/queries?before=v1.9000.77.77").await;
+        assert_eq!(names_of(&other), ["two.example.", "one.example."]);
+        let other = page_of(&router, "/api/queries?after=v1.77").await;
+        // The rows of a newer read are newest first by `at` too.
+        assert_eq!(names_of(&other), ["two.example.", "one.example."]);
+
+        // `limit` reads as 1 to 1000, as the reader reads it, and the answer says which.
+        for (asked, used) in [("", 1000), ("&limit=0", 1), ("&limit=5000", 1000)] {
+            let page = page_of(&router, &format!("/api/queries?from=0{asked}")).await;
+            assert_eq!(page["limit"], used, "{asked}: {page}");
+        }
+    }
+
+    /// Both cursors in one request, and a cursor that is not one, are 400s that say which.
+    #[tokio::test]
+    async fn a_cursor_that_cannot_be_read_is_refused() {
+        let (_dir, router, _) = served();
+        for (path, kind, says) in [
+            (
+                "/api/queries?before=v1.2000.2.2&after=v1.2",
+                "/problems/bad-request",
+                "before or after, not both",
+            ),
+            (
+                "/api/queries?before=v1.2",
+                "/problems/bad-cursor",
+                "before: ",
+            ),
+            (
+                "/api/queries?before=2000",
+                "/problems/bad-cursor",
+                "before: ",
+            ),
+            (
+                "/api/queries?after=v1.2000.2.2",
+                "/problems/bad-cursor",
+                "after: ",
+            ),
+            ("/api/queries?after=v1.x", "/problems/bad-cursor", "after: "),
+            ("/api/queries?after=", "/problems/bad-cursor", "after: "),
+        ] {
+            let (status, body) = call(&router, get(path)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+            let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(problem["type"], kind, "{path}: {body}");
+            assert!(
+                problem["detail"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(says),
+                "{path}: {body}"
+            );
+        }
+    }
+
+    /// A walk to older rows and a poll of newer ones, through the route, while the writer adds
+    /// rows: each row comes once, and a late row with an old `at` comes from the poll. Break: a
+    /// `before` whose ceiling reads larger than it was starts the walk again.
+    #[tokio::test]
+    async fn a_walk_older_and_a_poll_newer_give_each_row_once() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let log = state.query_log.clone().expect("a query log");
+        let record = |at: i64, name: &str| {
+            log.record(state::QueryRow {
+                name: Some(name.to_string()),
+                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+            });
+        };
+        for (at, name) in [
+            (3000, "c.example."),
+            (1500, "b.example."),
+            (2500, "d.example."),
+        ] {
+            record(at, name);
+        }
+        let router = crate::testing::router(state, crate::Door::Socket);
+        wait_for_rows(&router, 5).await;
+
+        let mut seen = Vec::new();
+        let first = page_of(&router, "/api/queries?limit=2").await;
+        seen.extend(names_of(&first));
+        let after = first["after"].as_str().expect("after").to_string();
+
+        // Written after the first read: one older than every row, one newer.
+        record(500, "late.example.");
+        record(4000, "new.example.");
+        wait_for_rows(&router, 7).await;
+
+        // A bound on the pages, so a walk that never ends fails rather than hangs.
+        // A `before` read answers the `after` of the first page of its walk, though rows came
+        // since, and says that more wait past it. The poll keeps its own `after`.
+        let second = page_of(
+            &router,
+            &format!(
+                "/api/queries?limit=2&before={}",
+                first["before"].as_str().expect("before")
+            ),
+        )
+        .await;
+        assert_eq!(second["after"], first["after"], "{second}");
+        assert_eq!(second["caught_up"], false, "{second}");
+
+        let mut before = first["before"].as_str().map(String::from);
+        let mut pages = 0;
+        while let Some(cursor) = before {
+            pages += 1;
+            assert!(pages <= 10, "the walk does not end: {seen:?}");
+            let page = page_of(&router, &format!("/api/queries?limit=2&before={cursor}")).await;
+            seen.extend(names_of(&page));
+            before = page["before"].as_str().map(String::from);
+        }
+        assert_eq!(
+            seen,
+            [
+                "c.example.",
+                "d.example.",
+                "two.example.",
+                "b.example.",
+                "one.example."
+            ]
+        );
+
+        let mut after = after;
+        let mut polled = Vec::new();
+        for _ in 0..10 {
+            let page = page_of(&router, &format!("/api/queries?limit=1&after={after}")).await;
+            polled.extend(names_of(&page));
+            after = page["after"].as_str().expect("after").to_string();
+            if page["caught_up"] == true {
+                break;
+            }
+        }
+        assert_eq!(polled, ["late.example.", "new.example."]);
+        drop(writer);
+    }
+
+    /// With `to` left out, a row of the current second comes in the first read and a later one in
+    /// the poll. A default `to` of the start of this second, or of now, left both out, and the
+    /// poll moved past them for good. Break: `to` of `now_seconds() * 1000` again.
+    #[tokio::test]
+    async fn rows_of_the_current_second_come_with_no_to() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        let log = state.query_log.clone().expect("a query log");
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let record = |at: i64, name: &str| {
+            log.record(state::QueryRow {
+                name: Some(name.to_string()),
+                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+            });
+        };
+        // Now, and two seconds on: a clock of the read that is a second behind still misses one.
+        record(now, "now.example.");
+        record(now + 2_000, "soon.example.");
+        let router = crate::testing::router(state, crate::Door::Socket);
+        wait_for_rows(&router, 4).await;
+
+        let first = page_of(&router, "/api/queries").await;
+        assert_eq!(
+            names_of(&first),
+            [
+                "soon.example.",
+                "now.example.",
+                "two.example.",
+                "one.example."
+            ],
+            "{first}"
+        );
+        record(now + 2_001, "later.example.");
+        wait_for_rows(&router, 5).await;
+        let after = first["after"].as_str().expect("after");
+        let poll = page_of(&router, &format!("/api/queries?after={after}")).await;
+        assert_eq!(names_of(&poll), ["later.example."], "{poll}");
+        assert_eq!(poll["caught_up"], true, "{poll}");
+        drop(writer);
+    }
+
+    /// The six parameters of the query log are optional query parameters in the OpenAPI
+    /// document. A handler that takes a `Result` of its query lost the `in` of them once, and the
+    /// document then listed them as required path parameters. Found by review.
+    #[test]
+    fn the_parameters_of_the_query_log_are_optional_query_parameters() {
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        let parameters = document["paths"]["/api/queries"]["get"]["parameters"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let names: Vec<&str> = parameters
+            .iter()
+            .filter_map(|parameter| parameter["name"].as_str())
+            .collect();
+        assert_eq!(names, ["from", "to", "client", "limit", "before", "after"]);
+        for parameter in &parameters {
+            assert_eq!(parameter["in"], "query", "{parameter}");
+            assert_ne!(parameter["required"], true, "{parameter}");
+        }
+    }
+
+    /// A query that does not read, such as `before` sent twice, is a problem document.
+    #[tokio::test]
+    async fn a_query_that_does_not_read_is_a_problem() {
+        let (_dir, router, _) = served();
+        for path in [
+            "/api/queries?before=v1.2000.2.2&before=v1.1000.1.2",
+            "/api/queries?limit=many",
+        ] {
+            let response = router.clone().oneshot(get(path)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(
+                response.headers()[header::CONTENT_TYPE],
+                "application/problem+json",
+                "{path}"
+            );
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(problem["type"], "/problems/bad-request", "{path}");
+        }
     }
 
     /// A viewer reads the log, and a stranger does not.

@@ -2235,6 +2235,22 @@ names that directory, and the restored server upgrades the log at its start, on 
 upgrade it during the restore instead, run the restore with `TMPDIR` set to a directory on a disk
 with room for about twice the log.
 
+## The query log refuses a cursor
+
+`GET /api/queries` answers 400 with the type `/problems/bad-cursor` where `before` or `after` is
+not a cursor of this server. The `detail` names the parameter. A cursor is text that the server
+writes, such as `v1.1789137428125.99.130`. A changed or cut cursor does not read, and neither does
+a cursor of another kind: the `after` text in `before`, or the other way round. Send back the
+`before` or the `after` of an answer as it came. Where the text is lost, read again with no cursor,
+which gives the newest rows.
+
+A request with both `before` and `after` answers 400 with the type `/problems/bad-request`. Send
+`before` to walk to older rows, or `after` to poll for the rows written since, not both.
+
+After a restore of the query log, a held cursor can read as from another log. The server then
+starts again from the newest rows, and some rows that the console showed come again. Start again
+without a cursor after a restore.
+
 ## The command line refuses
 
 Three commands are refused while the server runs: `restore`, `blocklist import` and `acme
