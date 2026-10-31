@@ -161,7 +161,7 @@ it is `/login/?next=<page>`.
 
 ### The next path
 
-`lib/session/next-path.ts` reads `next` from the address of the login page. It keeps a path of
+`features/session/next-path.ts` reads `next` from the address of the login page. It keeps a path of
 the console and its query string, so a link to a range, a filter or a cache name opens the same
 view after login. It drops the fragment. It refuses another origin, a path that starts with `//`
 or holds a `\`, a path with a `.` or `..` part, and a path outside the page map. A refused `next`
@@ -231,7 +231,7 @@ the login page opens, and after the login the same address opens again.
 - [x] Write `logIn`, `setUp` and `logOut` in `lib/api/session.ts`.
 - [x] Write the session context, which registers the 401 handler on mount and removes it on
       unmount.
-- [x] Write the next path in `lib/session/next-path.ts`.
+- [x] Write the next path in `features/session/next-path.ts`.
 - [x] Write the login form.
 - [x] Write the setup form.
 - [x] Make Log out call `logOut` and open the login page.
@@ -273,12 +273,12 @@ the login page opens, and after the login the same address opens again.
   empty. `logOut` takes a 403 that refuses the forgery token as done.
 - `tests/lib/api/setup.test.ts`: `readSetup` sends `GET /api/setup` and gives the state. It drops
   a `token_usable` that is not a boolean, and refuses a body without a boolean `needed`.
-- `tests/lib/session/setup-view.test.ts`: each answer gives its view, and a failed read gives
+- `tests/features/session/setup-view.test.ts`: each answer gives its view, and a failed read gives
   `unknown`.
 - `tests/lib/session/login-address.test.ts`: the address holds the current path and query string
   in `next`, and has no `next` after a logout. For each page, with and without a query string,
   `next` comes back through `nextPath` as the same page.
-- `tests/lib/session/next-path.test.ts`: `next` keeps a path of the console and its query string,
+- `tests/features/session/next-path.test.ts`: `next` keeps a path of the console and its query string,
   such as `/queries/?range=24h`. It refuses another origin, `//evil.com/?x`, `/queries/../x` and a
   path outside the map.
 - By hand, against a running server: setup, login, a reload, logout, and a 401. Both forms at

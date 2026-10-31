@@ -710,7 +710,7 @@ the zone.
 - `tests/lib/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no
   count. The file name of the download. The link target of `zoneHref`.
   `zoneGone` of a 404, a 400 and another status. `loadMoreCount` is in `paging.test.ts`.
-- `tests/lib/session/next-path.test.ts`: the login returns to a child page such as
+- `tests/features/session/next-path.test.ts`: the login returns to a child page such as
   `/zones/home-arpa/`, and to the old address, which the route of a zone then opens at the new one.
 - `tests/lib/navigation.test.ts`: `findPage("/zones/home-arpa/")` gives Serve and Zones.
   `oldZoneAddress` gives the id of an old address, and `null` for `/zones/zone/` with no `?id=`.

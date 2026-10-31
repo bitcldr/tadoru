@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { navigation } from "../../../lib/navigation.ts"
-import { nextPath } from "../../../lib/session/next-path.ts"
+import { nextPath } from "../../../features/session/next-path.ts"
 
 test("nextPath keeps each page of the console", () => {
   const paths = navigation.flatMap((group) => group.items.map((item) => item.path))
