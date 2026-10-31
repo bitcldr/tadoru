@@ -245,6 +245,12 @@ database that one of them opened keeps such rows. So migration 11 also folds the
 `UPDATE queries SET name = lower(name) WHERE name <> lower(name)`, in the same step as
 `client_group`. Until migration 11 lands, a row of such a database can keep its case.
 
+Before the fold, migration 11 counts the rows whose name is not in lower case. A log with no such
+row, which is every log of a release, is not measured. Otherwise the step needs the lesser of a
+bound per row and twice the live pages, plus the margin of migration 10. With less room free, it
+refuses with the `NoRoom` of migration 10, the log stays at version 10, and the next start tries
+again. The maintainer chose the check on 2026-10-30.
+
 A row of a build before the fold of `write_batch` held the name as the client wrote it, and the
 log now shows it in lower case. The buckets of `stats_domains` that such a build folded keep their
 keys as they are, for
@@ -625,9 +631,14 @@ what it adds too.
 - [x] The cursor in `state`: `Reader::page` with `before`, `after` and `ceiling`, and its property
       test.
 - [x] The cursor in `api`: the parameters, `Query::id`, and the five fields of `Queries`.
-- [ ] Migration 11: `client_group`, filled by `row_for`, cleared by `write_batch` and by the
-      redaction, and counted by `carrying`. `Query::client_group`. And folds the names that builds
-      since migration 10 wrote.
+- [x] Migration 11 in `state`: the column `client_group`, cleared by `write_batch` and by the
+      redaction, and counted by `carrying`. It folds the names that builds since migration 10
+      wrote.
+- [ ] The check of the room that the fold of migration 11 needs, and its `NoRoom`.
+- [ ] `client_group` in `api`: filled by `row_for` and by the row of a dynamic update, and
+      `Query::client_group`.
+- [ ] The note of a restore tells an upgrade that fails in the staging folder from an archive that
+      this build cannot read, with restores of archives at versions 9 and 10.
 - [ ] The filters in `state`: the fragments, the bounded walk over the three indexes, and the check
       of `subtree`.
 - [ ] The filters in `api`: their parsing, `Rcode::parse` in `dns-proto` with a test over every code
@@ -684,6 +695,9 @@ what it adds too.
 - **Migration 11 folds the names since migration 10.** A database at schema 10 that holds a row
   with `WWW.Example.COM.` and one with `www.example.com.`: after migration 11 both read
   `www.example.com.`, and a missing name stays missing. Break: leave out the `UPDATE`.
+- **The fold checks its room.** With one byte less free than it needs, a log at version 10 stays
+  at 10 with its names as they were, and `NoRoom` names the figures. With the room, it folds. A
+  log with no name to fold is not measured. Break: let the check answer `Ok`.
 - **The name filter folds the case.** `name=www.example.com` finds a query for `WWW.Example.COM`,
   and a dynamic update for `Home.Arpa` is found by `name=home.arpa`.
 - **`subtree` keeps to labels.** `name=example.com&subtree=true` finds `www.example.com.` and

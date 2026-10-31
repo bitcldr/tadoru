@@ -53,6 +53,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `chain`       | The alias chain the answer followed, as JSON          |
 | `extended_errors` | The Extended DNS Error codes sent, from phase 07  |
 | `kind`        | `query`, or `update` for a dynamic update, from phase 09 |
+| `client_group` | The group of the client, by its name, subject to the same as `client`, from phase 10 |
 
 `elapsed_us` runs from the moment the transport handed the query over to the
 moment the answer was written. That is what this server can see. The time on
@@ -65,7 +66,13 @@ twice, also after a prune that removed every row. Migration 10 copied the table 
 each old row under its old rowid and its `name` in lower case. `write_batch` folds the `name` of
 every row it writes the same way: the ASCII letters alone (RFC 4343), as SQLite `lower` does. A row
 that a build between migration 10 and that fold wrote keeps its case until migration 11 folds it
-(`10-web-console/06-query-log.md`, "Names in lower case"). The folding of `13-stats.md` and the cursor of `10-web-console/06-query-log.md` stand on it.
+in place (`10-web-console/06-query-log.md`, "Names in lower case"). The folding of `13-stats.md`
+and the cursor of `10-web-console/06-query-log.md` stand on it.
+
+`client_group` names the group whose policy the client ran under, for every query, where
+`block_group` names it for a blocked query alone. Migration 11 added it, so a row from before has
+none. It holds the name of the group, as `client_name` holds the name of the client, so a row
+keeps a group that was renamed or removed later.
 
 The last five are empty until phase 04 and the columns exist now. Adding a
 column later is a migration; having the shape right from the start is free.
