@@ -240,6 +240,16 @@ impl<'a> Naptr<'a> {
         }
     }
 
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        // The two numbers, then each string after its length byte, then the replacement.
+        4 + 3
+            + self.flags.len()
+            + self.services.len()
+            + self.regexp.len()
+            + self.replacement.wire_len()
+    }
+
     /// The wire form, with the replacement in full. RFC 3403 section 4.1 forbids compressing it.
     pub(crate) fn write(
         &self,
@@ -529,6 +539,11 @@ impl<'a> Caa<'a> {
         }
     }
 
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        2 + self.tag.len() + self.value.len()
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         out.push(self.flags);
         // `Caa::new` and the reader hold the tag to 255 bytes, so its length fits one byte.
@@ -729,6 +744,11 @@ impl<'a> Tlsa<'a> {
         }
     }
 
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        3 + self.data.len()
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&[self.usage, self.selector, self.matching]);
         out.extend_from_slice(&self.data);
@@ -803,6 +823,11 @@ impl<'a> Sshfp<'a> {
             fingerprint: Cow::Owned(self.fingerprint.into_owned()),
             ..self
         }
+    }
+
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        2 + self.fingerprint.len()
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
@@ -909,6 +934,11 @@ impl<'a> Uri<'a> {
             target: Cow::Owned(self.target.into_owned()),
             ..self
         }
+    }
+
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        4 + self.target.len()
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {

@@ -281,6 +281,11 @@ impl<'a> Dnskey<'a> {
         ))
     }
 
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        4 + self.public_key.len()
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.flags.0.to_be_bytes());
         out.push(self.protocol);
@@ -401,6 +406,12 @@ impl<'a> Rrsig<'a> {
         }
     }
 
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        // The fixed fields: type covered, algorithm, labels, original TTL, the two times, key tag.
+        18 + self.signer_name.wire_len() + self.signature.len()
+    }
+
     /// The payload, with the Signer's Name written in full and no offset recorded for it. RFC 4034
     /// section 3.1.7 forbids a sender to compress it, and RFC 3597 section 4 forbids a pointer into
     /// a type a receiver can hold opaque.
@@ -483,6 +494,11 @@ impl<'a> Ds<'a> {
             digest: Cow::Owned(self.digest.into_owned()),
             ..self
         }
+    }
+
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        4 + self.digest.len()
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {

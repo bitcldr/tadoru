@@ -172,6 +172,26 @@ impl<'a> SvcParam<'a> {
         }
     }
 
+    /// The octets of [`SvcParam::value`], counted without building it. Each sum saturates, so a
+    /// list of identifiers that one slice holds many times cannot wrap the count.
+    fn value_len(&self) -> usize {
+        match self {
+            Self::Alpn(ids) => ids.iter().fold(0usize, |sum, id| {
+                sum.saturating_add(1).saturating_add(id.len())
+            }),
+            Self::Port(_) => 2,
+            Self::Ipv4Hint(addresses) => addresses.len().saturating_mul(4),
+            Self::Ipv6Hint(addresses) => addresses.len().saturating_mul(16),
+            Self::DohPath(path) => path.len(),
+            Self::Unknown { value, .. } => value.len(),
+        }
+    }
+
+    /// The octets of the parameter on the wire: the key, the length and the value.
+    fn wire_len(&self) -> usize {
+        self.value_len().saturating_add(4)
+    }
+
     /// The value on the wire, without the key and the length.
     fn value(&self) -> Cow<'_, [u8]> {
         match self {
@@ -215,7 +235,7 @@ impl<'a> SvcParam<'a> {
                 untyped_fits(*key, value)
             }
         };
-        if !fits || u16::try_from(self.value().len()).is_err() {
+        if !fits || u16::try_from(self.value_len()).is_err() {
             return Err(SvcbError::Value { key });
         }
         Ok(())
@@ -267,6 +287,19 @@ fn untyped_fits(key: u16, value: &[u8]) -> bool {
 ///
 /// Self-consistency is a rule of ServiceMode (section 2.4.3). A record in AliasMode, priority 0,
 /// is exempt, because a client ignores its keys (section 2.4.2).
+/// `start` and each of `lens` added, where the sum stays inside the 65,535 octets of RDLENGTH.
+/// `None` as soon as it passes them, or where an addition would wrap, as it can on a 32-bit
+/// target, where many values that borrow one large slice add up past `usize::MAX`. It stops at the
+/// first length past the bound, so the work is bounded too.
+fn bounded_len(start: usize, lens: impl IntoIterator<Item = usize>) -> Option<usize> {
+    let most = usize::from(u16::MAX);
+    let mut sum = start;
+    for len in lens {
+        sum = sum.checked_add(len).filter(|&sum| sum <= most)?;
+    }
+    (sum <= most).then_some(sum)
+}
+
 fn consistent(priority: u16, params: &[SvcParam<'_>]) -> Result<(), SvcbError> {
     if priority == 0 {
         return Ok(());
@@ -322,22 +355,15 @@ impl<'a> ServiceBinding<'a> {
             param.check()?;
         }
         consistent(priority, &params)?;
-        let built = Self {
+        let lens = params.iter().map(SvcParam::wire_len);
+        if bounded_len(2 + target.wire_len(), lens).is_none() {
+            return Err(SvcbError::TooLong);
+        }
+        Ok(Self {
             priority,
             target,
             params,
-        };
-        let length = 2
-            + built.target.wire_len()
-            + built
-                .params
-                .iter()
-                .map(|param| 4 + param.value().len())
-                .sum::<usize>();
-        if length > usize::from(u16::MAX) {
-            return Err(SvcbError::TooLong);
-        }
-        Ok(built)
+        })
     }
 
     /// Read the RDATA of an SVCB or HTTPS record: `data` is the payload and nothing around it.
@@ -387,6 +413,17 @@ impl<'a> ServiceBinding<'a> {
             target,
             params,
         })
+    }
+
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        // `new` and `parse` hold the whole to 65,535 octets, so the sum saturates only for a value
+        // that no constructor makes.
+        self.params
+            .iter()
+            .fold(2 + self.target.wire_len(), |sum, param| {
+                sum.saturating_add(param.wire_len())
+            })
     }
 
     /// Append the RDATA: the priority, the target in full, then each parameter in key order.
@@ -791,6 +828,68 @@ mod tests {
 
     fn joined(parts: &[&[u8]]) -> Vec<u8> {
         parts.concat()
+    }
+
+    /// The sum of the lengths stays inside 65,535, and stops at the first part past it, or at an
+    /// addition that wraps. On this 64-bit host the wrap comes from a part of `usize::MAX`; on a
+    /// 32-bit target many values that borrow one large slice reach it (review R-AX-001).
+    #[test]
+    fn the_length_of_a_binding_is_bounded_and_never_wraps() {
+        assert_eq!(bounded_len(2, [100, 200]), Some(302));
+        assert_eq!(bounded_len(2, [65_533]), Some(65_535));
+        assert_eq!(bounded_len(2, [65_534]), None);
+        assert_eq!(bounded_len(2, [65_000, 600]), None);
+        assert_eq!(bounded_len(10, [usize::MAX, 1]), None);
+        assert_eq!(bounded_len(65_536, []), None);
+    }
+
+    /// Many distinct keys, each with a value of 65,000 octets that borrows one slice, are refused
+    /// as too long. The control is one such value with no other, which fits.
+    #[test]
+    fn many_large_values_are_refused_as_too_long() {
+        let value = vec![0u8; 65_000];
+        let params = |keys: core::ops::RangeInclusive<u16>| {
+            keys.map(|key| SvcParam::Unknown {
+                key,
+                value: Cow::Borrowed(&value[..]),
+            })
+            .collect::<Vec<_>>()
+        };
+        let many = ServiceBinding::new(1, Name::root(), params(10..=40));
+        assert!(matches!(many, Err(SvcbError::TooLong)), "{:?}", many.err());
+        assert!(ServiceBinding::new(1, Name::root(), params(10..=10)).is_ok());
+    }
+
+    /// The length of each kind of value, counted without building it, by hand: two identifiers of
+    /// 2 and 3 octets take 7, a port 2, two IPv4 hints 8, one IPv6 hint 16, a path its octets,
+    /// and an unknown value its octets. Each is the length of the value that `write` builds.
+    #[test]
+    fn the_length_of_each_value_is_counted_without_building_it() {
+        let params = [
+            (
+                SvcParam::Alpn(vec![Cow::Borrowed(&b"h2"[..]), Cow::Borrowed(&b"dot"[..])]),
+                7,
+            ),
+            (SvcParam::Port(853), 2),
+            (
+                SvcParam::Ipv4Hint(vec![Ipv4Addr::LOCALHOST, Ipv4Addr::BROADCAST]),
+                8,
+            ),
+            (SvcParam::Ipv6Hint(vec![Ipv6Addr::LOCALHOST]), 16),
+            (SvcParam::DohPath(Cow::Borrowed("/dns-query{?dns}")), 16),
+            (
+                SvcParam::Unknown {
+                    key: 9,
+                    value: Cow::Borrowed(&b"abc"[..]),
+                },
+                3,
+            ),
+        ];
+        for (param, len) in params {
+            assert_eq!(param.value_len(), len, "{param:?}");
+            assert_eq!(param.value().len(), len, "{param:?}");
+            assert_eq!(param.wire_len(), len + 4, "{param:?}");
+        }
     }
 
     /// The vectors of RFC 9460 Appendix D, each with its presentation form, its octets, and the

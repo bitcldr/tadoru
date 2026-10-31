@@ -1294,6 +1294,72 @@ mod tests {
         }
     }
 
+    /// `RData::wire_len` and `Record::wire_len` are the octets that `write` appends, for one
+    /// payload of every type a zone holds, and for the DNSSEC and mail types from hand-written wire
+    /// forms, whose length is the length of the bytes they read from.
+    #[test]
+    fn the_length_in_full_is_what_the_writer_writes() {
+        let owner = Name::from_text("host.example.test.").unwrap();
+        let mut payloads = Vec::new();
+        for (rtype, label, text) in SAMPLES {
+            let rdata = RData::from_text(rtype, &words(text), &origin())
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            let mut wire = Vec::new();
+            rdata.write(&mut wire);
+            payloads.push((label, rdata, wire.len()));
+        }
+        let name = b"\x07example\x03com\x00";
+        let signer = [
+            &b"\x00\x01\x08\x02\x00\x00\x0e\x10\x65\x00\x00\x00\x64\x00\x00\x00\x30\x39"[..],
+            name,
+            b"sig!",
+        ];
+        let hash = [0x11u8; 20];
+        let nsec3 = [
+            &b"\x01\x00\x00\x0a\x02\xab\xcd\x14"[..],
+            &hash,
+            b"\x00\x01\x40",
+        ];
+        let wire: [(RecordType, &str, Vec<u8>); 7] = [
+            (RecordType::MB, "mb", name.to_vec()),
+            (RecordType::MINFO, "minfo", [&name[..], name].concat()),
+            (
+                RecordType::DNSKEY,
+                "dnskey",
+                b"\x01\x01\x03\x08\x01\x02\x03".to_vec(),
+            ),
+            (RecordType::RRSIG, "rrsig", signer.concat()),
+            (
+                RecordType::NSEC,
+                "nsec",
+                [&name[..], b"\x00\x01\x40"].concat(),
+            ),
+            (RecordType::NSEC3, "nsec3", nsec3.concat()),
+            (
+                RecordType::NSEC3PARAM,
+                "nsec3param",
+                b"\x01\x00\x00\x0a\x02\xab\xcd".to_vec(),
+            ),
+        ];
+        for (rtype, label, bytes) in &wire {
+            let rdata = RData::parse(bytes, *rtype, 0..bytes.len())
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            payloads.push((label, rdata.into_owned(), bytes.len()));
+        }
+        for (label, rdata, len) in payloads {
+            let mut written = Vec::new();
+            rdata.write(&mut written);
+            assert_eq!(written.len(), len, "{label}");
+            assert_eq!(rdata.wire_len(), len, "{label}");
+            let record = Record::new(owner.clone(), Class::IN, Ttl::ZERO, rdata);
+            let mut whole = Vec::new();
+            record.write(&mut whole).unwrap();
+            // The owner is 19 octets, then TYPE, CLASS, TTL and RDLENGTH.
+            assert_eq!(record.wire_len(), 19 + 10 + len, "{label}");
+            assert_eq!(whole.len(), record.wire_len(), "{label}");
+        }
+    }
+
     /// A URI reads its target quoted or bare, of any length the record holds, and refuses an empty
     /// one in both forms (RFC 7553 section 4.4).
     #[test]

@@ -279,6 +279,13 @@ impl<'a> Nsec3<'a> {
         }
     }
 
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        6 + self.salt.len()
+            + self.next_hashed_owner_name.len()
+            + self.type_bit_maps.as_bytes().len()
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&[self.hash_algorithm.0, self.flags]);
         out.extend_from_slice(&self.iterations.to_be_bytes());
@@ -404,6 +411,11 @@ impl<'a> Nsec3Param<'a> {
             salt: Cow::Owned(self.salt.into_owned()),
             ..self
         }
+    }
+
+    /// The octets that [`Self::write`] appends: the length of the data with every name in full.
+    pub(crate) fn wire_len(&self) -> usize {
+        5 + self.salt.len()
     }
 
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
