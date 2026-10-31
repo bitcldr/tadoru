@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test"
 
 import { clearColumn, readQueries } from "../../../lib/api/queries.ts"
 import * as session from "../../../lib/session/store.ts"
-import { heldFetch, json, stubFetch } from "../../helpers.ts"
+import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const FROM = 1789134000000
 const TO = 1789137600000
@@ -57,11 +57,10 @@ test("readQueries with no parameter sends the bare path", async () => {
 })
 
 test("readQueries passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readQueries({ from: FROM }, controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("readQueries gives the problem of a 400", async () => {
