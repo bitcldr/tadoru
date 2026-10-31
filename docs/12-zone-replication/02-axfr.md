@@ -635,20 +635,24 @@ messages and octets that it decides. The memory of a reader follows both the rec
 octets: a pointer of two octets on the wire reads as a name of up to 255.
 
 In the mode `Ixfr`, the form comes from the first records of the answer. Z is the serial of its
-first SOA, and C the serial of the mode:
+first SOA, and C the serial of the mode. The first row that matches decides:
 
 | The answer, after its first SOA                                      | Form                                    |
 | -------------------------------------------------------------------- | --------------------------------------- |
 | Nothing, and Z equals C or C is ahead of Z                           | `Current`                               |
 | Nothing, Z is ahead of C or 2^31 away, over UDP                      | `OverTcp`                               |
 | Nothing in the first message, Z is ahead of C or 2^31 away, over TCP | The answer goes on, in the next message |
-| The same SOA as the first record                                     | `Whole`: a zone of one SOA              |
-| A record that is not an SOA of the apex                              | `Whole`, with the checks below          |
-| An SOA of the apex with the serial C                                 | The incremental form of `03-ixfr.md`    |
+| The same SOA as the first record, in full                            | `Whole`: a zone of one SOA              |
+| An SOA of the apex with the serial C                                 | `Sequence` here. `03-ixfr.md` makes it the incremental form |
 | Another SOA of the apex                                              | `Sequence`                              |
+| A record that is not an SOA of the apex                              | `Whole`, with the checks below, whatever Z and C are |
+
+An SOA below the apex is `SoaMismatch` before any row, by the check of its shape.
 
 `is_ahead` moves from `zone` to `dns-proto` in the task of the reader, because the reader compares
-serials. `zone::is_ahead` stays as a re-export, so one rule of RFC 1982 exists.
+serials. `dns_proto::is_ahead` lands with the reader. `zone::is_ahead` becomes a re-export of it
+once `01-serial-witness.md` lands, because that work holds the file of `zone::is_ahead` now. Then
+one rule of RFC 1982 exists.
 
 The checks, each a variant of `TransferError`, run in this order for each message. The first that
 fails ends the answer.
@@ -660,22 +664,23 @@ fails ends the answer.
 | 3     | QR is 1, OPCODE is 0                                                                    | `NotAnAnswer`   |
 | 4     | The ID is the ID of the query                                                           | `WrongId`       |
 | 5     | RCODE is NOERROR. Else the answer ends with that code                                   | `Rcode(Rcode)`  |
-| 6     | The first message holds one question: the apex in any case, class IN, and the type of the mode. A later one holds none or that one | `Question` |
-| 7     | The authority section is empty                                                          | `Authority`     |
-| 8     | The first message holds a record: else `FirstNotSoa`. A later one holds a record in its answer section | `Empty` |
-| 9     | For each answer record in order: no record follows the end in its message               | `AfterEnd`      |
-| 10    | The first record is the SOA of the apex, of class IN                                    | `FirstNotSoa`   |
-| 11    | Each other record has class IN                                                          | `Class`         |
-| 12    | Each other owner is the apex or a name below it                                         | `OutOfZone`     |
-| 13    | Each other record has a type that holds data: not 0, 65535, OPT, or 128 to 255 (RFC 6895 section 3.1) | `NotData` |
-| 14    | An SOA record is at the apex                                                            | `SoaMismatch`   |
-| 15    | The records received stay inside the limit, each one counted as it passes 9 to 14       | `TooLarge`      |
-| 16    | In the mode `Ixfr`, the answer takes one form of the table above                        | `Sequence`      |
-| 17    | The SOA of the apex that comes next ends the answer, and equals the first in full: owner, class, TTL and data | `SoaMismatch` |
-| 18    | Over UDP, the one message holds the whole answer                                        | `Unfinished`    |
-| 19    | The stream does not end before the answer is whole: `finish`                            | `Unfinished`    |
+| 6     | In the mode `Ixfr` over UDP, TC is 0. Else the caller asks again over TCP. Over TCP, TC means nothing | `Truncated` |
+| 7     | The first message holds one question: the apex in any case, class IN, and the type of the mode. A later one holds none or that one | `Question` |
+| 8     | The authority section is empty                                                          | `Authority`     |
+| 9     | The first message holds a record: else `FirstNotSoa`. A later one holds a record in its answer section | `Empty` |
+| 10    | For each answer record in order: no record follows the end in its message               | `AfterEnd`      |
+| 11    | The first record is the SOA of the apex, of class IN                                    | `FirstNotSoa`   |
+| 12    | Each other record has class IN                                                          | `Class`         |
+| 13    | Each other owner is the apex or a name below it                                         | `OutOfZone`     |
+| 14    | Each other record has a type that holds data: not 0, 65535, OPT, or 128 to 255 (RFC 6895 section 3.1) | `NotData` |
+| 15    | An SOA record is at the apex                                                            | `SoaMismatch`   |
+| 16    | The records received stay inside the limit, each one counted as it passes 10 to 15      | `TooLarge`      |
+| 17    | In the mode `Ixfr`, the answer takes one form of the table above                        | `Sequence`      |
+| 18    | The SOA of the apex that comes next ends the answer, and equals the first in full: owner, class, TTL and data | `SoaMismatch` |
+| 19    | Over UDP, the one message holds the whole answer                                        | `Unfinished`    |
+| 20    | The stream does not end before the answer is whole: `finish`                            | `Unfinished`    |
 
-The types 251 to 255 (IXFR, AXFR, MAILB, MAILA and ANY) never reach row 13: the reader of a
+The types 251 to 255 (IXFR, AXFR, MAILB, MAILA and ANY) never reach row 14: the reader of a
 message refuses a question type as a record, so they fail at row 2. TSIG (250) and the rest of 128
 to 255 reach it.
 
@@ -691,7 +696,9 @@ its ID, and a message of that ID after the end is the transport's to refuse.
 
 What the reader leaves alone:
 
-- The TC bit and the AA bit. A client does not read them (RFC 5936 sections 2 and 2.2.1).
+- The AA bit, and the TC bit over TCP. A client does not read them (RFC 5936 sections 2 and
+  2.2.1). Over UDP, TC set means the answer did not fit, so the reader gives `Truncated` and the
+  caller asks again over TCP.
 - The additional section: an OPT record, and any record that a later feature reads. `05-tsig.md`
   checks a TSIG record there.
 - A duplicate record, which it drops. Two records are one where their owner, type, class and data
@@ -951,11 +958,14 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       first copy stays, with the lowest TTL of its copies. The TTL of a set waits for
       `09-secondary-zone-types.md`.
       - Tests: a copy in another case, and two TTLs in each order.
-- [ ] `dns-proto`: the mode `Ixfr` of the reader, with `Transferred::Current` and `OverTcp`, and
-      `is_ahead` in `dns-proto` (ADR-196). `zone` re-exports it once `01-serial-witness.md` lands.
+- [x] `dns-proto`: the mode `Ixfr` of the reader, with `Transferred::Current` and `OverTcp`, and
+      `is_ahead` in `dns-proto` (ADR-196).
       - The table of forms, with the rules at 2^31.
       - Tests: a lone SOA at C, behind C, ahead of C and 2^31 from C, over TCP and over UDP. An SOA
-        of the apex as the second record. A whole zone at C.
+        of the apex as the second record. A whole zone at C. TC over UDP is `Truncated`, and over
+        TCP it reads.
+- [ ] `zone`: `is_ahead` becomes a re-export of `dns_proto::is_ahead` (needs the zone work of
+      `01-serial-witness.md` landed).
 - [ ] `dns-proto`: the fuzz target `transfer_pack` and the property test.
       - `transfer_pack`: each message reads as a message, holds the records in their order, and
         stays inside 65,535 octets. Each message is what `Message::write` writes for its parts.
