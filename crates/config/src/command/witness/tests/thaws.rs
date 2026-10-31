@@ -358,3 +358,80 @@ fn a_plain_thaw_past_the_bound_names_the_bound() {
     thaw(&manager, "lab-test", NOW + 30, true).unwrap();
     assert_eq!(served(&live, "lab-test").0, 1101);
 }
+
+/// A thaw sent by `submit`, as any path can send a command, whose files are behind the row, is
+/// refused by the serve gate of its generation before its stage, its rows and its frame (W10-004).
+/// `example.test` waits frozen at 2 behind its row, and the thaw keeps its files at 2: its record
+/// holds, so `check_thaw` passes, and the gate refuses the move. Nothing runs, nothing is written,
+/// and the zone stays frozen. The control: the same thaw of a zone at its row lands.
+#[test]
+fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
+    for behind in [true, false] {
+        let (dir, manager, live) = match behind {
+            true => super::waits::example_waiting(true),
+            false => {
+                let (dir, manager, _live) = serving();
+                manager
+                    .submit_update(command("u1", add("a", 1)), 200)
+                    .unwrap();
+                freeze(&manager, "example-test", 250);
+                drop(manager);
+                let (manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
+                replayed.unwrap();
+                (dir, manager, live)
+            }
+        };
+        let id = super::waits::example();
+        let frames = frames_of(&dir, "example-test");
+        let (zone::journal::Kind::Freeze, head, _) = frames[frames.len() - 1] else {
+            panic!("{frames:?}");
+        };
+        let rows = manager_rows(&manager);
+        let running = manager.generations.current().unwrap();
+        let command_id = crate::command::tests::id("raw-thaw");
+        let thaw = crate::generation::ThawRecord {
+            zone: id.as_str().to_owned(),
+            sequence: u64::try_from(frames.len()).unwrap() + 1,
+            serial_before: head,
+            serial_after: head,
+            time: u64::try_from(NOW + 120).unwrap(),
+            command: crate::command::updates::command_digest(&command_id),
+            bumped_from: None,
+        };
+        let submitted = manager.submit(
+            crate::command::Command {
+                id: command_id,
+                origin: crate::command::tests::by_hand(),
+                revision: None,
+                payload: Payload::Thaw {
+                    zone: id.clone(),
+                    files: Vec::new(),
+                    thaw,
+                },
+            },
+            NOW + 120,
+        );
+        match behind {
+            true => {
+                let refusal = submitted.unwrap_err().to_string();
+                assert!(
+                    refusal.contains("the serial of the thaw does not move past it")
+                        && refusal.contains("--serial-bump"),
+                    "{refusal}"
+                );
+                assert_eq!(manager.generations.current().unwrap(), running);
+                assert_eq!(manager_rows(&manager), rows);
+                assert_eq!(frames_of(&dir, "example-test"), frames);
+                assert!(stop_in(&live, "example-test").unwrap().is_some());
+            }
+            false => {
+                submitted.unwrap();
+                assert_eq!(stop_in(&live, "example-test"), Some(None));
+                assert_eq!(
+                    frames_of(&dir, "example-test").last().map(|frame| frame.0),
+                    Some(zone::journal::Kind::Thaw)
+                );
+            }
+        }
+    }
+}

@@ -24,7 +24,7 @@ pub(in crate::command) enum WaitKind {
     /// Its serial moves past its row by a `SerialMove`, which the queue runs.
     Move,
     /// It is frozen, and a freeze holds every writer: `tadoru zone thaw --serial-bump` moves it
-    /// (task 10). No move is queued.
+    /// in the frame of the thaw, whose generation ends the wait (task 10e). No move is queued.
     Frozen,
     /// Its move waits for the result of a change of records that the zone owes (ADR-095 Decision
     /// 6), the command where it is known. The settle of that result wakes it (W8-003).

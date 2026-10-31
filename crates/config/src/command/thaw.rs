@@ -848,9 +848,6 @@ impl ConfigManager {
                         header_base,
                     },
                 );
-                // A move of the serial that waited for this thaw runs at the next turn of the
-                // queue, while the publish of the thaw keeps the zone stopped (R-W8A-007).
-                self.wake_thawed_move(zone);
             }
             Err(problem) => {
                 *self

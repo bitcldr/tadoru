@@ -1692,12 +1692,13 @@ sees. Its line says so with "(ADR-194)".
         that cannot be made, because the zone does not read or another check stops it, turns its
         wait into a stop that lasts until the process ends, so no later publish serves the zone
         unjudged. The repair of a missing journal skips only the stop of the wait itself. The
-        thaw wakes its move in `finish_thaw`, once its frame is in the journal. A row that a start
-        left for a start, a command that it could not tell and a row that does not read never
-        settle in the process, so the move stops the zone with the reason of `owed_barrier`. A
-        wake after a generation queues the move, which then meets the head that the generation
-        left unsettled for the zone that owed a result, as every writer of its journal does, and
-        stops the zone until a start (ADR-095 Decision 6).
+        thaw wakes its move in `finish_thaw`, once its frame is in the journal. Task 10e replaced
+        that wake: the thaw moves past the row in its own frame, and its generation ends the
+        wait. A row that a start left for a start, a command that it could not tell and a row
+        that does not read never settle in the process, so the move stops the zone with the
+        reason of `owed_barrier`. A wake after a generation queues the move, which then meets
+        the head that the generation left unsettled for the zone that owed a result, as every
+        writer of its journal does, and stops the zone until a start (ADR-095 Decision 6).
 - [x] 8d. `config`: the write of a move.
       - The plan, the row of the ledger, the first journal of a zone that has none, the encode of
         the group, its append, the row of the witness, the publish and the finish of the ledger, in
@@ -1972,15 +1973,16 @@ sees. Its line says so with "(ADR-194)".
       - What it built. `rollback_serials` gives each stop beside the notes, and `NextSet` carries
         it as `put_back_stops` into `judge` and `judge_generation`. The gate judges such a zone
         where it waits for a move. A wait `Frozen`, `Owed` or `Failed` keeps its own reason and way
-        out, which a restart does not change (R-W10-004). A zone that another stop of the process, a fenced row, a row past the
-        bound, a frozen bound or a judgment of `Stop` holds keeps that stop, and only else does
-        the rollback's stop go in. `hold_generation_gate` never writes over a stop that the
-        process holds. The texts of a text that cannot take its serial are one helper,
-        `unmoved_why`, which the refusal of an edit and the stop of a rollback share. The tests
-        build a serial that the apex holds and never served with a zone turned off at it, which
-        counts as the stopped zone of phase 09 does. So each stop is the stop of fail closed that
-        the plan accepted (D9). The restart advice goes into the two new reasons alone: a restart
-        does not lift the frozen bound, and the stops of task 9d keep their words.
+        out, which a restart does not change (R-W10-004). A zone that another stop of the
+        process, a fenced row, a row past the bound, a frozen bound or a judgment of `Stop` holds
+        keeps that stop, and only else does the rollback's stop go in. `hold_generation_gate`
+        never writes over a stop that the process holds. The texts of a text that cannot take its
+        serial are one helper, `unmoved_why`, which the refusal of an edit and the stop of a
+        rollback share. The tests build a serial that the apex holds and never served with a zone
+        turned off at it, which counts as the stopped zone of phase 09 does. So each stop is the
+        stop of fail closed that the plan accepted (D9). The restart advice goes into the two new
+        reasons alone: a restart does not lift the frozen bound, and the stops of task 9d keep
+        their words.
 - [x] 10d. `config`: a thaw judges against the row and moves in its one frame.
       - The target from `Witnessed::thaw_to` before the record of the thaw. A plain thaw that needs
         a move is refused with the bump and its serial, and `--serial-bump` moves with no record
@@ -2009,10 +2011,17 @@ sees. Its line says so with "(ADR-194)".
         meets the refusal of phase 09 (R-W102-002). Until task 10e the gate passes over a zone
         that waits frozen, so after the bump of such a zone its wait is lifted by the queue, with
         no frame. The test of W10-004 needs that wait judged, so it lands with 10e.
-- [ ] 10e. `config`: the thaw of a zone that waits frozen ends its wait, and the wake of task 8c
+- [x] 10e. `config`: the thaw of a zone that waits frozen ends its wait, and the wake of task 8c
       goes (W10-008).
       - Tests: a bump of a stopped frozen zone with no edit serves again, with no `SerialMove`. A
         plain thaw with an edit ahead of the row ends the wait.
+      - What it built. `judge_generation` judges a zone that waits `Frozen` in the generation of
+        its own thaw, and `gate.ended` drops the wait where the thaw serves. `wake_thawed_move`
+        and its call in `finish_thaw` are gone, so a thaw is never followed by a `SerialMove`
+        that it did not ask for. A wait `Frozen` outlives a thaw only where another stop holds
+        the zone. The test of R-W8A-007 is now the pair of a bump with no edit and of a plain
+        thaw with an edit ahead of the row. The test of W10-004 sends a thaw by `submit` whose
+        record holds and whose files are behind the row: the gate refuses it before the stage.
 - [ ] 10f. `config`: the edges and the crashes of a thaw, and the checkpoint.
       - Tests: a frozen zone raised to H plus 2^31 - 2 thaws in one frame to H plus 2^31 - 1. The
         next start replays it, and the journal holds no frame between the freeze and the thaw. A

@@ -373,35 +373,42 @@ fn a_move_after_a_generation_reads_its_zone_again() {
     }
 }
 
-/// A frozen zone behind its row serves past its row once a thaw with `--serial-bump` lands: the
-/// queue lifts its wait at its next run, and the zone serves past its row (R-W8A-007). The control:
-/// before the thaw the queue takes nothing.
+/// A plain thaw of a frozen zone behind its row, with an edit ahead of the row, serves the edit:
+/// its generation ends the wait, and no `SerialMove` follows (task 10e). The control: an edit
+/// behind the row is refused with the bump, and the zone stays stopped.
 #[test]
-fn a_thawed_zone_moves_past_its_row() {
-    let (dir, manager, live) = example_waiting(true);
-    assert_eq!(manager.run_serial_moves(NOW + 110), []);
-    let ahead = {
-        let rows = manager.witness_lock();
-        rows.as_ref()
-            .unwrap()
-            .rows
-            .get(&wire("example.test"))
-            .unwrap()
-            .serial
-    };
-    manager
-        .thaw(
-            &super::waits::example(),
-            crate::command::tests::id("thaw-1"),
-            crate::command::tests::by_hand(),
-            NOW + 120,
-            crate::command::ThawSerial::Bump,
+fn a_plain_thaw_with_an_edit_ahead_of_the_row_ends_the_wait() {
+    for ahead in [true, false] {
+        let (dir, manager, live) = example_waiting(true);
+        let witness = {
+            let rows = manager.witness_lock();
+            rows.as_ref()
+                .unwrap()
+                .rows
+                .get(&wire("example.test"))
+                .unwrap()
+                .serial
+        };
+        let serial = if ahead { witness + 3 } else { witness - 1 };
+        std::fs::write(
+            dir.path().join("config/zones/example-test/records.zone"),
+            super::generation::records_at("example.test", serial, 9),
         )
         .unwrap();
-    let moved = manager.run_serial_moves(NOW + 150);
-    // The bump wrote the serial past the row in its frame, so the move lifts the wait with none.
-    assert!(matches!(moved[0].1, MoveOutcome::Lifted), "{moved:?}");
-    assert_eq!(stop_in(&live, "example-test"), Some(None));
-    assert_eq!(served(&live, "example-test").0, ahead + 1);
-    drop((manager, dir));
+        let thawed = super::thaws::thaw(&manager, "example-test", NOW + 120, false);
+        match ahead {
+            true => {
+                thawed.unwrap();
+                assert_eq!(stop_in(&live, "example-test"), Some(None));
+                assert_eq!(served(&live, "example-test").0, witness + 3);
+                assert!(manager.witness_wait_of(&super::waits::example()).is_none());
+                assert_eq!(manager.run_serial_moves(NOW + 150), []);
+            }
+            false => {
+                let refusal = thawed.unwrap_err().to_string();
+                assert!(refusal.contains("--serial-bump"), "{refusal}");
+                assert!(stop_in(&live, "example-test").unwrap().is_some());
+            }
+        }
+    }
 }
