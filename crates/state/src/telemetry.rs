@@ -2610,6 +2610,19 @@ fn wal_len(path: &Path) -> Result<u64, StoreError> {
     }
 }
 
+/// Runs `sql` on the older log under `state_root`, such as a trigger or a column that its next
+/// step finds in its way. For the tests of what a restore says of an upgrade that fails.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[allow(
+    clippy::expect_used,
+    reason = "a fixture of the tests, which fail loudly"
+)]
+pub fn alter_log(state_root: &Path, sql: &str) {
+    Connection::open(state_root.join(FILE))
+        .and_then(|connection| connection.execute_batch(sql))
+        .expect("the statement runs");
+}
+
 /// Holds a read of the older log under `state_root`, so the checkpoint of a later open cannot cut
 /// its write-ahead log. For the tests of a restore that finds frames left in the staged log.
 #[cfg(all(debug_assertions, feature = "test-support"))]

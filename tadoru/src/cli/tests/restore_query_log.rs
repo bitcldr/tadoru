@@ -1,9 +1,89 @@
-//! What a restore does when the probe of the staged query log leaves frames in its write-ahead
-//! log (`10-web-console/06-query-log.md`). The check runs on the staged copy, as the restore runs it.
+//! What a restore says of the query log of an archive from an older build, at versions 9 and 10
+//! (`10-web-console/06-query-log.md`). The check runs on the staged copy, as the restore runs it.
 
-use state::telemetry::gate;
+use state::telemetry::gate::{self, Reported, Room};
 
 use super::*;
+
+/// A staged state root holding a query log at `version` with some rows.
+fn staged_at(version: usize) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    state::telemetry::write_old_log(dir.path(), version, 50);
+    dir
+}
+
+/// An archive at 9 or at 10 with no room in the staging folder is not called unreadable: the note
+/// names the staging folder and the room, the file stays at its version, and the same files with
+/// room upgrade and give no note. Break: send `NoRoom` to the arm of a file this build cannot read,
+/// and the note says the file is not one this build can read.
+#[test]
+fn an_archive_at_9_or_10_with_no_room_says_what_the_upgrade_needs() {
+    for version in [9, 10] {
+        let dir = staged_at(version);
+        {
+            let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+            let note = query_log_warning(dir.path()).unwrap().expect("a note");
+            assert!(
+                note.contains("its upgrade rewrites it"),
+                "{version}: {note}"
+            );
+            assert!(
+                note.contains("and had 0 in the staging directory"),
+                "{version}: {note}"
+            );
+            assert!(
+                note.contains(&dir.path().canonicalize().unwrap().display().to_string())
+                    || note.contains(&dir.path().display().to_string()),
+                "{version}: {note}"
+            );
+            assert!(!note.contains("copies it once"), "{note}");
+            assert!(!note.contains("not one this build can read"), "{note}");
+        }
+        assert_eq!(gate::version(dir.path()).unwrap(), version as u32);
+
+        let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
+        assert_eq!(query_log_warning(dir.path()).unwrap(), None, "{version}");
+        assert!(gate::version(dir.path()).unwrap() > version as u32);
+    }
+}
+
+/// An archive with no query log gives no note, and the check makes no file. Break: drop the test
+/// for the file, and the open makes an empty log in the staged root.
+#[test]
+fn an_archive_with_no_query_log_gives_no_note() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(query_log_warning(dir.path()).unwrap(), None);
+    assert!(!dir.path().join(state::telemetry::FILE).exists());
+}
+
+/// An upgrade that fails on a real fixture says so and names the version it stopped at. A trigger
+/// on `queries` at version 9 stops migration 10 and leaves 9; a `client_group` added by hand at
+/// version 10 finds a schema that is not its own at migration 11. Break: say "version N" without
+/// the step before it, or send `schema: true` to the plain arm.
+#[test]
+fn an_upgrade_that_fails_says_where_the_file_stands() {
+    let dir = staged_at(9);
+    state::telemetry::alter_log(
+        dir.path(),
+        "CREATE TRIGGER t_count AFTER INSERT ON queries BEGIN DELETE FROM drops WHERE 0; END",
+    );
+    let note = query_log_warning(dir.path()).unwrap().expect("a note");
+    assert!(note.contains("did not finish"), "{note}");
+    assert!(
+        note.contains("last step that committed, version 9"),
+        "{note}"
+    );
+    assert_eq!(gate::version(dir.path()).unwrap(), 9);
+
+    let dir = staged_at(10);
+    state::telemetry::alter_log(
+        dir.path(),
+        "ALTER TABLE queries ADD COLUMN client_group TEXT",
+    );
+    let note = query_log_warning(dir.path()).unwrap().expect("a note");
+    assert!(note.contains("not the one its version names"), "{note}");
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+}
 
 /// An archive with a version 9 log, taken by the backup and staged by the restore, goes through
 /// `usable` and installs a log that opens at the latest version with its rows. The control of the test below.
@@ -91,4 +171,37 @@ fn a_restore_with_frames_left_in_the_staged_log_changes_nothing() {
     assert_eq!(after, log);
     let after = std::fs::read(roots.state.path.join(state::control::FILE)).unwrap();
     assert_eq!(after, ledger);
+}
+
+/// A staged log that cannot be opened has no write-ahead log to fold, so the check does not open
+/// it again: the note of the probe stands and the restore goes on. A garbage file is
+/// `SQLITE_NOTADB`, which the note calls a file this build cannot read. Break: open the file in
+/// `settle` before the size of the log, and the check refuses.
+#[test]
+fn a_staged_log_that_is_not_a_database_gets_its_note_and_the_restore_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(state::telemetry::FILE),
+        b"this is not a database, and it is longer than a header of one",
+    )
+    .unwrap();
+    let note = query_log_warning(dir.path()).unwrap().expect("a note");
+    assert!(note.contains("not one this build can read"), "{note}");
+}
+
+/// Versions are contiguous, so a step that fails leaves the file at the step before it: a
+/// migration to version N that fails leaves N-1. The file at 10 with a `client_group` of its own
+/// fails migration 11 and stays at 10, which the note of `an_upgrade_that_fails_says_where_the_file_stands`
+/// names. Here the migrations are read from a file that went through all of them.
+#[test]
+fn the_migrations_are_contiguous() {
+    let dir = staged_at(9);
+    assert_eq!(gate::version(dir.path()).unwrap(), 9);
+    let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
+    assert_eq!(query_log_warning(dir.path()).unwrap(), None);
+    let latest = gate::version(dir.path()).unwrap();
+    for version in 9..latest {
+        let dir = staged_at(version as usize);
+        assert_eq!(gate::version(dir.path()).unwrap(), version);
+    }
 }

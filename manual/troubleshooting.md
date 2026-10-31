@@ -2266,12 +2266,22 @@ systemd unit, add the directory to `ReadWritePaths` too.
 check` is a warning. The copy runs. Where the disk fills during it, the copy is undone, and the
 error of the log says `database or disk is full`.
 
-A restore of an archive from an older build upgrades its query log too, on its copy in the
-temporary directory of the restore. So the restore measures the free space there, which is
-`TMPDIR`, or `/tmp` where `TMPDIR` is not set. Where it had too little room, the restore says so and
-names that directory, and the restored server upgrades the log at its start, on the state root. To
-upgrade it during the restore instead, run the restore with `TMPDIR` set to a directory on a disk
-with room for about twice the log.
+A restore of an archive from an older build upgrades its query log too. It does so on a copy in a
+staging directory, a temporary directory under `TMPDIR` (or `/tmp` where `TMPDIR` is not set) that
+the restore removes when it ends. Both the copy and the rewrite of the names need room there. The
+restore tells these cases apart:
+
+| The restore says                                                                  | What it means and what to do |
+| --------------------------------------------------------------------------------- | ---------------------------- |
+| `... its upgrade rewrites it. The upgrade needs N bytes free and had M in the staging directory D` | The staging directory had too little room, so the upgrade did not run. The restored server upgrades the log at its start, and needs that room free on the state root then. To upgrade it during the restore, free space on the disk of `TMPDIR`, or run the restore with `TMPDIR` on a disk with room for about twice the log |
+| `the upgrade of this archive's query log did not finish in the staging directory D ...` | The upgrade stopped, for a cause such as a full disk or an error of the step. The file is whole at the last step that committed, which the note names. The restored server tries the upgrade again at its start. Read the error: if it names the disk, free space on the disk of `TMPDIR` and on the state root. If it fails again, the server log has the line `the query log could not be opened, so nothing is recorded`, and the table above applies |
+| `the upgrade of this archive's query log to version N found a schema that is not the one its version names ...` | Somebody changed the file by hand. A new try fails the same way. Move `telemetry.sqlite` out of the state root after the restore, and the server starts an empty log |
+| `the open of this archive's query log failed in the staging directory D ...`      | The open failed for a cause that is not the file, such as a full disk. The restored server tries again at its start. Free space on the disk of `TMPDIR` |
+| `... is not one this build can read`                                              | The file is a newer version, damaged, or not a database. The restored server records no queries until you replace the file |
+
+Where the upgrade leaves part of its work in the log of the staging directory and the restore
+cannot fold it into the file, the restore stops with `could not be written whole in the staging
+directory`, replaces nothing, and says to free space on the disk of `TMPDIR` and run it again.
 
 ## The query log refuses a cursor
 
