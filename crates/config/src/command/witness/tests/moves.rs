@@ -286,33 +286,60 @@ fn the_checks_of_a_move_replay_each_held_zone() {
     assert_eq!(other.counts_for_tests(), (0, 0));
 }
 
-/// A generation while a zone waits gives the wait its own candidate: the move moves the records of
-/// the generation (R-W8A-010). The control: with no generation, the move moves the records that
-/// the start judged.
+/// A generation that changes a zone that waits for its move, and serves its staged text, judges
+/// it: its serial moves in its text, the wait ends, and no frame goes into its journal (D3 of task
+/// 9). The controls: with no generation, the move moves the records that the start judged through
+/// its journal, and a wait for a restart stays through the same generation.
 #[test]
-fn a_move_after_a_generation_moves_the_records_of_the_generation() {
-    for between in [true, false] {
-        let (_dir, manager, live) = waiting();
-        if between {
+fn a_generation_that_serves_a_waiting_zone_ends_its_wait() {
+    for between in ["edit", "none", "failed"] {
+        let (dir, manager, live) = waiting();
+        if between == "failed" {
+            let mut held = manager.witness_lock();
+            let wait = held.as_mut().unwrap().waits.get_mut(&lab()).unwrap();
+            wait.kind = super::super::gate::WaitKind::Failed;
+        }
+        if between != "none" {
             edit_lab(&manager, 1, 11, NOW + 120);
-            assert!(stop_in(&live, "lab-test").unwrap().is_some());
         }
         let moved = manager.run_serial_moves(NOW + 150);
-        assert_eq!(
-            moved[0].1,
-            MoveOutcome::Moved {
-                from: 1,
-                to: 2,
-                steps: 1
-            },
-            "{between}"
-        );
-        let host = if between { "192.0.2.11" } else { "192.0.2.9" };
-        assert!(
-            lab_host(&live).is_some_and(|rdata| rdata.contains(host)),
-            "{between}: {:?}",
-            lab_host(&live)
-        );
+        match between {
+            "edit" => {
+                assert_eq!(moved, [], "{between}");
+                assert_eq!(stop_in(&live, "lab-test"), Some(None), "{between}");
+                assert_eq!(served(&live, "lab-test").0, 2, "{between}");
+                assert_eq!(lab_transactions(&dir), [], "{between}");
+            }
+            "none" => {
+                assert_eq!(
+                    moved[0].1,
+                    MoveOutcome::Moved {
+                        from: 1,
+                        to: 2,
+                        steps: 1
+                    },
+                    "{between}"
+                );
+                assert_eq!(lab_transactions(&dir), [(1, 2)], "{between}");
+            }
+            _ => {
+                assert_eq!(moved, [], "{between}");
+                assert!(stop_in(&live, "lab-test").unwrap().is_some(), "{between}");
+                assert!(manager.witness_wait_of(&lab()).is_some(), "{between}");
+            }
+        }
+        let host = if between == "edit" {
+            "192.0.2.11"
+        } else {
+            "192.0.2.9"
+        };
+        if between != "failed" {
+            assert!(
+                lab_host(&live).is_some_and(|rdata| rdata.contains(host)),
+                "{between}: {:?}",
+                lab_host(&live)
+            );
+        }
     }
 }
 
