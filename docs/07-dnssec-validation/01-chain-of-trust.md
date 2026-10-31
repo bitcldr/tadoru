@@ -1621,15 +1621,21 @@ The order is the build order. Each line is one commit.
       tests show is the same over every protocol. Broken on purpose, the tests fail: a DoQ
       fixture that flips the last octet of each reply fails them at "over quic", and the same
       flip in the DoT reader of the client fails them at "over tls".
+- [x] Encrypted test servers for other crates. `resolver::testing` holds `Peer`: a resolver on
+      127.0.0.1 over DoT, DoH or DoQ, with a certificate that rcgen makes. It answers each query
+      with what a function of the test gives. The `test-signing` feature lends it, as it lends
+      the signed tree, and turns rcgen on. Without the feature, rcgen is only a development
+      dependency. The test servers of `dot.rs`, `doh.rs` and `doq.rs` stay `pub(crate)`, because
+      each test there serves its connections by hand. Tested by
+      `each_peer_answers_the_client_over_its_protocol`. It fails over QUIC where the peer offers
+      another ALPN token.
 - [ ] One case of the pipeline over an encrypted upstream: a validating `[[forward]]` with a DoT
       or DoQ destination, answered through `DnsService`. A signed name gets a Secure answer
-      with AD set, and a changed record gets SERVFAIL as a Bogus answer. The pipeline holds no
-      encrypted upstream in its tests, because the test servers of DoT, DoH and DoQ are
-      `pub(crate)` helpers of `resolver`. They would need to be exposed the way
-      `resolver::testing` is, behind the `test-signing` feature. This test closes the exit
-      criterion "over every transport" of `00-phase.md`. The live check of a `[[forward]]` with
-      a `tls://` destination in `08-encrypted-transports/04-encrypted-forwarders.md` does not:
-      it checks routing and the query log, not the DNSSEC outcome.
+      with AD set, and a changed record gets SERVFAIL as a Bogus answer. The `Peer` of the task
+      above is its upstream. This test closes the exit criterion "over every transport" of
+      `00-phase.md`. The live check of a `[[forward]]` with a `tls://` destination in
+      `08-encrypted-transports/04-encrypted-forwarders.md` does not: it checks routing and the
+      query log, not the DNSSEC outcome.
 - [ ] The differential run against Unbound (see Testing), and the numbers in
       `docs/99-reference/benchmarks.md` with the commit hash.
 - [x] An alias that comes alone into another route is chased there under validation (ADR-179). An
