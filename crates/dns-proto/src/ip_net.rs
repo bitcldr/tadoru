@@ -347,6 +347,170 @@ mod tests {
 
     use super::*;
 
+    /// The four windows of the walk: the low and the high 16 addresses of each family. The low
+    /// windows of the two families hold the same numbers, so a reading that mixes the families
+    /// shows. The high windows end at the last address of each family.
+    fn windows() -> [(IpAddr, u8); 4] {
+        [
+            (IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)), 28),
+            (IpAddr::V4(Ipv4Addr::new(255, 255, 255, 240)), 28),
+            (IpAddr::V6(Ipv6Addr::UNSPECIFIED), 124),
+            (IpAddr::V6(Ipv6Addr::from(u128::MAX - 15)), 124),
+        ]
+    }
+
+    /// The address `offset` past `start`, in its family.
+    fn offset(start: IpAddr, offset: u32) -> IpAddr {
+        match start {
+            IpAddr::V4(four) => IpAddr::V4(Ipv4Addr::from(u32::from(four) + offset)),
+            IpAddr::V6(six) => IpAddr::V6(Ipv6Addr::from(u128::from(six) + u128::from(offset))),
+        }
+    }
+
+    /// Every range inside a window: 31 of them, from the whole window to each address.
+    fn inside(start: IpAddr, prefix: u8) -> Vec<IpNet> {
+        (prefix..=prefix + 4)
+            .flat_map(|bits| {
+                let size = 1u32 << (prefix + 4 - bits);
+                (0..16 / size).map(move |at| IpNet::new(offset(start, at * size), bits).unwrap())
+            })
+            .collect()
+    }
+
+    /// The ranges above a window: one bit wider, half of the family, a quarter of the bits, and
+    /// the whole family.
+    fn above(start: IpAddr, prefix: u8) -> Vec<IpNet> {
+        let width = prefix + 4;
+        [prefix - 1, width / 4, 1, 0]
+            .into_iter()
+            .map(|bits| IpNet::new(mask(start, bits), bits).unwrap())
+            .collect()
+    }
+
+    /// `IpNet::union_covers` agrees with a walk of the addresses of each inner range, one by one,
+    /// for 20,000 drawn cases at both ends of both families. Each case takes one window. Its inner
+    /// ranges are 1 to 3 drawn from inside it, and its outer ranges 0 to 6, most from inside it and
+    /// the rest from anywhere: the other windows, the ranges above them, the other family. The walk
+    /// reads `IpNet::contains` alone. Some cases only the union of two ranges or more covers.
+    #[test]
+    fn a_union_covers_as_its_addresses_do_in_both_families_at_both_ends() {
+        let inner_pool: Vec<IpNet> = windows()
+            .into_iter()
+            .flat_map(|(start, prefix)| inside(start, prefix))
+            .collect();
+        let mut outer_pool = inner_pool.clone();
+        for (start, prefix) in windows() {
+            outer_pool.extend(above(start, prefix));
+        }
+        assert_eq!((inner_pool.len(), outer_pool.len()), (124, 140));
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut draw = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).unwrap() % bound
+        };
+        let (mut covered, mut refused, mut unions) = (0, 0, 0);
+        for case in 0..20_000 {
+            // One window for the case, so its ranges meet and nest often. A quarter of the outer
+            // ranges come from anywhere: the other windows, the ranges above, the other family.
+            let window = &inner_pool[31 * draw(4)..][..31];
+            let outer: Vec<IpNet> = (0..draw(7))
+                .map(|_| match draw(4) {
+                    0 => outer_pool[draw(outer_pool.len())],
+                    _ => window[draw(31)],
+                })
+                .collect();
+            let inner: Vec<IpNet> = (0..1 + draw(3)).map(|_| window[draw(31)]).collect();
+            let addresses = |net: &IpNet| {
+                let size = 1u32 << (u32::from(width_of(net.address())) - u32::from(net.prefix()));
+                (0..size)
+                    .map(|at| offset(net.address(), at))
+                    .collect::<Vec<IpAddr>>()
+            };
+            let walked = inner.iter().all(|net| {
+                addresses(net)
+                    .iter()
+                    .all(|address| outer.iter().any(|range| range.contains(*address)))
+            });
+            // A case that only the union covers: an inner range that no outer range holds alone.
+            let alone = |net: &IpNet| {
+                outer.iter().any(|range| {
+                    addresses(net)
+                        .iter()
+                        .all(|address| range.contains(*address))
+                })
+            };
+            unions += usize::from(walked && !inner.iter().all(alone));
+            assert_eq!(
+                IpNet::union_covers(&outer, &inner),
+                walked,
+                "case {case}: {outer:?} over {inner:?}"
+            );
+            match walked {
+                true => covered += 1,
+                false => refused += 1,
+            }
+        }
+        assert!(
+            covered > 1_000 && refused > 1_000 && unions > 20,
+            "{covered} covered, {refused} refused, {unions} by a union alone"
+        );
+    }
+
+    /// The cases of the warnings of `12-zone-replication/02-axfr.md`, and three that each name a
+    /// rule of the sweep: the families apart, a range nested in another, and two ranges that meet.
+    #[test]
+    fn the_ranges_of_the_warnings_cover_as_the_design_says() {
+        let nets = |texts: &[&str]| -> Vec<IpNet> {
+            texts
+                .iter()
+                .map(|text| IpNet::parse(text).unwrap())
+                .collect()
+        };
+        let covers =
+            |outer: &[&str], inner: &[&str]| IpNet::union_covers(&nets(outer), &nets(inner));
+        assert!(
+            covers(&["0.0.0.0/1", "128.0.0.0/1"], &["0.0.0.0/0"]),
+            "two halves of IPv4"
+        );
+        assert!(!covers(&["0.0.0.0/1"], &["0.0.0.0/0"]), "one half");
+        assert!(
+            covers(&["::/1", "8000::/1"], &["::/0"]),
+            "two halves of IPv6"
+        );
+        assert!(
+            !covers(&["10.0.0.0/16"], &["10.0.0.0/8"]),
+            "a narrow query_from"
+        );
+        assert!(
+            covers(&["10.0.0.0/8"], &["10.0.0.0/16"]),
+            "a wide query_from"
+        );
+        assert!(covers(
+            &["ffff::/16"],
+            &["ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"]
+        ));
+        assert!(
+            !covers(&["0.0.0.0/28"], &["::/124"]),
+            "the same numbers in another family"
+        );
+        assert!(covers(&["0.0.0.0/28"], &["0.0.0.0/28"]));
+        let nested = ["10.0.0.0/29", "10.0.0.2/31", "10.0.0.8/29"];
+        assert!(
+            covers(&nested, &["10.0.0.0/28"]),
+            "a range nested in the first"
+        );
+        assert!(
+            covers(&["10.0.0.0/25", "10.0.0.128/25"], &["10.0.0.0/24"]),
+            "two that meet"
+        );
+        assert!(
+            !covers(&["10.0.0.0/25", "10.0.0.129/32"], &["10.0.0.0/24"]),
+            "a gap of one"
+        );
+    }
+
     #[test]
     fn a_bare_address_is_a_range_of_one() {
         let net = IpNet::parse("192.168.1.10").expect("an address");
