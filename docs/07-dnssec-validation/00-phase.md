@@ -15,12 +15,12 @@ Data) bit is honest. This completes the resolver started in phase 05.
       denial proofs. RSA, ECDSA and Ed25519 are done. This waits on Ed448, which waits on a
       stable crate.
 - [x] Root trust anchor rollover simulation (RFC 5011) passes.
-- [ ] Validation also applies to forwarders and conditional forwarders, over every
+- [x] Validation also applies to forwarders and conditional forwarders, over every
       transport. The ordinary upstream list validates over UDP, TCP, DoT, DoH and DoQ, and
       `dnssec_transports` in `crates/resolver/src/resolution.rs` holds the client to one verdict
-      over each. What remains is a pipeline test of a validating `[[forward]]` with an encrypted
-      destination (a task of `01-chain-of-trust.md`). It asserts a Secure answer with AD set and
-      a Bogus answer as SERVFAIL.
+      over each. A validating `[[forward]]` gives the same verdict through the pipeline, over UDP
+      and over DoT, DoH and DoQ (`encrypted_forward` in `crates/pipeline/src/lib.rs`): AD set on a
+      Secure answer, and SERVFAIL on a Bogus one.
 - [x] A name under a negative trust anchor answers without validation, and the answer carries
       Extended DNS Error 33 naming that name.
 

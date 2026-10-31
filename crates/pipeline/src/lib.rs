@@ -22628,36 +22628,49 @@ mod tests {
         tokio::spawn(async move {
             let mut buffer = vec![0u8; 4096];
             while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
-                let query = Message::parse(&buffer[..len]).unwrap();
-                let question = &query.questions[0];
-                let key = (question.name.to_string().to_lowercase(), question.qtype);
-                log.lock().unwrap().push(key.clone());
-                let mut reply = Message::response_to(&query, 1232).into_owned();
-                match table.get(&key) {
-                    // An NSEC or NSEC3 record, and a signature over one, go in the authority
-                    // section, where a proof travels.
-                    Some(records) => {
-                        let (authorities, answers) = records.iter().cloned().partition(|record| {
-                            let rtype = match &record.rdata {
-                                RData::Rrsig(rrsig) => rrsig.type_covered(),
-                                _ => record.record_type(),
-                            };
-                            matches!(rtype, RecordType::NSEC | RecordType::NSEC3)
-                        });
-                        reply.answers = answers;
-                        reply.authorities = authorities;
-                    }
-                    None => {
-                        reply.set_rcode(Rcode::NXDOMAIN);
-                        reply.authorities = denial.clone();
-                    }
-                }
-                let mut out = Vec::new();
-                reply.write(&mut out).unwrap();
+                let out = scripted_reply(&table, &denial, &log, &buffer[..len]);
                 let _ = socket.send_to(&out, from).await;
             }
         });
         (local, asked)
+    }
+
+    /// The reply of a scripted upstream to the bytes of `query`, and its question written to
+    /// `asked`: the records of `table` for the lower-case name and type, or NXDOMAIN with `denial`
+    /// in the authority section.
+    fn scripted_reply(
+        table: &std::collections::HashMap<(String, RecordType), Vec<Record<'static>>>,
+        denial: &[Record<'static>],
+        asked: &Mutex<Vec<(String, RecordType)>>,
+        query: &[u8],
+    ) -> Vec<u8> {
+        let query = Message::parse(query).unwrap();
+        let question = &query.questions[0];
+        let key = (question.name.to_string().to_lowercase(), question.qtype);
+        asked.lock().unwrap().push(key.clone());
+        let mut reply = Message::response_to(&query, 1232).into_owned();
+        match table.get(&key) {
+            // An NSEC or NSEC3 record, and a signature over one, go in the authority section,
+            // where a proof travels.
+            Some(records) => {
+                let (authorities, answers) = records.iter().cloned().partition(|record| {
+                    let rtype = match &record.rdata {
+                        RData::Rrsig(rrsig) => rrsig.type_covered(),
+                        _ => record.record_type(),
+                    };
+                    matches!(rtype, RecordType::NSEC | RecordType::NSEC3)
+                });
+                reply.answers = answers;
+                reply.authorities = authorities;
+            }
+            None => {
+                reply.set_rcode(Rcode::NXDOMAIN);
+                reply.authorities = denial.to_vec();
+            }
+        }
+        let mut out = Vec::new();
+        reply.write(&mut out).unwrap();
+        out
     }
 
     /// What a route validates with: `anchor` as the root's trust point, a clock a time client
@@ -22795,6 +22808,193 @@ mod tests {
             ),
             "{looked:?}"
         );
+    }
+
+    /// A validating `[[forward]]` whose destination is encrypted, answered through `DnsService`
+    /// (`07-dnssec-validation/01-chain-of-trust.md`). The cases of the client over every
+    /// protocol are in `resolver` (`dnssec_transports`). These hold the pipeline to the same
+    /// verdict over DoT, DoH and DoQ: the AD bit of a Secure answer, and SERVFAIL for a Bogus one.
+    /// A `[[forward]]` to a plain destination has the cases of the `corp_forward` tests, and the
+    /// ordinary list those of `a_forwarded_answer_is_judged`.
+    mod encrypted_forward {
+        use super::*;
+        use resolver::testing::{Peer, Signed};
+
+        /// The three encrypted transports of a `[[forward]]`, which the test server of `resolver`
+        /// speaks, with the path of its URL for DoH.
+        fn every_encryption() -> [tadoru_core::Encryption; 3] {
+            [
+                tadoru_core::Encryption::Tls,
+                tadoru_core::Encryption::https(Peer::PATH).expect("the path of the peer"),
+                tadoru_core::Encryption::Quic,
+            ]
+        }
+
+        type Asked = Arc<Mutex<Vec<(String, RecordType)>>>;
+
+        /// A signed root and a signed `example` below it. The ordinary upstream list, over UDP,
+        /// holds the keys of the root and the DS set of `example`. A validating `[[forward]]` for
+        /// `example` goes to a peer over `over`, which holds the keys of `example` and
+        /// `www.example` as `www` gives it. Gives the service, the questions of the ordinary route
+        /// and of the peer, and the peer, which a test holds so that it keeps serving.
+        async fn forwarded_over(
+            over: tadoru_core::Encryption,
+            www: impl FnOnce(&Signed) -> Vec<Record<'static>>,
+        ) -> (DnsService, Asked, Asked, Peer) {
+            let root = Signed::around_now(".");
+            let example = Signed::around_now("example");
+            let mut above = std::collections::HashMap::new();
+            above.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+            above.insert(
+                ("example.".to_string(), RecordType::DS),
+                root.sign(vec![example.ds()]),
+            );
+            let (ordinary, ordinary_asked) = scripted_upstream(above).await;
+
+            let mut table = std::collections::HashMap::new();
+            table.insert(
+                ("example.".to_string(), RecordType::DNSKEY),
+                example.key_set(),
+            );
+            table.insert(("www.example.".to_string(), RecordType::A), www(&example));
+            let peer_asked: Asked = Arc::default();
+            let log = Arc::clone(&peer_asked);
+            let answer = move |query: &[u8]| scripted_reply(&table, &[], &log, query);
+            let peer = match over {
+                tadoru_core::Encryption::Tls => Peer::over_tls(answer).await,
+                tadoru_core::Encryption::Https { .. } => Peer::over_https(answer).await,
+                tadoru_core::Encryption::Quic => Peer::over_quic(answer).await,
+            };
+
+            let entry = tadoru_core::EncryptedForwarder::new(
+                over,
+                tadoru_core::PeerName::parse(Peer::NAME).expect("the name of the peer"),
+                Some(peer.socket.port()),
+                vec![peer.socket.ip()],
+            )
+            .expect("an entry this test wrote");
+            let forward = tadoru_core::Forward::new(
+                name_of("example"),
+                tadoru_core::Forwarder::Encrypted(entry),
+                Vec::new(),
+                tadoru_core::Dnssec::Validate,
+                true,
+            );
+            // The connections of the encrypted forwarders trust the root of the peer alone, as
+            // the binary builds them from the trust store.
+            let client = resolver::UpstreamClient::new()
+                .with_timeout(Duration::from_secs(5))
+                .with_encrypted(resolver::Encrypted::new(
+                    &resolver::TlsClients::new(peer.roots.clone()).expect("the root of the peer"),
+                ));
+            let policy = resolver::RetryPolicy {
+                deadline: Duration::from_secs(10),
+                ..resolver::RetryPolicy::default()
+            };
+            let settings = Settings {
+                forwarding: Forwarding {
+                    resolution: resolver::Resolution::new(client, policy),
+                    ..Forwarding::to(vec![ordinary])
+                },
+                forwards: tadoru_core::Forwards::of(vec![forward]),
+                dnssec: Some(validating(root.anchor())),
+                ..settings()
+            };
+            let service = DnsService::new().built_with(settings);
+            (service, ordinary_asked, peer_asked, peer)
+        }
+
+        /// The questions of `asked`, sorted, as owner and type.
+        fn heard(asked: &Asked) -> Vec<(String, RecordType)> {
+            let mut heard = asked.lock().unwrap().clone();
+            heard.sort();
+            heard
+        }
+
+        /// A signed name answers with AD set over DoT, DoH and DoQ. The forward asks its peer for
+        /// the name and for the keys of `example`, and the DS set above it goes to the ordinary
+        /// route, as `Policy::chain_route` splits them.
+        #[tokio::test]
+        async fn a_signed_name_behind_an_encrypted_forward_answers_with_ad() {
+            for over in every_encryption() {
+                let (service, ordinary, asked, _peer) = forwarded_over(over.clone(), |example| {
+                    example.sign(vec![a_record("www.example")])
+                })
+                .await;
+                let query = query_with_dnssec_ok(b"\x03www\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                let scheme = over.scheme();
+                assert_eq!(
+                    message.rcode(),
+                    Rcode::NOERROR,
+                    "over {scheme}: {message:?}"
+                );
+                assert!(message.flags.authentic_data(), "over {scheme}: AD");
+                let addresses: Vec<&RData<'_>> = message
+                    .answers
+                    .iter()
+                    .filter(|record| record.record_type() == RecordType::A)
+                    .map(|record| &record.rdata)
+                    .collect();
+                assert_eq!(
+                    addresses,
+                    [&RData::A([192, 0, 2, 7].into())],
+                    "over {scheme}"
+                );
+                assert_eq!(
+                    heard(&asked),
+                    [
+                        ("example.".to_string(), RecordType::DNSKEY),
+                        ("www.example.".to_string(), RecordType::A),
+                    ],
+                    "over {scheme}: the peer"
+                );
+                assert_eq!(
+                    heard(&ordinary),
+                    [
+                        (".".to_string(), RecordType::DNSKEY),
+                        ("example.".to_string(), RecordType::DS),
+                    ],
+                    "over {scheme}: the ordinary route"
+                );
+            }
+        }
+
+        /// A record changed after it was signed is Bogus, so the client gets SERVFAIL with
+        /// Extended DNS Error 6 (DNSSEC Bogus) and no address, over DoT, DoH and DoQ.
+        #[tokio::test]
+        async fn a_changed_record_behind_an_encrypted_forward_is_servfail() {
+            for over in every_encryption() {
+                let (service, _, asked, _peer) = forwarded_over(over.clone(), |example| {
+                    let mut signed = example.sign(vec![a_record("www.example")]);
+                    signed[0] = Record {
+                        rdata: RData::A([192, 0, 2, 99].into()),
+                        ..signed[0].clone()
+                    };
+                    signed
+                })
+                .await;
+                let query = query_with_dnssec_ok(b"\x03www\x07example\x00", RecordType::A);
+                let message = answer_from(&service, &query).await;
+                let scheme = over.scheme();
+                assert_eq!(
+                    message.rcode(),
+                    Rcode::SERVFAIL,
+                    "over {scheme}: {message:?}"
+                );
+                assert!(message.answers.is_empty(), "over {scheme}: {message:?}");
+                assert!(!message.flags.authentic_data(), "over {scheme}: AD");
+                assert_eq!(
+                    super::extended_errors::codes(&message),
+                    [6],
+                    "over {scheme}: DNSSEC Bogus"
+                );
+                assert!(
+                    heard(&asked).contains(&("www.example.".to_string(), RecordType::A)),
+                    "over {scheme}: the peer was asked"
+                );
+            }
+        }
     }
 
     /// A signed root and a signed `example`, behind an upstream that denies every other name with
