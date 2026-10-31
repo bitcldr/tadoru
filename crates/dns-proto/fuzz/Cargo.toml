@@ -120,3 +120,10 @@ path = "fuzz_targets/transfer_pack.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "transfer_read"
+path = "fuzz_targets/transfer_read.rs"
+test = false
+doc = false
+bench = false

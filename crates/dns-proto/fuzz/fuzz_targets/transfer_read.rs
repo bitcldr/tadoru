@@ -1,0 +1,17 @@
+//! Fuzz the reader of the answer to a zone transfer, `dns_proto::transfer::Reader`.
+//!
+//! The input is a mode, the serial of the client, the ID, the limits, an apex and a stream of
+//! whole frames. It never panics, and a whole answer must hold each rule of the reader on its
+//! own. The checks live in
+//! `crates/dns-proto/src/transfer/fuzzing/read.rs`, so that `cargo test` runs the seeds through
+//! them.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|data: &[u8]| {
+    if let Err(failure) = dns_proto::transfer_read_for_fuzzing(data) {
+        panic!("{failure}");
+    }
+});

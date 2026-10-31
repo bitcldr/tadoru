@@ -2,9 +2,12 @@
 //! test` runs every seed and every regression through them, with no nightly toolchain.
 
 mod pack;
+mod read;
 
 #[cfg(fuzzing)]
 pub use pack::transfer_pack_for_fuzzing;
+#[cfg(fuzzing)]
+pub use read::transfer_read_for_fuzzing;
 
 /// The seeds and the regressions of `target`, each file read whole. The seed directory must read,
 /// and so must each file. The regression directory is optional, because a target that never
