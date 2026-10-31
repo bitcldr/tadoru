@@ -275,6 +275,9 @@ impl ConfigManager {
                 }
                 if !gone {
                     self.put_back(id, result);
+                    // A move that waits on this result takes its head back from the replay of a
+                    // generation that ran since, where everything agrees (ADR-300).
+                    self.reconcile_waiting_head(id, &result.command, result.restore());
                 }
                 #[cfg(test)]
                 if crashes_after(TryStep::Head) {

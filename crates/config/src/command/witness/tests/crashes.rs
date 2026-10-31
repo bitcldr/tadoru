@@ -342,8 +342,9 @@ fn a_cut_and_a_remake_before_the_start_each_lead_to_one_move() {
 /// failing, the move waits with the reason that names the change, and writes nothing. The zone
 /// stays stopped at each point, so no answer comes from its candidate before the move. Once a try
 /// settles the result, the move wakes and lands, also where a generation came between, which
-/// gave the wait its own candidate and revision (R-W8-003). The control: the same move with no
-/// owed result lands at the first run.
+/// gave the wait its own candidate and revision (R-W8-003), and left the head of the zone
+/// unsettled, which comes back from the replay of that generation (ADR-300). The control: the same
+/// move with no owed result lands at the first run.
 #[test]
 fn an_owed_result_holds_the_move_until_it_settles() {
     for (owes, between) in [(true, false), (true, true), (false, false)] {
@@ -399,23 +400,266 @@ fn an_owed_result_holds_the_move_until_it_settles() {
             }
             assert!(stopped(&live), "the wake moves nothing by itself");
         }
+        // The wake queues the move, which judges the zone again (R-W8-003). Where a generation
+        // came between, the zone takes its head back from the replay of that generation, so the
+        // move lands in this process too (ADR-300, R-W82-001).
         let moved = manager.run_serial_moves(NOW + 170);
-        if between {
-            // The wake queues the move, which judges the zone again (R-W8-003). The generation
-            // left the head of the zone that owed a result unsettled, as it leaves it for every
-            // writer of its journal (ADR-095 Decision 6), so the move stops the zone until a start.
-            assert!(
-                matches!(&moved[0].1, MoveOutcome::Stopped(reason) if reason.contains("did not settle")),
-                "{moved:?}"
-            );
-            assert!(stopped(&live));
-            continue;
-        }
         assert!(
             matches!(moved[0].1, MoveOutcome::Moved { steps: 1, .. }),
             "{moved:?}"
         );
         assert!(!stopped(&live));
         assert_eq!(served(&live, "example-test").0, ahead.serial + 1);
+    }
+}
+
+/// A zone of `example.test` that waits for its move past a row 5 serials ahead, and owes the result
+/// of a change of records that a try of this process settles. Gives the dir, the manager, where it
+/// publishes, and the serial that the move serves.
+fn owing_example() -> (tempfile::TempDir, ConfigManager, Arc<Live>, u32) {
+    owing_example_cut(false)
+}
+
+/// [`owing_example`], where `cut` cuts the journal of the zone back to its base with the server
+/// stopped, after a damaged tail, so the journal holds no frame.
+fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>, u32) {
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(command("u1", add("a", 1)), 200)
+        .unwrap();
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    if cut {
+        let path = example_journal(&dir);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(&path, &bytes).unwrap();
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        let id = crate::command::tests::id("journal-command");
+        let origin = tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        };
+        let journal_command = state::JournalCommand {
+            id: &id,
+            origin: &origin,
+            summary: "zone journal command example-test",
+            now: NOW + 50,
+        };
+        let crate::command::CutDecision::Cut(cut) = manager
+            .decide_cut(&super::waits::example(), Some(0))
+            .unwrap()
+        else {
+            panic!("a cut");
+        };
+        manager.make_cut(cut, &journal_command).unwrap();
+    }
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let mut ahead = row(&store.read_all().unwrap(), "example.test")
+        .unwrap()
+        .clone();
+    ahead.serial += 5;
+    store
+        .record(&[state::WitnessWrite::Import(ahead.clone())])
+        .unwrap();
+    drop(store);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    manager.owe_refused_change_for_tests(&super::waits::example(), "k-owed");
+    (dir, manager, live, ahead.serial + 1)
+}
+
+/// The wake of a move that waited for an owed result publishes the reason of the move again, which
+/// the checks of the move read as its own stop (R-W82-002). The control: before the wake, the
+/// published stop names the result that the move waits for.
+#[test]
+fn the_wake_of_an_owed_move_publishes_its_reason() {
+    let (_dir, manager, live, _) = owing_example();
+    let id = super::waits::example();
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    manager.run_serial_moves(NOW + 150);
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    let before = stop_in(&live, "example-test").flatten().unwrap();
+    assert!(before.contains("change of records"), "{before}");
+    {
+        let _held = manager.hold_applying().unwrap();
+        manager.try_every_owed();
+    }
+    let after = stop_in(&live, "example-test").flatten().unwrap();
+    assert!(!after.contains("change of records"), "{after}");
+    assert_eq!(
+        manager.witness_wait_of(&id).as_deref(),
+        Some(after.as_str())
+    );
+}
+
+/// A generation that runs while a zone waits `Move` and owes a result, before any move tries that
+/// result, leaves the head of the zone unsettled. The first move then settles the result in its
+/// own try, and takes the head back from the replay of that generation, so it lands (W9-005).
+#[test]
+fn a_generation_before_the_first_move_keeps_the_evidence_of_its_replay() {
+    let (_dir, manager, live, moved_to) = owing_example();
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    add_zone(&manager, "other", 4, NOW + 155);
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    assert!(stop_in(&live, "example-test").unwrap().is_some());
+    let moved = manager.run_serial_moves(NOW + 170);
+    assert!(
+        matches!(moved[0].1, MoveOutcome::Moved { steps: 1, .. }),
+        "{moved:?}"
+    );
+    assert_eq!(served(&live, "example-test").0, moved_to);
+}
+
+/// The head comes back only where the replay of the generation agrees with the result: a replay
+/// whose history differs, as a journal written beside this process would give, leaves the head
+/// unsettled, and the move stops the zone until a start, as ADR-095 Decision 6 has it.
+#[test]
+fn a_head_comes_back_only_where_the_history_agrees() {
+    let (_dir, manager, live, _) = owing_example();
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    add_zone(&manager, "other", 4, NOW + 155);
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    {
+        let mut held = manager.witness_lock();
+        let wait = held
+            .as_mut()
+            .unwrap()
+            .waits
+            .get_mut(&super::waits::example())
+            .unwrap();
+        if let Some(crate::command::updates::Head::At { history, .. }) = wait.replayed.as_mut() {
+            *history = [0xee; 32];
+        } else {
+            panic!(
+                "the generation kept the evidence of its replay: {:?}",
+                wait.replayed
+            );
+        }
+    }
+    let moved = manager.run_serial_moves(NOW + 170);
+    assert!(
+        matches!(&moved[0].1, MoveOutcome::Stopped(reason) if reason.contains("did not settle")),
+        "{moved:?}"
+    );
+    assert!(stop_in(&live, "example-test").unwrap().is_some());
+}
+
+/// A generation that finds the journal of a zone damaged while the move of that zone waits for an
+/// owed result stops the zone for its journal, and publishes that reason, not the reason of the
+/// wait. The settle of the result later keeps it: the zone stays stopped for its journal, and
+/// its wait goes (R-W9-003). The control: before the damage, the zone publishes its wait.
+#[test]
+fn a_stop_for_the_journal_outlives_the_owed_wake() {
+    let (dir, manager, live, _) = owing_example();
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    manager.run_serial_moves(NOW + 150);
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    let waiting = stop_in(&live, "example-test").flatten().unwrap();
+    assert!(waiting.contains("change of records"), "{waiting}");
+    let path = state_root(&dir)
+        .join(crate::zones::DIR)
+        .join("example-test")
+        .join(crate::journal::FILE);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(&[0xff; 64]);
+    std::fs::write(&path, bytes).unwrap();
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    add_zone(&manager, "other", 4, NOW + 155);
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    let read = stop_in(&live, "example-test").flatten().unwrap();
+    assert!(!read.starts_with("witness"), "{read}");
+    {
+        let _held = manager.hold_applying().unwrap();
+        manager.try_every_owed();
+    }
+    assert_eq!(stop_in(&live, "example-test").flatten(), Some(read));
+    assert!(manager.witness_wait_of(&super::waits::example()).is_none());
+}
+
+/// After the wake of an owed move, the replays of the move read its published stop as its own
+/// (R-W9A-010): they replay another zone that this process holds stopped, and the move lands. The
+/// control: before the wake the stop and the wait agree too. The repair of a missing journal reads
+/// the stop the same way, in `a_woken_move_makes_its_missing_journal_again`.
+#[test]
+fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
+    let (_dir, manager, live, moved_to) = owing_example();
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    manager.run_serial_moves(NOW + 150);
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    // The generation tries the owed result too, so the ledger fails for it, and the result stays
+    // owed until the try below.
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    add_zone(&manager, "lab", 1, NOW + 152);
+    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    let lab = super::waits::lab();
+    manager
+        .freeze(
+            &lab,
+            crate::command::tests::id("freeze"),
+            crate::command::tests::by_hand(),
+            NOW + 153,
+        )
+        .unwrap();
+    manager.stop_zone(&lab, "a test holds the zone");
+    let example = super::waits::example();
+    let held = |manager: &ConfigManager| {
+        let applying = manager.hold_applying().unwrap();
+        manager
+            .held_replays(
+                &applying,
+                crate::command::updates::Writing::SerialMove,
+                &example,
+            )
+            .unwrap()
+            .counts_for_tests()
+    };
+    assert_eq!(
+        held(&manager),
+        (1, 0),
+        "before the wake, the stop and the wait agree"
+    );
+    {
+        let _held = manager.hold_applying().unwrap();
+        manager.try_every_owed();
+    }
+    assert_eq!(held(&manager), (1, 0), "the published stop is the wait's");
+    let moved = manager.run_serial_moves(NOW + 170);
+    assert!(matches!(moved[0].1, MoveOutcome::Moved { .. }), "{moved:?}");
+    assert_eq!(served(&live, "example-test").0, moved_to);
+}
+
+/// The journal of `example-test` under the state root of `dir`.
+fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    state_root(dir)
+        .join(crate::zones::DIR)
+        .join("example-test")
+        .join(crate::journal::FILE)
+}
+
+/// After the wake of an owed move, the repair of a missing journal reads the published stop of the
+/// move as its own, and makes the journal again (R-W9A-010, R-W92-004). The zone is one whose
+/// journal a cut left with no frame, so a missing journal of it is not lost: a zone whose journal
+/// holds a frame past its files reads as lost, and nothing is made again. The control: a zone
+/// that a test stops for another reason gets no journal made again.
+#[test]
+fn a_woken_move_makes_its_missing_journal_again() {
+    for other in [false, true] {
+        let (dir, manager, _live, _) = owing_example_cut(true);
+        crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+        manager.run_serial_moves(NOW + 150);
+        crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+        {
+            let _held = manager.hold_applying().unwrap();
+            manager.try_every_owed();
+        }
+        if other {
+            manager.stop_zone(&super::waits::example(), "a test stops the zone");
+        }
+        let path = example_journal(&dir);
+        std::fs::remove_file(&path).unwrap();
+        let moved = manager.run_serial_moves(NOW + 170);
+        assert_eq!(path.exists(), !other, "other stop {other}: {moved:?}");
     }
 }

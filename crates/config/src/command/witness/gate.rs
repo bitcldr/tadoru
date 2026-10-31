@@ -56,6 +56,11 @@ pub(in crate::command) struct Wait {
     pub(in crate::command) head: Option<Head>,
     /// The revision that ran when the candidate was built.
     pub(in crate::command) revision: u64,
+    /// The head that the replay of the last generation gave the zone, where its head stayed
+    /// `Unsettled` through it because the zone owed the result of a change of records. Once that
+    /// result settles, the head comes back from it where everything agrees (ADR-300). A change of
+    /// the kind of the wait keeps it.
+    pub(in crate::command) replayed: Option<Head>,
 }
 
 /// What the gate of the start judged, before anything is written: the rows of `Ahead`, the waits
@@ -246,6 +251,7 @@ impl Held {
                     zones: Arc::clone(zones),
                     head,
                     revision,
+                    replayed: None,
                 })
             }
             Judgment::Stop(stop) => Gated::Stop(self.stop_text(zone, row, stop)),
