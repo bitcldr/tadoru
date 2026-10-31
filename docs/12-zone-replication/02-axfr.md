@@ -1019,7 +1019,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
 - [x] Documents: ADR-303, which widens the check of a child to every hosted zone below the zone,
       and names `IpNet::union_covers` as the covers of ADR-190. The task lines of `zone` split into
       seven, and the tests that need `config` or `pipeline` go into those task lines.
-- [ ] `zone`: `TransferRule`, `TransferRules`, `Requester`, `Overrides::with_transfer` and
+- [x] `zone`: `TransferRule`, `TransferRules`, `Requester`, `Overrides::with_transfer` and
       `Overrides::transfer`.
       - The eight callers of `Overrides::new` stay as they are. A rule holds 1 to 64 networks, and
         a list at most 16 rules, by construction.
