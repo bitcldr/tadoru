@@ -2,11 +2,11 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { editInDraft, fieldsInDraft, hiddenKeys, settleDraft, settleRead } from "../../../lib/settings/blocking.ts"
-import { conflictsAfterRead, pickValue } from "../../../lib/settings/conflicts.ts"
-import { newDraft } from "../../../lib/settings/draft.ts"
-import { fieldsOf } from "../../../lib/settings/fields.ts"
+import { conflictsAfterRead, pickValue } from "../../../lib/drafts/conflicts.ts"
+import { newDraft } from "../../../lib/drafts/draft.ts"
+import { fieldsOf } from "../../../lib/drafts/fields.ts"
 import { afterRead } from "../../../lib/settings/form.ts"
-import { rulesOf, withRules } from "../../../lib/settings/rules.ts"
+import { rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import { readFixture } from "../../helpers.ts"
 
 const rules = rulesOf(readFixture(), "blocking")

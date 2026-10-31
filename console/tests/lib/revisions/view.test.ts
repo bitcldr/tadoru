@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Revision } from "../../../lib/api/revisions.ts"
-import { keyFor } from "../../../lib/settings/key.ts"
+import { keyFor } from "../../../lib/drafts/key.ts"
 import {
   afterRollBack,
   canRollBack,

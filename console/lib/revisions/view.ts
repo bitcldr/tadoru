@@ -11,8 +11,8 @@ import { formatDayClock } from "../format.ts"
 import { SECOND_MS } from "../hours.ts"
 import type { Phrase } from "../phrase.ts"
 import { canWrite, type Role } from "../session/store.ts"
-import type { Pending } from "../settings/draft.ts"
-import { pendingAfter } from "../settings/key.ts"
+import type { Pending } from "../drafts/draft.ts"
+import { pendingAfter } from "../drafts/key.ts"
 import { restartNotices, type Settled, stillStoredNotices } from "../settings/outcome.ts"
 
 export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
@@ -155,7 +155,7 @@ export function stalePhrase(): Phrase {
 
 // The rollback that waits for its outcome: its key, with the revision as its
 // body. The key follows the rule of the form (ADR-023): keyFor of
-// lib/settings/key.ts keeps it until the outcome is known, so a second "Roll
+// lib/drafts/key.ts keeps it until the outcome is known, so a second "Roll
 // back" of the same revision sends the same key, and the server answers with
 // the first outcome.
 export type PendingRollBack = Pending<number>

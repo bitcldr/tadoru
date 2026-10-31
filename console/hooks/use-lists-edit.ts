@@ -32,7 +32,7 @@ import {
   undoRemove,
   withListsRead,
 } from "@/lib/settings/lists-draft"
-import { sendGuarded } from "@/lib/settings/save"
+import { sendGuarded } from "@/lib/drafts/save"
 
 // The draft of lists of tables of blocking.toml and its save (ADR-040), such
 // as the sources or the names of the Rules page. `specs` is the same for the

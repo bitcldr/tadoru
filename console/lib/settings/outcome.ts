@@ -8,14 +8,14 @@
 import type { Problem } from "../api/problem.ts"
 import type { SettingsBody } from "../api/settings.ts"
 import type { Notice } from "../feedback/toast.ts"
-import { type Conflict, waiting } from "./conflicts.ts"
-import { bodyOf, changesOf, type Draft, editDraft, fieldOfProblem, newDraft, type Pending } from "./draft.ts"
-import type { SettingsFile } from "./fields.ts"
+import { type Conflict, waiting } from "../drafts/conflicts.ts"
+import { bodyOf, changesOf, type Draft, editDraft, fieldOfProblem, newDraft, type Pending } from "../drafts/draft.ts"
+import type { SettingsFile } from "../drafts/fields.ts"
 import { canSave, savedPhrase, stillStoredPhrase } from "./form.ts"
-import { newKey, pendingAfter, type Random } from "./key.ts"
-import { NO_RULES, type RuleBook } from "./rules.ts"
-import type { SaveOutcome, StillStored } from "./save.ts"
-import { sameValue } from "./values.ts"
+import { newKey, pendingAfter, type Random } from "../drafts/key.ts"
+import { NO_RULES, type RuleBook } from "../drafts/rules.ts"
+import type { SaveOutcome, StillStored } from "../drafts/save.ts"
+import { sameValue } from "../drafts/values.ts"
 
 // The refusal of the last save. field is the key of the setting that the
 // server named, or null for a problem with no field of this form, such as

@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { RecordsChanged } from "../../../lib/api/zones.ts"
-import type { SentOutcome } from "../../../lib/settings/save.ts"
+import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import type { Origin } from "../../../lib/zones/records-draft.ts"
 import { recordsPendingAfter, recordsStep } from "../../../lib/zones/records-outcome.ts"
 

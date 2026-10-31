@@ -2,13 +2,13 @@
 // of docs/04-server/01-forms.md (the frame of the form) and
 // docs/04-server/02-dns.md (the DNS page) and docs/04-server/03-this-node.md
 // (the This node page). Each field of server.toml and node.toml in
-// lib/settings/fields.ts has a label and a help in common.json. The tables
+// lib/drafts/fields.ts has a label and a help in common.json. The tables
 // do not hold the label and the help, so the test checks them by key.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/settings/fields.ts"
-import { TABLE_MEMBERS } from "../../../lib/settings/tables.ts"
+import { fieldsOf, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
+import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FORMS = "docs/04-server/01-forms.md"

@@ -21,7 +21,7 @@ import {
   shownProblem,
   waitsForRestart,
 } from "../../../lib/settings/check.ts"
-import { type Change, type Draft, editDraft, newDraft } from "../../../lib/settings/draft.ts"
+import { type Change, type Draft, editDraft, newDraft } from "../../../lib/drafts/draft.ts"
 import { afterSave, saveRequest } from "../../../lib/settings/outcome.ts"
 import { serverTag } from "../../helpers.ts"
 

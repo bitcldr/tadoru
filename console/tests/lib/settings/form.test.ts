@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { changesOf, editDraft, newDraft } from "../../../lib/settings/draft.ts"
+import { changesOf, editDraft, newDraft } from "../../../lib/drafts/draft.ts"
 import {
   afterRead,
   canSave,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import type { SentOutcome } from "../../../lib/settings/save.ts"
+import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { fieldOfZoneProblem, type ZoneAction, zoneOutcome } from "../../../lib/zones/outcome.ts"
 
 const NAME = "home.arpa"

@@ -5,9 +5,9 @@ import { useTranslation } from "react-i18next"
 import { ValueView } from "@/components/settings/value"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import type { Choice, Conflict } from "@/lib/settings/conflicts"
-import type { Field } from "@/lib/settings/fields"
-import { valueOf } from "@/lib/settings/values"
+import type { Choice, Conflict } from "@/lib/drafts/conflicts"
+import type { Field } from "@/lib/drafts/fields"
+import { valueOf } from "@/lib/drafts/values"
 
 type ConflictChoiceProps = {
   // The id of the group, for the focus after a merge.

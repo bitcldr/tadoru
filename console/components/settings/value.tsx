@@ -3,8 +3,8 @@
 import { useTranslation } from "react-i18next"
 
 import { formatBytes } from "@/lib/format"
-import type { Field } from "@/lib/settings/fields"
-import { type Input, valueOf, valueShape } from "@/lib/settings/values"
+import type { Field } from "@/lib/drafts/fields"
+import { type Input, valueOf, valueShape } from "@/lib/drafts/values"
 
 // One value of a setting as text, by the shape of valueShape: "On" or
 // "Off", "Not set" for no value, an empty list and an empty text, each entry

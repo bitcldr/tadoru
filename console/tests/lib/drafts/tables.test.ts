@@ -10,7 +10,7 @@ import {
   type MemberKind,
   TABLE_MEMBERS,
   type TableKey,
-} from "../../../lib/settings/tables.ts"
+} from "../../../lib/drafts/tables.ts"
 import { readFixture } from "../../helpers.ts"
 
 type Property = { type?: string | string[]; enum?: unknown[]; default?: unknown; items?: unknown }

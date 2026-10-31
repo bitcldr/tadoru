@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { fieldOfProblem } from "../../../lib/settings/draft.ts"
+import { fieldOfProblem } from "../../../lib/drafts/draft.ts"
 import type { Keyed } from "../../../lib/settings/list-changes.ts"
 import { entryOfProblem } from "../../../lib/settings/problems.ts"
 

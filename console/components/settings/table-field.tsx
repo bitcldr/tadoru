@@ -18,7 +18,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { Phrase } from "@/lib/phrase"
-import type { Field as SettingField } from "@/lib/settings/fields"
+import type { Field as SettingField } from "@/lib/drafts/fields"
 import {
   type Entry,
   type EntryInputs,
@@ -30,8 +30,8 @@ import {
   type Member,
   TABLE_MEMBERS,
   type TableKey,
-} from "@/lib/settings/tables"
-import { inputOf } from "@/lib/settings/values"
+} from "@/lib/drafts/tables"
+import { inputOf } from "@/lib/drafts/values"
 
 type TableFieldProps = {
   // The id of the setting, which a refusal scrolls to, and of its label

@@ -36,10 +36,10 @@ import {
   editConflict,
   pickValue,
   waiting,
-} from "@/lib/settings/conflicts"
+} from "@/lib/drafts/conflicts"
 import { editInDraft, hiddenKeys, settleDraft, settleRead } from "@/lib/settings/blocking"
-import { changesOf, type Changes, type Draft } from "@/lib/settings/draft"
-import { type Field, fieldsOf, type SettingsFile } from "@/lib/settings/fields"
+import { changesOf, type Changes, type Draft } from "@/lib/drafts/draft"
+import { type Field, fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
 import { headerPhrase } from "@/lib/settings/header"
 import {
   afterCheck,
@@ -54,9 +54,9 @@ import {
 } from "@/lib/settings/check"
 import { afterRead, changeCount } from "@/lib/settings/form"
 import { afterSave, type Refusal, saveRequest } from "@/lib/settings/outcome"
-import { NO_RULES, rulesOf, withRules } from "@/lib/settings/rules"
-import { sendGuarded } from "@/lib/settings/save"
-import type { Answer, Input } from "@/lib/settings/values"
+import { NO_RULES, rulesOf, withRules } from "@/lib/drafts/rules"
+import { sendGuarded } from "@/lib/drafts/save"
+import type { Answer, Input } from "@/lib/drafts/values"
 
 type Read = (signal: AbortSignal) => Promise<Result<Settings<Answer>>>
 

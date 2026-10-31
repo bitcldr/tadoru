@@ -10,8 +10,8 @@ import {
   newDraft,
   restartPhrase,
   revisionOf,
-} from "../../../lib/settings/draft.ts"
-import { rulesOf } from "../../../lib/settings/rules.ts"
+} from "../../../lib/drafts/draft.ts"
+import { rulesOf } from "../../../lib/drafts/rules.ts"
 import { readFixture, serverTag } from "../../helpers.ts"
 
 const BASE = {

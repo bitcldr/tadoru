@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Button } from "@/components/ui/button"
-import { pickFirstPhrase } from "@/lib/settings/conflicts"
+import { pickFirstPhrase } from "@/lib/drafts/conflicts"
 
 type SaveBarProps = {
   // Each edit of the draft, also one that does not parse yet.

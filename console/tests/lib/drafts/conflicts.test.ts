@@ -8,8 +8,8 @@ import {
   pickFirstPhrase,
   pickValue,
   waiting,
-} from "../../../lib/settings/conflicts.ts"
-import { type Draft, newDraft } from "../../../lib/settings/draft.ts"
+} from "../../../lib/drafts/conflicts.ts"
+import { type Draft, newDraft } from "../../../lib/drafts/draft.ts"
 import { afterRead } from "../../../lib/settings/form.ts"
 import { serverTag } from "../../helpers.ts"
 

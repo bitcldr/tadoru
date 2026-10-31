@@ -2,16 +2,9 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
-import {
-  FIELDS,
-  type Field,
-  fieldsOf,
-  limitsPhrase,
-  SECTIONS,
-  type SettingsFile,
-} from "../../../lib/settings/fields.ts"
-import { rulesOf, withRules } from "../../../lib/settings/rules.ts"
-import { TABLE_MEMBERS } from "../../../lib/settings/tables.ts"
+import { FIELDS, type Field, fieldsOf, limitsPhrase, SECTIONS, type SettingsFile } from "../../../lib/drafts/fields.ts"
+import { rulesOf, withRules } from "../../../lib/drafts/rules.ts"
+import { TABLE_MEMBERS } from "../../../lib/drafts/tables.ts"
 import { readFixture } from "../../helpers.ts"
 
 type Property = {
@@ -248,7 +241,7 @@ test("readOnly is true only for api_listen and console_listen", () => {
   assert.deepEqual(keys.sort(), ["api_listen", "console_listen"])
 })
 
-test("each table field is a list of tables of lib/settings/tables.ts", () => {
+test("each table field is a list of tables of lib/drafts/tables.ts", () => {
   const keys = FIELDS.filter((field) => field.kind === "table").map((field) => field.key)
   assert.deepEqual(keys.sort(), Object.keys(TABLE_MEMBERS).sort())
 })

@@ -7,8 +7,8 @@ import type { Problem } from "../api/problem.ts"
 import type { RecordChange, RecordsChanged } from "../api/zones.ts"
 import type { Notice } from "../feedback/toast.ts"
 import type { Phrase } from "../phrase.ts"
-import type { Pending } from "../settings/draft.ts"
-import type { SentOutcome } from "../settings/save.ts"
+import type { Pending } from "../drafts/draft.ts"
+import type { SentOutcome } from "../drafts/save.ts"
 import { editOfProblem, type Origin } from "./records-draft.ts"
 
 export type RecordsStep =
