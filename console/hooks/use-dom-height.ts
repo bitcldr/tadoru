@@ -1,5 +1,3 @@
-"use client"
-
 import { type RefCallback, useCallback } from "react"
 
 // A ref callback that sets the height of an element through the DOM. The

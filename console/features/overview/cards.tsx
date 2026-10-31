@@ -1,5 +1,3 @@
-"use client"
-
 import { useTranslation } from "react-i18next"
 
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"

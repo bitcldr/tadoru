@@ -1,5 +1,3 @@
-"use client"
-
 import { RiExternalLinkLine, RiQuestionLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 

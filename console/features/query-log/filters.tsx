@@ -1,5 +1,3 @@
-"use client"
-
 import { useNavigate } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"

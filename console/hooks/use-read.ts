@@ -1,5 +1,3 @@
-"use client"
-
 import { type Dispatch, type SetStateAction, useEffect, useState } from "react"
 
 import { EMPTY_PANEL, nextPanel, type Outcome, type Panel } from "@/lib/polling/panel"

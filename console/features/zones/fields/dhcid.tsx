@@ -1,5 +1,3 @@
-"use client"
-
 import { useTranslation } from "react-i18next"
 
 import { type FieldsProps, type FormOf, HexInput, useFieldError } from "@/features/zones/fields/parts"

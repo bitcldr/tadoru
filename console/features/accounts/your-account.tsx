@@ -1,5 +1,3 @@
-"use client"
-
 import { useTranslation } from "react-i18next"
 
 import { OwnPassword } from "@/features/accounts/own-password"

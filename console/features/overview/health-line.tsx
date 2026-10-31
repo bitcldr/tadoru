@@ -1,5 +1,3 @@
-"use client"
-
 import { RiCheckboxCircleLine, RiCloseCircleLine, RiErrorWarningLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 

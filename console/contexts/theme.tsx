@@ -1,5 +1,3 @@
-"use client"
-
 import { useEffect, useSyncExternalStore } from "react"
 
 import { type Theme, themeStore, type ThemeStore } from "@/lib/theme"

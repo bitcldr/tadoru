@@ -1,5 +1,3 @@
-"use client"
-
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { type KeyboardEvent, type MouseEvent, type RefObject, useMemo, useRef, useState } from "react"

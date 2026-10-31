@@ -1,5 +1,3 @@
-"use client"
-
 import { useSearch } from "@tanstack/react-router"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"

@@ -1,5 +1,3 @@
-"use client"
-
 import { RiPauseLine, RiPlayLine, RiRefreshLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 

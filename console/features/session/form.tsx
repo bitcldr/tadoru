@@ -1,5 +1,3 @@
-"use client"
-
 import { RiLoader4Line } from "@remixicon/react"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"

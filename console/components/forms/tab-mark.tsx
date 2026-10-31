@@ -1,5 +1,3 @@
-"use client"
-
 import { RiErrorWarningFill, RiPencilFill, RiQuestionFill, type RemixiconComponentType } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 

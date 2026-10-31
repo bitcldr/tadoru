@@ -1,5 +1,3 @@
-"use client"
-
 import { useEffect, useState } from "react"
 
 import { SECOND_MS } from "@/lib/hours"

@@ -1,5 +1,3 @@
-"use client"
-
 import { RiCloseLine } from "@remixicon/react"
 import { type RefObject, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"

@@ -1,5 +1,3 @@
-"use client"
-
 import { useParams } from "@tanstack/react-router"
 import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"

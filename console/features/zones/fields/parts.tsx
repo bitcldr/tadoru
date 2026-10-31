@@ -1,5 +1,3 @@
-"use client"
-
 // The pieces that the fields of more than one record type share: the text
 // boxes, the select of a registry, and the hooks of errors, names and rows.
 import { type ReactNode, useEffect, useId, useRef } from "react"
