@@ -37,6 +37,7 @@ mod record;
 mod record_type;
 mod svcb;
 pub mod text;
+pub mod transfer;
 mod ttl;
 mod update;
 

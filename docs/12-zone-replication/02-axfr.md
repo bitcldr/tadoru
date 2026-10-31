@@ -147,7 +147,7 @@ This feature builds the serving half in full, and the reader of the consuming ha
 | ------------------------------------------------------------------ | ----------------------------- |
 | The serial witness of ADR-095 Decision 12                          | `01-serial-witness.md`, first |
 | The access rules, the decision and the codes                       | This one                      |
-| The writer of one message, and the stream over TCP                 | This one                      |
+| The writer of the messages of a transfer, and the stream over TCP  | This one                      |
 | The reader of a stream, with its fuzz targets                      | This one                      |
 | IXFR answered with the whole zone, or with one SOA                 | This one                      |
 | The BIND secondary test, and the transfer half of the witness test | This one                      |
@@ -434,31 +434,40 @@ holds with nothing to send.
 
 ### The messages (`dns_proto::transfer::Pack`)
 
-`Pack` writes one message of a transfer. It takes six inputs:
+`Pack` gives the messages of one transfer, one at a time, from an iterator of records. It takes
+the ID, the question and the RD bit of the query, the OPT record of the query, and the payload size
+of the server, once. It knows which message is the first, so no caller can put the question or the
+OPT record in a later one. A message takes records until the next record does not fit.
 
-- the ID, the question and the RD bit of the query
-- whether the message holds the question, and whether it holds an OPT record
-- the size to aim at
-
-Then it takes records from an iterator until the next record does not fit.
+ADR-192 Decision 1 names `Pack` "the writer of one message". The iterator refines that: each step
+writes one message, whole, and the iterator holds which message is the first. It writes nothing
+that the decision does not name, so no ADR changes.
 
 - The header is the table of the spec: QR 1, AA 1, TC 0, RD copied, RA 0, AD 0, CD 0, RCODE 0.
-- The question goes in the first message alone.
-- The OPT record goes in the first message alone, where the query carried one. It advertises
-  version 0 and the payload size of the server, with no option.
+- The question goes in the first message alone, as the query wrote it.
+- The OPT record goes in the first message alone, where the query carried one. It has version 0,
+  the payload size of the server, the DO bit of the query (RFC 3225 section 3), and no option.
 - Each message has its own table of compression. The table of `dns-proto` already compares labels
   octet by octet (`compress::matches_at`), so `Www.example.com` never points at `www.example.com`.
   That is the rule of RFC 5936 section 3.4, and a test holds it. The data of a type that RFC 1035
   does not define is never compressed (`rdata.rs`), which is RFC 3597 section 4.
-- A message aims at 16,000 octets. A pointer can name an offset up to 16,383, so every name of the
-  message stays a target for a later pointer. 16,000 octets hold some 300 to 600 records, which
-  makes the overhead of a message small.
+- A message aims at 16,000 octets. A pointer can name an offset up to 16,383, so every name of a
+  message within the aim stays inside the reach of a pointer. A record alone past the aim can put
+  a name past offset 16,383, and the table records no target there, so a later name of that
+  message writes it in full. The table records 256 suffixes, each in its exact case, and a later
+  name reuses the longest one it shares. A name that shares none is written in full. 16,000 octets hold some 300 to 600 records, which makes the overhead of a message small.
 - `Pack` keeps room at the end for the additional section: the OPT record in the first message now,
   and a TSIG record from `05-tsig.md`.
-- A record that does not fit the aim goes alone in a message of up to 65,535 octets. A record that
-  does not fit even then is the error `Oversized`. The transfer then ends with SERVFAIL, and the log
-  names the owner and the type. The warning of the revision names such a record before any
-  transfer.
+- A record that does not fit the aim goes alone in a message of up to 65,535 octets.
+- `Pack` writes a record only where its length with every name in full, `Record::wire_len`, fits
+  under 65,535 with what the message holds. So no write runs past a message, and a payload of any
+  size costs no copy. A record that does not fit alone that way is the error `Oversized`, whose
+  `len` is the octets of a message that holds it alone with every name in full: the header, the
+  question and the OPT record where it is the first message, and the record. After it, `Pack` gives
+  no more messages. The transfer then ends with SERVFAIL, and the log names the owner and the type.
+  The warning of the revision names such a record before any transfer. A record that fits only by
+  a pointer from its owner to the question of the first message counts as `Oversized` too. That
+  band is less than 254 octets at the edge of 65,535, and the first record of a transfer is the SOA.
 
 `Pack` touches no name of the zone. It writes what the iterator gives, and the order and the content
 are `zone`'s.
@@ -484,7 +493,8 @@ and `handle` asks it for no transfer.
 `pipeline::Transfer` owns what the stream needs:
 
 - the `Arc<Zone>`
-- the ID, the question and the RD bit of the query, and whether it carried an OPT record
+- the ID, the question and the RD bit of the query, and the DO bit of its OPT record, where it
+  carried one
 - the permits of the places, and the octet counter of its client
 - the deadline, and the gate of its connection
 - the kind: `Axfr` or `IxfrWhole`
@@ -566,7 +576,7 @@ meets one until `06-xfr-over-tls-quic.md` opens it.
 | `RETAINED_BUDGET`          | 256 MiB                      | `pipeline`  | The memory of those versions, by `Zone::footprint`          |
 | `TRANSFER_TIME`            | 10 min                       | `pipeline`  | A zone of 100,000 records is about 10 MB, about 80 s at 1 Mbit/s |
 | `WRITE_TIMEOUT`            | 10 s                         | `server`    | Already the bound of one message to the peer               |
-| `TRANSFER_MESSAGE`         | 16,000                       | `dns-proto` | Every name stays inside the reach of a pointer             |
+| `TRANSFER_MESSAGE`         | 16,000                       | `dns-proto` | Every name of a message within the aim stays inside the reach of a pointer |
 | `QUEUED_PER_TRANSFER`      | 8                            | `server`    | About 128 KB of one transfer waits in the channel at most  |
 
 The limits are constants, and no key of a file sets them. Feature 06 of phase 11 makes the TCP
@@ -834,7 +844,7 @@ Each deviation, plainly:
    place. It refuses the whole transfer, so a secondary never holds a zone with a cut taken out.
 8. **Not a deviation: the size of a message.** The RFC asks for enough records to make the overhead
    of a message small, up to what fits. A message here aims at 16,000 octets, so that every name of
-   it stays inside the reach of a pointer. That is some 300 to 600 records a message.
+   a message within the aim stays inside the reach of a pointer. That is some 300 to 600 records a message.
 9. **Not a deviation: RA is 0 and RD is copied,** as the RFC recommends. The question goes in the
    first message alone, which the RFC allows.
 10. **Not a deviation: names hidden by a cut or a DNAME (RFC 5936 section 3.5).** A zone of this
@@ -889,14 +899,18 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       name in full, which bounds a record before a byte of it is copied.
       - Test: the length of one payload of every type a zone holds, and of the DNSSEC and mail
         types from their wire forms. The fuzz target `rdata_parse` checks it on every payload.
-- [ ] `dns-proto`: `transfer::Pack`, the writer of the messages of a transfer.
+- [x] `dns-proto`: `transfer::Pack`, the writer of the messages of a transfer.
       - The header of the spec. The question and the OPT record go in the first message alone.
       - The aim of 16,000 octets, the room for the additional section, and `Oversized`.
-      - Tests on hand-written octets: the bits of the header from every state of the query.
-      - Tests: the case kept by compression, with `Www` and `www` in one message. No pointer inside
-        the data of an unknown type.
-      - Tests: a record that fits no message, at RDLENGTH 65,535 and 65,536, and a record alone in
-        a large message.
+      - Tests on hand-written octets: the bits of the header from every state of the query, the
+        question as the query wrote it, the room of the OPT record, and a set split across
+        messages.
+- [ ] `dns-proto`: tests of the compression and of the bound of a message of `Pack`.
+      - The case kept by compression, with `Www` and `www` in one message. No pointer inside the
+        data of SRV, RP and an unknown type.
+      - A record alone past the aim. A record of 65,500 octets of data that fills 65,535 octets,
+        and `Oversized` at 65,501, at RDLENGTH 65,535 and 65,536, and for 1 MiB. The question and
+        the OPT record of the first message count. An empty iterator gives no message.
 - [ ] `dns-proto`: `transfer::Reader` in the mode `Axfr`, with `Step`, `Transferred::Whole`,
       `Limits` and `TransferError` (ADR-196).
       - Each check of the table, in its order. The limits count what arrives: records, messages and
