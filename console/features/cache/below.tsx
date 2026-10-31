@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 import { NavLink } from "@/components/nav/link"
 import { Button } from "@/components/ui/button"
 import type { CacheView } from "@/lib/api/cache"
-import { cacheHref, childName } from "@/lib/cache/view"
+import { cacheHref, childName } from "@/features/cache/view"
 
 type BelowProps = {
   view: CacheView

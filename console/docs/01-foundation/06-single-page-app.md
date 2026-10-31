@@ -303,7 +303,7 @@ It moves from the `onNavigate` of the Next.js `Link` to `useBlocker` of the rout
   | `components/blocklists/page.tsx:261`       | The same                                | No `leave`: the blocker asks once      |
   | `components/rules/page.tsx:197`            | The same                                | No `leave`: the blocker asks once      |
   | `hooks/use-remove-zone.ts:26`              | "Show in History" of a toast            | Blocker asks, no draft on the list     |
-  | `components/cache/page.tsx:75` and `:79`   | A name to look up                       | Blocker asks, no draft on the page     |
+  | `features/cache/page.tsx:75` and `:79`     | A name to look up                       | Blocker asks, no draft on the page     |
   | `components/queries/filters.tsx:91`        | A device filter                         | Blocker asks, no draft on the page     |
   | `useOpenTab` of `hooks/use-address-tab.ts` | Another tab, a view key                 | Does not ask: a view key               |
   | `components/session/setup-page.tsx:65`     | To the login page                       | No blocker: no dashboard frame         |

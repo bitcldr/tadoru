@@ -6,7 +6,7 @@ import { Trans, useTranslation } from "react-i18next"
 
 import { Empty } from "@/components/feedback/states"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
-import { entryPart, entryWhat, ROOT, rootHelp, validationOf, type ValidationWord } from "@/lib/cache/view"
+import { entryPart, entryWhat, ROOT, rootHelp, validationOf, type ValidationWord } from "@/features/cache/view"
 
 const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, string>> = {
   pine: "text-pine",

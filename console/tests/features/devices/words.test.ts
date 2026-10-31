@@ -1,13 +1,13 @@
 // Holds the words of the devices page to the table "Words on the screen" of
 // docs/03-filter/03-devices.md. Each key of the table has its text in
-// common.json, and each key that the helpers of lib/devices/ can give has a
+// common.json, and each key that the helpers of features/devices/ can give has a
 // text.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
-import { deviceRows, groupRows } from "../../../lib/devices/view.ts"
+import { deviceRows, groupRows } from "../../../features/devices/view.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -72,7 +72,7 @@ test("each key that the helpers give has a text", () => {
     phrases.push(row.blocking, row.rules, row.answer.mode, ...row.also)
     if (row.lists.label) phrases.push(row.lists.label)
   }
-  const tables = readFileSync(new URL("../../../components/devices/tables.tsx", import.meta.url), "utf8")
+  const tables = readFileSync(new URL("../../../features/devices/tables.tsx", import.meta.url), "utf8")
   assert.ok(tables.includes('"devices.everyOther"'), "tables.tsx does not use devices.everyOther")
   assert.ok(phrases.length >= 20, `the helpers gave only ${phrases.length} phrases`)
   for (const phrase of phrases) {
@@ -83,7 +83,7 @@ test("each key that the helpers give has a text", () => {
 // The page and its tables name the parts of the screen with these keys.
 test("the page and the tables use the keys of the screen", () => {
   const source = ["page.tsx", "tables.tsx"]
-    .map((file) => readFileSync(new URL(`../../../components/devices/${file}`, import.meta.url), "utf8"))
+    .map((file) => readFileSync(new URL(`../../../features/devices/${file}`, import.meta.url), "utf8"))
     .join("\n")
   for (const key of [
     "devices.title",

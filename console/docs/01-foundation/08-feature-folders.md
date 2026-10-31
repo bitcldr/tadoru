@@ -660,7 +660,9 @@ estimated changed lines as git counts them, tests and docs included.
       test loads. (about 380)
 - [x] Move the first half of `lib/settings/` to `lib/drafts/`, with its tests. (about 400)
 - [x] Move the second half of `lib/settings/` to `lib/drafts/`, with its tests. (about 310)
-- [ ] Move the cache and the devices into `features/`, as the first proof of the rules. (about 90)
+- [x] Move the cache and the devices into `features/`, as the first proof of the rules. The two
+      scans of `FOLDERS` leave out only a missing `features/`, and each other folder must be
+      there. (about 90)
 - [ ] Move the overview into `features/overview/`. (about 180)
 - [ ] Move the query log into `features/query-log/`. (about 110)
 - [ ] Move the blocklists and the rules into `features/`. (about 220)
@@ -672,7 +674,8 @@ estimated changed lines as git counts them, tests and docs included.
       (about 190)
 - [ ] Move the rest of the zones into `features/zones/`: the rules of the list and of a zone, and
       the three hooks. The test of the rule now makes sure that `FEATURES` and the folders of
-      `features/` are the same. (about 330)
+      `features/` are the same, and the two scans of `FOLDERS` lose the filter of a missing
+      `features/`. (about 330)
 - [ ] Remove the note of the old paths from "Layers of the code" in `01-architecture.md`. Search
       the code, the comments and `docs/` for the old paths that are left, and change them. Make
       sure that no file is left in `components/<feature>/`, `lib/<feature>/` or

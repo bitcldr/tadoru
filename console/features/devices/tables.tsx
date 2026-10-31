@@ -4,7 +4,7 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type DeviceRow, type GroupRow } from "@/lib/devices/view"
+import { type DeviceRow, type GroupRow } from "@/features/devices/view"
 import { formatCount } from "@/lib/format"
 
 const features = tableFeatures({})

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { type CacheView, flushCache, type FlushTarget } from "@/lib/api/cache"
-import { flushedMessage, flushQuestion, isBusy } from "@/lib/cache/view"
+import { flushedMessage, flushQuestion, isBusy } from "@/features/cache/view"
 import { failed, saved } from "@/lib/feedback/toast"
 import { canWrite } from "@/lib/session/store"
 

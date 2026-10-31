@@ -76,7 +76,7 @@ do not.
 - A helper in `lib/` gives no English. It gives a key of `common.json` and its values as
   `{ key, values }`, the type `Phrase` of `lib/phrase.ts`, and the component calls
   `t(key, values)`. A name, an address or a number is data, not words, so the helper gives it as
-  it is. Examples: `resultOf` in `lib/query-rows.ts` and `entryWhat` in `lib/cache/view.ts`.
+  it is. Examples: `resultOf` in `lib/query-rows.ts` and `entryWhat` in `features/cache/view.ts`.
 - A value that a newer server can add, such as a new kind of cache entry, gets an `other` key
   with the raw value. The page never hides what it cannot name.
 - Never set a size with a `style` prop. A size that only the browser knows goes through
@@ -187,8 +187,8 @@ do not.
   the key with no ending, such as `settings.changes_one` and `settings.changes`. Do not use
   `_other`. `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
 - Each feature file has a table of its words on the screen. The words tests of
-  `tests/lib/overview/`, `tests/lib/queries/`, `tests/lib/cache/`, `tests/lib/blocking/`,
-  `tests/lib/blocklists/`, `tests/lib/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
+  `tests/lib/overview/`, `tests/lib/queries/`, `tests/features/cache/`, `tests/lib/blocking/`,
+  `tests/lib/blocklists/`, `tests/features/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
   and `tests/lib/accounts/` hold `common.json` to those tables. i18next cannot give one key a
   text and keys below it. So in the query log and the cache, such a key fails the test.
 - A test can scan the source for a hard rule. Five tests do now. The first finds `fetch(`,

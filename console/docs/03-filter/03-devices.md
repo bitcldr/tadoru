@@ -59,7 +59,7 @@ The design stays small, so a change after the review is cheap.
 
 ### The devices table
 
-- `deviceRows(policy)` in `lib/devices/view.ts` gives the devices in the order of the server.
+- `deviceRows(policy)` in `features/devices/view.ts` gives the devices in the order of the server.
 - The client `default` comes last, as "Every other device", because it is not one device.
 - Names use the mono face.
 
@@ -134,12 +134,12 @@ text is a `Phrase`.
 
 ## Testing
 
-- `tests/lib/devices/view.test.ts`: `deviceRows` keeps the order of the server and puts `default`
+- `tests/features/devices/view.test.ts`: `deviceRows` keeps the order of the server and puts `default`
   last. `groupRows` gives the count of devices, blocking on and off, all lists and named lists,
   and the own rules. The answer of each `mode`, with the addresses for `address`. The "Also" line
   names only the parts that a group sets. `isUnnamed` with only `default`, and with a named
   device.
-- `tests/lib/devices/words.test.ts`: holds `common.json` to the table above.
+- `tests/features/devices/words.test.ts`: holds `common.json` to the table above.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states.
 - Task 15 of the plan checked the page in headless Chrome, against a scratch server with two

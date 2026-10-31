@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
-import { deviceRows, groupRows, isUnnamed } from "../../../lib/devices/view.ts"
+import { deviceRows, groupRows, isUnnamed } from "../../../features/devices/view.ts"
 
 type Group = DevicePolicy["groups"][number]
 

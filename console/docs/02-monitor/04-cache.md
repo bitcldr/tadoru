@@ -72,7 +72,7 @@ The design stays small, so a change after the review is cheap.
 ### The name
 
 - `?name=` holds the name. The root `.` is the default. The page reads it inside `<Suspense>`.
-- `toAsciiName(text)` in `lib/cache/view.ts` turns a Unicode name into its A-label with the `URL`
+- `toAsciiName(text)` in `features/cache/view.ts` turns a Unicode name into its A-label with the `URL`
   API. An empty or broken name gives an error under the field, and no read.
 - A label of "Below this name" or of the breadcrumb comes from the server, in the presentation
   form of DNS. It can hold an escape such as `\032`, or a character that `toAsciiName` refuses.
@@ -226,7 +226,7 @@ in the form of the language, such as "4,120".
 
 - `tests/lib/api/cache.test.ts`: the parameters of a browse, the three bodies of a flush with the
   forgery token, and the problem of a 429 and of a 500 of type `snapshot-not-removed`.
-- `tests/lib/cache/view.test.ts`: `toAsciiName` with each edge above, a name of 253 and of 254
+- `tests/features/cache/view.test.ts`: `toAsciiName` with each edge above, a name of 253 and of 254
   octets, `serverName`, `crumbsOf`, `entryPart`, the keys of each entry kind and validation state,
   `flushQuestion` for each target, `flushSummary` without the parts of 0, `flushedMessage` with
   one, two and three parts, `appendBelow`, and `busyRetryMs`.

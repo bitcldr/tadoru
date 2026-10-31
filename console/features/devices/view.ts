@@ -2,9 +2,9 @@
 // the groups table, and whether the server names any device. The design is in
 // docs/03-filter/03-devices.md. The component calls `t`, so this file gives
 // keys of common.json and no English.
-import type { DevicePolicy } from "../api/devices.ts"
-import type { Phrase } from "../phrase.ts"
-import { DEFAULT_DEVICE, present } from "../query-rows.ts"
+import type { DevicePolicy } from "../../lib/api/devices.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+import { DEFAULT_DEVICE, present } from "../../lib/query-rows.ts"
 
 type Group = DevicePolicy["groups"][number]
 

@@ -2,12 +2,12 @@
 
 import { useTranslation } from "react-i18next"
 
-import { DeviceTable, GroupTable } from "@/components/devices/tables"
+import { DeviceTable, GroupTable } from "@/features/devices/tables"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { useRead } from "@/hooks/use-read"
 import { readDevices } from "@/lib/api/devices"
-import { deviceRows, groupRows, isUnnamed } from "@/lib/devices/view"
+import { deviceRows, groupRows, isUnnamed } from "@/features/devices/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 
 // The devices page: the devices that clients.toml names, with their groups,
