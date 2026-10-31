@@ -746,9 +746,11 @@ estimated changed lines as git counts them, tests and docs included.
 "@/lib/phrase"`, because type stripping keeps that line as an import with no names, and Node then
   looks for `@/lib/phrase`. It fails on a relative import of a file that is not pure, such as
   `../../components/zones/state-class.ts`. It reads an import whose comment holds an apostrophe,
-  and a quote in a string or a regular expression starts no comment. It skips an import in a
-  comment and an `import()` after a colon, `typeof` or `<`. It fails on a folder that holds `x.ts`
-  and `x.tsx`.
+  and a quote in a string or a regular expression starts no comment, also after an arrow or a
+  keyword such as `return` or `typeof`. It skips an import in a comment and an `import()` in a
+  type, because it reads the code after `stripTypeScriptTypes`. It refuses an `import()` of a
+  `.tsx` file in an object, after `?` and `:`, after `typeof` as a value, and with a template. It
+  fails on a pure file that does not parse, and on a folder that holds `x.ts` and `x.tsx`.
 - Each commit: the five checks of `AGENTS.md`, and `git diff --stat -M` shows each moved file as a
   rename.
 - `pnpm build` before the first commit and after the last: `out/assets/` holds the same chunks by
