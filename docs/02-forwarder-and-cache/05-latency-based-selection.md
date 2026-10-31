@@ -389,7 +389,12 @@ cost us a socket and a task. It is already paid for, which is a different thing.
 - [ ] Concurrent forwarding to two upstreams, off by default, with the loser's
       answer used as a sample and discarded. It needs the configuration switch
       that phase 03 brings, and it is off by default, so nothing is missing from
-      what this phase ships.
+      what this phase ships. Parked on 2026-10-31 after a plan and its Codex pass. Two points
+      decide the next design. A fast answer must not win before it is judged, or a Bogus or
+      stripped reply beats a slow Secure one. And a loser read in a task of its own outlives its
+      resolution, so it must hold a place of `max_concurrent_resolutions` across revisions
+      (ADR-039), and must send nothing after the winner: no stream after TC, no retry without
+      OPT.
 - [x] Metrics: latency per upstream as a histogram, and queries per upstream.
       Both labelled by the configured address and the protocol. That reverses
       what `01-upstream-client.md` said, and the reason is in that file: the
