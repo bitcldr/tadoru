@@ -37,7 +37,7 @@ No RFC. What is recorded is chosen so a question has one answer.
 | `at`          | When the query arrived, in milliseconds since epoch   |
 | `client`      | The address, subject to `12-privacy-levels.md`        |
 | `client_name` | The client this query is, subject to the same          |
-| `name`        | The question's name, subject to the same              |
+| `name`        | The question's name in lower case, subject to the same |
 | `qtype`       | The question's type                                   |
 | `rcode`       | The response code sent                                |
 | `answers`     | How many records were in the answer                   |
@@ -62,8 +62,10 @@ claim the whole of what the client waited.
 
 `id` is `INTEGER PRIMARY KEY AUTOINCREMENT`, so it is the rowid itself, and SQLite never gives it
 twice, also after a prune that removed every row. Migration 10 copied the table to add it, with
-each old row under its old rowid and its `name` in lower case. The folding of `13-stats.md` and the
-cursor of `10-web-console/06-query-log.md` stand on it.
+each old row under its old rowid and its `name` in lower case. `write_batch` folds the `name` of
+every row it writes the same way: the ASCII letters alone (RFC 4343), as SQLite `lower` does. A row
+that a build between migration 10 and that fold wrote keeps its case until migration 11 folds it
+(`10-web-console/06-query-log.md`, "Names in lower case"). The folding of `13-stats.md` and the cursor of `10-web-console/06-query-log.md` stand on it.
 
 The last five are empty until phase 04 and the columns exist now. Adding a
 column later is a migration; having the shape right from the start is free.

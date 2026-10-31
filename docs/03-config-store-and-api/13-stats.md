@@ -94,6 +94,11 @@ It counts the rows with no key as well, which are the ones whose name or client 
 not stored. A row that carries no name cannot be attributed to one. Leaving it
 out of the remainder as well puts the totals wrong again.
 
+A key of `stats_domains` is the name in lower case, because the rows of `queries` hold it so.
+An hour that a build before the fold of `write_batch` folded keeps a key in each case a client sent. So the read of
+a range sums the keys by `lower(name)`, and one name is one entry of the list. The cut of 1000
+keys of such an hour still ran per case, so a name split across cases there can count short.
+
 An answer with a limit of its own carries its own remainder. A caller asking for the
 top ten otherwise gets ten rows that sum to less than the total. Both found by
 review.

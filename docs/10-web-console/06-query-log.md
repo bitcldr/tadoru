@@ -226,17 +226,32 @@ of `queries` reads `id`.
 
 ### Names in lower case
 
-`write_batch` in `state` folds `name` to lower case for every row, before it writes it. Both writers
-of rows pass there: `row_for` for a question, and `update::row` for a dynamic update. The fold is
-ASCII alone. DNS compares names in the same way
-([RFC 4343](https://datatracker.ietf.org/doc/html/rfc4343)).
-Migration 10 writes `lower(name)` in its copy, and SQLite `lower` folds ASCII alone too. So the
-filter by name reads the index with no fold at query time.
+`write_batch` in `state` folds `name` to lower case for every row, before it writes it, and after
+the switch of `store_names`, so a name that is off stays off. Both writers of rows pass there:
+`row_for` for a question, and `update::row` for a dynamic update. No other code inserts into
+`queries` but migration 10 and the fixtures of tests. A restore puts back the file of the database
+as it is, and an older file then goes through migration 10. The fold is ASCII alone: the letters A
+to Z, and every other byte stays. DNS compares names in the same way
+([RFC 4343](https://datatracker.ietf.org/doc/html/rfc4343)). The presentation form escapes every
+byte outside printable ASCII as three digits, so no escape changes. Migration 10 writes
+`lower(name)` in its copy, and SQLite `lower` folds ASCII alone too, a NUL included. A test holds
+the two to one result on every character. Text that another tool wrote into the file and that is
+not UTF-8 is out of scope. So the filter by name reads the index with no fold at query time.
+`block_name`, `block_rule` and `chain` keep their case.
 
-A row of an older build held the name as the client wrote it, and the log now shows it in lower
-case. The buckets of `stats_domains` that an older build folded keep their keys as they are. So a
-top list across the upgrade can show one name twice, in two cases. Those buckets age out at
-`BUCKET_DAYS`. The manual says so in the note of the upgrade.
+The builds from migration 10 up to the fold of `write_batch` wrote new rows with the name as the
+client sent it, after the copy had folded the old ones. No release holds those builds, but a
+database that one of them opened keeps such rows. So migration 11 also folds them in place, with
+`UPDATE queries SET name = lower(name) WHERE name <> lower(name)`, in the same step as
+`client_group`. Until migration 11 lands, a row of such a database can keep its case.
+
+A row of a build before the fold of `write_batch` held the name as the client wrote it, and the
+log now shows it in lower case. The buckets of `stats_domains` that such a build folded keep their
+keys as they are, for
+up to 400 days (`BUCKET_DAYS`). So `top` sums the keys by `lower(name)` as it reads them, and a top
+list across the upgrade shows one name once. The cut to 1000 keys of such an hour still ran per
+case. The maintainer chose the sum at the read on 2026-10-30, over a migration that rebuilds the
+old buckets. The manual says so in the note of the upgrade.
 
 ### The filters
 
@@ -272,7 +287,9 @@ The rules:
 - A word or a value that does not read is 400, and the problem names the words that it takes.
 - `name` is read as a name with `dns_proto::Name::from_text`, so an escaped dot is a character of
   a label. It is folded and written back in the presentation form that the column holds, with its
-  last dot.
+  last dot. The fold is the one of `write_batch`, ASCII alone, and it applies to every row, an
+  update included. Every name is stored in lower case, so a filter that kept the case of the
+  caller would find no row for `WWW.Example.COM`.
 - `subtree` without `name` is 400, and `subtree` with the root is 400: the root covers every name,
   so the caller leaves the filter out.
 - A filter on a column under a privacy switch matches nothing in a row written with that switch
@@ -582,13 +599,14 @@ what it adds too.
       where SQLite puts them.
 - [x] The give-back of the free pages after the copy, in chunks, before the log is ready. A reader
       that holds the write-ahead log, and a stop, leave the rest to the next start.
-- [ ] `write_batch` folds `name` for every row, and the note of the upgrade in
-      `manual/query-log.md`.
+- [x] `write_batch` folds `name` for every row, and the note of the upgrade in
+      `manual/query-log.md`. `top` sums the domains by `lower(name)`.
 - [ ] The cursor in `state`: `Reader::page` with `before`, `after` and `ceiling`, and its property
       test.
 - [ ] The cursor in `api`: the parameters, `Query::id`, and the four fields of `Queries`.
 - [ ] Migration 11: `client_group`, filled by `row_for`, cleared by `write_batch` and by the
-      redaction, and counted by `carrying`. `Query::client_group`.
+      redaction, and counted by `carrying`. `Query::client_group`. And folds the names that builds
+      since migration 10 wrote.
 - [ ] The filters in `state`: the fragments, the bounded walk over the three indexes, and the check
       of `subtree`.
 - [ ] The filters in `api`: their parsing, `Rcode::parse` in `dns-proto` with a test over every code
@@ -642,6 +660,9 @@ what it adds too.
   and each filter alone, then two filters at once. A list of values matches any of them.
 - **`failure` is the Failed of the console.** A SERVFAIL, a REFUSED, a code 23, a blocked SERVFAIL,
   an update with REFUSED, a NOERROR and an NXDOMAIN: `failure=true` matches the first three alone.
+- **Migration 11 folds the names since migration 10.** A database at schema 10 that holds a row
+  with `WWW.Example.COM.` and one with `www.example.com.`: after migration 11 both read
+  `www.example.com.`, and a missing name stays missing. Break: leave out the `UPDATE`.
 - **The name filter folds the case.** `name=www.example.com` finds a query for `WWW.Example.COM`,
   and a dynamic update for `Home.Arpa` is found by `name=home.arpa`.
 - **`subtree` keeps to labels.** `name=example.com&subtree=true` finds `www.example.com.` and
