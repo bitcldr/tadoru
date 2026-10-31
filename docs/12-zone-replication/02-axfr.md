@@ -1041,10 +1041,12 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - Tests: `at_apex` gives the `Arc` the set shares, and finds no zone turned off, no zone this
         build serves itself, and no name below an apex. `descendants` finds a hosted zone at a cut,
         one below a cut and one with no cut, a stopped one, and no zone turned off or built in.
-- [ ] `dns-proto`: `heap_bound` of `Name`, `RData` and `Record`, and `heap_block`.
+- [x] `dns-proto`: `heap_bound` of `Name`, `RData` and `Record`, and `heap_block`.
       - Each owned block at its capacity, rounded as an allocator rounds it, nested parts included.
       - Tests: one payload of every type, the ids of SVCB and the items of APL, a borrowed name. The
         fuzz target `rdata_parse` checks that the bound is never below `heap_size`.
+      - The target compiles with nightly here. Its 60-second smoke run is owed to CI, because this
+        machine has no `cargo fuzz`.
 - [ ] `zone`: `Zone::footprint`, by structure.
       - Every heap field of `Zone`, each map by its buckets.
       - Tests: each field, with its control.
