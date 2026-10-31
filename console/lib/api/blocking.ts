@@ -2,7 +2,8 @@
 // The switch is in memory on the server, so it has no revision and no ETag.
 // A timed off past its end reads as on. Tests give their own fetch as the
 // last parameter.
-import { type Result, request } from "./client.ts"
+import { call, type Result } from "./client.ts"
+import { blockingState, setBlockingState as putBlockingState } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 
 export type BlockingState = Gen.BlockingState
@@ -13,13 +14,13 @@ type SetBlockingState = Gen.SetBlockingState
 export type BlockingChange = { kind: "off"; seconds: number } | { kind: "off-until-on" } | { kind: "on" }
 
 export function readBlockingState(signal?: AbortSignal, send?: typeof fetch): Promise<Result<BlockingState>> {
-  return request<BlockingState>("GET", "/api/blocking/state", { signal }, send)
+  return call(blockingState({ signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second PUT of one
-// state leaves what the first left. request sends the forgery token.
+// state leaves what the first left. The client sends the forgery token.
 export function setBlockingState(change: BlockingChange, send?: typeof fetch): Promise<Result<BlockingState>> {
-  return request<BlockingState>("PUT", "/api/blocking/state", { body: changeBody(change) }, send)
+  return call(putBlockingState({ body: changeBody(change), fetch: send }))
 }
 
 // The body that the server accepts. It never sends `seconds` with

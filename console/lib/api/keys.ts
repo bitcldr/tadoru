@@ -72,6 +72,7 @@ export type Change =
   | { kind: "settings"; file: SettingsFile }
   | { kind: "rollback" }
   | { kind: "blocking-switch"; state: unknown }
+  | { kind: "blocking-switch-failed" }
   | { kind: "blocklists" }
   | { kind: "cache-flush" }
   | { kind: "log-clear" }
@@ -102,6 +103,9 @@ export function afterChange(change: Change): Action[] {
       })
     case "blocking-switch":
       return [{ do: "set", key: keys.blockingState, data: change.state }]
+    // The change stopped the read in flight first, and the state on the server did not change.
+    case "blocking-switch-failed":
+      return [invalidate(keys.blockingState)]
     case "blocklists":
       return [invalidate(keys.blockingSources), invalidate(keys.health)]
     case "cache-flush":

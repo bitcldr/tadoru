@@ -1,14 +1,15 @@
 "use client"
 
-import { createContext, use, useCallback, useMemo, useRef, useState } from "react"
+import { useMutation, useQuery } from "@tanstack/react-query"
+import { createContext, use, useMemo } from "react"
 
 import { usePolling } from "@/hooks/use-polling"
-import { type BlockingChange, type BlockingState, readBlockingState, setBlockingState } from "@/lib/api/blocking"
+import type { BlockingChange, BlockingState } from "@/lib/api/blocking"
 import type { Result } from "@/lib/api/client"
+import { keys } from "@/lib/api/keys"
 import type { Problem } from "@/lib/api/problem"
-import { countChange, takeChange, takeRead } from "@/lib/blocking/state"
+import { switchChange, switchQuery } from "@/lib/blocking/state"
 import type { Switch } from "@/lib/blocking/switch"
-import { EMPTY_PANEL, type Panel } from "@/lib/polling/panel"
 
 export type Blocking = {
   // The last state that a read or a change gave, or null before the first.
@@ -30,45 +31,22 @@ const BlockingContext = createContext<Blocking | null>(null)
 // dashboard layout, around the top bar and the page. It reads the state every
 // 15 seconds while the tab is visible (ADR-020). The poll has no pause and no
 // poll bar: the top bar has no room for one, and a paused switch shows a stale
-// state of a control that changes what the server blocks. The rules of each
-// step are in lib/blocking/state.ts.
+// state of a control that changes what the server blocks. The query and the
+// change, with the rules of each step, are in lib/blocking/state.ts.
 export function BlockingProvider({ children }: Readonly<{ children: React.ReactNode }>) {
-  const [panel, setPanel] = useState<Panel<Switch>>(EMPTY_PANEL)
-  const [answeredAt, setAnsweredAt] = useState(0)
-  // The count of the changes that worked (countChange). A read that started
-  // before a change drops its answer.
-  const changes = useRef(0)
-
-  const read = useCallback(async (signal: AbortSignal) => {
-    const started = changes.current
-    const result = await readBlockingState(signal)
-    // A stopped read gives a problem of its own, and the provider has closed.
-    if (signal.aborted) return
-    const now = Date.now()
-    const count = changes.current
-    setPanel((old) => takeRead(old, result, now, started, count))
-    setAnsweredAt(now)
-  }, [])
-  const polling = usePolling(read)
-
-  const change = useCallback(async (next: BlockingChange) => {
-    const result = await setBlockingState(next)
-    changes.current = countChange(changes.current, result)
-    const now = Date.now()
-    setPanel((old) => takeChange(old, result, now))
-    setAnsweredAt(now)
-    return result
-  }, [])
+  const { data, error, dataUpdatedAt, errorUpdatedAt } = useQuery(switchQuery())
+  const polling = usePolling({ keys: [keys.blockingState] })
+  const { mutateAsync } = useMutation(switchChange())
 
   const value = useMemo<Blocking>(
     () => ({
-      current: panel.data,
-      problem: panel.problem,
-      answeredAt,
+      current: data ?? null,
+      problem: error,
+      answeredAt: Math.max(dataUpdatedAt, errorUpdatedAt),
       readNow: polling.readNow,
-      change,
+      change: mutateAsync,
     }),
-    [panel, answeredAt, polling.readNow, change],
+    [data, error, dataUpdatedAt, errorUpdatedAt, polling.readNow, mutateAsync],
   )
 
   return <BlockingContext value={value}>{children}</BlockingContext>
