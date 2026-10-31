@@ -153,7 +153,7 @@ pub(in crate::command) fn served_row(
 }
 
 /// The reason of a zone that waits for its move past the row at `witness`.
-fn move_reason(zone: &zone::Zone, witness: u32, frozen: bool) -> Arc<str> {
+pub(super) fn move_reason(zone: &zone::Zone, witness: u32, frozen: bool) -> Arc<str> {
     let id = zone.id();
     let serial = zone.soa().serial;
     Arc::from(match frozen {

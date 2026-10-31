@@ -25,9 +25,11 @@ use zone::Origin;
 use super::{CommandError, ConfigManager};
 
 mod gate;
+mod generation;
 mod serial_move;
 
 use gate::{Wait, WaitKind};
+pub(super) use generation::GenerationGate;
 pub use serial_move::MoveOutcome;
 
 /// The reason of a stop for a row past the bound.

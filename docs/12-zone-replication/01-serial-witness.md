@@ -1287,8 +1287,9 @@ Task 6 built the merge in `state`, and settled these points:
 | -------------------------------------------------------- | ------------------------------------------- | ---------------------------------------- |
 | After step 1 or 2 of a writer, before the row             | The old source, the old row                 | `Same`. Nothing served changed           |
 | After the row, before the journal append                  | The old head, a row ahead of it             | `MovePast` by a `SerialMove`: one extra serial |
-| After the rows of a hand edit, before its flip            | The old generation, the edit waiting in the configuration root | The edit is adopted and moved in its text |
-| After the rows of another generation, before its flip     | The old generation, rows ahead of its zones | `MovePast` by a `SerialMove`: one extra serial |
+| After the stage of a generation, before its rows          | The staged generation, the old rows          | The start finishes the generation, and its gate writes each row of `Ahead` before it serves |
+| After the rows of a generation, before its flip           | The staged generation, rows at its serials   | The start finishes the generation, and its gate judges `Same` |
+| The same, where the start cannot finish the generation    | The old generation, rows ahead of its zones  | A hand edit in the configuration root is adopted and moved once more; another change is moved by a `SerialMove`: one extra serial |
 | After the flip of a moved generation, before its projection | The record of the replaced text           | The start finishes the projection        |
 | After the journal append or the flip, before the publish  | The new source, the row equal to it         | `Same`, and the zone serves              |
 | During a `SerialMove`, before its append                  | The old source, the old row                 | `MovePast` again: one move, no extra serial |
@@ -1732,7 +1733,7 @@ sees. Its line says so with "(ADR-194)".
 - [x] 9.0. `config`: the tests of the start gate write their edits with no witness held, as a
       command of the command line with the server stopped, so they keep testing the gate once a
       generation of a process that holds the witness judges its zones.
-- [ ] 9a. `config`: a generation judges each zone that it brings to serving, and writes the rows
+- [x] 9a. `config`: a generation judges each zone that it brings to serving, and writes the rows
       after its stage and before its flip.
       - The zones it judges: an operator's zone, turned on, that no stop, wait or owed seed holds,
         whose records or apex changed, or that the live snapshot does not serve at its id and
@@ -1741,6 +1742,26 @@ sees. Its line says so with "(ADR-194)".
         zone of a rollback or a restore.
       - A write of the rows that fails can be on the disk all the same (W9-004): the rows read back
         from the store, and where that read fails, each zone of the batch stops.
+      - What it built. `ConfigManager::judge_generation` (`witness/generation.rs`) runs inside
+        `judge`, after the replay of the check and before the room, for a dry run and a save
+        alike, and puts each wait and each stop into the snapshot that the check judges. A save
+        writes the rows with `write_generation_rows` after `control.stage` and before the flip,
+        and holds the waits and the stops with `hold_generation_gate` once it flips, before
+        `keep_stops` publishes them. Each payload has a class, matched in full: a change of the
+        files is refused at the bound, with a serial to write inside it where one is left, and else
+        the reset; a rollback and a restore stop the zone until the process ends instead. Two zones
+        of one change at one apex refuse it. A zone that the gate stops for a fenced row or a lost
+        history never comes here: the stops of the witness hold it first. Tests: a new apex takes
+        its row, a change of another file judges no zone, a zone made again at an apex that served
+        40 serves 41 after its move, and an edit at the bound is refused with a serial to write.
+      - The review of the code (R-W9-001 to R-W9-004, R-W9A-001 to R-W9A-010) and its short check
+        (R-W92-001 to R-W92-004) changed it. A zone keeps its row unjudged only where its files are
+        unchanged and the live snapshot served it at the same serial with the same digest, so a
+        zone that served from a head of its journal and now serves at its files is judged
+        (`keeps_its_row`, R-W9A-001, R-W92-001). A zone whose files a change of the files, a thaw
+        or a checkpoint does not name is a bystander of it: nothing of it is refused and no text of
+        it is written, so it waits for its move or stops, as at a start (R-W9A-005). Task 9b holds
+        both.
 - [ ] 9b. `config`: tests of the order and the failures of the rows of a generation.
       - A hook right before the rename of the pointer reads the new row and the old pointer
         (W9-006). A failed write, before and after its commit, refuses the generation. A crash

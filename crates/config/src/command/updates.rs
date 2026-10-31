@@ -4673,6 +4673,14 @@ impl GenerationReplay {
             .find(|(zone, _)| zone == id)
             .map(|(_, head)| *head)
     }
+
+    /// The freeze that the journal of zone `id` ends in, where one stands.
+    pub(super) fn frozen_of(&self, id: &zone::ZoneId) -> Option<zone::journal::Frozen> {
+        self.frozen
+            .iter()
+            .find(|(zone, _)| zone == id)
+            .map(|(_, frozen)| *frozen)
+    }
 }
 
 #[cfg(test)]
