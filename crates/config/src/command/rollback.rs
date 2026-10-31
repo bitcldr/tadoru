@@ -437,7 +437,7 @@ fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
 /// the zone with the serial moved, where it reads back as the zone. The second is the canonical
 /// fallback of `05-dynamic-updates.md`, for a text that an `$INCLUDE` line splits or that ends in a
 /// backslash that escapes nothing. `None` where neither is.
-fn moved_text(
+pub(super) fn moved_text(
     root: &Path,
     id: &zone::ZoneId,
     parts: &crate::zones::Parts<'_>,

@@ -122,11 +122,23 @@ pub(in crate::command) struct MovedLine {
     to: u32,
     witness: u32,
     reason: MoveReason,
+    /// The text could not take the serial in place, so `records.zone` is the export of the zone.
+    whole: bool,
 }
 
 impl MovedLine {
     /// Write the line to the log, as a warning.
     pub(in crate::command) fn log(&self) {
+        if self.whole {
+            tracing::warn!(
+                zone = %self.zone,
+                serial = self.to,
+                "the serve gate moved the serial of the zone and wrote its records.zone whole, \
+                 because its text cannot take the new serial in place, as where an $INCLUDE line \
+                 splits it or where it ends in a backslash that escapes nothing, so the layout of \
+                 the file was not kept"
+            );
+        }
         tracing::warn!(
             zone = %self.zone,
             apex = %self.apex,
@@ -139,12 +151,59 @@ impl MovedLine {
     }
 }
 
-/// A `records.zone` with its serial moved: the zone that it reads as, its text, and the digest of
-/// the text that it replaced.
+/// A `records.zone` with its serial moved: the zone that it reads as, its text, the digest of the
+/// text that it replaced, and whether it is the export of the zone.
 struct Moved {
     zone: zone::Zone,
     text: String,
     replaced: [u8; 32],
+    whole: bool,
+}
+
+/// The size of the set of a generation, as its moves so far leave it: each move takes the size of
+/// the text that it replaced off and adds the size of its own, so a move that shrinks a text leaves
+/// room for a later one (R-W92-003).
+struct Grown {
+    total: u64,
+}
+
+/// The bounds that a moved text must fit: of a file, and of the set. A test lowers them.
+mod bounds {
+    #[cfg(test)]
+    thread_local! {
+        /// The bound of a file and of the set that the moves of this thread meet, where a test
+        /// lowers one.
+        pub(in crate::command) static LOWERED: std::cell::Cell<(Option<u64>, Option<u64>)> =
+            const { std::cell::Cell::new((None, None)) };
+    }
+
+    /// The bound of the file `path`.
+    pub(super) fn file(path: &std::path::Path) -> u64 {
+        #[cfg(test)]
+        if let (Some(bound), _) = LOWERED.with(std::cell::Cell::get) {
+            return bound;
+        }
+        crate::max_bytes_of(path)
+    }
+
+    /// The bound of the set.
+    pub(super) fn total() -> u64 {
+        #[cfg(test)]
+        if let (_, Some(bound)) = LOWERED.with(std::cell::Cell::get) {
+            return bound;
+        }
+        crate::command::MAX_TOTAL_BYTES
+    }
+}
+
+#[cfg(test)]
+pub(in crate::command) use bounds::LOWERED;
+
+/// What the move of the serial of a zone in its text came to.
+enum Text {
+    Moved(Box<Moved>),
+    /// The text cannot take the serial, for the reason, which a refusal and a stop name.
+    Unmoved(String),
 }
 
 impl GenerationGate {
@@ -220,6 +279,14 @@ impl ConfigManager {
         let built = Arc::clone(&snapshot.zones);
         let mut gate = GenerationGate::default();
         let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
+        // The size of the set as the moves of this generation leave it, for the bound of the set
+        // (R-W9-002).
+        let mut grown = Grown {
+            total: files
+                .values()
+                .map(|(bytes, _)| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+                .fold(0, u64::saturating_add),
+        };
         let mut moved_zones: Vec<zone::Zone> = Vec::new();
         for zone in built.iter().filter(|zone| witnessed(zone)) {
             let id = zone.id();
@@ -275,21 +342,66 @@ impl ConfigManager {
                 Judgment::Ahead => gate.writes.push(served_row(zone, row, now)),
                 Judgment::MovePast { to, reason } => {
                     let witness = row.map_or(zone.soa().serial, |row| row.serial);
+                    // A thaw and a checkpoint keep their file bound to their journal, so neither
+                    // moves a serial until task 10.
+                    if class == Class::JournalBound {
+                        let problem = match payload {
+                            Payload::Checkpoint { .. } => format!(
+                                "the checkpoint of zone {id} would serve serial {}, and {} \
+                                 served serial {witness}: a checkpoint cannot move a serial, so it \
+                                 writes nothing",
+                                zone.soa().serial,
+                                zone.apex()
+                            ),
+                            _ => format!(
+                                "zone {id} would serve serial {}, and {} served serial \
+                                 {witness}: a thaw cannot move its serial past it yet. Write a \
+                                 serial ahead of {witness}, such as {to}, in its records.zone, \
+                                 and thaw it again with `tadoru zone thaw {id}`, or thaw it with \
+                                 `tadoru zone thaw {id} --serial-bump`",
+                                zone.soa().serial,
+                                zone.apex()
+                            ),
+                        };
+                        return Err(refused(self, id, problem));
+                    }
                     // Only a zone that the replay serves at its files moves in its text: its
                     // candidate is that text (W9-002).
+                    // A bystander keeps its text, and waits for a `SerialMove` (R-W9A-005).
                     let movable = !frozen
-                        && matches!(class, Class::Edit | Class::PutBack)
-                        && replay.serves_files_of(id);
+                        && replay.serves_files_of(id)
+                        && matches!(class, Class::Edit | Class::PutBack);
                     let moved = match movable {
-                        true => self.moved_text(files, zone, to)?,
+                        true => Some(self.moved_text(files, zone, to, class, &mut grown)?),
                         false => None,
                     };
-                    if let Some(Moved {
-                        zone: moved,
-                        text,
-                        replaced,
-                    }) = moved
-                    {
+                    if let Some(Text::Unmoved(why)) = moved {
+                        let problem = format!(
+                            "the records of zone {id} at serial {} are not the records that {} \
+                             served at serial {witness}, and {why}",
+                            zone.soa().serial,
+                            zone.apex()
+                        );
+                        match class {
+                            Class::PutBack | Class::Bystander => {
+                                gate.stops.push((
+                                    id.clone(),
+                                    format!("{}: {problem}", super::STOP_WAITS),
+                                ));
+                                continue;
+                            }
+                            Class::Edit | Class::JournalBound => {
+                                return Err(refused(self, id, problem));
+                            }
+                        }
+                    }
+                    if let Some(Text::Moved(boxed)) = moved {
+                        let Moved {
+                            zone: moved,
+                            text,
+                            replaced,
+                            whole,
+                        } = *boxed;
                         gate.writes.push(served_row(&moved, row, now));
                         gate.moves.push(MoveRecord {
                             zone: id.as_str().to_owned(),
@@ -304,6 +416,7 @@ impl ConfigManager {
                             to,
                             witness,
                             reason,
+                            whole,
                         });
                         texts.push((records_path(id), text));
                         moved_zones.push(moved);
@@ -361,42 +474,82 @@ impl ConfigManager {
     }
 
     /// The `records.zone` of `zone` in `files` with its serial moved to `to` and nothing else
-    /// changed (`thaw::serial_moved`), with the zone that it reads as. `None` where the text
-    /// cannot take the serial in place, or where the moved text passes the bound of a file.
+    /// changed (`thaw::serial_moved`), with the zone that it reads as. For a rollback and a
+    /// restore, a text that cannot take the serial in place is the export of the zone with the
+    /// moved serial (`rollback::moved_text`), as a rollback writes it. Else the reason that the
+    /// text cannot take it, with the way out: in place, inside the bound of a file, or inside the
+    /// bound of the set, which `grown` counts over the moves of the generation (R-W9-002).
     fn moved_text(
         &self,
         files: &FileSet,
         zone: &zone::Zone,
         to: u32,
-    ) -> Result<Option<Moved>, CommandError> {
+        class: Class,
+        grown: &mut Grown,
+    ) -> Result<Text, CommandError> {
         let root = &self.roots.config.path;
         let id = zone.id();
         let path = records_path(id);
-        let Some((bytes, _)) = files.get(&path) else {
-            return Ok(None);
+        let in_place = || {
+            format!(
+                "its records.zone cannot take a new serial in place, as where an $INCLUDE line \
+                 splits it or where it ends in a backslash that escapes nothing. Write serial {to} \
+                 in its SOA record"
+            )
         };
+        let Some((bytes, _)) = files.get(&path) else {
+            return Ok(Text::Unmoved(in_place()));
+        };
+        let before = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let replaced = <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(bytes));
         let parts = crate::zones::parts_in_set(root, files, id).map_err(CommandError::Invalid)?;
-        let (read, document) =
-            crate::zones::document_quietly(root, id, &parts).map_err(CommandError::Invalid)?;
-        let Ok(Some(text)) = super::super::thaw::serial_moved(&read, &document, to) else {
-            return Ok(None);
+        let (text, whole) = match class {
+            Class::PutBack => match super::super::rollback::moved_text(root, id, &parts, to) {
+                Some(crate::zones::Rewritten::Kept(text)) => (text, false),
+                Some(crate::zones::Rewritten::Whole(text)) => (text, true),
+                None => return Ok(Text::Unmoved(in_place())),
+            },
+            Class::Edit | Class::JournalBound | Class::Bystander => {
+                let (read, document) = crate::zones::document_quietly(root, id, &parts)
+                    .map_err(CommandError::Invalid)?;
+                match super::super::thaw::serial_moved(&read, &document, to) {
+                    Ok(Some(text)) => (text, false),
+                    Ok(None) | Err(zone::Rewrite::Canonical) => {
+                        return Ok(Text::Unmoved(in_place()));
+                    }
+                }
+            }
         };
-        if u64::try_from(text.len()).unwrap_or(u64::MAX) > crate::max_bytes_of(&path) {
-            return Ok(None);
+        let size = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let bound = bounds::file(&path);
+        if size > bound {
+            return Ok(Text::Unmoved(format!(
+                "with serial {to} its records.zone passes the bound of {bound} octets of a file. \
+                 Make the file smaller, then write serial {to} in its SOA record"
+            )));
+        }
+        let after = grown.total.saturating_sub(before).saturating_add(size);
+        let total = bounds::total();
+        if after > total {
+            return Ok(Text::Unmoved(format!(
+                "with serial {to} the configuration passes the bound of {total} octets in total. \
+                 Make it smaller, then write serial {to} in the SOA record of the zone"
+            )));
         }
         let mut moved = parts.clone();
         moved.records = Some(std::borrow::Cow::Owned(text.clone()));
         let moved = crate::zones::one_quietly(root, id, &moved).map_err(CommandError::Invalid)?;
         // The text reads as the zone with its serial moved alone, or nothing moves.
         if moved.soa().serial != to || moved.holds().count() != zone.holds().count() {
-            return Ok(None);
+            return Ok(Text::Unmoved(in_place()));
         }
-        Ok(Some(Moved {
+        grown.total = after;
+        Ok(Text::Moved(Box::new(Moved {
             zone: moved,
             text,
             replaced,
-        }))
+            whole,
+        })))
     }
 
     /// Write the rows of `gate` in one transaction and one sync, for a save, after its stage and

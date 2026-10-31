@@ -1804,9 +1804,30 @@ sees. Its line says so with "(ADR-194)".
         no wait of the witness (R-W9A-006). Tests of the review: a zone after a freeze and its thaw,
         whose journal holds nothing past its base, moves its hand edit in its text with no frame,
         and a hand edit of a zone with a wait for a restart gets no warning.
-- [ ] 9d. `config`: a generation that cannot move a serial. A change of the files is refused with
+- [x] 9d. `config`: a generation that cannot move a serial. A change of the files is refused with
       the serial to write, a rollback writes the export or stops the zone, and a thaw or a
       checkpoint that would need a move is refused until task 10.
+      - What it built. A text that cannot take the serial in place, or that passes the bound of a
+        file with it, refuses a change of the files, and the refusal names the `records.zone` and
+        the serial to write. A rollback and a restore write the export of the zone at the moved
+        serial through `rollback::moved_text`, with a warning, and where that fails too, the zone
+        stops until the process ends with a reason that names the serial. A thaw or a checkpoint
+        whose zone would need a move is refused, and names a serial past the row to write before
+        the thaw. Tests: an edit split by `$INCLUDE` is refused, the first adoption of a root whose
+        apex served past its text writes the export at the moved serial, and a thaw behind the row
+        is refused, each with its control.
+      - The review changed it. A move counts the set as it leaves it, with the size of the text
+        that it replaced taken off and its own added, so a move that shrinks a text leaves room for
+        a later one (R-W92-003). A set past its bound refuses an edit or stops the zone of a
+        rollback, as a file past its own bound does (R-W9-002). Each refusal names its way out: a
+        text that cannot take the serial names the serial to write, a file or a set past its bound
+        says to make it smaller first, and the refusal of a thaw names
+        `tadoru zone thaw --serial-bump` and no restart (R-W9A-003). A bystander keeps its text and
+        waits for its move (R-W9A-005). Tests: an edit past the bound of the set and of a file is
+        refused with its way out, a rollback past the bound of the set lands with its zone stopped,
+        a move that shrinks its text and one that grows another land together at the exact bound
+        of the set, and a zone split by `$INCLUDE` beside an edit of another file at a start waits
+        while the edit lands. A test lowers the two bounds (`LOWERED`).
 - [ ] 9e. `config`: the waits of a generation. A zone that the replay does not serve at its files
       waits for a `SerialMove` (D2). A generation that serves the staged text of a zone that waits
       `Move`, `Refused` or `Off` judges it, and the wait ends where it serves (D3).
