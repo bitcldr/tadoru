@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
@@ -5,6 +6,7 @@ import { Loading } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/components/session/form"
 import { useSetupView } from "@/hooks/use-setup-view"
+import { forgetAnswers } from "@/lib/api/end-session"
 import { setUp } from "@/lib/api/session"
 import { saved } from "@/lib/feedback/toast"
 import { LOGIN_PATH } from "@/lib/navigation"
@@ -54,6 +56,7 @@ export function SetupPage() {
 
 function SetupForm() {
   const { t } = useTranslation()
+  const client = useQueryClient()
   const navigate = useNavigate()
   return (
     <SessionForm
@@ -62,6 +65,7 @@ function SetupForm() {
       send={(value) => setUp({ token: value("token"), user: value("user"), password: value("password") })}
       onDone={() => {
         saved(t("setup.done"))
+        forgetAnswers(client)
         void navigate({ to: LOGIN_PATH, replace: true })
       }}
     />

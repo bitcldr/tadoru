@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
 import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import { keys } from "../../../lib/api/keys.ts"
+import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { BAD_BODY_PROBLEM_TYPE, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { logIn, logOut, readSession, setUp, stopSessionCalls } from "../../../lib/api/session.ts"
 import * as session from "../../../lib/session/store.ts"
@@ -22,14 +24,18 @@ function bodyOf(call: Call | undefined): unknown {
 const ADMIN = { id: "b470dfe3a6d01b92", user: "alice", role: "admin" as const }
 const BOB = { id: "c581e0f4b7e12c03", user: "bob", role: "viewer" as const }
 
+// The cache of the read of the session.
+const cache = makeQueryClient()
+
 afterEach(() => {
+  cache.clear()
   session.clear()
   setUnauthorizedHandler(null)
 })
 
 test("readSession sends GET /api/session and fills the store with the session of the cookie", async () => {
   const { calls, send } = stubFetch(() => json({ ...ADMIN, csrf: "token-1", expires_at: 1789166216 }))
-  await readSession(send)
+  await readSession(cache, send)
   assert.equal(calls[0]?.url, "/api/session")
   assert.equal(calls[0]?.init.method, "GET")
   assert.deepEqual(session.state(), {
@@ -44,7 +50,7 @@ test("readSession leaves the store empty on a 401, and does not call the 401 han
     handled = true
   })
   const { send } = stubFetch(() => problem(401, "No session", "no cookie"))
-  await readSession(send)
+  await readSession(cache, send)
   assert.equal(handled, false)
   assert.equal(session.get(), null)
 })
@@ -52,7 +58,7 @@ test("readSession leaves the store empty on a 401, and does not call the 401 han
 test("readSession ends the read on a server without the route, and on an answer without an identity", async () => {
   for (const answer of [() => problem(405, "Method not allowed", "GET"), () => json({ user: "alice" })]) {
     const { send } = stubFetch(answer)
-    await readSession(send)
+    await readSession(cache, send)
     assert.equal(session.get(), null)
   }
 })
@@ -60,15 +66,15 @@ test("readSession ends the read on a server without the route, and on an answer 
 test("readSession sends nothing while the store holds a session", async () => {
   session.set({ identity: ADMIN, csrf: "token-1" })
   const { calls, send } = stubFetch(() => json({ ...BOB, csrf: "token-2" }))
-  await readSession(send)
+  await readSession(cache, send)
   assert.equal(calls.length, 0)
   assert.equal(session.get()?.identity.user, "alice")
 })
 
 test("readSession sends one request for two calls while it runs", async () => {
   const held = heldFetch()
-  const first = readSession(held.send)
-  const second = readSession(held.send)
+  const first = readSession(cache, held.send)
+  const second = readSession(cache, held.send)
   held.answer(json({ ...ADMIN, csrf: "token-1" }))
   await Promise.all([first, second])
   assert.equal(held.calls.length, 1)
@@ -77,7 +83,7 @@ test("readSession sends one request for two calls while it runs", async () => {
 
 test("a read that answers after a login starts changes nothing", async () => {
   const held = heldFetch()
-  const read = readSession(held.send)
+  const read = readSession(cache, held.send)
   const login = stubFetch(() => json({ ...BOB, csrf: "token-2" }))
   await logIn({ user: "bob", password: "a long enough passphrase" }, login.send)
   held.answer(json({ ...ADMIN, csrf: "token-1" }))
@@ -94,7 +100,7 @@ test("readSession gives the state unreachable on a network failure and on a serv
   ]
   for (const answer of failures) {
     const { send } = stubFetch(answer)
-    await readSession(send)
+    await readSession(cache, send)
     const state = session.state()
     assert.equal(state.kind, "unreachable")
     if (state.kind === "unreachable") assert.ok(state.problem.title)
@@ -106,15 +112,53 @@ test("readSession stops at its deadline and gives the state unreachable", async 
     new Promise<Response>((_resolve, reject) => {
       request.signal.addEventListener("abort", () => reject(new Error("the read took too long")))
     })) as typeof fetch
-  await readSession(send, 20)
+  await readSession(cache, send, 20)
   assert.equal(session.state().kind, "unreachable")
 })
 
+test("a cancel of the query of the session leaves the store as it was", async () => {
+  let called = () => {}
+  const sent = new Promise<void>((resolve) => (called = resolve))
+  const send = ((request: Request) =>
+    new Promise<Response>((_resolve, reject) => {
+      called()
+      request.signal.addEventListener("abort", () => reject(new Error("the read stopped")))
+    })) as typeof fetch
+  const read = readSession(cache, send)
+  await sent
+  const before = session.state()
+  await cache.cancelQueries({ queryKey: keys.session })
+  await read
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(session.state(), before)
+})
+
+test("a read of the session after a cancelled one runs, and fills the store", async () => {
+  let called = () => {}
+  const sent = new Promise<void>((resolve) => (called = resolve))
+  const send = ((request: Request) =>
+    new Promise<Response>((_resolve, reject) => {
+      called()
+      request.signal.addEventListener("abort", () => reject(new Error("the read stopped")))
+    })) as typeof fetch
+  const cancelled = readSession(cache, send)
+  await sent
+  await cache.cancelQueries({ queryKey: keys.session })
+  await cancelled
+
+  const { calls, send: answers } = stubFetch(() => json({ ...ADMIN, csrf: "token-1" }))
+  await readSession(cache, answers)
+
+  assert.equal(calls.length, 1)
+  assert.equal(cache.getQueryState(keys.session)?.status, "success")
+  assert.equal(session.get()?.identity.user, "alice")
+})
+
 test("readSession from the state unreachable reads again and fills the store", async () => {
-  await readSession(stubFetch(() => problem(502, "Bad gateway", "no answer")).send)
+  await readSession(cache, stubFetch(() => problem(502, "Bad gateway", "no answer")).send)
   assert.equal(session.state().kind, "unreachable")
   const held = heldFetch()
-  const read = readSession(held.send)
+  const read = readSession(cache, held.send)
   assert.equal(session.state().kind, "reading")
   held.answer(json({ ...ADMIN, csrf: "token-1" }))
   await read
@@ -123,7 +167,7 @@ test("readSession from the state unreachable reads again and fills the store", a
 
 test("a read that answers after a login that failed changes nothing", async () => {
   const held = heldFetch()
-  const read = readSession(held.send)
+  const read = readSession(cache, held.send)
   const login = stubFetch(() => problem(401, "Not a login", "those are not credentials this server knows"))
   await logIn({ user: "alice", password: "wrong password!" }, login.send)
   held.answer(json({ ...ADMIN, csrf: "token-1" }))

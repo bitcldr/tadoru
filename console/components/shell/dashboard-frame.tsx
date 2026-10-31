@@ -1,5 +1,6 @@
 "use client"
 
+import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useEffect } from "react"
 
@@ -12,6 +13,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { BlockingProvider } from "@/contexts/blocking"
 import { useSessionState } from "@/contexts/session"
 import { UnsavedProvider } from "@/contexts/unsaved"
+import { leaveSession } from "@/lib/api/end-session"
 import { loginAddress } from "@/lib/session/login-address"
 import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 
@@ -23,22 +25,26 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 // query string in next. After a reload, the frame waits for the read of the
 // session, and shows gray bars until it comes back. A read that did not reach
 // the server shows its failure, with "Try again". This frame is the one place that opens the login page when a session
-// ends: after a 401, and after Log out, which opens it with no next.
+// ends: after a 401, and after Log out, which opens it with no next. Then it
+// drops the answers of the session from the cache of queries.
 // The sidebar shows only with a session, which exists only in the browser.
 // So the frame can read the sidebar cookie here, before the first paint of
 // the sidebar, and the static HTML never holds it.
 export function DashboardFrame({ children }: Readonly<{ children: React.ReactNode }>) {
   const state = useSessionState()
   const navigate = useNavigate()
+  const client = useQueryClient()
 
   useEffect(() => {
     if (state.kind !== "none") return
     // The path and the query string both come from the address of the window
     // when the effect runs. The router can hold the next path before the
-    // window shows it, and the two would then not match.
+    // window shows it, and the two would then not match. The answers of the
+    // session go only after the move, when no page watches them.
     const { pathname, search } = window.location
-    void navigate({ href: loginAddress(`${pathname}${search}`, state.reason), replace: true, ignoreBlocker: true })
-  }, [state, navigate])
+    const href = loginAddress(`${pathname}${search}`, state.reason)
+    void leaveSession(client, () => navigate({ href, replace: true, ignoreBlocker: true }))
+  }, [state, navigate, client])
 
   if (state.kind === "unreachable") return <SessionUnreachable problem={state.problem} />
   if (state.kind === "reading") {

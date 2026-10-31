@@ -1,30 +1,25 @@
 "use client"
 
-import { createContext, use, useEffect, useState } from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { createContext, use, useEffect, useMemo } from "react"
 
-import { useSession } from "@/contexts/session"
-import { type ApiState, readOpenApi } from "@/lib/api/openapi"
+import { type ApiState, followSession, openApiQuery } from "@/lib/api/openapi"
 
 const ApiContext = createContext<ApiState>({ kind: "loading" })
 
-// Reads the OpenAPI document of the server at start, and again after each
-// login or logout. So a server that was down at start gets its contract
-// checked after the next login. The contract check and the capability helper
-// both use this one read. It sits inside SessionProvider.
+// Reads the OpenAPI document of the server at start, as the query ["openapi"]. The end of each
+// session reads it again (lib/api/end-session.ts). A session that becomes active with no
+// document, such as after a reload, reads it again too (followSession). So a server that was down
+// at start gets its contract checked. The contract check and the capability helper both use
+// this one read.
 export function ApiProvider({ children }: Readonly<{ children: React.ReactNode }>) {
-  const [state, setState] = useState<ApiState>({ kind: "loading" })
-  const loggedIn = useSession() !== null
-
-  useEffect(() => {
-    let current = true
-    readOpenApi().then((result) => {
-      if (!current) return
-      setState(result.ok ? { kind: "ready", spec: result.data } : { kind: "error", problem: result.problem })
-    })
-    return () => {
-      current = false
-    }
-  }, [loggedIn])
+  const client = useQueryClient()
+  const { data, error } = useQuery(openApiQuery())
+  useEffect(() => followSession(client), [client])
+  const state = useMemo<ApiState>(() => {
+    if (data) return { kind: "ready", spec: data }
+    return error ? { kind: "error", problem: error } : { kind: "loading" }
+  }, [data, error])
 
   return <ApiContext value={state}>{children}</ApiContext>
 }
