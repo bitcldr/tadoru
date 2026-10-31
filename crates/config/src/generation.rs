@@ -818,6 +818,31 @@ impl Generations {
         Ok(false)
     }
 
+    /// Whether every entry of the store named like a revision, as [`Generations::holds_revision`]
+    /// reads a name, is a directory that [`Generations::revisions_strict`] lists: no file, no
+    /// link, and no name such as `01`. `false` where the store or an entry cannot be read.
+    pub fn holds_only_revision_directories(&self) -> bool {
+        let (Ok(entries), Ok(listed)) = (std::fs::read_dir(&self.root), self.revisions_strict())
+        else {
+            return false;
+        };
+        let mut named = 0usize;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.parse::<u64>().is_ok())
+            {
+                named += 1;
+            }
+        }
+        // The list is a part of the named entries, so the same count is the same set.
+        named == listed.len()
+    }
+
     /// Every revision on disk, smallest first, as [`Generations::revisions`] gives them, or the
     /// error where the store, an entry of it, or the metadata of a name like a revision does not
     /// read. For the prune of a journal, which keeps what every revision on the disk needs, so a

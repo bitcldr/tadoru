@@ -180,6 +180,88 @@ fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
     assert_eq!(rows[0].revision, Some(1));
 }
 
+/// A first adoption stopped for real past its stage, before its mark and before its flip, and then
+/// a start of the binary on that data directory: it starts, at revision 1 after a stop before the
+/// flip, which the recovery finishes, and at revision 2 after a stop before the mark, which the
+/// recovery writes off (ADR-199, review AD-02). The start refused both as a lost pointer.
+#[test]
+fn a_first_adoption_stopped_past_its_stage_starts_again() {
+    for (marked, revision) in [(true, 1), (false, 2)] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let decided = |name: &str| config::Decided {
+            path: dir.path().join(name),
+            source: config::Source::Flag,
+        };
+        let roots = config::Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        config::prepare(&roots).expect("the roots are prepared");
+        let node = listening();
+        std::fs::write(dir.path().join("config/node.toml"), &node).expect("node.toml is written");
+        let manager = config::ConfigManager::open(&roots).expect("the manager opens");
+        config::crash_next_stage_for_tests(marked);
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| manager.adopt(100)));
+        assert!(stopped.is_err(), "the adoption did not stop");
+        drop(manager);
+        let pointer = dir.path().join("state/generations/current");
+        assert!(!pointer.exists(), "the pointer moved");
+        assert!(
+            dir.path().join("state/generations/1").is_dir(),
+            "nothing was staged"
+        );
+
+        match start(&node, dir.path()) {
+            Start::Published => {}
+            Start::Refused(stderr) => panic!("the start after the stop ({marked}): {stderr}"),
+        }
+        let at = std::fs::read_to_string(&pointer).expect("the pointer reads");
+        assert_eq!(at.trim(), revision.to_string(), "{marked}");
+    }
+}
+
+/// A first start that stopped between the write of its first revision and the flip starts again:
+/// the recovery finishes a row at `staged`, and writes off one at `received`, whose directory stays,
+/// and the start adopts revision 2. A row at `failed`, which a start after a write-off finds, starts
+/// at revision 2 too. The start refused each as a lost pointer before the recovery could run
+/// (ADR-199, review AD-01). The state of each crash is made from a start that ran: its pointer goes,
+/// and its row goes back to the state that the crash leaves.
+#[test]
+fn a_first_start_that_stopped_before_its_flip_starts_again() {
+    for (state, revision) in [("staged", 1), ("received", 2), ("failed", 2)] {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let state_root = dir.path().join("state");
+        // One `node.toml` for both starts, so the second has no edit to make a revision of.
+        let node = listening();
+        match start(&node, dir.path()) {
+            Start::Published => {}
+            Start::Refused(stderr) => panic!("the first start was refused: {stderr}"),
+        }
+        std::fs::remove_file(state_root.join("generations/current")).expect("the pointer goes");
+        {
+            let ledger = state::ControlStore::open(&state_root).expect("the ledger opens");
+            let rows = ledger.revisions(None, 10).expect("the history reads");
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            ledger
+                .lock_for_tests()
+                .execute(
+                    "UPDATE commands SET state = ?2, finished_at = NULL WHERE id = ?1",
+                    (rows[0].id.as_str(), state),
+                )
+                .expect("the row goes back");
+        }
+
+        match start(&node, dir.path()) {
+            Start::Published => {}
+            Start::Refused(stderr) => panic!("the start after a {state} crash: {stderr}"),
+        }
+        let pointer = std::fs::read_to_string(state_root.join("generations/current"))
+            .expect("the pointer reads");
+        assert_eq!(pointer.trim(), revision.to_string(), "{state}");
+    }
+}
+
 /// A first start that a fact outside the files refused, here a certificate file that is not there
 /// yet, starts on the same data directory once the file is in place, with no edit of a file. The
 /// adoption was named by the files alone, so the second start answered "already refused" for ever

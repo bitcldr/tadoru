@@ -869,7 +869,15 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         // the history that is still there with nothing pointing into it. The pointer is
         // the one authoritative marker (ADR-022 rule 1), so losing it is a restore or a
         // deliberate fresh start and not something to guess past. Found by review.
-        refuse_a_lost_pointer(manager.generations(), &roots.state.path)?;
+        // A first start that stopped between the stage of its first revision and the flip left
+        // a directory and no pointer. The recovery below settles it, so it is no lost pointer.
+        if manager.first_start_unfinished()? {
+            tracing::warn!(
+                "the last start stopped before its first revision ran, so the recovery settles it"
+            );
+        } else {
+            refuse_a_lost_pointer(manager.generations(), &roots.state.path)?;
+        }
         let prepared = config::write_missing_defaults(&roots)?;
         if prepared.was_first_boot() {
             tracing::info!(
