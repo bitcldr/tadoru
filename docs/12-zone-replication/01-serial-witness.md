@@ -1777,7 +1777,7 @@ sees. Its line says so with "(ADR-194)".
         its unchanged files, which waits for its move (R-W92-001), a candidate at the bound beside
         an edit of another file stops its zone while the edit lands (R-W9A-005), and a rollback
         past the bound lands with its zone stopped (R-W9A-007).
-- [ ] 9c. `config`: a generation moves a serial in its staged text, and records the text that the
+- [x] 9c. `config`: a generation moves a serial in its staged text, and records the text that the
       move replaced.
       - Only a zone that the replay of the generation serves at its files moves in its text
         (W9-002). The row of the command stores what it changed once, the moved bytes included
@@ -1785,6 +1785,25 @@ sees. Its line says so with "(ADR-194)".
         judged.
       - Tests: a hand edit that keeps the serial moves it, and the configuration root holds the
         moved serial. A zone made again under another id counts past its old row.
+      - What it built. The gate moves the text of a zone that `GenerationReplay::at_files` names,
+        for a change of the files, a rollback and a restore, through `thaw::serial_moved`, and
+        rebuilds the zone from the moved text. Task 9d says what a text that cannot take the serial
+        does. A zone whose journal holds no frame past the base that the generation marks serves
+        its files, which hold every transaction of it, so its hand edit moves in its text with no
+        frame, as the maintainer chose on 2026-10-30 (R-W9A-002). A zone whose journal adds
+        changes past its base serves its journal, and waits for a `SerialMove` (task 9e).
+        `MoveRecord` and `ConfigGeneration::moves` hold each move, and
+        `docs/03-config-store-and-api/03-generations.md` lists the field. An older build ignores
+        it, so after a downgrade its start can read such an edit as a new one (W9-008). The row of
+        the command takes what the set changes once, after the checks: `changes_for` reads it
+        before the checks, with no write, and `store_changes` writes the set as the gate left it,
+        the moved files named beside the payload, or the asked set where `judge` refuses it
+        (W9-001). A crash during the checks leaves the row with none. The line `moved the serial
+        of a zone past the serial it served` comes right before the flip, and the warning of phase
+        09 for a serial that stays comes only for a zone that the gate did not judge and that holds
+        no wait of the witness (R-W9A-006). Tests of the review: a zone after a freeze and its thaw,
+        whose journal holds nothing past its base, moves its hand edit in its text with no frame,
+        and a hand edit of a zone with a wait for a restart gets no warning.
 - [ ] 9d. `config`: a generation that cannot move a serial. A change of the files is refused with
       the serial to write, a rollback writes the export or stops the zone, and a thaw or a
       checkpoint that would need a move is refused until task 10.

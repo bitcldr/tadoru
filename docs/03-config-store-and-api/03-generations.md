@@ -74,6 +74,10 @@ pub struct ConfigGeneration {
     /// The thaw of each zone that this generation thaws: every field of its journal transaction
     /// (`ThawRecord`, `09-authoritative-zones/06-freeze-thaw.md`).
     pub thaws: Vec<ThawRecord>,
+    /// Each serial that this generation moved past the serial witness in the text of a
+    /// `records.zone`, with the digest of the text that the move replaced (`MoveRecord`,
+    /// `12-zone-replication/01-serial-witness.md`).
+    pub moves: Vec<MoveRecord>,
     /// 16 random bytes of this record alone, which the version of the records of a zone names.
     /// `None` in a record that an older build wrote.
     pub nonce: Option<[u8; 16]>,
@@ -105,6 +109,16 @@ would activate it.
 the journal after it. Each `ThawRecord` holds every field of that transaction, so a start that finds
 the journal without it makes it again with the same checksum, which the marks of the zone name. A
 generation written before thaws existed reads with none, and one with none writes no key for them.
+
+`moves` exists because the serve gate of a generation can move the serial of a zone in the text
+that it stages, so the server serves a serial past the one that its apex served. Each `MoveRecord`
+holds the zone, the serial before and after, and the SHA-256 digest of the text that the move
+replaced. The projection of the generation takes a text in the configuration root with that digest
+as the edit that the move took, and writes the moved text over it with no copy, as it does for a
+bumped thaw. A generation written before the witness reads with none. An older build ignores the
+key, so after a downgrade its start can read such an edit as a new one. A build with the witness
+then moves the serial once more. A build from before the witness serves the edit at its old serial,
+which a secondary that holds the moved serial does not take.
 
 `deletions` exists because a generation is the whole set: removing a zone has to
 be expressible, and an absent file is otherwise indistinguishable from a file

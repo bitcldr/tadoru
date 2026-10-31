@@ -1937,6 +1937,7 @@ mod tests {
             journals,
             unmarked,
             thaws: Vec::new(),
+            moves: Vec::new(),
             nonce: None,
         };
         let empty_parent = generation(Vec::new(), Vec::new());
@@ -2059,6 +2060,7 @@ mod tests {
                 zones: Vec::new(),
                 unmarked: vec!["home-arpa".into()],
                 thaws: Vec::new(),
+                moves: Vec::new(),
             },
             "an empty journal of a zone the parent does not hold, under files put back"
         );
@@ -2238,6 +2240,7 @@ mod tests {
             journals: Vec::new(),
             unmarked,
             thaws: Vec::new(),
+            moves: Vec::new(),
             nonce: None,
         };
         let known = |_: [u8; 16]| None;

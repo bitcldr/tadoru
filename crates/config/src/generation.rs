@@ -118,6 +118,11 @@ pub struct ConfigGeneration {
     /// before thaws existed reads with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thaws: Vec<ThawRecord>,
+    /// Each serial that this generation moved past the serial witness in the text of a
+    /// `records.zone` (`12-zone-replication/01-serial-witness.md`, task 9c). A generation written
+    /// before the witness reads with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<MoveRecord>,
     /// 16 random bytes of this record alone, which the entity tag of a read of the configuration
     /// names (ADR-099). A restore rolls the count of revisions back, so a revision number can come
     /// again for other files, and its record then has another nonce. A record that an older build
@@ -162,6 +167,25 @@ pub struct ThawRecord {
     pub bumped_from: Option<[u8; 32]>,
 }
 
+/// A serial that a generation moved past the serial witness in the text of the `records.zone` of
+/// one zone (`12-zone-replication/01-serial-witness.md`). The projection of the generation takes a
+/// `records.zone` in the root with the digest `replaced` as the text of this server, and writes the
+/// moved text over it with no copy, as it does for the text that a bumped thaw replaced. So a crash
+/// before the projection does not leave the edit at its old serial to be read as a new edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveRecord {
+    /// The id of the zone, as its directory is named.
+    pub zone: String,
+    /// The serial of the text that the move replaced.
+    pub serial_before: u32,
+    /// The serial that the generation serves.
+    pub serial_after: u32,
+    /// The SHA-256 digest of the text of `records.zone` that the move replaced, read at its length
+    /// ([`exactly`]).
+    #[serde(deserialize_with = "exactly")]
+    pub replaced: [u8; 32],
+}
+
 impl ThawRecord {
     /// The thaw transaction of this record.
     pub fn transaction(&self) -> zone::journal::Transaction {
@@ -194,6 +218,8 @@ pub struct Marks {
     pub unmarked: Vec<String>,
     /// The thaws that the generation commits ([`ConfigGeneration::thaws`]).
     pub thaws: Vec<ThawRecord>,
+    /// The serials that the generation moved in its texts ([`ConfigGeneration::moves`]).
+    pub moves: Vec<MoveRecord>,
 }
 
 /// One point of the journal of a zone: the random id of the journal, a sequence number, and the
@@ -547,6 +573,7 @@ impl Generations {
                     journals: marks.zones,
                     unmarked: marks.unmarked,
                     thaws: marks.thaws,
+                    moves: marks.moves,
                     nonce: Some(new_nonce()),
                 };
                 // Read back what was written. A full disk truncates without
@@ -1566,6 +1593,7 @@ mod tests {
             }],
             unmarked: vec!["lab".into()],
             thaws: Vec::new(),
+            moves: Vec::new(),
             nonce: None,
         };
         let bytes = generation.to_bytes().unwrap();
@@ -1596,6 +1624,7 @@ mod tests {
             journals: Vec::new(),
             unmarked: Vec::new(),
             thaws: vec![thaw],
+            moves: Vec::new(),
             nonce: None,
         };
         let bytes = generation.to_bytes().unwrap();
@@ -1613,6 +1642,48 @@ mod tests {
         };
         let text = String::from_utf8(none.to_bytes().unwrap()).unwrap();
         assert!(!text.contains("thaws"), "{text}");
+    }
+
+    /// A generation with the serials that it moved reads back with them, one written before the
+    /// witness reads with none, and a digest of the replaced text that is not 32 octets does not
+    /// read, a longer one included, which a fixed array of serde would cut short.
+    #[test]
+    fn a_generation_keeps_its_moves() {
+        let generation = ConfigGeneration {
+            revision: 2,
+            parent_revision: Some(1),
+            manifest: Vec::new(),
+            deletions: Vec::new(),
+            journals: Vec::new(),
+            unmarked: Vec::new(),
+            thaws: Vec::new(),
+            moves: vec![MoveRecord {
+                zone: "home-arpa".into(),
+                serial_before: 7,
+                serial_after: 8,
+                replaced: [5; 32],
+            }],
+            nonce: None,
+        };
+        let bytes = generation.to_bytes().unwrap();
+        assert_eq!(ConfigGeneration::from_bytes(&bytes).unwrap(), generation);
+        let older = "revision = 1\nmanifest = []\ndeletions = []\n";
+        assert!(
+            ConfigGeneration::from_bytes(older.as_bytes())
+                .unwrap()
+                .moves
+                .is_empty()
+        );
+        let text = String::from_utf8(bytes).unwrap();
+        for octets in [31, 33] {
+            let list = vec!["5"; octets].join(", ");
+            let other = text.replace(&vec!["5"; 32].join(", "), &list);
+            assert_ne!(other, text, "the test rewrote the digest");
+            assert!(
+                ConfigGeneration::from_bytes(other.as_bytes()).is_err(),
+                "{octets} octets"
+            );
+        }
     }
 
     /// For many thaws, the record makes again the transaction that a journal reads back, with
@@ -2053,6 +2124,7 @@ mod tests {
                 command: [33; 16],
                 bumped_from: None,
             }],
+            moves: Vec::new(),
             nonce: None,
         };
         let text = String::from_utf8(generation.to_bytes().unwrap()).unwrap();

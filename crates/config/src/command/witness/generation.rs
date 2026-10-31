@@ -11,11 +11,15 @@
 use std::sync::Arc;
 
 use state::{WitnessRow, WitnessWrite};
-use zone::{Judgment, WitnessStop, Witnessed};
+use zone::{Judgment, MoveReason, WitnessStop, Witnessed};
+
+use crate::generation::{FileSet, MoveRecord};
 
 use super::super::updates::GenerationReplay;
 use super::super::{CommandError, ConfigManager, Payload};
-use super::gate::{Wait, WaitKind, move_reason, served_row, system_time, witnessed_of};
+use super::gate::{
+    Wait, WaitKind, move_reason, reason_word, served_row, system_time, witnessed_of,
+};
 use super::{Stop, apex_of, witnessed};
 
 /// What a generation does where the serial of a zone cannot serve or move, by its payload.
@@ -101,6 +105,46 @@ pub(in crate::command) struct GenerationGate {
     pub(in crate::command) waits: Vec<(zone::ZoneId, Wait)>,
     /// The zones that a serial stops until the process ends, with the reason.
     pub(in crate::command) stops: Vec<(zone::ZoneId, String)>,
+    /// The record of each serial that the generation moved in its text.
+    pub(in crate::command) moves: Vec<MoveRecord>,
+    /// The line of each such move, logged right before the flip.
+    pub(in crate::command) lines: Vec<MovedLine>,
+    /// Every zone that the gate judged, moved or not.
+    pub(in crate::command) judged: Vec<zone::ZoneId>,
+}
+
+/// The warning that a generation moved the serial of a zone past the serial that it served.
+#[derive(Debug, Clone)]
+pub(in crate::command) struct MovedLine {
+    zone: zone::ZoneId,
+    apex: String,
+    from: u32,
+    to: u32,
+    witness: u32,
+    reason: MoveReason,
+}
+
+impl MovedLine {
+    /// Write the line to the log, as a warning.
+    pub(in crate::command) fn log(&self) {
+        tracing::warn!(
+            zone = %self.zone,
+            apex = %self.apex,
+            from = self.from,
+            to = self.to,
+            witness = self.witness,
+            reason = reason_word(self.reason),
+            "moved the serial of a zone past the serial it served"
+        );
+    }
+}
+
+/// A `records.zone` with its serial moved: the zone that it reads as, its text, and the digest of
+/// the text that it replaced.
+struct Moved {
+    zone: zone::Zone,
+    text: String,
+    replaced: [u8; 32],
 }
 
 impl GenerationGate {
@@ -150,7 +194,7 @@ impl ConfigManager {
         &self,
         payload: &Payload,
         (snapshot, replay): (&mut crate::live::Snapshot, &GenerationReplay),
-        unchanged: &dyn Fn(&zone::ZoneId) -> bool,
+        (files, unchanged): (&mut FileSet, &dyn Fn(&zone::ZoneId) -> bool),
         now: i64,
     ) -> Result<GenerationGate, CommandError> {
         let class = class_of(payload);
@@ -175,6 +219,8 @@ impl ConfigManager {
         let defaults = snapshot.server.zone_defaults().serial();
         let built = Arc::clone(&snapshot.zones);
         let mut gate = GenerationGate::default();
+        let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
+        let mut moved_zones: Vec<zone::Zone> = Vec::new();
         for zone in built.iter().filter(|zone| witnessed(zone)) {
             let id = zone.id();
             if zone.stopped().is_some() || held_back.contains(id) || held.waits.contains_key(id) {
@@ -214,6 +260,7 @@ impl ConfigManager {
                     ),
                 ));
             }
+            gate.judged.push(id.clone());
             let scheme = zone.overrides().serial().unwrap_or(defaults);
             let frozen = replay.frozen_of(id).is_some();
             let judged = Witnessed::judge(
@@ -226,8 +273,42 @@ impl ConfigManager {
             match judged {
                 Judgment::Same => {}
                 Judgment::Ahead => gate.writes.push(served_row(zone, row, now)),
-                Judgment::MovePast { .. } => {
+                Judgment::MovePast { to, reason } => {
                     let witness = row.map_or(zone.soa().serial, |row| row.serial);
+                    // Only a zone that the replay serves at its files moves in its text: its
+                    // candidate is that text (W9-002).
+                    let movable = !frozen
+                        && matches!(class, Class::Edit | Class::PutBack)
+                        && replay.serves_files_of(id);
+                    let moved = match movable {
+                        true => self.moved_text(files, zone, to)?,
+                        false => None,
+                    };
+                    if let Some(Moved {
+                        zone: moved,
+                        text,
+                        replaced,
+                    }) = moved
+                    {
+                        gate.writes.push(served_row(&moved, row, now));
+                        gate.moves.push(MoveRecord {
+                            zone: id.as_str().to_owned(),
+                            serial_before: zone.soa().serial,
+                            serial_after: to,
+                            replaced,
+                        });
+                        gate.lines.push(MovedLine {
+                            zone: id.clone(),
+                            apex: zone.apex().to_string(),
+                            from: zone.soa().serial,
+                            to,
+                            witness,
+                            reason,
+                        });
+                        texts.push((records_path(id), text));
+                        moved_zones.push(moved);
+                        continue;
+                    }
                     let wait = Wait {
                         kind: match frozen {
                             true => WaitKind::Frozen,
@@ -258,11 +339,64 @@ impl ConfigManager {
             }
         }
         drop(witness);
+        for (path, text) in texts {
+            let scope = super::super::scope_of(&path);
+            files.insert(path, (text.into_bytes(), scope));
+        }
+        if !moved_zones.is_empty() {
+            let zones = snapshot.zones.with_zones(moved_zones).map_err(|error| {
+                CommandError::Invalid(crate::ConfigError::invalid(
+                    &self.roots.config.path.join(crate::zones::DIR),
+                    "zones",
+                    format!("the zones with their serials moved break a rule of a set: {error}"),
+                ))
+            })?;
+            snapshot.zones = Arc::new(zones);
+        }
         let stops = gate.held();
         if !stops.is_empty() {
             snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         }
         Ok(gate)
+    }
+
+    /// The `records.zone` of `zone` in `files` with its serial moved to `to` and nothing else
+    /// changed (`thaw::serial_moved`), with the zone that it reads as. `None` where the text
+    /// cannot take the serial in place, or where the moved text passes the bound of a file.
+    fn moved_text(
+        &self,
+        files: &FileSet,
+        zone: &zone::Zone,
+        to: u32,
+    ) -> Result<Option<Moved>, CommandError> {
+        let root = &self.roots.config.path;
+        let id = zone.id();
+        let path = records_path(id);
+        let Some((bytes, _)) = files.get(&path) else {
+            return Ok(None);
+        };
+        let replaced = <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(bytes));
+        let parts = crate::zones::parts_in_set(root, files, id).map_err(CommandError::Invalid)?;
+        let (read, document) =
+            crate::zones::document_quietly(root, id, &parts).map_err(CommandError::Invalid)?;
+        let Ok(Some(text)) = super::super::thaw::serial_moved(&read, &document, to) else {
+            return Ok(None);
+        };
+        if u64::try_from(text.len()).unwrap_or(u64::MAX) > crate::max_bytes_of(&path) {
+            return Ok(None);
+        }
+        let mut moved = parts.clone();
+        moved.records = Some(std::borrow::Cow::Owned(text.clone()));
+        let moved = crate::zones::one_quietly(root, id, &moved).map_err(CommandError::Invalid)?;
+        // The text reads as the zone with its serial moved alone, or nothing moves.
+        if moved.soa().serial != to || moved.holds().count() != zone.holds().count() {
+            return Ok(None);
+        }
+        Ok(Some(Moved {
+            zone: moved,
+            text,
+            replaced,
+        }))
     }
 
     /// Write the rows of `gate` in one transaction and one sync, for a save, after its stage and
@@ -360,6 +494,13 @@ impl ConfigManager {
             }
         }
     }
+}
+
+/// The path of the `records.zone` of zone `id` in a file set.
+fn records_path(id: &zone::ZoneId) -> std::path::PathBuf {
+    std::path::Path::new(crate::zones::DIR)
+        .join(id.as_str())
+        .join(crate::zones::RECORDS)
 }
 
 /// The problem of a change whose zone `zone` the bound stops against `row`: the serial to write

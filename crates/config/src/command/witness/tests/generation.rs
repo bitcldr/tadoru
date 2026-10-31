@@ -113,12 +113,12 @@ fn a_generation_writes_the_row_of_a_new_apex_and_judges_no_other_zone() {
     );
 }
 
-/// A zone made again under another id at an apex that served 40 waits for its serial to move
-/// past 40, serves nothing until then, and the move serves 41. The control: the zone at a new
-/// apex of the test above serves its own serial at once.
+/// A zone made again under another id at an apex that served 40 counts past it: its generation
+/// moves its serial in its text to 41, and it serves 41 at once, with no frame in a journal. The
+/// control: the zone at a new apex of the test above serves its own serial.
 #[test]
 fn a_zone_made_again_under_another_id_counts_past_its_old_row() {
-    let (_dir, manager, live) = running(40);
+    let (dir, manager, live) = running(40);
     let gone = |name: &str| Payload::DeleteFile {
         path: std::path::PathBuf::from(format!("zones/lab-test/{name}")),
     };
@@ -135,21 +135,18 @@ fn a_zone_made_again_under_another_id_counts_past_its_old_row() {
         zone_files("again-test", "lab.test", 1, 9),
         NOW + 20,
     );
-    let waiting = stop_in(&live, "again-test").unwrap();
-    assert!(
-        waiting
-            .as_deref()
-            .is_some_and(|reason| reason.contains("past the serial 40")),
-        "{waiting:?}"
-    );
-    assert_eq!(
-        row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-        Some(40),
-        "a wait writes no row"
-    );
-    manager.run_serial_moves(NOW + 30);
     assert_eq!(stop_in(&live, "again-test"), Some(None));
     assert_eq!(served(&live, "again-test").0, 41);
+    assert_eq!(
+        row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
+        Some((40, 41))
+    );
+    assert_eq!(manager.run_serial_moves(NOW + 30), []);
+    let root = dir.path().join("config/zones/again-test/records.zone");
+    assert!(
+        std::fs::read_to_string(root).unwrap().contains("(41 3600"),
+        "the configuration root holds the moved serial"
+    );
 }
 
 /// An edit that jumps the serial ahead of its row to 2^31 past the first serial is refused, and
@@ -283,8 +280,8 @@ fn a_failed_write_of_the_rows_refuses_the_generation() {
 
 /// A write of the rows that fails after its commit leaves its rows on the disk, and the manager
 /// reads them back, so the next judgment counts from them (W9-004). The next change of the zone
-/// at the same serial with other records then waits to move past the row that the failed write
-/// left, rather than meet a store that refuses one serial with two contents. The control is the
+/// at the same serial with other records then moves past the row that the failed write left, to
+/// 6, rather than meet a store that refuses one serial with two contents. The control is the
 /// refusal itself: the generation of the failed write did not land.
 #[cfg(debug_assertions)]
 #[test]
@@ -317,12 +314,10 @@ fn a_write_that_fails_after_its_commit_reads_its_rows_back() {
         replaced(records_at("lab.test", 5, 8)),
         NOW + 20,
     );
-    let waiting = stop_in(&live, "lab-test").unwrap();
-    assert!(
-        waiting
-            .as_deref()
-            .is_some_and(|reason| reason.contains("past the serial 5")),
-        "{waiting:?}"
+    assert_eq!(served(&live, "lab-test").0, 6);
+    assert_eq!(
+        row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
+        Some((1, 6))
     );
 }
 
@@ -548,4 +543,263 @@ fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
             .is_some_and(|reason| reason.starts_with("witness-bound")),
         "{stop:?}"
     );
+}
+
+/// What the row of command `name` says that it changed, by file.
+fn changed_files(manager: &ConfigManager, name: &str) -> Vec<(String, crate::changes::Change)> {
+    let recorded = manager
+        .control
+        .get(&crate::command::tests::id(name))
+        .unwrap()
+        .unwrap();
+    let changes = crate::changes::Changes::from_text(recorded.changes.as_deref().unwrap()).unwrap();
+    changes
+        .files
+        .into_iter()
+        .map(|file| (file.file.display().to_string(), file.change))
+        .collect()
+}
+
+/// A hand edit that changes a record and keeps the serial serves the next serial: the generation
+/// moves it in its staged text, the configuration root holds the moved text, the row takes it,
+/// and the record of the generation names the move with the digest of the edit. The control: the
+/// same edit with the serial raised by hand serves as written, and records no move.
+#[test]
+fn a_hand_edit_that_keeps_the_serial_moves_it_in_its_text() {
+    for raised in [false, true] {
+        let (dir, manager, live) = running(1);
+        let serial = if raised { 5 } else { 1 };
+        let edit = records_at("lab.test", serial, 9);
+        generation(&manager, "edit", replaced(edit.clone()), NOW + 10);
+        let want = if raised { 5 } else { 2 };
+        assert_eq!(served(&live, "lab-test").0, want, "raised {raised}");
+        let root =
+            std::fs::read_to_string(dir.path().join("config/zones/lab-test/records.zone")).unwrap();
+        assert_eq!(root, records_at("lab.test", want, 9), "raised {raised}");
+        let (first, witness) = row(&manager_rows(&manager), "lab.test")
+            .map(|row| (row.first, row.serial))
+            .unwrap();
+        assert_eq!((first, witness), (1, want), "raised {raised}");
+        let revision = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(revision).unwrap().unwrap();
+        let moves: Vec<_> = record
+            .moves
+            .iter()
+            .map(|moved| {
+                (
+                    moved.zone.as_str(),
+                    moved.serial_before,
+                    moved.serial_after,
+                    moved.replaced,
+                )
+            })
+            .collect();
+        let digest = <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(edit.as_bytes()));
+        match raised {
+            false => assert_eq!(moves, [("lab-test", 1, 2, digest)]),
+            true => assert_eq!(moves, []),
+        }
+    }
+}
+
+/// A generation that turns on a zone whose apex served past its text moves the serial in a file
+/// that the command did not name, and the row of the command says so once, after its checks
+/// (W9-001): it names the `records.zone` beside the `zone.toml`. The control: the command that
+/// turned the zone off names its `zone.toml` alone.
+#[test]
+fn the_row_of_a_command_names_the_text_that_its_move_rewrote() {
+    let (dir, manager, live) = running(1);
+    let meta = |enabled: bool| Payload::ReplaceFile {
+        path: std::path::PathBuf::from("zones/lab-test/zone.toml"),
+        content: format!("name = \"lab.test\"\nkind = \"primary\"\nenabled = {enabled}\n"),
+    };
+    generation(&manager, "off", meta(false), NOW + 10);
+    {
+        let mut witness = manager.witness_lock();
+        let held = witness.as_mut().unwrap();
+        let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
+        ahead.serial = 5;
+        held.store
+            .record(&[state::WitnessWrite::Import(ahead.clone())])
+            .unwrap();
+        held.rows.insert(ahead.apex.clone(), ahead);
+    }
+    generation(&manager, "on", meta(true), NOW + 20);
+    assert_eq!(served(&live, "lab-test").0, 6);
+    let replaced_file = crate::changes::Change::Replaced;
+    assert_eq!(
+        changed_files(&manager, "off"),
+        [(String::from("zones/lab-test/zone.toml"), replaced_file)]
+    );
+    assert_eq!(
+        changed_files(&manager, "on"),
+        [
+            (String::from("zones/lab-test/records.zone"), replaced_file),
+            (String::from("zones/lab-test/zone.toml"), replaced_file),
+        ]
+    );
+    let root =
+        std::fs::read_to_string(dir.path().join("config/zones/lab-test/records.zone")).unwrap();
+    assert!(root.contains("(6 3600"), "{root}");
+}
+
+/// The warning of phase 09 for a serial that stays comes where no witness judged the zone, as
+/// in a process with no witness, and gives way to the line of the move where the witness judged
+/// it. The control is the first half: the same edit, with no witness held.
+#[test]
+fn the_warning_of_a_serial_that_stays_gives_way_to_the_move() {
+    let (dir, manager, _live) = running(1);
+    drop(manager);
+    let unwitnessed = crate::zones::tests::logged(|| {
+        offline(&dir, NOW + 10, |manager| {
+            generation(
+                manager,
+                "edit-1",
+                replaced(records_at("lab.test", 1, 9)),
+                NOW + 10,
+            );
+        });
+    });
+    assert!(
+        unwitnessed.contains("did not move forward"),
+        "{unwitnessed}"
+    );
+    let (_dir, manager, _live) = running(1);
+    let witnessed = crate::zones::tests::logged(|| {
+        generation(
+            &manager,
+            "edit-2",
+            replaced(records_at("lab.test", 1, 9)),
+            NOW + 30,
+        );
+    });
+    assert!(!witnessed.contains("did not move forward"), "{witnessed}");
+    assert!(
+        witnessed.contains("moved the serial of a zone past the serial it served"),
+        "{witnessed}"
+    );
+}
+
+/// For a seeded sample of serials, the edges of the circle and each change of the count of
+/// digits among them, a `records.zone` at serial `c` moved to `to` reads as the zone written at
+/// `to` by hand: the same digest, so only the serial moved. Its control: the text at `c` gives
+/// another digest.
+#[test]
+fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
+    let root = std::path::Path::new("/nowhere");
+    let id = zone::ZoneId::new("lab-test").unwrap();
+    let meta = "name = \"lab.test\"\nkind = \"primary\"\n";
+    let read = |serial: u32| {
+        let text = records_at("lab.test", serial, 9);
+        let parts = crate::zones::Parts {
+            meta: Some(meta.into()),
+            records: Some(text.into()),
+            included: Default::default(),
+        };
+        crate::zones::document_quietly(root, &id, &parts).unwrap()
+    };
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state as u32
+    };
+    let mut pairs: Vec<(u32, u32)> = vec![
+        (0, 1),
+        (9, 10),
+        (99_999, 100_000),
+        (999_999_999, 1_000_000_000),
+        (u32::MAX, 0),
+        ((1 << 31) - 2, (1 << 31) - 1),
+        ((1 << 31) - 1, 1 << 31),
+    ];
+    pairs.extend((0..2_000).map(|_| (next(), next())));
+    for (c, to) in pairs {
+        let (zone, document) = read(c);
+        let text = crate::command::thaw::serial_moved(&zone, &document, to)
+            .unwrap()
+            .unwrap();
+        let parts = crate::zones::Parts {
+            meta: Some(meta.into()),
+            records: Some(text.as_str().into()),
+            included: Default::default(),
+        };
+        let moved = crate::zones::one_quietly(root, &id, &parts).unwrap();
+        let (written, _) = read(to);
+        assert_eq!(moved.soa().serial, to, "{c} -> {to}");
+        assert_eq!(moved.digest(), written.digest(), "{c} -> {to}");
+        if c != to {
+            assert_ne!(zone.digest(), written.digest(), "{c} -> {to}");
+        }
+    }
+}
+
+/// A static zone whose journal holds nothing past its base, as after a freeze and its thaw,
+/// serves its files, which hold every transaction of it: its hand edit with a kept serial moves
+/// the serial in its text, serves it with no stopped window, and writes no frame (R-W9A-002, the
+/// maintainer's choice of 2026-10-30). The control of a zone whose journal adds changes past its
+/// base is `a_zone_that_serves_its_journal_waits_for_a_serial_move`.
+#[test]
+fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
+    let (dir, manager, live) = running(1);
+    let id = super::waits::lab();
+    manager
+        .freeze(
+            &id,
+            crate::command::tests::id("freeze"),
+            crate::command::tests::by_hand(),
+            NOW + 10,
+        )
+        .unwrap();
+    std::fs::write(
+        dir.path().join("config/zones/lab-test/records.zone"),
+        records_at("lab.test", 2, 8),
+    )
+    .unwrap();
+    manager
+        .thaw(
+            &id,
+            crate::command::tests::id("thaw"),
+            crate::command::tests::by_hand(),
+            NOW + 20,
+            crate::command::ThawSerial::AsWritten,
+        )
+        .unwrap();
+    assert_eq!(served(&live, "lab-test").0, 2);
+    let frames = super::waits::lab_transactions(&dir);
+    assert!(!frames.is_empty(), "the zone has a journal");
+    generation(
+        &manager,
+        "edit",
+        replaced(records_at("lab.test", 2, 9)),
+        NOW + 30,
+    );
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    assert_eq!(served(&live, "lab-test").0, 3);
+    assert_eq!(super::waits::lab_transactions(&dir), frames, "no frame");
+    assert_eq!(manager.run_serial_moves(NOW + 40), []);
+}
+
+/// A hand edit of a zone that waits for the witness, which a wait for a restart keeps, gives no
+/// warning to raise the serial by hand: the witness moves it (R-W9A-006). The control is the first
+/// half of `the_warning_of_a_serial_that_stays_gives_way_to_the_move`, where no witness is held.
+#[test]
+fn a_waiting_zone_gets_no_warning_to_raise_its_serial() {
+    let (_dir, manager, _live) = super::waits::waiting();
+    {
+        let mut held = manager.witness_lock();
+        let wait = held
+            .as_mut()
+            .unwrap()
+            .waits
+            .get_mut(&super::waits::lab())
+            .unwrap();
+        wait.kind = super::super::gate::WaitKind::Failed;
+    }
+    let logged = crate::zones::tests::logged(|| {
+        super::waits::edit_lab(&manager, 1, 11, NOW + 120);
+    });
+    assert!(manager.witness_wait_of(&super::waits::lab()).is_some());
+    assert!(!logged.contains("did not move forward"), "{logged}");
 }

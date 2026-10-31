@@ -363,21 +363,11 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         };
         assert_eq!(witness.found, expected, "{fault:?}");
         assert_eq!(stop_in(&live, "other-test"), Some(None), "{fault:?}");
-        // A kept row stops the zone that serves behind it: the serve gate holds it until its
-        // serial moves past the row, and the move lands it at serial 2, the next of the row
-        // (RW7-001). A zone with no row is seeded, and serves at 0.
-        let lab = stop_in(&live, "lab-test").unwrap();
-        match &wrote {
-            Some(_) => assert!(
-                lab.as_deref().is_some_and(|reason| reason.starts_with(
-                    "witness: zone lab-test serves serial 0, and its serial moves past the \
-                     serial 1 that it served"
-                )),
-                "{fault:?}: {lab:?}"
-            ),
-            None => assert_eq!(lab, None, "{fault:?}"),
-        }
-        manager.run_serial_moves(NOW + 100);
+        // A kept row moves the zone that the edit puts behind it: the generation of the edit
+        // moves its serial in its text to serial 2, the next of the row, before it serves
+        // (RW7-001, task 9c). A zone with no row is seeded, and serves at 0.
+        assert_eq!(stop_in(&live, "lab-test"), Some(None), "{fault:?}");
+        assert_eq!(manager.run_serial_moves(NOW + 100), [], "{fault:?}");
         assert_eq!(stop_in(&live, "lab-test"), Some(None), "{fault:?}");
         let (serial, digest) = served(&live, "lab-test");
         drop(manager);
