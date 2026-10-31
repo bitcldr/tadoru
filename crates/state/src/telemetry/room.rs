@@ -1,5 +1,6 @@
 //! What migration 10 of the query log checks before it copies `queries`
-//! (`10-web-console/06-query-log.md`, "The identifier of a row").
+//! (`10-web-console/06-query-log.md`, "The identifier of a row"), and what migration 11 checks
+//! before it folds the names that builds since migration 10 wrote in mixed case.
 //!
 //! The copy drops the old table, so an object that depends on it stops the step first. The copy
 //! needs about twice the table in free space, so too little stops it too. Either way the step does
@@ -22,6 +23,20 @@ use crate::error::StoreError;
 /// The migration that copies `queries`.
 pub(super) const COPY: u32 = 10;
 
+/// The migration that folds the names of `queries` to lower case in place.
+pub(super) const FOLD: u32 = 11;
+
+/// The pages that the fold of one row can write, past the pages of its text: the leaf of the
+/// table, the last page of its overflow, the two leaves of `queries_by_name` that its old and its
+/// new key sit in, and a split of the new one with its parent.
+const FOLD_PAGES_PER_ROW: u64 = 6;
+
+/// The bytes of a row past its text: the header of its record and its numbers.
+const ROW_OVERHEAD: u64 = 64;
+
+/// The bytes of one frame of the write-ahead log past its page.
+const FRAME_HEADER: u64 = 24;
+
 /// Free space past twice the table and its indexes: the schema, the pointer map, the sequence and
 /// rounding.
 pub(super) const ROOM_MARGIN: u64 = 8 * 1024 * 1024;
@@ -29,13 +44,13 @@ pub(super) const ROOM_MARGIN: u64 = 8 * 1024 * 1024;
 /// The indexes of `queries` that every build makes, and that the copy makes again.
 const OWN_INDEXES: [&str; 3] = ["queries_by_time", "queries_by_client", "queries_by_name"];
 
-/// Prepare the step that makes `version`. Every step but the copy goes on at once.
+/// Prepare the step that makes `version`. Every step but the copy and the fold goes on at once.
 ///
-/// `cancelled` says whether a stop gave up on the open. A copy that would roll back anyway does
-/// not begin.
+/// `cancelled` says whether a stop gave up on the open. A copy or a fold that would roll back
+/// anyway does not begin.
 ///
 /// This runs before the transaction of the step, without its lock. So before it refuses, it reads
-/// the version again: another opener can have made version 10 meanwhile, and then there is
+/// the version again: another opener can have made the version meanwhile, and then there is
 /// nothing to refuse. It answers `Ok`, and the step, which reads the version again under its
 /// lock, finds the work done. Review found a refusal of a file at version 10 (MB-01).
 pub(super) fn prepare(
@@ -44,37 +59,42 @@ pub(super) fn prepare(
     version: u32,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), StoreError> {
-    if version != COPY {
-        return Ok(());
-    }
-    let checked = match cancelled() {
-        true => Err(refused(
+    let checked = match version {
+        COPY if cancelled() => Err(refused(
             path,
+            COPY,
             String::from("the stop gave up on the open, so the copy does not begin"),
         )),
-        false => dependents(connection, path).and_then(|()| room(connection, path)),
+        COPY => dependents(connection, path).and_then(|()| room(connection, path)),
+        FOLD if cancelled() => Err(refused(
+            path,
+            FOLD,
+            String::from("the stop gave up on the open, so the fold does not begin"),
+        )),
+        FOLD => fold_room(connection, path),
+        _ => return Ok(()),
     };
     match checked {
-        Err(_) if applied(connection) => Ok(()),
+        Err(_) if applied(connection, version) => Ok(()),
         checked => checked,
     }
 }
 
-/// Whether the file is at the version of the copy or past it, as its committed rows say now.
-fn applied(connection: &Connection) -> bool {
+/// Whether the file is at `version` or past it, as its committed rows say now.
+fn applied(connection: &Connection, version: u32) -> bool {
     connection
         .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
             row.get::<_, Option<u32>>(0)
         })
-        .is_ok_and(|version| version.is_some_and(|version| version >= COPY))
+        .is_ok_and(|found| found.is_some_and(|found| found >= version))
 }
 
-/// The step of the copy, refused for `problem`. Nothing of the copy is written, and the database
-/// stays at version 9.
-fn refused(path: &Path, problem: String) -> StoreError {
+/// The step that makes `version`, refused for `problem`. Nothing of the step is written, and the
+/// database stays at the version before it.
+fn refused(path: &Path, version: u32, problem: String) -> StoreError {
     StoreError::MigrationFailed {
         path: path.to_path_buf(),
-        version: COPY,
+        version,
         problem,
         // A refusal before the copy began, not a schema that differs from its version. Only the
         // serial witness reads this.
@@ -109,11 +129,18 @@ fn dependents(connection: &Connection, path: &Path) -> Result<(), StoreError> {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .map_err(|error| refused(path, format!("listing what depends on queries: {error}")))?;
+        .map_err(|error| {
+            refused(
+                path,
+                COPY,
+                format!("listing what depends on queries: {error}"),
+            )
+        })?;
     match found {
         None => Ok(()),
         Some((kind, name)) => Err(refused(
             path,
+            COPY,
             format!(
                 "{kind} {name} depends on the table queries, and the upgrade would drop or change \
                  it. Remove it, and start the server again"
@@ -128,39 +155,24 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
         .query_row("SELECT EXISTS (SELECT 1 FROM queries)", [], |row| {
             row.get(0)
         })
-        .map_err(|error| refused(path, format!("reading queries: {error}")))?;
+        .map_err(|error| refused(path, COPY, format!("reading queries: {error}")))?;
     // A table with no row copies in milliseconds. A new file and almost every test end here.
     if !any {
         return Ok(());
     }
 
     // The write-ahead log first, so a log left by a crash in an earlier copy gives its space
-    // back before the measure. A log that stays gets no credit: the copy can append to it.
-    match checkpoint_now(connection, path) {
-        Checkpointed::Truncated => {}
-        Checkpointed::Held { wal_bytes } | Checkpointed::Failed { wal_bytes } => tracing::debug!(
-            wal_bytes,
-            "the query log's write-ahead log is not folded in, so its space does not count as free"
-        ),
-    }
-    let free = match free_bytes(path) {
-        Ok(free) => free,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                "could not read the free space of the state root, so the upgrade of the query log \
-                 runs without the check"
-            );
-            return Ok(());
-        }
+    // back before the measure.
+    let Some(free) = measured_free(connection, path) else {
+        return Ok(());
     };
 
     // The live pages of the whole file first, a bound that reads no row. The statistics can be
     // large, so where that bound does not fit, the exact size of the table and its indexes.
     let bound = live_bound(
-        pragma(connection, path, "page_count")?,
-        pragma(connection, path, "freelist_count")?,
-        pragma(connection, path, "page_size")?,
+        pragma(connection, path, COPY, "page_count")?,
+        pragma(connection, path, COPY, "freelist_count")?,
+        pragma(connection, path, COPY, "page_size")?,
     );
     let mut needed = bound.map_or(u64::MAX, needed_for);
     if needed > free {
@@ -181,19 +193,147 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The free space of the file system of the database, after a checkpoint, or `None` where it
+/// cannot be read, and the step goes on without the check. A write-ahead log that the checkpoint
+/// leaves gets no credit: the step can append to it.
+fn measured_free(connection: &Connection, path: &Path) -> Option<u64> {
+    match checkpoint_now(connection, path) {
+        Checkpointed::Truncated => {}
+        Checkpointed::Held { wal_bytes } | Checkpointed::Failed { wal_bytes } => tracing::debug!(
+            wal_bytes,
+            "the query log's write-ahead log is not folded in, so its space does not count as free"
+        ),
+    }
+    match free_bytes(path) {
+        Ok(free) => Some(free),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                "could not read the free space of the state root, so the upgrade of the query log \
+                 runs without the check"
+            );
+            None
+        }
+    }
+}
+
+/// Refuse the fold of migration 11 where the file system of the database has less free space
+/// than it can need.
+///
+/// One read of the table finds the rows whose name is not in lower case, and the bytes of their
+/// text. A log with none, which is every log that a release wrote and every log that migration 10
+/// just copied, is not measured: the fold writes nothing there.
+///
+/// The fold writes each page that it changes to the write-ahead log, and the checkpoint after it
+/// grows the file by the pages that it added. So the room is the lesser of two bounds, and the
+/// margin past it:
+///
+/// - the pages that the rows can write: [`FOLD_PAGES_PER_ROW`] each, and the pages of their text
+///   twice over, for the overflow pages of a long row that SQLite writes again whole.
+/// - twice the live pages of the file. One transaction writes a page to the log once, so the log
+///   holds at most each live page and each new one. The new pages are splits of
+///   `queries_by_name`, which is smaller than the table, because each of its entries holds less
+///   than the row that it points at.
+fn fold_room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+    let (rows, text): (i64, i64) = connection
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(
+                    length(CAST(COALESCE(client, '') AS BLOB))
+                  + length(CAST(name AS BLOB))
+                  + length(CAST(source AS BLOB))
+                  + length(CAST(COALESCE(upstream, '') AS BLOB))
+                  + length(CAST(COALESCE(dnssec, '') AS BLOB))
+                  + length(CAST(COALESCE(block_group, '') AS BLOB))
+                  + length(CAST(COALESCE(block_list, '') AS BLOB))
+                  + length(CAST(COALESCE(block_rule, '') AS BLOB))
+                  + length(CAST(COALESCE(block_name, '') AS BLOB))
+                  + length(CAST(COALESCE(chain, '') AS BLOB))
+                  + length(CAST(policy AS BLOB))
+                  + length(CAST(COALESCE(client_name, '') AS BLOB))
+                  + length(CAST(COALESCE(block_origin, '') AS BLOB))
+                  + length(CAST(COALESCE(extended_errors, '') AS BLOB))
+                  + length(CAST(COALESCE(via, '') AS BLOB))
+                  + length(CAST(kind AS BLOB))), 0)
+               FROM queries WHERE name <> lower(name)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| refused(path, FOLD, format!("reading queries: {error}")))?;
+    // No row to fold, so the step changes the schema alone.
+    if rows == 0 {
+        return Ok(());
+    }
+    let (rows, text) = (rows.unsigned_abs(), text.unsigned_abs());
+
+    let Some(free) = measured_free(connection, path) else {
+        return Ok(());
+    };
+    let page_size = pragma(connection, path, FOLD, "page_size")?;
+    let needed = fold_needed(
+        rows,
+        text,
+        page_size,
+        live_bound(
+            pragma(connection, path, FOLD, "page_count")?,
+            pragma(connection, path, FOLD, "freelist_count")?,
+            page_size,
+        ),
+    );
+    tracing::info!(
+        rows,
+        needed,
+        free,
+        "the query log writes the names of these rows in lower case once"
+    );
+    if needed > free {
+        return Err(StoreError::NoRoom {
+            path: path.to_path_buf(),
+            needed,
+            free,
+        });
+    }
+    Ok(())
+}
+
+/// The free space that the fold of `rows` rows, with `text` bytes of text between them, needs in a
+/// file of `live` bytes of live pages of `page_size` bytes. Where `live` is unknown, the bound of
+/// the rows alone.
+fn fold_needed(rows: u64, text: u64, page_size: u64, live: Option<u64>) -> u64 {
+    let frame = page_size.saturating_add(FRAME_HEADER);
+    let written = rows
+        .saturating_mul(FOLD_PAGES_PER_ROW)
+        .saturating_mul(frame)
+        .saturating_add(
+            text.saturating_add(rows.saturating_mul(ROW_OVERHEAD))
+                .saturating_mul(2),
+        );
+    let whole = live.map_or(u64::MAX, |live| {
+        (live / page_size.max(1))
+            .saturating_mul(frame)
+            .saturating_mul(2)
+    });
+    written.min(whole).saturating_add(ROOM_MARGIN)
+}
+
 /// The free space that a copy of `size` bytes needs. The copy writes its pages to the write-ahead
 /// log, and the checkpoint after it grows the file by them while the log still holds them.
 fn needed_for(size: u64) -> u64 {
     size.saturating_mul(2).saturating_add(ROOM_MARGIN)
 }
 
-/// A number from a pragma, or the refusal of the copy where it cannot be read. Read as 0, a failed
-/// pragma made the bound 0, and the copy went on unchecked. Review found it (BA-01).
-fn pragma(connection: &Connection, path: &Path, name: &str) -> Result<u64, StoreError> {
+/// A number from a pragma, or the refusal of the step that makes `version` where it cannot be
+/// read. Read as 0, a failed pragma made the bound 0, and the copy went on unchecked. Review found
+/// it (BA-01).
+fn pragma(
+    connection: &Connection,
+    path: &Path,
+    version: u32,
+    name: &str,
+) -> Result<u64, StoreError> {
     connection
         .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
         .map(i64::unsigned_abs)
-        .map_err(|error| refused(path, format!("reading {name}: {error}")))
+        .map_err(|error| refused(path, version, format!("reading {name}: {error}")))
 }
 
 /// The pages of the file that hold data, in bytes: a bound on the table and its indexes that reads
@@ -216,7 +356,7 @@ fn table_bytes(connection: &Connection, path: &Path) -> Result<u64, StoreError> 
             |row| row.get::<_, i64>(0),
         )
         .map(|bytes| u64::try_from(bytes).unwrap_or(0))
-        .map_err(|error| refused(path, format!("measuring queries: {error}")))
+        .map_err(|error| refused(path, COPY, format!("measuring queries: {error}")))
 }
 
 /// The free space of the file system that holds the database, for the service account. A test
@@ -450,5 +590,20 @@ mod tests {
         assert_eq!(live_bound(100, 20, 0), None);
         assert_eq!(live_bound(100, 100, 4096), None);
         assert_eq!(live_bound(100, 120, 4096), None);
+    }
+
+    /// The fold needs the lesser of what its rows can write and twice the file, and the margin
+    /// past it. Break: `max` for `min`, and one row in a large file asks for twice the file.
+    #[test]
+    fn the_fold_needs_the_lesser_of_its_rows_and_twice_the_file() {
+        let frame = 4096 + FRAME_HEADER;
+        let one = 6 * frame + 2 * (100 + ROW_OVERHEAD);
+        assert_eq!(fold_needed(1, 100, 4096, Some(1 << 30)), one + ROOM_MARGIN);
+        assert_eq!(
+            fold_needed(1_000_000, 100, 4096, Some(10 * 4096)),
+            20 * frame + ROOM_MARGIN
+        );
+        assert_eq!(fold_needed(1, 100, 4096, None), one + ROOM_MARGIN);
+        assert_eq!(fold_needed(u64::MAX, u64::MAX, 4096, None), u64::MAX);
     }
 }
