@@ -920,6 +920,49 @@ impl<'a> RData<'a> {
         }
     }
 
+    /// An upper bound on the heap that this payload holds, for a budget that must not undercount
+    /// (`12-zone-replication/02-axfr.md`, "The retained memory").
+    ///
+    /// Each block that the payload owns counts at its capacity, rounded the way an allocator rounds
+    /// it ([`crate::heap_block`]), nested parts included: each id of the `alpn` of an SVCB record,
+    /// and each item of an APL record and its address. A part that borrows its octets counts 0.
+    /// [`RData::heap_size`] is the other reading, for the cache, and it undercounts on purpose.
+    pub fn heap_bound(&self) -> usize {
+        use crate::heap::{bytes_bound, sum};
+        match self {
+            Self::A(_) | Self::Aaaa(_) => 0,
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) | Self::Dname(name) => {
+                name.heap_bound()
+            }
+            Self::Soa(soa) => sum([soa.mname.heap_bound(), soa.rname.heap_bound()]),
+            Self::Mx { exchange, .. } => exchange.heap_bound(),
+            Self::Txt(txt) => bytes_bound(&txt.bytes),
+            Self::MailName(mail) => mail.name.heap_bound(),
+            Self::Minfo { rmailbx, emailbx } => sum([rmailbx.heap_bound(), emailbx.heap_bound()]),
+            Self::Srv { target, .. } => target.heap_bound(),
+            Self::Dnskey(key) => key.heap_bound(),
+            Self::Rrsig(sig) => sig.heap_bound(),
+            Self::Ds(ds) => ds.heap_bound(),
+            Self::Nsec(nsec) => sum([
+                nsec.next_domain_name.heap_bound(),
+                nsec.type_bit_maps.heap_bound(),
+            ]),
+            Self::Nsec3(nsec3) => nsec3.heap_bound(),
+            Self::Nsec3Param(param) => param.heap_bound(),
+            Self::Dhcid(dhcid) => dhcid.heap_bound(),
+            Self::Hinfo(hinfo) => hinfo.heap_bound(),
+            Self::Rp(rp) => sum([rp.mailbox.heap_bound(), rp.text.heap_bound()]),
+            Self::Naptr(naptr) => naptr.heap_bound(),
+            Self::Apl(apl) => apl.heap_bound(),
+            Self::Caa(caa) => caa.heap_bound(),
+            Self::Tlsa(tlsa) => tlsa.heap_bound(),
+            Self::Sshfp(sshfp) => sshfp.heap_bound(),
+            Self::Svcb(binding) | Self::Https(binding) => binding.heap_bound(),
+            Self::Uri(uri) => uri.heap_bound(),
+            Self::Unknown(unknown) => bytes_bound(&unknown.data),
+        }
+    }
+
     /// Take ownership, so the payload can outlive the packet it was read from.
     ///
     /// This walks the whole payload. A record owns its names and its bytes

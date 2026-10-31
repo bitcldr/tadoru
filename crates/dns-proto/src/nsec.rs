@@ -46,6 +46,11 @@ impl<'a> TypeBitmap<'a> {
         &self.0
     }
 
+    /// An upper bound on the heap that the bitmap holds.
+    pub(crate) fn heap_bound(&self) -> usize {
+        crate::heap::bytes_bound(&self.0)
+    }
+
     /// Whether the bit of `rtype` is set.
     pub fn contains(&self, rtype: RecordType) -> bool {
         let [window, bit] = rtype.value().to_be_bytes();
@@ -270,6 +275,16 @@ impl<'a> Nsec3<'a> {
         self.salt.len() + self.next_hashed_owner_name.len() + self.type_bit_maps.as_bytes().len()
     }
 
+    /// An upper bound on the heap that this record holds.
+    pub(crate) fn heap_bound(&self) -> usize {
+        use crate::heap::bytes_bound;
+        crate::heap::sum([
+            bytes_bound(&self.salt),
+            bytes_bound(&self.next_hashed_owner_name),
+            self.type_bit_maps.heap_bound(),
+        ])
+    }
+
     pub fn into_owned(self) -> Nsec3<'static> {
         Nsec3 {
             salt: Cow::Owned(self.salt.into_owned()),
@@ -469,6 +484,13 @@ fn write_base32hex(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
         fmt::Write::write_char(f, char::from(ALPHABET[index as usize]))?;
     }
     Ok(())
+}
+
+impl Nsec3Param<'_> {
+    /// An upper bound on the heap that these parameters hold.
+    pub(crate) fn heap_bound(&self) -> usize {
+        crate::heap::bytes_bound(&self.salt)
+    }
 }
 
 #[cfg(test)]
