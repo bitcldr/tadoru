@@ -2,7 +2,7 @@
 // So no code of the console writes a style attribute or a style element.
 // Only components/ui/, which the shadcn CLI owns, is left out.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join, relative, sep } from "node:path"
 import { test } from "node:test"
 
@@ -10,8 +10,10 @@ import { ROOT, sourceFiles } from "../helpers.ts"
 
 const INLINE_STYLE = /\bstyle\s*=|<style\b/
 
-// The folders that hold the components, the pages and the hooks.
-const FOLDERS = ["app", "components", "hooks"]
+// The folders that hold the components, the pages and the hooks. features/
+// comes with the move of ADR-048, so a folder that is not there yet is left
+// out.
+const FOLDERS = ["app", "components", "features", "hooks"].filter((folder) => existsSync(join(ROOT, folder)))
 
 function scanned(): string[] {
   return FOLDERS.flatMap((folder) => sourceFiles(join(ROOT, folder))).filter(

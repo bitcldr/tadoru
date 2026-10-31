@@ -10,9 +10,9 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { type DevicePolicy, readDevices } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { formatDateTime } from "@/lib/format"
-import { type LogRange, logHref } from "@/lib/queries/filters"
+import { type LogRange, logHref } from "@/lib/polling/log-filters"
 import { markValues, type PathLine, type PathStop, pathOf, splitMarks } from "@/lib/queries/path"
-import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/queries/rows"
+import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/query-rows"
 
 // The color of the stop of the decision. A state color marks its state, and
 // the word of the stop names it too.

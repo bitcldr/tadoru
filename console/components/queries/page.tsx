@@ -17,7 +17,7 @@ import { type QueryFilter, readQueries } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
 import { EMPTY_PANEL, type Panel, pollFailure } from "@/lib/polling/panel"
 import { isAddress } from "@/lib/queries/address"
-import { type LogFilters, parseFilters } from "@/lib/queries/filters"
+import { type LogFilters, parseFilters } from "@/lib/polling/log-filters"
 import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/lib/queries/log"
 import { firstPage, showPending } from "@/lib/queries/paging"
 

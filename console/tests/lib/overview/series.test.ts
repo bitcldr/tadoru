@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
-import { rangeOf } from "../../../lib/overview/range.ts"
+import { rangeOf } from "../../../lib/polling/overview-range.ts"
 import { axisTicks, hasQueries, hourlySeries, SERIES } from "../../../lib/overview/series.ts"
 import { withZone } from "../../helpers.ts"
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import type { Query } from "../../../lib/api/queries.ts"
+import type { Query } from "../../lib/api/queries.ts"
 import {
   deviceLabel,
   deviceName,
@@ -11,8 +11,8 @@ import {
   resultOf,
   timeOf,
   typeName,
-} from "../../../lib/queries/rows.ts"
-import { withZone } from "../../helpers.ts"
+} from "../../lib/query-rows.ts"
+import { withZone } from "../helpers.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {

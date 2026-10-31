@@ -3,7 +3,7 @@
 // (request D5). So each read keeps one millisecond of overlap with the rows
 // that the console holds, and skips the known rows of that millisecond.
 import type { Query, QueryFilter } from "../api/queries.ts"
-import { type LogFilters, RANGE_MS } from "./filters.ts"
+import { type LogFilters, RANGE_MS } from "../polling/log-filters.ts"
 
 // The most rows that the server sends in one answer.
 export const PAGE_SIZE = 1000

@@ -1,8 +1,8 @@
 // The rows of the top lists of names and devices. The rules are in
 // docs/02-monitor/02-overview.md.
-import type { Rank } from "../api/stats.ts"
-import { type LogRange, logHref } from "../queries/filters.ts"
-import type { OverviewRange } from "./range.ts"
+import type { Rank } from "./api/stats.ts"
+import { type LogRange, logHref } from "./polling/log-filters.ts"
+import type { OverviewRange } from "./polling/overview-range.ts"
 
 // The key of the row that sums everything past the limit of the server.
 const OTHER = "other"

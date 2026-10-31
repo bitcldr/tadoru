@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
-import { EntryMenu, type MenuItem } from "@/components/settings/list-parts"
+import { EntryMenu, type MenuItem } from "@/components/forms/list-parts"
 import { readDevices } from "@/lib/api/devices"
 import { groupsNaming } from "@/lib/blocklists/sources"
 

@@ -10,8 +10,8 @@ import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"
 import { formatDateTime, formatDuration } from "@/lib/format"
-import type { LogRange } from "@/lib/queries/filters"
-import { deviceLabel, HIDDEN_KEY, present, type ResultColor, resultOf, timeOf, typeName } from "@/lib/queries/rows"
+import type { LogRange } from "@/lib/polling/log-filters"
+import { deviceLabel, HIDDEN_KEY, present, type ResultColor, resultOf, timeOf, typeName } from "@/lib/query-rows"
 import { spacerHeights } from "@/lib/virtual"
 
 // The height of one row in pixels. The class h-10 of each row gives the same
