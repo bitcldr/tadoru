@@ -435,3 +435,367 @@ fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
         }
     }
 }
+
+/// A frozen zone whose row lies H + 2^31 - 2 ahead of its head H thaws in one frame to
+/// H + 2^31 - 1, and the next start replays it with nothing between the freeze and the thaw, and
+/// judges `Same`. The control: a row at H + 2^31 - 1, with F = H, leaves no serial inside the bound,
+/// and the bump is refused with the reset, before any write (W10-002).
+#[test]
+fn a_frozen_zone_raised_to_2_pow_31_minus_2_thaws_in_one_frame() {
+    const H: u32 = 1000;
+    for (raised, lands) in [(H + (1 << 31) - 2, true), (H + (1 << 31) - 1, false)] {
+        let (dir, manager, live) = running(H);
+        freeze(&manager, "lab-test", NOW + 10);
+        raise_row(&manager, "lab.test", raised);
+        let thawed = thaw(&manager, "lab-test", NOW + 20, true);
+        match lands {
+            true => {
+                thawed.unwrap();
+                let to = H + (1 << 31) - 1;
+                assert_eq!(served(&live, "lab-test").0, to);
+                drop(manager);
+                let (_manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+                replayed.unwrap();
+                assert_eq!(stop_in(&live, "lab-test"), Some(None));
+                assert_eq!(served(&live, "lab-test").0, to);
+                assert_eq!(
+                    row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
+                    Some((H, to))
+                );
+                assert_eq!(
+                    frames_of(&dir, "lab-test"),
+                    [
+                        (zone::journal::Kind::Freeze, H, H),
+                        (zone::journal::Kind::Thaw, H, to)
+                    ]
+                );
+            }
+            false => {
+                let refusal = thawed.unwrap_err().to_string();
+                assert!(
+                    refusal.contains("tadoru zone witness reset lab.test"),
+                    "{refusal}"
+                );
+                assert_eq!(served(&live, "lab-test").0, H);
+                assert_eq!(frames_of(&dir, "lab-test").len(), 1);
+            }
+        }
+    }
+}
+
+/// `new-test`, at `new.test`, made over a journal frozen at `head` by the scheme `unixtime`, where
+/// the apex served `first` first, with its row then raised to `witness`. The projection leaves the
+/// files of a frozen zone alone, so the root gets them as an operator writes them.
+fn frozen_unixtime_zone(
+    head: u32,
+    first: u32,
+    witness: u32,
+) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, live) = running(1);
+    kept_frozen_journal(&dir, "new-test", head);
+    seat_row(&manager, "new.test", first);
+    let meta = "name = \"new.test\"\nkind = \"primary\"\nserial = \"unixtime\"\n";
+    let file = |name: &str, content: String| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/new-test/{name}")),
+        content,
+    };
+    generation(
+        &manager,
+        "new",
+        Payload::Batch(vec![
+            file("zone.toml", meta.to_owned()),
+            file("records.zone", records_at("new.test", head, 9)),
+        ]),
+        NOW + 10,
+    );
+    let root = dir.path().join("config/zones/new-test");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("zone.toml"), meta).unwrap();
+    std::fs::write(root.join("records.zone"), records_at("new.test", head, 9)).unwrap();
+    if witness != first {
+        raise_row(&manager, "new.test", witness);
+    }
+    (dir, manager, live)
+}
+
+/// A clock of `unixtime` that jumps past the reach of one frame from H gives way to W + 1. At the
+/// time T of the thaw, H = T - 2^31 - 5, F = H + 100 and W = T - 7: the judgment gives T, inside the
+/// bound from F, and T is not one step ahead of H, so the bump writes W + 1 = T - 6. The control:
+/// H = T - 107 with F = W = T - 7, where T is one step ahead of H, writes T.
+#[test]
+fn a_clock_that_jumps_past_one_frame_takes_the_serial_after_the_row() {
+    let at = NOW + 20;
+    let t = u32::try_from(at).unwrap();
+    for jumps in [true, false] {
+        let (head, first, witness) = match jumps {
+            true => {
+                let head = t.wrapping_sub(1 << 31).wrapping_sub(5);
+                (head, head.wrapping_add(100), t - 7)
+            }
+            false => (t - 107, t - 7, t - 7),
+        };
+        let (dir, manager, live) = frozen_unixtime_zone(head, first, witness);
+        thaw(&manager, "new-test", at, true).unwrap();
+        let expected = if jumps { t - 6 } else { t };
+        assert_eq!(served(&live, "new-test").0, expected, "jumps: {jumps}");
+        assert_eq!(
+            frames_of(&dir, "new-test").last().copied(),
+            Some((zone::journal::Kind::Thaw, head, expected))
+        );
+    }
+}
+
+/// A thaw under the scheme `date` across midnight UTC, and with the clock behind the row
+/// (W10-007). `lab.test` serves 2026103105 by `date`, and is frozen with an edit that keeps the
+/// serial. A bump at 2026-11-01 00:00:05 UTC writes 2026110100, the first serial of the new day. A
+/// bump with the clock at 2026-10-30, behind the row, counts on: 2026103106. The control: a plain
+/// thaw of the same edit is refused with the bump.
+#[test]
+fn a_thaw_under_date_crosses_midnight_and_counts_on_behind_the_clock() {
+    const SERIAL: u32 = 2_026_103_105;
+    const LATE: i64 = 1_793_491_140;
+    for (at, expected) in [
+        (1_793_491_205_i64, Some(2_026_110_100_u32)),
+        (1_793_361_600, Some(2_026_103_106)),
+        (1_793_491_205, None),
+    ] {
+        let (dir, manager, _live) = serving();
+        super::waits::add_lab(&manager, SERIAL, "date", LATE);
+        drop(manager);
+        let (manager, live, _witness, replayed) = started(&dir, LATE, |_| {});
+        replayed.unwrap();
+        freeze(&manager, "lab-test", LATE + 10);
+        std::fs::write(
+            dir.path().join("config/zones/lab-test/records.zone"),
+            records_at("lab.test", SERIAL, 9),
+        )
+        .unwrap();
+        let thawed = thaw(&manager, "lab-test", at, expected.is_some());
+        match expected {
+            Some(serial) => {
+                thawed.unwrap();
+                assert_eq!(served(&live, "lab-test").0, serial);
+            }
+            None => {
+                let refusal = thawed.unwrap_err().to_string();
+                assert!(
+                    refusal.contains("--serial-bump`, which writes serial 2026110100"),
+                    "{refusal}"
+                );
+                assert_eq!(served(&live, "lab-test").0, SERIAL);
+            }
+        }
+    }
+}
+
+/// The crash points of a bump that moves past its row: before the rows, after them and before
+/// the flip, and an append of the thaw that fails. Each next start serves the bumped serial, the
+/// row holds it, and the journal holds the freeze and the thaw. Where the start cannot finish the
+/// staged generation, the old frozen zone waits behind a row at the bumped serial, and the next
+/// bump writes the serial after it: one extra serial. Where that serial was the last one frame from
+/// H, the start stops the zone with `witness-bound`, and the next thaw is refused with that stop
+/// (R-W10A-002). A crash after the flip and before the append of the thaw ends as the failed append
+/// does (R-W10-006).
+#[test]
+fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
+    use crate::command::CrashBefore;
+    for at in [
+        Some(CrashBefore::Rows),
+        Some(CrashBefore::Flip),
+        Some(CrashBefore::UnmovedWarning),
+        None,
+    ] {
+        let (dir, manager, live) = running(1);
+        freeze(&manager, "lab-test", NOW + 10);
+        raise_row(&manager, "lab.test", 5);
+        drop(live);
+        match at {
+            Some(at) => {
+                crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(at)));
+                let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    thaw(&manager, "lab-test", NOW + 20, true)
+                }));
+                crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
+                assert!(crashed.is_err(), "{at:?}");
+            }
+            None => {
+                crate::command::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+                let thawed = thaw(&manager, "lab-test", NOW + 20, true).unwrap();
+                assert!(
+                    matches!(thawed, crate::command::Thaw::Unfinished { .. }),
+                    "{thawed:?}"
+                );
+            }
+        }
+        drop(manager);
+        let (_manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        assert_eq!(stop_in(&live, "lab-test"), Some(None), "{at:?}");
+        assert_eq!(served(&live, "lab-test").0, 6, "{at:?}");
+        assert_eq!(
+            row(&rows_of(&dir), "lab.test").map(|row| row.serial),
+            Some(6),
+            "{at:?}"
+        );
+        assert_eq!(
+            frames_of(&dir, "lab-test"),
+            [
+                (zone::journal::Kind::Freeze, 1, 1),
+                (zone::journal::Kind::Thaw, 1, 6)
+            ],
+            "{at:?}"
+        );
+    }
+
+    // The start cannot finish the staged generation: a file of its directory is gone.
+    let (dir, manager, live) = running(1);
+    freeze(&manager, "lab-test", NOW + 10);
+    raise_row(&manager, "lab.test", 5);
+    drop(live);
+    let revision = manager.generations.current().unwrap().unwrap() + 1;
+    crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(crate::command::CrashBefore::Flip)));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        thaw(&manager, "lab-test", NOW + 20, true)
+    }));
+    crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
+    assert!(crashed.is_err());
+    drop(manager);
+    std::fs::remove_file(
+        state_root(&dir)
+            .join(crate::generation::DIRECTORY)
+            .join(revision.to_string())
+            .join("zones/lab-test/records.zone"),
+    )
+    .unwrap();
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    assert!(stop_in(&live, "lab-test").unwrap().is_some());
+    assert_eq!(
+        row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
+        Some(6)
+    );
+    thaw(&manager, "lab-test", NOW + 120, true).unwrap();
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    assert_eq!(served(&live, "lab-test").0, 7);
+    drop(manager);
+
+    // The same, where the bump went to the last serial one frame from H, H + 2^31 - 1 with
+    // F = H: the row left there holds the last serial inside the bound, so the start stops the
+    // zone with `witness-bound`, and the next thaw is refused with that stop before any write
+    // (R-W10A-002). The stop names the reset, as each `witness-bound` stop does. A reset keeps W,
+    // so it does not free this zone, and task 13 owns its way out (R-W102-003): the test asserts
+    // the stop, not that advice.
+    const H: u32 = 1000;
+    let (dir, manager, live) = running(H);
+    freeze(&manager, "lab-test", NOW + 10);
+    raise_row(&manager, "lab.test", H + (1 << 31) - 2);
+    drop(live);
+    let revision = manager.generations.current().unwrap().unwrap() + 1;
+    crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(crate::command::CrashBefore::Flip)));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        thaw(&manager, "lab-test", NOW + 20, true)
+    }));
+    crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
+    assert!(crashed.is_err());
+    drop(manager);
+    std::fs::remove_file(
+        state_root(&dir)
+            .join(crate::generation::DIRECTORY)
+            .join(revision.to_string())
+            .join("zones/lab-test/records.zone"),
+    )
+    .unwrap();
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    assert_eq!(
+        row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
+        Some(H + (1 << 31) - 1)
+    );
+    let refusal = thaw(&manager, "lab-test", NOW + 120, true)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("the zone is stopped: witness-bound"),
+        "{refusal}"
+    );
+    assert!(
+        stop_in(&live, "lab-test")
+            .unwrap()
+            .is_some_and(|reason| reason.starts_with("witness-bound"))
+    );
+    assert_eq!(frames_of(&dir, "lab-test").len(), 1);
+}
+
+/// A checkpoint never moves a serial: a zone that waits for its move is refused by hand, and the
+/// tick passes over it with no failure kept and its entry one retry wait ahead, to the next due
+/// zone, which it checkpoints (W10-005, R-W10-005). Once the move lands, the tick reads the zone
+/// again, and a checkpoint by hand lands and writes no row.
+#[test]
+fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
+    let (_dir, manager, _live) = super::waits::example_waiting(false);
+    let id = super::waits::example();
+    let running = manager.generations.current().unwrap();
+    let refusal = manager
+        .checkpoint(&id, crate::command::tests::by_hand(), NOW + 110)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("a checkpoint cannot move a serial"),
+        "{refusal}"
+    );
+    assert_eq!(manager.generations.current().unwrap(), running);
+
+    // A second zone, `lab-test`, with a journal from a freeze and a thaw, due for the room of the
+    // set after the waiting zone: the same tick passes over the first and checkpoints the second
+    // (R-W10-005).
+    super::add_zone(&manager, "lab", 1, NOW + 111);
+    freeze(&manager, "lab-test", NOW + 112);
+    thaw(&manager, "lab-test", NOW + 113, false).unwrap();
+    let lab = super::waits::lab();
+    let rows = manager_rows(&manager);
+    manager.note_due_for_tests(&id);
+    let head = manager.journal_head(&lab).unwrap();
+    manager.note_room(
+        &lab,
+        state::JournalPlace {
+            journal: head.journal,
+            sequence: head.sequence,
+        },
+        std::time::Instant::now(),
+    );
+    let at = std::time::Instant::now();
+    let ticked = manager.run_one_due_checkpoint(NOW + 120, at, false);
+    assert!(
+        matches!(&ticked, Some((zone, Ok(_))) if *zone == lab),
+        "{ticked:?}"
+    );
+    assert_eq!(
+        row(&manager_rows(&manager), "example.test"),
+        row(&rows, "example.test")
+    );
+    {
+        let checkpoints = manager.checkpoints.lock().unwrap();
+        assert!(!checkpoints.failed.contains_key(&id));
+        assert!(checkpoints.due.get(&id).is_some_and(|due| due.since > at));
+    }
+
+    let moved = manager.run_serial_moves(NOW + 130);
+    assert!(matches!(moved[0].1, MoveOutcome::Moved { .. }), "{moved:?}");
+    let after = manager_rows(&manager);
+    // After the move, the tick reads the zone again: below its limits, it takes its entry away.
+    let later = at + std::time::Duration::from_secs(3_600 * 24);
+    assert!(
+        manager
+            .run_one_due_checkpoint(NOW + 140, later, false)
+            .is_none()
+    );
+    assert!(!manager.checkpoints.lock().unwrap().due.contains_key(&id));
+    let made = manager
+        .checkpoint(&id, crate::command::tests::by_hand(), NOW + 150)
+        .unwrap();
+    assert!(
+        matches!(made, crate::command::Checkpointed::Made(_)),
+        "{made:?}"
+    );
+    assert_eq!(manager_rows(&manager), after);
+}
