@@ -1,8 +1,10 @@
+import { QueryClientProvider } from "@tanstack/react-query"
 import { RouterProvider } from "@tanstack/react-router"
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import en from "@/i18n/locales/en/common.json"
+import { makeQueryClient } from "@/lib/api/query-client"
 import { withLastSlash } from "@/lib/nav-target"
 
 import "@/i18n"
@@ -29,9 +31,14 @@ try {
   const { pathname, search, hash } = window.location
   const slashed = withLastSlash(pathname)
   if (slashed !== null) window.history.replaceState(window.history.state, "", `${slashed}${search}${hash}`)
+  // The one cache of the answers of the server. The pages reach it through the provider, and the
+  // routes through the context of the router.
+  const queryClient = makeQueryClient()
   createRoot(root, { onUncaughtError: fail }).render(
     <StrictMode>
-      <RouterProvider router={makeRouter()} />
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={makeRouter(queryClient)} />
+      </QueryClientProvider>
     </StrictMode>,
   )
 } catch {
