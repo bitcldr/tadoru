@@ -933,9 +933,11 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         the octets of each whole message. `Empty`, and `finish` with `Unfinished`.
       - Tests: each check of the header with its control. A stream of three messages with a record
         set split across two, as the base of every test of the reader.
-- [ ] `dns-proto`: tests of the checks of the question, the records and the limits of the reader.
+- [x] `dns-proto`: tests of the checks of the question, the records and the limits of the reader.
       - Each error with its control: the question, an authority record, the first record, an empty
-        message, the class, the zone, an SOA that is not the first, a record after the end.
+        message, the class, the zone, a type that holds no data (TSIG, 128 to 255, 0 and 65535),
+        an SOA that is not the first, a record after the end.
+      - Two faults at once, for rows of the order next to each other: the earlier row wins.
       - A stream that ends early. Each limit, exactly. A stream of one record repeated, stopped by
         the limit. TC and AA do not matter.
 - [ ] `dns-proto`: the duplicates of a transfer, dropped by canonical form without the TTL. The
