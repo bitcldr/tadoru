@@ -93,8 +93,8 @@ pub use update::{
     Applied, Change, Ignored, MAX_UPDATE_RECORDS, TimeChangeError, Times, TimesError, UpdateError,
 };
 pub use witness::{
-    Judgment, MovePlan, MoveReason, MoveStep, RowState, WitnessError, WitnessStop, Witnessed,
-    is_inside_bound, thaws_past,
+    Judgment, MovePlan, MoveReason, MoveStep, RowState, ThawStop, WitnessError, WitnessStop,
+    Witnessed, is_inside_bound, thaws_past,
 };
 
 use std::borrow::Cow;

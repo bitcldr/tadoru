@@ -1954,56 +1954,59 @@ sees. Its line says so with "(ADR-194)".
         missing journal reads the same stop as its own and makes the journal again, for a zone
         whose journal a cut left with no frame. A zone whose journal holds a frame past its files
         reads as lost instead, and nothing is made again (R-W92-004).
-- [ ] 10. `config`: the rollback and the thaw (ADR-194). The plan pass of Codex (WR-P01 to WR-P15), the review of
-      10a and 10b (WR-A01 to WR-A07, WR-C01 to WR-C04) and the decisions of 2026-10-31 split it into 10a1 to 10e. A
-      rollback counts from the row of the apex that it puts back, and stops a zone in the four cases that kept a
-      serial. A thaw judges against the row in one frame from the frozen head H, and `--serial-bump` moves past the
-      row.
-- [x] 10a1. `config`: the row of the apex that a rollback puts back joins its served serials.
-      - The row is read by the apex put back. Its W counts beside the live zone, the running files and the head of
-        the marked journal, so case B closes. At W, the serial put back stays only with the digest of the row in its
-        version. The next serial is the serial plus 1 where the scheme gives one past the bound from F. A zone that
-        its row stops moves its text as with no witness. The four cases still keep their serial with the warning of
-        phase 09, and the gate of task 9 judges them.
-      - Tests: a rollback after a delete moves past the row. The serial counts from the served serial that is ahead
-        of the others, a stale row included, and moves once. The digest decides at W. The `date` scheme near the
-        bound from F moves to W plus 1. A journal head ahead of the row gives the serial after the head.
-- [x] 10a2. `config`: the four cases that kept the serial of a rollback stop the zone.
-      - No order, a next serial not ahead of each, another apex, and a text that cannot take the serial stop the
-        zone until the process ends. The way out is a restart, as for the stops of task 9d. A stop of the process or
-        of the row comes first. A stop of the rollback comes before a wait and before a zone that keeps its row. A
-        stop of one zone refuses nothing. With no witness held, phase 09 holds.
-      - Tests: each case stops the zone, the rows of two apexes are held apart, a fenced row and a row past the bound
-        keep their stop, and an offline rollback leaves the judgment to the next start.
-- [x] 10a3. `config`: tests of the order of the stops of a rollback. A lost history with no row and an owed seed win
-      over a stop of the rollback. A zone that its row stops keeps that stop, its text moves past what it served, and
-      after the way out it serves past it. A stop of the rollback outlasts a wait. An adoption whose text does not
-      fit stops with the restart.
-- [x] 10b. `config`: the crashes of a rollback that counts from the row. Tests: a crash before the rows, before the
-      flip and after it ends with one move. A staged rollback that the start cannot finish moves once more. A failed
-      write of the rows, before and after its commit, refuses the rollback and stops nothing. A zone that a rollback
-      stopped is judged by the next start, and never serves the serial put back.
-- [ ] 10c. `config`: a thaw judges against the row.
-      - Every thaw passes the frame from H and the judgment of the row before any write. A plain thaw behind its row
-        is refused, and names `--serial-bump`. A stop of another apex refuses the thaw. A wait `Frozen` ends at the
-        thaw that names it, exactly once, and no move is queued. A bump that needs a move is still refused, as in
-        task 9d. With no witness held, phase 09 holds.
-      - Tests: each judgment in both modes. A thaw that is `Ahead` of the row but no frame from H. A serial behind H
-        with the records of the freeze. `Same` with and without its digest, and with an older version. A fenced row,
-        a lost history and a row past the bound, at the zone's apex and at another. A thaw that changes content
-        writes the row at the staged serial. The tests of task 8 for a thaw of a waiting zone hold the refusal and no
-        move. An offline thaw leaves the judgment to the next start.
-- [ ] 10d. `config`: `--serial-bump` moves past the row in one frame from H.
-      - The serial is the target of the judgment where it is ahead of H, and else W plus 1, where it is ahead of W
-        inside the bound from F. A bump with no edit moves a zone that the witness holds, and moves nothing at
-        `Same`. A refusal of the bound from H names a cut or a remake, and one of the bound from F names `reset`.
-      - Tests: a property of the serial of a bump over H, F, W and its target. A bump of a stopped frozen zone with
-        no edit serves again. A frozen zone raised to H plus 2^31 - 2 thaws in one frame to H plus 2^31 - 1, and the
-        next start replays it with no frame between the freeze and the thaw. The fallback to W plus 1 under
-        `unixtime`, and each edge refusal.
-- [ ] 10e. `config`: the crashes of a thaw that counts from the row. Tests: a refusal, and a failed write of the row
-      before and after its commit. A crash after the rows and before the flip, with and without a start that
-      finishes it. A crash after the flip, an append that fails, and a crash before the projection of a bump.
+- [ ] 10. `config`: the rollback and the thaw (ADR-194). The plan pass of Codex (W10-001 to
+      W10-008) split it into 10a to 10f.
+      - The rollback counts from the row, and its cases that cannot choose a serial become stops.
+        Case B closes in part: an update of a zone deleted since waits for task 11, and the zones
+        of a restore for task 17 (R-W102-004).
+      - The thaw judges against the row, and stays one frame from the frozen head H. A target that
+        is not ahead of H in one step becomes W plus 1. `--serial-bump` moves with no record change,
+        and a plain thaw of a zone behind its row is refused with the bump command.
+- [x] 10a. `zone`: `Witnessed::thaw_to` and `ThawStop`, the serial of a thaw past a row in its one
+      frame.
+      - The first of the wanted serial, W plus 1 and H plus 1 that lies ahead of H, ahead of W and
+        inside the bound from F. `ThawStop::Exhausted` where W plus 1 passes the bound, whose way
+        out is `tadoru zone witness reset`, and `ThawStop::OutOfReach` where serials have room and
+        none lies one step ahead of H (W10-002). A cut or a remake does not drop a standing freeze,
+        and a reset keeps W, so `OutOfReach` has no way out in this build: task 13 owns it
+        (R-W102-003).
+      - Tests: the serials by hand, F = 0 with H = W = 2^31 - 1 exhausted, F = H + 100 with
+        W = H + 2^31 - 1 out of reach, and a property test over a seeded sample.
+- [ ] 10b. `config`: a rollback counts from the row of the apex that it puts back (ADR-304).
+      - With the witness held, the served serials are those of the apex put back, across every zone
+        id: each live zone at that apex, the running files of each zone whose running `zone.toml`
+        names it, and the marked head of each (W10-001). The row joins them. Where the row is ahead
+        of every one, or equal, the gate moves the serial. Where one is ahead of the row, the
+        rollback counts past them all, as case A does.
+      - Tests: a rollback after a delete moves past the row. A rollback that puts back an apex
+        counts from its row, and from a zone of another id that serves it now (zone A moves from X
+        to Y, zone B serves X and takes an update, the rollback puts A back at X). With no witness,
+        phase 09 as before.
+- [ ] 10c. `config`: a rollback that cannot choose a serial stops its zone.
+      - No serial ahead of the others, a next serial not ahead of each, and a text that cannot take
+        the serial stop the zone until the process ends, with a reason that names the restart. A
+        stronger stop wins: a stop of the witness, a candidate at the bound, the frozen bound and a
+        stop that the process holds (W10-003).
+      - Tests: each case through the dry and the saved snapshot, and the precedence of each
+        stronger stop.
+- [ ] 10d. `config`: a thaw judges against the row and moves in its one frame.
+      - The target from `Witnessed::thaw_to` before the record of the thaw. A plain thaw that needs
+        a move is refused with the bump and its serial, and `--serial-bump` moves with no record
+        change. `Exhausted` names the reset, and `OutOfReach` the cut or the remake.
+      - Tests: a thaw that changes content writes the row. A plain thaw behind the row is refused.
+        A thaw sent by `submit` whose files are behind the row is refused by the gate before the
+        stage (W10-004). Each failure of the target names its way out.
+- [ ] 10e. `config`: the thaw of a zone that waits frozen ends its wait, and the wake of task 8c
+      goes (W10-008).
+      - Tests: a bump of a stopped frozen zone with no edit serves again, with no `SerialMove`. A
+        plain thaw with an edit ahead of the row ends the wait.
+- [ ] 10f. `config`: the edges and the crashes of a thaw, and the checkpoint.
+      - Tests: a frozen zone raised to H plus 2^31 - 2 thaws in one frame to H plus 2^31 - 1. The
+        next start replays it, and the journal holds no frame between the freeze and the thaw. A
+        clock of `unixtime` that jumps past one frame takes W plus 1. A thaw under `date` across
+        midnight UTC, and one with the clock behind the row (W10-007). The crash points of a bump.
+      - The checkpoint keeps its refusal of a move, and the quiet tick passes over a zone that
+        waits for its move (W10-005).
 - [ ] 11. `config`: the journal writers (ADR-194).
       - The update, the change of records, the ACME record and the aging sweep count from the row,
         and write the row before the append. An SOA that an update sends is judged.
