@@ -11,13 +11,13 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { type ChangeLines, whatOf } from "../../../lib/revisions/changes.ts"
 import { comparedPhrase, previewFiles, previewOf, staleList } from "../../../lib/revisions/preview.ts"
 import {
-  headerPhrase,
   notInListPhrase,
   revisionRows,
   rollBackQuestion,
   rolledBackPhrase,
   stalePhrase,
 } from "../../../lib/revisions/view.ts"
+import { headerPhrase } from "../../../lib/settings/header.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/04-server/04-history.md"

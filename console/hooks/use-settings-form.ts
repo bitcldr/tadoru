@@ -29,7 +29,6 @@ import {
 import { notify, type ToastAction } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
 import type { Panel } from "@/lib/polling/panel"
-import { headerPhrase } from "@/lib/revisions/view"
 import {
   type Choice,
   type Conflict,
@@ -41,6 +40,7 @@ import {
 import { editInDraft, hiddenKeys, settleDraft, settleRead } from "@/lib/settings/blocking"
 import { changesOf, type Changes, type Draft } from "@/lib/settings/draft"
 import { type Field, fieldsOf, type SettingsFile } from "@/lib/settings/fields"
+import { headerPhrase } from "@/lib/settings/header"
 import {
   afterCheck,
   afterReadRun,

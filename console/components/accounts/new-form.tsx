@@ -3,7 +3,8 @@
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Busy, NewPasswordFields, RoleField, TextField } from "@/components/accounts/form"
+import { type Busy, NewPasswordFields, RoleField } from "@/components/accounts/form"
+import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
