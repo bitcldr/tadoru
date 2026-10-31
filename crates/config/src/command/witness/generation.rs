@@ -348,7 +348,37 @@ impl ConfigManager {
             }
             gate.judged.push(id.clone());
             let scheme = zone.overrides().serial().unwrap_or(defaults);
-            let frozen = replay.frozen_of(id).is_some();
+            let freeze = replay.frozen_of(id);
+            let frozen = freeze.is_some();
+            // A frozen zone that this generation makes or brings back, as over a kept journal
+            // that ends in a freeze, needs a thaw from its head H to move past its row in one step
+            // (SWD-004, SWF-005). A zone that served frozen keeps its files until its thaw, so the
+            // gate meets it only where the generation makes it or brings it back, and every write
+            // of its row since held its bound.
+            // A row behind H needs nothing of the thaw: any serial ahead of H is ahead of it
+            // (R-W9A-004).
+            if let (Some(freeze), Some(row)) = (freeze, row)
+                && !zone::is_ahead(freeze.serial, row.serial)
+                && !zone::thaws_past(freeze.serial, row.serial)
+            {
+                let problem = format!(
+                    "zone {id} is frozen at serial {} by the journal that it is made over, and {} \
+                     served serial {}, too far past it for a thaw to move past it in one step. \
+                     Stop the server, and cut or remake the journal of zone {id} with `tadoru \
+                     zone journal cut` or `remake`",
+                    freeze.serial,
+                    zone.apex(),
+                    row.serial
+                );
+                match class {
+                    Class::PutBack | Class::Bystander => {
+                        gate.stops
+                            .push((id.clone(), format!("{}: {problem}", super::STOP_WAITS)));
+                        continue;
+                    }
+                    Class::Edit | Class::JournalBound => return Err(refused(self, id, problem)),
+                }
+            }
             let judged = Witnessed::judge(
                 row.and_then(witnessed_of).as_ref(),
                 held.lost,
