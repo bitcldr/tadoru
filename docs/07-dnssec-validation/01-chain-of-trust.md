@@ -902,9 +902,9 @@ the answer is the alias alone, as before.
 The transport is not part of any of this. `Chase` reads a parsed reply, and the upstream client
 parses every reply the same way, over UDP, TCP, DNS over TLS, HTTPS and QUIC. A reply that arrives
 over any of them reaches the same `Chase`. `dnssec_transports` in `resolution.rs` holds the
-resolver client and `Chase` to one verdict over each protocol, for the ordinary upstream list. It
-is not the whole of the exit criterion "over every transport": the criterion also asks for a
-validating `[[forward]]` with an encrypted destination, and a task below keeps that case open.
+resolver client and `Chase` to one verdict over each protocol, for the ordinary upstream list.
+`encrypted_forward` in the pipeline holds a validating `[[forward]]` to the same verdict through
+`DnsService`, over DoT, DoH and DoQ: AD set on a Secure answer, and SERVFAIL on a Bogus one.
 
 **An upstream that strips signatures** breaks every signed name. Some home routers do it, and so do
 some resolvers that do not support EDNS. Each such name is then Bogus with `RrsigsMissing`. So the
@@ -1629,13 +1629,24 @@ The order is the build order. Each line is one commit.
       each test there serves its connections by hand. Tested by
       `each_peer_answers_the_client_over_its_protocol`. It fails over QUIC where the peer offers
       another ALPN token.
-- [ ] One case of the pipeline over an encrypted upstream: a validating `[[forward]]` with a DoT
-      or DoQ destination, answered through `DnsService`. A signed name gets a Secure answer
-      with AD set, and a changed record gets SERVFAIL as a Bogus answer. The `Peer` of the task
-      above is its upstream. This test closes the exit criterion "over every transport" of
-      `00-phase.md`. The live check of a `[[forward]]` with a `tls://` destination in
-      `08-encrypted-transports/04-encrypted-forwarders.md` does not: it checks routing and the
-      query log, not the DNSSEC outcome.
+- [x] One case of the pipeline over an encrypted upstream: a validating `[[forward]]` with a DoT,
+      DoH or DoQ destination, answered through `DnsService`. The plan named DoT or DoQ. DoH came
+      too, because its test server cost a few lines. The ordinary upstream list, over UDP, holds
+      the keys of a signed root and the DS set of `example`. The forward for `example` goes to a
+      `Peer` that holds the keys of `example` and `www.example`. That is a private zone under a
+      signed public name. Two tests in `encrypted_forward` in `crates/pipeline/src/lib.rs` run
+      over each of the three. A signed name gets NOERROR with AD set. The peer hears only the
+      name and the keys of `example`, and the DS set goes to the ordinary route. A record changed
+      after it was signed gets SERVFAIL with code 6 and no address. Broken on purpose, the tests
+      fail. A forward with `dnssec = "insecure"` fails both at "over tls". The record left as it
+      was signed fails the second. A peer that flips the last octet of each reply fails both at
+      "over quic" or "over https". This closes the exit criterion "over every transport" of
+      `00-phase.md`. The client gives one verdict over all five protocols. The pipeline holds a
+      `[[forward]]` to it over plain UDP in the older tests and over the three encrypted ones
+      here. TCP is the stream after a truncated datagram, which `dnssec_transports` covers. The
+      live check of a `[[forward]]` with a `tls://` destination in
+      `08-encrypted-transports/04-encrypted-forwarders.md` checks routing and the query log, not
+      the DNSSEC outcome.
 - [ ] The differential run against Unbound (see Testing), and the numbers in
       `docs/99-reference/benchmarks.md` with the commit hash.
 - [x] An alias that comes alone into another route is chased there under validation (ADR-179). An
@@ -1838,6 +1849,9 @@ signing is phase 13.
   for a changed record and for a removed signature, the same over each. A truncated datagram
   followed by the answer over TCP gives the same Secure. This is the client and `Chase`, not the
   pipeline.
+- **A forward over an encrypted transport reaches it through the pipeline.** A validating
+  `[[forward]]` to a DoT, DoH or DoQ server answers a signed name with AD set, and a changed
+  record with SERVFAIL and code 6.
 - **A DS question for a forward's apex goes to the ordinary route**, and its DNSKEY question to the
   forward's destination.
 - **An insecure forward starts no chase.** Its answers are `Insecure(Operator)`, and no chain
