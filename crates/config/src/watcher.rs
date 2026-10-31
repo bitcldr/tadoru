@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tadoru_core::{ChangeOrigin, CommandId};
+use tadoru_core::{Again, ChangeOrigin, CommandId};
 use zone::ZoneId;
 
 use crate::command::{
@@ -46,6 +46,14 @@ const POLL: Duration = Duration::from_millis(20);
 /// the server was stopped, an event dropped by a full queue, and a filesystem
 /// that delivers no events at all, which is most network filesystems.
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(30);
+
+/// How many refused attempts of one edit, at any pass, the reconcile at a start still judges again
+/// past (ADR-200). A start judges a refused edit once more, because the refusal can have come from
+/// the machine, the build or a stop of the last run rather than from the file. Once the edit was
+/// refused this many times, by a start, a pass of the watcher or a write-off of the recovery, a
+/// start answers with its newest refusal, so an edit that stays refused leaves this many failed rows
+/// at most. The maintainer chose five on 2026-10-31.
+pub const START_ATTEMPTS: u32 = 5;
 
 /// How many differing paths a refusal names in the log.
 ///
@@ -207,12 +215,29 @@ impl Reconciler {
     /// A zone is the exception, because a zone is several files and half of one
     /// is refused. [`grouped`] says why.
     pub fn reconcile(&self, now: i64) -> Result<Reconciled, CommandError> {
+        self.reconcile_with(Again::Never, now)
+    }
+
+    /// [`Reconciler::reconcile`] for the pass of a start, before anything reads the
+    /// configuration. An edit whose newest attempt was refused is judged again as a new attempt,
+    /// while fewer than [`START_ATTEMPTS`] of its attempts were refused (ADR-200). Its refusal can
+    /// have come from the machine, the build or a stop of the last run, which a start can have
+    /// changed. Every later pass answers with the newest refusal, so no pass records a row of its
+    /// own for an edit that stays refused.
+    pub fn reconcile_at_start(&self, now: i64) -> Result<Reconciled, CommandError> {
+        self.reconcile_with(Again::Below(START_ATTEMPTS), now)
+    }
+
+    /// A pass, where `again` says what an edit whose newest attempt was refused gets.
+    fn reconcile_with(&self, again: Again, now: i64) -> Result<Reconciled, CommandError> {
         let root = self.manager.roots().config.path.clone();
         let manager = Arc::clone(&self.manager);
 
-        let (outcomes, pass) = self
-            .manager
-            .apply_all(|revision| decide(&manager, &root, revision), now)?;
+        let (outcomes, pass) = self.manager.apply_all_with(
+            |revision| decide(&manager, &root, revision),
+            again,
+            now,
+        )?;
         self.forget_logged_except(pass.revision);
 
         // Once for each freeze in the process, whichever reconciler sees it first: the one of the
@@ -315,7 +340,7 @@ impl Reconciler {
             }
         }
         for outcome in outcomes {
-            match outcome {
+            let (id, reason, answered) = match outcome {
                 CommandOutcome::Applied(applied) => {
                     tracing::info!(
                         command = %applied.id,
@@ -324,24 +349,39 @@ impl Reconciler {
                         "an edit became a revision"
                     );
                     reconciled.applied.push((applied.id, applied.revision));
+                    continue;
                 }
-                CommandOutcome::Unchanged(_) => {}
-                CommandOutcome::Refused(id, reason) | CommandOutcome::RefusedBefore(id, reason) => {
-                    tracing::warn!(
-                        command = %id,
-                        %reason,
-                        files = %files_of(&touched, &id),
-                        "an edit was refused; the configuration that was running \
-                         keeps running"
-                    );
-                    // Only a refused **deletion** leaves the config root
-                    // without a file. A refused edit keeps the person's text.
-                    if let Some(paths) = deleted.get(&id) {
-                        refused_deletions.extend(paths.iter().cloned());
-                    }
-                    reconciled.refused.push((id, reason));
-                }
+                CommandOutcome::Unchanged(_) => continue,
+                CommandOutcome::Refused(id, reason) => (id, reason, false),
+                CommandOutcome::RefusedBefore(id, reason) => (id, reason, true),
+            };
+            // A refusal that the ledger answered under a bound is one that reached that bound,
+            // the one this pass used, which says so with the way out (review DI-K02).
+            if let (true, Again::Below(bound)) = (answered, again) {
+                tracing::warn!(
+                    command = %id,
+                    %reason,
+                    files = %files_of(&touched, &id),
+                    refused = bound,
+                    "an edit was refused {bound} times, so a start no longer judges it again. \
+                     Edit the file, or apply it with `tadoru config apply`"
+                );
+            } else {
+                tracing::warn!(
+                    command = %id,
+                    %reason,
+                    files = %files_of(&touched, &id),
+                    "an edit was refused; the configuration that was running \
+                     keeps running"
+                );
             }
+            // Only a refused **deletion** leaves the config root without a file. A refused edit
+            // keeps the person's text. A start that no longer judges a deletion puts the file
+            // back too (review DI-A03).
+            if let Some(paths) = of_command(&deleted, &id) {
+                refused_deletions.extend(paths.iter().cloned());
+            }
+            reconciled.refused.push((id, reason));
         }
         // A refused deletion leaves the config root without a file that is
         // still running. The person's refused **edit** keeps their text, so
@@ -378,7 +418,7 @@ fn files_of(
     touched: &std::collections::HashMap<CommandId, Vec<PathBuf>>,
     id: &CommandId,
 ) -> String {
-    match touched.get(id) {
+    match of_command(touched, id) {
         Some(paths) if !paths.is_empty() => paths
             .iter()
             .map(|path| path.display().to_string())
@@ -389,6 +429,18 @@ fn files_of(
             "unknown".to_string()
         }
     }
+}
+
+/// The entry of the command of `id` in a map of the pass. An attempt of a command that was refused
+/// before has a name of its own (ADR-200), and the pass knows the command by the name it made.
+fn of_command<'m, T>(
+    map: &'m std::collections::HashMap<CommandId, T>,
+    id: &CommandId,
+) -> Option<&'m T> {
+    map.get(id).or_else(|| {
+        map.iter()
+            .find_map(|(base, entry)| id.is_attempt_of(base).then_some(entry))
+    })
 }
 
 /// What one pass worked out, beside the commands it made.
@@ -986,6 +1038,7 @@ fn reconcile_once(reconciler: &Reconciler, clock: fn() -> i64) {
 mod tests {
     use super::*;
     use crate::roots::{Decided, Roots, Source};
+    use tadoru_core::CommandState;
 
     fn setup() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler) {
         let dir = tempfile::tempdir().unwrap();
@@ -1154,6 +1207,223 @@ mod tests {
             audit.iter().any(|row| row.problem.is_some()),
             "the refusal was not recorded"
         );
+    }
+
+    /// A manager on the roots under `dir` whose preflight refuses while `refusing` holds, as a port
+    /// in use or a certificate file not there yet refuses. A new one on the same roots is a start.
+    fn started(
+        dir: &tempfile::TempDir,
+        refusing: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<ConfigManager> {
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        let refuses = Arc::clone(refusing);
+        let manager = ConfigManager::open(&roots)
+            .unwrap()
+            .with_preflight(Box::new(move |_snapshot| {
+                match refuses.load(std::sync::atomic::Ordering::SeqCst) {
+                    true => Err("the port is in use".to_string()),
+                    false => Ok(()),
+                }
+            }));
+        manager.recover(50).unwrap();
+        Arc::new(manager)
+    }
+
+    /// Each row of the history as (revision, state, name), newest first.
+    fn history(manager: &ConfigManager) -> Vec<(Option<u64>, CommandState, String)> {
+        manager
+            .revisions(None, 20)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.revision, row.state, row.id.as_str().to_string()))
+            .collect()
+    }
+
+    /// An edit that the machine refused is judged again by the pass of the next start, and lands
+    /// once the machine takes it. Before ADR-200 the start answered "already refused" with the old
+    /// reason, for as long as the file and the revision stayed.
+    #[test]
+    fn a_refused_edit_is_judged_again_at_the_next_start() {
+        let (dir, manager, _) = setup();
+        first_revision(&manager);
+        drop(manager);
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let manager = started(&dir, &refusing);
+        let reconciler = Reconciler::new(Arc::clone(&manager));
+        std::fs::write(config(&dir).join("server.toml"), "max_retries = 4\n").unwrap();
+        assert_eq!(reconciler.reconcile(200).unwrap().refused.len(), 1);
+        // A later pass of the same run answers with the refusal and records nothing.
+        let rows = history(&manager);
+        assert_eq!(reconciler.reconcile(210).unwrap().refused.len(), 1);
+        assert_eq!(
+            history(&manager),
+            rows,
+            "a pass recorded the refused edit again"
+        );
+        drop((reconciler, manager));
+
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        let manager = started(&dir, &refusing);
+        let mut done = None;
+        let said = logged(|| {
+            done = Some(Reconciler::new(Arc::clone(&manager)).reconcile_at_start(300));
+        });
+        let done = done.unwrap().unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        // The log names the file of the attempt, which is known by the name the pass made.
+        assert!(
+            said.contains("server.toml") && !said.contains("unknown"),
+            "{said}"
+        );
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
+        let rows = history(&manager);
+        assert_eq!(
+            (rows[0].0, rows[0].1),
+            (Some(3), CommandState::Activated),
+            "{rows:?}"
+        );
+        assert_eq!(
+            (rows[1].0, rows[1].1),
+            (Some(2), CommandState::Failed),
+            "{rows:?}"
+        );
+        assert_eq!(rows[0].2, format!("{}#3", rows[1].2), "{rows:?}");
+    }
+
+    /// An edit that the last run recorded and did not finish is judged again at the next start.
+    /// Before, the recovery wrote it off and the start answered "already refused: the server
+    /// stopped before this was staged" for an edit nobody refused.
+    #[test]
+    fn an_edit_the_last_run_did_not_finish_is_judged_again() {
+        let (dir, manager, reconciler) = setup();
+        first_revision(&manager);
+        std::fs::write(config(&dir).join("server.toml"), "max_retries = 4\n").unwrap();
+        crate::command::CRASH_BEFORE
+            .with(|crash| crash.set(Some(crate::command::CrashBefore::Judge)));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            reconciler.reconcile_at_start(200)
+        }));
+        crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
+        assert!(crashed.is_err(), "the crash came");
+        drop((reconciler, manager));
+
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let manager = started(&dir, &refusing);
+        let done = Reconciler::new(Arc::clone(&manager))
+            .reconcile_at_start(300)
+            .unwrap();
+        assert_eq!(done.applied.len(), 1, "{done:?}");
+        assert!(done.refused.is_empty(), "{done:?}");
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
+    }
+
+    /// An edit that stays refused is judged again at a start until it was refused
+    /// [`START_ATTEMPTS`] times, a refusal of a pass of the watcher counted too. The start after that
+    /// answers with its newest refusal, records nothing and says the way out, and so does the
+    /// watcher after the start pass. Each refusal names the row that holds it, an attempt with a
+    /// name of its own after the first (reviews DI-A02 and DI-A04).
+    #[test]
+    fn a_lasting_refusal_stops_at_five_refusals() {
+        let (dir, manager, _) = setup();
+        first_revision(&manager);
+        drop(manager);
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        std::fs::write(config(&dir).join("server.toml"), "max_retries = 4\n").unwrap();
+        // The first refusal comes from a pass of the watcher, not from a start.
+        {
+            let manager = started(&dir, &refusing);
+            Reconciler::new(Arc::clone(&manager))
+                .reconcile(150)
+                .unwrap();
+            assert_eq!(history(&manager)[0].1, CommandState::Failed);
+        }
+        let mut last = String::new();
+        for start in 0..START_ATTEMPTS + 1 {
+            let manager = started(&dir, &refusing);
+            let reconciler = Reconciler::new(Arc::clone(&manager));
+            let mut done = None;
+            last = logged(|| {
+                done = Some(
+                    reconciler
+                        .reconcile_at_start(200 + i64::from(start))
+                        .unwrap(),
+                );
+            });
+            let done = done.unwrap();
+            let newest = history(&manager)[0].2.clone();
+            assert_eq!(done.refused.len(), 1, "start {start}: {done:?}");
+            assert_eq!(
+                done.refused[0].0.as_str(),
+                newest,
+                "start {start}: not the newest row"
+            );
+            // The pass of the watcher after the start pass records nothing more.
+            let rows = history(&manager).len();
+            reconciler.reconcile(400).unwrap();
+            assert_eq!(history(&manager).len(), rows, "start {start}");
+        }
+        let manager = started(&dir, &refusing);
+        let refused = history(&manager)
+            .into_iter()
+            .filter(|row| row.1 == CommandState::Failed)
+            .count();
+        assert_eq!(refused, START_ATTEMPTS as usize, "{:?}", history(&manager));
+        assert!(last.contains("refused 5 times"), "{last}");
+        assert!(last.contains("tadoru config apply"), "{last}");
+    }
+
+    /// The line of the bound names the bound that the pass used, not the bound of a start. Review
+    /// DI-K02.
+    #[test]
+    fn the_line_of_the_bound_names_the_bound_of_the_pass() {
+        let (dir, manager, _) = setup();
+        first_revision(&manager);
+        drop(manager);
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        std::fs::write(config(&dir).join("server.toml"), "max_retries = 4\n").unwrap();
+        let manager = started(&dir, &refusing);
+        let reconciler = Reconciler::new(Arc::clone(&manager));
+        for at in 0..2 {
+            reconciler
+                .reconcile_with(Again::Below(2), 200 + at)
+                .unwrap();
+        }
+        let said = logged(|| {
+            reconciler.reconcile_with(Again::Below(2), 300).unwrap();
+        });
+        assert!(said.contains("refused 2 times"), "{said}");
+        assert!(!said.contains("refused 5 times"), "{said}");
+    }
+
+    /// A refused deletion is put back at every start, the start that no longer judges it too.
+    /// Review DI-A03 found the file left out of the config root once the bound was reached.
+    #[test]
+    fn a_refused_deletion_comes_back_once_it_is_no_longer_judged() {
+        let (dir, manager, _) = setup();
+        first_revision(&manager);
+        drop(manager);
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let file = config(&dir).join("server.toml");
+        for start in 0..START_ATTEMPTS + 1 {
+            std::fs::remove_file(&file).unwrap();
+            let manager = started(&dir, &refusing);
+            let done = Reconciler::new(Arc::clone(&manager))
+                .reconcile_at_start(200 + i64::from(start))
+                .unwrap();
+            assert_eq!(done.refused.len(), 1, "start {start}: {done:?}");
+            assert!(
+                file.exists(),
+                "start {start}: the refused deletion was not put back"
+            );
+        }
     }
 
     /// A refused edit is not retried for ever. The identifier comes from the

@@ -1598,7 +1598,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
 - [x] The config manager judges a refused command again through the ledger, under the lock of the
       applier: a save, a dry run and a repeat all read the newest attempt. A recorded success still
       replays.
-- [ ] The reconcile at a start judges a refused edit of the config root once again, until the edit
+- [x] The reconcile at a start judges a refused edit of the config root once again, until the edit
       was refused five times, a refusal of a pass of the watcher counted too, and every pass of the
       watcher keeps the refusal. The maintainer chose both on 2026-10-31.
 - [ ] An API write with no key, and so `tadoru config apply` while the server runs, is judged again
