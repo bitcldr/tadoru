@@ -213,29 +213,57 @@ fn a_waiting_zone_turned_off_takes_no_work_of_the_queue() {
     assert_eq!(served(&live, "lab-test").0, 2);
 }
 
-/// A frozen zone behind its row waits `Frozen`, which the queue skips. A thaw that lands turns the
-/// wait into a move, and the zone stays stopped through the publish of the thaw, so no answer comes
-/// from it unjudged (R-W8A-007). The control: before the thaw, the queue takes nothing.
+/// A frozen zone behind its row waits `Frozen`, which the queue skips. A bump of the zone with no
+/// edit moves it past its row in the one frame of its thaw, and its generation ends the wait: the
+/// zone serves at once, the queue takes nothing, and the journal ends in the freeze and the thaw
+/// (task 10e, which replaced the wake of R-W8A-007). The control: a plain thaw of the same zone is
+/// refused, names the bump and the serial that it writes, and the zone stays stopped.
 #[test]
-fn a_thaw_of_a_frozen_waiting_zone_wakes_its_move() {
-    let (_dir, manager, live) = example_waiting(true);
-    assert_eq!(manager.run_serial_moves(NOW + 110), []);
-    manager
-        .thaw(
-            &example(),
-            crate::command::tests::id("thaw-1"),
-            crate::command::tests::by_hand(),
-            NOW + 120,
-            crate::command::ThawSerial::Bump,
-        )
-        .unwrap();
-    assert!(stop_in(&live, "example-test").unwrap().is_some());
-    let moved = manager.run_serial_moves(NOW + 150);
-    assert_eq!(moved.len(), 1, "{moved:?}");
-    assert!(
-        !matches!(&moved[0].1, MoveOutcome::Waits(reason) if reason.contains("frozen")),
-        "{moved:?}"
-    );
+fn a_bump_of_a_stopped_frozen_zone_with_no_edit_serves_again() {
+    for bump in [true, false] {
+        let (dir, manager, live) = example_waiting(true);
+        assert_eq!(manager.run_serial_moves(NOW + 110), []);
+        let witness = super::generation::manager_rows(&manager)
+            .rows
+            .iter()
+            .find(|row| row.apex == wire("example.test"))
+            .unwrap()
+            .serial;
+        let thawed = super::thaws::thaw(&manager, "example-test", NOW + 120, bump);
+        match bump {
+            true => {
+                thawed.unwrap();
+                assert_eq!(stop_in(&live, "example-test"), Some(None));
+                assert_eq!(served(&live, "example-test").0, witness + 1);
+                assert!(manager.witness_wait_of(&example()).is_none());
+                assert_eq!(manager.run_serial_moves(NOW + 150), []);
+                let frames = super::thaws::frames_of(&dir, "example-test");
+                assert_eq!(
+                    frames[frames.len() - 2..],
+                    [
+                        (zone::journal::Kind::Freeze, witness - 5, witness - 5),
+                        (zone::journal::Kind::Thaw, witness - 5, witness + 1)
+                    ]
+                );
+                assert!(
+                    super::thaws::root_text(&dir, "example-test")
+                        .contains(&format!("( {} 3600", witness + 1))
+                );
+            }
+            false => {
+                let refusal = thawed.unwrap_err().to_string();
+                assert!(
+                    refusal.contains(&format!(
+                        "tadoru zone thaw example-test --serial-bump`, which writes serial {}",
+                        witness + 1
+                    )),
+                    "{refusal}"
+                );
+                assert!(stop_in(&live, "example-test").unwrap().is_some());
+                assert!(manager.witness_wait_of(&example()).is_some());
+            }
+        }
+    }
 }
 
 /// A waiting zone that another stop of this process holds gets no journal made again: the checks
