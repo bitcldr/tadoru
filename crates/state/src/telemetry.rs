@@ -863,7 +863,8 @@ const MIGRATIONS: &[Migration] = &[
         -- `write_batch` folded each name (`10-web-console/06-query-log.md`, \"Names in lower
         -- case\"). `lower` folds ASCII alone, as migration 10 and `write_batch` do. The `WHERE`
         -- writes only a row that changes, so a log that holds none is read and not written. A
-        -- missing name stays missing, because `NULL <> NULL` is not true.
+        -- missing name stays missing, because `NULL <> NULL` is not true. The prepare of this
+        -- step checks the room that the fold needs (`room.rs`).
         UPDATE queries SET name = lower(name) WHERE name <> lower(name);
     ",
     },

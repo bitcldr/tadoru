@@ -48,13 +48,14 @@ pub enum StoreError {
         schema: bool,
     },
 
-    /// A migration that copies a table found too little free space for the copy, and did not
-    /// begin. Nothing of the copy is written, and the query log stays at version 9
+    /// A migration of the query log that rewrites its rows found too little free space for it,
+    /// and did not begin: the copy of migration 10, or the fold of the names of migration 11.
+    /// Nothing of the step is written, and the query log stays at the version before it
     /// (`10-web-console/06-query-log.md`).
     #[error(
-        "{path}: the upgrade of the query log copies it once, and needs {needed} bytes free on \
-         its file system, where {free} are free. Free some space and start the server again, or \
-         move the file away to start an empty log"
+        "{path}: the upgrade of the query log rewrites it, and needs {needed} bytes free on its \
+         file system, where {free} are free. Free some space and start the server again, or move \
+         the file away to start an empty log"
     )]
     NoRoom {
         path: PathBuf,
