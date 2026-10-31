@@ -67,7 +67,9 @@ each old row under its old rowid and its `name` in lower case. `write_batch` fol
 every row it writes the same way: the ASCII letters alone (RFC 4343), as SQLite `lower` does. A row
 that a build between migration 10 and that fold wrote keeps its case until migration 11 folds it
 in place (`10-web-console/06-query-log.md`, "Names in lower case"). The folding of `13-stats.md`
-and the cursor of `10-web-console/06-query-log.md` stand on it.
+and the cursor of `10-web-console/06-query-log.md` stand on it. Migration 11 first checks the
+room that the fold needs, from the rows whose name is not in lower case, and refuses with `NoRoom`
+where it is not there. A log with no such row is not measured.
 
 `client_group` names the group whose policy the client ran under, for every query, where
 `block_group` names it for a blocked query alone. Migration 11 added it, so a row from before has

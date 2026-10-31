@@ -6,8 +6,8 @@
 //! and the free space of the copy. Then the give-back of the free pages after the copy, and a
 //! crash inside the copy. Each test builds a file at version 9 through the migrations of that
 //! version, and writes its rows by SQL, with the rowids it names. Migration 11: the column
-//! `client_group`, and the fold of the names that builds since migration 10 wrote. Those tests
-//! build a file at version 10 the same way.
+//! `client_group`, and the fold of the names that builds since migration 10 wrote, with the check
+//! of its room. Those tests build a file at version 10 the same way.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -786,6 +786,82 @@ fn the_fold_writes_no_row_that_is_already_folded() {
     assert!(frames < 16, "{frames} frames for a step of {pages} pages");
 }
 
+/// Too little free space stops the fold before it begins: the log is off for the run, the file
+/// stays at version 10 with its names as they were and no `client_group`, and the refusal is
+/// `NoRoom`. The room that it names is enough, and one byte less is not. Breaks: no check for
+/// version 11 in the prepare, and the short space upgrades. `>=` for `>`, and the room it names
+/// refuses.
+#[test]
+fn short_room_leaves_a_log_at_10_unfolded() {
+    let dir = tempfile::tempdir().unwrap();
+    at_ten_with_rows(dir.path(), 500, false);
+    let before = names(&raw(dir.path()));
+
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let telemetry = TelemetryStore::start(dir.path(), Retention::default());
+        assert_eq!(
+            telemetry.store.stage.wait_while_opening(OUTER),
+            Lifecycle::Failed
+        );
+        drop(telemetry);
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    let connection = raw(dir.path());
+    assert!(!has_column(&connection, "queries", "client_group"));
+    assert_eq!(names(&connection), before);
+    drop(connection);
+
+    let asked = needed(dir.path());
+    assert!(asked > room::ROOM_MARGIN, "{asked}");
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked - 1)).unwrap();
+        let refused = TelemetryStore::open(dir.path(), Retention::default()).map(|_| ());
+        assert!(
+            matches!(refused, Err(StoreError::NoRoom { needed, .. }) if needed == asked),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+
+    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    let folded: Vec<Option<String>> = before
+        .iter()
+        .map(|name| name.as_deref().map(str::to_ascii_lowercase))
+        .collect();
+    assert_eq!(names(&raw(dir.path())), folded);
+}
+
+/// A log with no name to fold is not measured, and opens with no room at all: a file at 10 whose
+/// names are in lower case. A file at 9 in mixed case opens with the room of the copy alone, and
+/// no more: the copy writes each name in lower case in the same open, so the fold finds no row
+/// and a file at 9 is never measured for it (M11-05). Break: measure before the count of the rows,
+/// and the file at 10 refuses.
+#[test]
+fn a_log_with_no_name_to_fold_is_not_measured() {
+    let ten = tempfile::tempdir().unwrap();
+    at_ten_with_rows(ten.path(), 500, true);
+    {
+        let _room = Room::report(ten.path(), Reported::Free(0)).unwrap();
+        upgrade(ten.path());
+    }
+    assert_eq!(gate::version(ten.path()).unwrap(), LATEST);
+
+    let nine = tempfile::tempdir().unwrap();
+    {
+        let connection = at_nine(nine.path());
+        for rowid in 1..=500 {
+            add(&connection, rowid, HOUR + rowid, Some("Mixed.Example."));
+        }
+    }
+    let copy = needed(nine.path());
+    let _room = Room::report(nine.path(), Reported::Free(copy)).unwrap();
+    upgrade(nine.path());
+    assert_eq!(gate::version(nine.path()).unwrap(), LATEST);
+}
+
 /// A stop that gives up while the fold waits for its commit leaves the file at version 10, with
 /// its names in their case and no `client_group`, and a later start upgrades it. Break: commit the
 /// step without `commit_unless_given_up`, and the version reads 11 after the stop.
@@ -1214,6 +1290,64 @@ fn a_stop_that_gave_up_refuses_the_copy() {
     }
     assert_eq!(gate::version(dir.path()).unwrap(), 9);
     assert!(!has_table(&connection, "queries_new"));
+}
+
+/// A stop that gave up before the fold refuses the fold at once: the refusal names version 11 and
+/// says so, the file stays at version 10 with its names in their case and no `client_group`, and
+/// nothing is measured. Break: no check of `cancelled` for the fold, and the prepare measures, and
+/// with room it answers `Ok`.
+#[test]
+fn a_stop_that_gave_up_refuses_the_fold() {
+    let dir = tempfile::tempdir().unwrap();
+    at_ten_with_rows(dir.path(), 20, false);
+    let path = dir.path().join(FILE);
+    let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
+    let connection = raw(dir.path());
+    let before = names(&connection);
+    let refused = room::prepare(&connection, &path, 11, &|| true);
+    match &refused {
+        Err(StoreError::MigrationFailed {
+            version: 11,
+            problem,
+            ..
+        }) => assert!(problem.contains("the stop gave up"), "{problem}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert!(!has_column(&connection, "queries", "client_group"));
+    assert_eq!(names(&connection), before);
+}
+
+/// A prepare of the fold that refuses reads the version again first, so a file that another
+/// opener took to version 11 meanwhile is not refused. The race is set up by its outcome: a file
+/// at 11 with a row in mixed case written by hand, and no room, so the check refuses and the read
+/// of the version turns it into `Ok`. Control: the same room on a file at 10 refuses. Break: no
+/// read of the version before the refusal, and the file at 11 answers `NoRoom`.
+#[test]
+fn a_prepare_that_finds_the_fold_done_does_not_refuse() {
+    let ten = tempfile::tempdir().unwrap();
+    at_ten_with_rows(ten.path(), 50, false);
+    let _short = Room::report(ten.path(), Reported::Free(0)).unwrap();
+    let refused = room::prepare(&raw(ten.path()), &ten.path().join(FILE), 11, &|| false);
+    assert!(
+        matches!(refused, Err(StoreError::NoRoom { .. })),
+        "{refused:?}"
+    );
+
+    let done = tempfile::tempdir().unwrap();
+    at_ten_with_rows(done.path(), 50, false);
+    upgrade(done.path());
+    assert_eq!(gate::version(done.path()).unwrap(), LATEST);
+    let connection = raw(done.path());
+    connection
+        .execute(
+            "UPDATE queries SET name = 'Mixed.Example.' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    let _short = Room::report(done.path(), Reported::Free(0)).unwrap();
+    let found = room::prepare(&connection, &done.path().join(FILE), 11, &|| false);
+    assert!(found.is_ok(), "{found:?}");
 }
 
 /// A file at version 9 with 30,000 rows written in one statement, about 4 MiB of the table and its

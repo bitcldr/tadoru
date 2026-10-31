@@ -634,7 +634,7 @@ what it adds too.
 - [x] Migration 11 in `state`: the column `client_group`, cleared by `write_batch` and by the
       redaction, and counted by `carrying`. It folds the names that builds since migration 10
       wrote.
-- [ ] The check of the room that the fold of migration 11 needs, and its `NoRoom`.
+- [x] The check of the room that the fold of migration 11 needs, and its `NoRoom`.
 - [ ] `client_group` in `api`: filled by `row_for` and by the row of a dynamic update, and
       `Query::client_group`.
 - [ ] The note of a restore tells an upgrade that fails in the staging folder from an archive that
