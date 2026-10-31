@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -7,9 +8,10 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { useSession } from "@/contexts/session"
-import { clearColumn, type ClearColumn } from "@/lib/api/queries"
+import type { ClearColumn } from "@/lib/api/queries"
 import { failed, failedPhrase, info, saved } from "@/lib/feedback/toast"
-import { clearedPhrases, clearWords, isStillClearing, readsAgain } from "@/features/query-log/clear"
+import { clearedPhrases, clearWords, isStillClearing } from "@/features/query-log/clear"
+import { clearChange } from "@/features/query-log/reads"
 import { canWrite } from "@/lib/session/store"
 
 const COLUMNS: readonly ClearColumn[] = ["name", "client"]
@@ -18,8 +20,8 @@ const COLUMNS: readonly ClearColumn[] = ["name", "client"]
 // operator and an admin see it, because the server refuses a viewer. Each
 // item asks first, with a box that also clears the top lists of the
 // overview. After the clear, a toast counts the rows, and the page reads the
-// rows again.
-export function ClearLog({ onCleared }: { onCleared: () => void }) {
+// rows again (clearChange).
+export function ClearLog() {
   const { t } = useTranslation()
   const session = useSession()
   const [asked, setAsked] = useState<ClearColumn | null>(null)
@@ -27,7 +29,20 @@ export function ClearLog({ onCleared }: { onCleared: () => void }) {
   // words do not go blank during the close animation.
   const [shown, setShown] = useState<ClearColumn>("name")
   const [purge, setPurge] = useState(false)
-  const [running, setRunning] = useState(false)
+  // The toast shows also after the page closed, because the rows changed.
+  const { mutate, isPending: running } = useMutation(
+    clearChange((result) => {
+      if (result.ok) {
+        const { message, still } = clearedPhrases(result.data)
+        saved(t(message.key, message.values))
+        if (still) info(t(still.key, still.values))
+      } else if (isStillClearing(result.problem)) {
+        failedPhrase(t("queries.clear.stillClearing"))
+      } else {
+        failed(result.problem, t)
+      }
+    }),
+  )
   const purgeId = useId()
 
   if (!session || !canWrite(session.identity.role)) return null
@@ -36,24 +51,6 @@ export function ClearLog({ onCleared }: { onCleared: () => void }) {
     setShown(column)
     setPurge(false)
     setAsked(column)
-  }
-
-  // The clear gets no signal, so it runs to its end after the page closed.
-  // Its toast still says what changed, because the rows changed.
-  const run = async (column: ClearColumn, alsoLists: boolean) => {
-    setRunning(true)
-    const result = await clearColumn(column, alsoLists)
-    setRunning(false)
-    if (result.ok) {
-      const { message, still } = clearedPhrases(result.data)
-      saved(t(message.key, message.values))
-      if (still) info(t(still.key, still.values))
-    } else if (isStillClearing(result.problem)) {
-      failedPhrase(t("queries.clear.stillClearing"))
-    } else {
-      failed(result.problem, t)
-    }
-    if (readsAgain(result.ok ? null : result.problem)) onCleared()
   }
 
   const words = clearWords(shown)
@@ -80,7 +77,7 @@ export function ClearLog({ onCleared }: { onCleared: () => void }) {
         question={t(words.question)}
         description={t(words.description)}
         action={t(words.button)}
-        onConfirm={() => void run(shown, purge)}
+        onConfirm={() => mutate({ column: shown, purge })}
       >
         <Field orientation="horizontal">
           <Checkbox id={purgeId} checked={purge} onCheckedChange={(next) => setPurge(next === true)} />

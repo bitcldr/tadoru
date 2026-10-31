@@ -5,7 +5,6 @@ import type { Queries, Query } from "../../../lib/api/queries.ts"
 import {
   applyNewer,
   applyOlder,
-  applyPoll,
   firstLog,
   type LogState,
   newerQuery,
@@ -14,7 +13,6 @@ import {
   pollPlan,
 } from "../../../features/query-log/log.ts"
 import { PAGE_SIZE } from "../../../features/query-log/paging.ts"
-import { EMPTY_PANEL } from "../../../lib/polling/panel.ts"
 
 const NOW = 1_760_000_000_000
 
@@ -250,31 +248,4 @@ test("the poll reads newer rows after the newest row", () => {
 // page every interval, so the poll waits for "Show the newest".
 test("the poll reads nothing while the table is full", () => {
   assert.deepEqual(pollPlan(log({ rows: [row(NOW, "a")], full: true }), ANY_HOUR, NOW + 9), { kind: "wait" })
-})
-
-test("applyPoll fills a first page, and keeps the rows on a failure", () => {
-  const first = pollPlan(null, ANY_HOUR, NOW)
-  assert.ok(first.kind !== "wait")
-  const filled = applyPoll(EMPTY_PANEL, first, { ok: true, data: answer([row(NOW, "a")]) }, true)
-  assert.deepEqual(names(filled.data?.rows ?? []), ["a"])
-  assert.equal(filled.problem, null)
-  const problem = { type: "console/network", title: "No answer", status: 0 }
-  const kept = applyPoll(filled, first, { ok: false, problem }, true)
-  assert.equal(kept.data, filled.data)
-  assert.equal(kept.problem, problem)
-})
-
-test("applyPoll merges newer rows", () => {
-  const panel = { data: log({ rows: [row(NOW, "a")] }), problem: null }
-  const plan = pollPlan(panel.data, ANY_HOUR, NOW + 9)
-  assert.ok(plan.kind !== "wait")
-  const next = applyPoll(panel, plan, { ok: true, data: answer([row(NOW + 1, "new"), row(NOW, "a")]) }, true)
-  assert.deepEqual(names(next.data?.rows ?? []), ["new", "a"])
-})
-
-test("applyPoll of newer rows to a panel with no rows yet gives the first page", () => {
-  const plan = pollPlan(log({ rows: [row(NOW, "a")] }), ANY_HOUR, NOW + 9)
-  assert.ok(plan.kind !== "wait")
-  const next = applyPoll(EMPTY_PANEL, plan, { ok: true, data: answer([row(NOW + 1, "new")]) }, true)
-  assert.deepEqual(names(next.data?.rows ?? []), ["new"])
 })

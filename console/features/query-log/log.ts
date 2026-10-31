@@ -1,8 +1,8 @@
-// The rows that the query log holds, and the three reads that change them:
-// the first page, the poll for newer rows, and "Load older queries". The
-// paging rule itself is in paging.ts (ADR-019).
+// The rows that the query log holds, and the rules of the three reads that
+// change them: the first page, the poll for newer rows, and "Load older
+// queries". reads.ts runs them on the cache of queries. The paging rule
+// itself is in paging.ts (ADR-019).
 import type { Queries, Query, QueryFilter } from "../../lib/api/queries.ts"
-import { nextPanel, type Outcome, type Panel } from "../../lib/polling/panel.ts"
 import type { LogFilters } from "../../lib/polling/log-filters.ts"
 import {
   firstPage,
@@ -87,20 +87,6 @@ export function pollPlan(state: LogState | null, filters: LogFilters, now: numbe
   if (state?.full) return { kind: "wait" }
   const step = state === null ? null : newerQuery(state, filters, now)
   return step === null ? { kind: "first", query: firstPage(filters, now) } : { kind: "newer", step }
-}
-
-// The answer of a poll, on the panel of the page. A failure keeps the rows,
-// and the poll bar names it. A first page, or a poll of a panel that has no
-// rows yet, gives the first rows.
-export function applyPoll(
-  panel: Panel<LogState>,
-  plan: Exclude<PollPlan, { kind: "wait" }>,
-  result: Outcome<Queries>,
-  atTop: boolean,
-): Panel<LogState> {
-  if (!result.ok) return nextPanel(panel, result)
-  if (plan.kind === "first" || panel.data === null) return nextPanel(panel, { ok: true, data: firstLog(result.data) })
-  return nextPanel(panel, { ok: true, data: applyNewer(panel.data, plan.step, result.data, atTop) })
 }
 
 // The read of the rows below the oldest one. It is null if there is no row,
