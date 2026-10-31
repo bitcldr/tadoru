@@ -531,7 +531,7 @@ counts them against `RETAINED_BUDGET` of `02-axfr.md`.
 ### The decision in the pipeline
 
 The order of the checks of `02-axfr.md` stays: the transport, the shape, the zone and the client,
-the state of the zone, the children at its cuts, and the limits. The answer to an IXFR that passes
+the state of the zone, its descendants (ADR-303), and the limits. The answer to an IXFR that passes
 them changes, where `Settings::ixfr` is `Incremental`. The serial of the client is C, and the serial
 of the zone is Z.
 
@@ -539,25 +539,30 @@ of the zone is Z.
 | --------------------------------------------------------------------------- | ----------------- | ---------------------------- | ----------------- |
 | C equals Z, or C is ahead of Z                                              | `IxfrCurrent`     | One message with the SOA     | The same          |
 | C and Z exactly 2^31 apart                                                  | `IxfrWhole`       | The whole zone, reason `undefined` | The SOA alone |
-| The list fits the zone, `since(C)` finds a difference, and the children allow it | `IxfrIncremental` | The differences from C | The SOA alone     |
+| The list fits the zone, `since(C)` finds a difference, and the owners allow it | `IxfrIncremental` | The differences from C | The SOA alone     |
 | Any other case                                                              | `IxfrWhole`       | The whole zone, with its reason | The SOA alone  |
 
 - **The list fits the zone.** The decision takes the `Arc<Zone>`, its digest and its list from the
   same `Zones` value. The SOA of the list must equal the SOA record of the zone in full, and its
   digest the digest of the zone. Else the list reads as empty, with the reason `stale`.
   `with_published` never publishes such a pair, so the check fails safe.
-- **The children of the differences.** `02-axfr.md` checks the children at the cuts of Z. A cut
-  that a difference adds or removes can sit between C and Z alone. So the decision also checks each
-  owner below the apex of an NS or a DS record in the differences from C. A hosted child zone can
-  answer at that owner, with a `query_from` that refuses the client. The answer is then the whole
-  zone, with the reason `child`. Each `Difference` keeps the list of those owners as it is built, so the check
-  reads no record.
+- **The descendants, and the owners of the differences.** `02-axfr.md` checks every descendant of
+  the zone: each hosted zone of an operator below its apex, at a cut or not (ADR-303). A client
+  that one of them refuses gets REFUSED with code 18 and the text of the descendant, before the
+  answer to its IXFR is chosen. A cut that a difference adds or removes can sit between C and Z
+  alone, and a hosted zone at its owner is a descendant too, so that check covers it. The decision
+  still checks each owner below the apex of an NS or a DS record in the differences from C, as a
+  second guard: where a hosted zone at that owner refuses the client, the answer is the whole zone
+  with the reason `child`. While the descendant check stands, no client reaches it, because such a
+  zone refused the client already. It stays so that a later change of the descendant check cannot
+  open those owners without a word. Each `Difference` keeps the list of those owners as it is
+  built, so the check reads no record. ADR-303 supersedes the child check of ADR-195 point 9.
 - **The retained budget.** Where the footprint of the differences from C passes the room left in
   `RETAINED_BUDGET`, the answer is the whole zone, with the reason `budget`. The whole zone of the
   live version costs that budget nothing (`02-axfr.md`).
 - **The reasons** of a whole answer: `undefined`, `empty` (the list holds no difference),
   `not-held` (it holds some, and none starts at C), `whole-zone-time`, `stale`, `child` and
-  `budget`.
+  `budget`. No client reaches `child` while the descendant check of ADR-303 stands.
 - An `IxfrIncremental` transfer is a `Transfer` of `02-axfr.md`. It takes a place, counts against the
   starts and the octets of its client, and has the deadline of 10 minutes.
 
@@ -590,7 +595,7 @@ holds a difference in a fixed place, and a difference can go across two messages
 - The check of the transport lets an IXFR over UDP through. An AXFR over UDP stays REFUSED, because
   RFC 5936 defines no AXFR over UDP. DNS over TLS, HTTPS and QUIC stay REFUSED with code 18, until
   `06-xfr-over-tls-quic.md`.
-- The checks of the shape, the zone, the client, the state and the children run as over TCP, with
+- The checks of the shape, the zone, the client, the state and the descendants run as over TCP, with
   the same codes. The Extended DNS Error goes out where the query carries an OPT record.
 - Where the answer over TCP is one SOA, the answer over UDP is the same. Where it is a transfer, the
   answer over UDP is the SOA of Z alone, which tells the client to ask over TCP.
@@ -780,8 +785,8 @@ log line and the metrics say it. `manual/query-log.md` says so.
 ### Security
 
 - **No new listener, port or setting.** An incremental answer goes to the clients that
-  `[[transfer.allow]]` allows, inside `query_from` and that of each child, exactly as AXFR. A child
-  at a cut that only a difference holds counts too.
+  `[[transfer.allow]]` allows, inside `query_from` and that of each descendant, exactly as AXFR
+  (ADR-303). A hosted zone at a cut that only a difference holds is a descendant too.
 - **Deny first.** The tests of the decision start with a client that no rule allows, over TCP and
   over UDP. Each gets its refusal and no record, beside its control that gets the differences.
 - **UDP and a forged address.** See "IXFR over UDP": one SOA to the real holder, no budget spent.
@@ -985,15 +990,18 @@ A task that needs an ADR says so.
         after an empty list each get the whole zone with its reason. A zone that changes after the
         decision still sends the old differences whole. With the gate at `Whole`, every answer is
         the answer of `02-axfr.md`.
-- [ ] 13. `pipeline`: the children of the differences, the retained budget and the metrics
-      (ADR-195).
-      - The check of the children at the NS and DS owners of the differences, the fall back to the
-        whole zone past `RETAINED_BUDGET`, the reasons, `dns_ixfr_answers_total` and the fields of
-        the log line.
-      - Tests: a cut of a hosted child that a difference adds and a later one removes, to a client
-        that the child refuses, gives the whole zone with the reason `child`. Its control, a client
-        that the child allows, gets the differences. Differences larger than the room left in the
-        budget give the reason `budget`.
+- [ ] 13. `pipeline`: the descendants, the owners of the differences, the retained budget and the
+      metrics (ADR-195, ADR-303).
+      - The descendant check of `02-axfr.md` for an IXFR, the second guard at the NS and DS owners
+        of the differences, the fall back to the whole zone past `RETAINED_BUDGET`, the reasons,
+        `dns_ixfr_answers_total` and the fields of the log line.
+      - Tests: a client that a descendant refuses gets REFUSED with code 18 and the text of the
+        descendant, over TCP and over UDP, for a descendant at a cut, one below a cut and one with
+        no cut, and for a cut of a hosted zone that a difference adds and a later one removes. Each
+        control, a client that the descendant allows, gets the differences. Differences larger than
+        the room left in the budget give the reason `budget`.
+      - Test: the check of the owners alone, called with a hosted zone at an owner that refuses the
+        client, gives the reason `child`. No test through the decision reaches it (ADR-303).
 - [ ] 14. `pipeline`: IXFR over UDP (ADR-195).
       - The check of the transport behind the gate, the SOA alone in place of a transfer, outside the
         admission of a transfer, and the row of the query log.

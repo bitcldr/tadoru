@@ -7534,6 +7534,62 @@ Finding R-W82-001 of the short check of task 8, and W9-005 of the plan pass of t
     of the result.
   - The test `an_owed_result_holds_the_move_until_it_settles` asserts the move where a generation
     came between, and a test holds a replay whose history differs to the stop.
+
+## ADR-303: The transfer of a zone is refused to a client that any hosted zone below it refuses, and the covers of ADR-190 is `IpNet::union_covers` (amends ADR-190 point 3 and its consequences, and supersedes the child check of ADR-195 point 9)
+
+Decided 2026-10-30 by Zeus, on the maintainer's instruction of 2026-10-30 to take the recommended
+option, and listed for the maintainer's review. Findings AZ-001 and AZ-010 of the Codex pass on the
+plan of the zone tasks of `12-zone-replication/02-axfr.md`, and R-AZA-003 of the review of those
+tasks.
+
+- **Context:**
+  - ADR-190 point 3 refuses a transfer to a client outside the `query_from` of a child zone. A
+    child is an operator's zone, turned on, whose apex is a cut of the zone.
+  - A transfer carries every record of the zone, its glue and its records below a hosted zone
+    included (RFC 5936 section 3). The query path answers each name from the deepest zone that
+    holds it, under the `query_from` of that zone.
+  - So two shapes still hand a client records that the query path hides from it:
+    - The zone cuts at `lab.example.com`, which this server does not hold, and holds
+      `x.lab.example.com` with a narrow `query_from`. The glue of the zone at
+      `ns.x.lab.example.com` goes out in its transfer.
+    - The zone holds records below `lab.example.com` with no cut, and this server holds
+      `lab.example.com`. The query path answers those names from `lab.example.com`, and the
+      transfer of the zone sends them.
+  - A transfer that leaves those records out is not a conforming answer, and it sends two contents
+    under one serial.
+  - ADR-190 lists `IpNet::covers` among its consequences. `IpNet::union_covers(outer, inner)`
+    already answers that question, and `config` and `pipeline` call it (`03-aname.md`).
+- **Decision:**
+  1. A client can transfer a zone only where its address is also inside the `query_from` of each
+     descendant of the zone. A descendant is an operator's zone of this server, turned on, whose
+     apex is strictly below the apex of the zone, at a cut or not, and at any depth. A stopped
+     descendant counts, because its `query_from` still guards its names. A zone turned off and a
+     zone that this build serves itself do not count.
+  2. `zone::Zones::descendants(zone)` gives them, in the order of the set. It replaces the
+     `children_at_cuts` of ADR-190.
+  3. The refusal, its code and its text, and the warning of the check of a revision, read
+     "descendant" where ADR-190 reads "child". ADR-195 reads the rule the same way for IXFR.
+  4. The "covers whole" of the warnings is `dns_proto::IpNet::union_covers`. No method is added.
+  5. This supersedes the child check of ADR-195 point 9 for every answer to an IXFR. A client that a
+     descendant refuses is refused, with code 18 and the text of the descendant, before the answer
+     to its IXFR is chosen, over TCP and over UDP. The check of the NS and DS owners of the
+     differences stays as a second guard. Under point 1 it never fires, because a hosted zone at
+     such an owner is a descendant that refused the client already. It answers the whole zone with
+     the reason `child`, so that a later change of point 1 cannot open those owners without a word.
+- **Rejected:**
+  - The rule of ADR-190 as written. It leaks the two shapes above.
+  - A transfer that leaves out the records of a descendant. That is a second content under one
+    serial, and a secondary then holds a zone with holes.
+  - `IpNet::covers` as a wrapper of `union_covers`. That is two names for one question
+    (`06-rust-style.md`).
+- **Consequences:**
+  - A parent with a hosted zone below it, at a cut or not, transfers only to clients that every
+    such zone allows. An operator who opens the parent and keeps the zone below it narrow gets the
+    refusal and the warning, and no records.
+  - The work is a walk of at most 200 zones per decision, not of the cuts.
+  - `03-ixfr.md` reads the descendants where it read the children, and its tests of a refused client
+    cover a descendant at a cut, below a cut and with no cut. The reason `child` stays in its list,
+    marked as one that no client reaches while point 1 stands.
 ## ADR-305: A TLS session of DoT and DoH ends 12 hours after the full handshake that began its chain, a flood of full handshakes cannot push out a resumed one, and a ticket key of DoQ and DoH3 opens for 12 hours (amends ADR-175 points 3, 4, 5 and 7)
 
 Decided 2026-10-30, with the tasks of `08-encrypted-transports/01-dot.md` that bound a chain of
