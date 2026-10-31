@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use dns_proto::{Class, IpNet, Name, RData, Record, Ttl, Update};
+use dns_proto::{Class, IpNet, Name, RData, Record, RecordType, Ttl, Update};
 
 use super::*;
 use crate::{Overrides, SerialScheme, Zone, ZoneId};
@@ -223,5 +223,252 @@ mod overrides {
             of(Some(rules(&[&["192.0.2.54"]])))
         );
         assert_ne!(of(None), of(Some(TransferRules::default())));
+    }
+}
+
+/// The rules of a transfer, shared with the fuzz target `zone_read` and `tests/regressions.rs`.
+#[path = "../../tests/support/transfer_rules.rs"]
+mod transfer_rules;
+
+mod order {
+    use super::*;
+    use crate::testing::Draw;
+
+    /// A zone of every part that a transfer sends or leaves out: owners in two cases, a wildcard,
+    /// a DNAME, a cut with its DS and its glue, a cut whose server sits below the first (sibling
+    /// glue), a record turned off, an ANAME and a record with a time.
+    const BODY: &str = "Www IN A 192.0.2.10\nwww IN A 192.0.2.11\n@ IN MX 10 mail\n\
+                        mail IN A 192.0.2.25\n@ IN TXT \"v=spf1 -all\"\n*.w IN TXT \"any\"\n\
+                        old IN DNAME elsewhere.example.\n\
+                        kids IN NS ns.kids\n\
+                        kids IN DS 60485 5 1 2BB183AF5F22588179A53B0A98631FAD1A292118\n\
+                        ns.kids IN A 192.168.2.2\nns.kids IN AAAA 2001:db8::2\n\
+                        lab IN NS ns.kids\n\
+                        ;off gone IN A 198.51.100.1\n\
+                        edge IN ANAME lb.example.net.\n\
+                        t IN A 192.0.2.7 ;refreshed=2026-10-21T12:00:00Z\n";
+
+    fn order(zone: &Zone) -> Vec<&Record<'static>> {
+        zone.transfer_order().collect()
+    }
+
+    fn broken(zone: &Zone) -> Option<String> {
+        let holds: Vec<&Record<'static>> = zone.holds().collect();
+        transfer_rules::broken(&order(zone), &holds, &zone.transferable())
+    }
+
+    fn named<'z>(order: &[&'z Record<'static>], owner: &str) -> Vec<&'z Record<'static>> {
+        let owner = Name::from_text(owner).unwrap();
+        order
+            .iter()
+            .copied()
+            .filter(|record| record.name == owner)
+            .collect()
+    }
+
+    /// The SOA that the zone holds opens and closes the transfer, as the file wrote its owner, and
+    /// sits nowhere else. A zone of the SOA, the NS and its address alone gives four records.
+    #[test]
+    fn a_transfer_opens_and_closes_with_the_soa_of_the_apex_and_holds_it_nowhere_else() {
+        let full = zone(BODY);
+        let sent = order(&full);
+        let soa = full
+            .holds()
+            .find(|record| record.record_type() == RecordType::SOA)
+            .unwrap();
+        assert!(std::ptr::eq(sent[0], soa) && std::ptr::eq(sent[sent.len() - 1], soa));
+        assert_eq!(broken(&full), None);
+        let between = sent[1..sent.len() - 1].iter();
+        assert_eq!(
+            between
+                .filter(|r| r.record_type() == RecordType::SOA)
+                .count(),
+            0
+        );
+
+        let small = zone("");
+        let types: Vec<RecordType> = order(&small).iter().map(|r| r.record_type()).collect();
+        assert_eq!(
+            types.len(),
+            4,
+            "the SOA, the NS, the address of ns, the SOA"
+        );
+        assert_eq!((types[0], types[3]), (RecordType::SOA, RecordType::SOA));
+
+        let written = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            "$TTL 300\nHome.Arpa. IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+             ns IN A 192.0.2.1\n",
+        )
+        .unwrap();
+        let first = order(&written)[0];
+        assert_eq!(
+            first.name.wire(),
+            b"\x04Home\x04Arpa\x00",
+            "the owner as written"
+        );
+    }
+
+    /// Each record of `holds` goes once: the NS and DS of a cut, each glue record, and the glue
+    /// that a second cut names below the first. A zone without the cuts sends five fewer.
+    #[test]
+    fn a_transfer_holds_every_record_of_holds_once() {
+        let full = zone(BODY);
+        let sent = order(&full);
+        assert_eq!(sent.len(), full.holds().count() + 1);
+        assert_eq!(named(&sent, "kids.home.arpa").len(), 2, "the NS and the DS");
+        assert_eq!(named(&sent, "lab.home.arpa").len(), 1, "the NS");
+        assert_eq!(
+            named(&sent, "ns.kids.home.arpa").len(),
+            2,
+            "each glue record once"
+        );
+        assert_eq!(broken(&full), None);
+        let cuts = "kids IN NS ns.kids\n\
+                    kids IN DS 60485 5 1 2BB183AF5F22588179A53B0A98631FAD1A292118\n\
+                    ns.kids IN A 192.168.2.2\nns.kids IN AAAA 2001:db8::2\nlab IN NS ns.kids\n";
+        let plain = zone(&BODY.replace(cuts, ""));
+        assert_eq!(order(&plain).len() + 5, sent.len());
+    }
+
+    /// The forms of a transfer are the transferable part of the digest of `01-serial-witness.md`.
+    /// After one changed address, they are not the part of the zone before.
+    #[test]
+    fn the_records_of_a_transfer_are_the_transferable_part_of_the_digest() {
+        let full = zone(BODY);
+        let forms = |zone: &Zone| -> Vec<Vec<u8>> {
+            let sent = order(zone);
+            let mut forms: Vec<Vec<u8>> = sent[..sent.len() - 1]
+                .iter()
+                .map(|record| {
+                    let mut form = Vec::new();
+                    record.write(&mut form).unwrap();
+                    form
+                })
+                .collect();
+            forms.sort_unstable();
+            forms
+        };
+        assert_eq!(forms(&full), full.transferable());
+        let changed = zone(&BODY.replace("192.0.2.25", "192.0.2.26"));
+        assert_ne!(forms(&changed), full.transferable());
+        assert_eq!(forms(&changed), changed.transferable());
+    }
+
+    /// A record turned off, an ANAME and a time are no part of a transfer, though the zone holds
+    /// each of them.
+    #[test]
+    fn a_transfer_holds_no_record_turned_off_no_aname_and_no_time() {
+        let full = zone(BODY);
+        let sent = order(&full);
+        assert_eq!(
+            full.turned_off().len(),
+            1,
+            "the zone holds the record turned off"
+        );
+        assert!(named(&sent, "gone.home.arpa").is_empty());
+        assert_eq!(full.anames().len(), 1, "the zone holds the ANAME");
+        assert!(named(&sent, "edge.home.arpa").is_empty());
+        let timed = named(&sent, "t.home.arpa");
+        assert!(full.time_of(timed[0]).is_some(), "the zone holds the time");
+        assert_eq!((timed.len(), timed[0].ttl.seconds()), (1, 300));
+    }
+
+    /// A stopped zone holds no record, and gives none: no stream without its SOA at both ends.
+    #[test]
+    fn a_stopped_zone_gives_no_transfer() {
+        let live = zone(BODY);
+        assert_eq!(order(&live).len(), live.holds().count() + 1);
+        let stopped = live.with_stopped(Arc::from("a test"));
+        assert_eq!(order(&stopped).len(), 0);
+        assert_eq!(broken(&stopped), None);
+    }
+
+    /// After an update, both ends carry the serial that the update moved to.
+    #[test]
+    fn a_transfer_after_an_update_carries_the_new_serial_at_both_ends() {
+        let (updated, replayed) = updated_and_replayed(&zone(BODY));
+        for after in [updated, replayed] {
+            let sent = order(&after);
+            let serial = |record: &Record<'_>| match &record.rdata {
+                RData::Soa(soa) => soa.serial,
+                _ => 0,
+            };
+            assert_eq!((serial(sent[0]), serial(sent[sent.len() - 1])), (2, 2));
+            assert_eq!(named(&sent, "added.home.arpa").len(), 1);
+            assert_eq!(broken(&after), None);
+        }
+    }
+
+    /// The rules hold on 500 drawn zones, each with drawn lines, records turned off, and up to three
+    /// cuts with glue and a DS. Nearly every drawn zone reads, and most hold a cut.
+    #[test]
+    fn transfer_order_holds_its_rules_on_drawn_zones() {
+        let (mut cuts_seen, mut read) = (0, 0);
+        for seed in 1..=500u64 {
+            let mut draw = Draw(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let mut body = String::new();
+            for _ in 0..draw.below(60) {
+                body.push_str(&draw.line());
+                body.push('\n');
+            }
+            for cut in 0..draw.below(4) {
+                body.push_str(&format!(
+                    "c{cut} IN NS ns.c{cut}\nns.c{cut} IN A 10.0.0.{cut}\n"
+                ));
+                if draw.below(2) == 0 {
+                    body.push_str(&format!(
+                        "c{cut} IN DS 60485 5 1 2BB183AF5F22588179A53B0A98631FAD1A29211{cut}\n"
+                    ));
+                }
+                cuts_seen += 1;
+            }
+            if draw.below(3) == 0 {
+                body.push_str("edge IN ANAME lb.example.net.\n");
+            }
+            let Ok(drawn) = Zone::read(
+                ZoneId::new("home-arpa").unwrap(),
+                Name::from_text("home.arpa").unwrap(),
+                &format!("{HEAD}{body}"),
+            ) else {
+                continue;
+            };
+            assert_eq!(broken(&drawn), None, "seed {seed}:\n{body}");
+            read += 1;
+        }
+        assert!(
+            read > 450 && cuts_seen > 300,
+            "{read} zones read, {cuts_seen} cuts drawn"
+        );
+    }
+
+    /// The shared rules refuse a stream with the SOA in its middle, one with a record left out,
+    /// and one with a record twice, so a rule that passes everything cannot stand in for them.
+    #[test]
+    fn the_shared_rules_refuse_a_broken_order() {
+        let full = zone(BODY);
+        let holds: Vec<&Record<'static>> = full.holds().collect();
+        let forms = full.transferable();
+        let good = order(&full);
+        assert_eq!(transfer_rules::broken(&good, &holds, &forms), None);
+        let mut middle = good.clone();
+        middle.insert(2, good[0]);
+        let mut short = good.clone();
+        short.remove(1);
+        let mut twice = good.clone();
+        twice.insert(1, good[1]);
+        let none: Vec<&Record<'static>> = Vec::new();
+        for (what, bad) in [
+            ("middle", middle),
+            ("short", short),
+            ("twice", twice),
+            ("empty", none),
+        ] {
+            assert!(
+                transfer_rules::broken(&bad, &holds, &forms).is_some(),
+                "{what}"
+            );
+        }
     }
 }

@@ -7,7 +7,9 @@
 
 use std::net::IpAddr;
 
-use dns_proto::IpNet;
+use dns_proto::{IpNet, Record, RecordType};
+
+use crate::{KEY, Zone, key_in};
 
 #[cfg(test)]
 mod tests;
@@ -91,5 +93,29 @@ impl TransferRules {
     /// Whether one of the rules allows `requester`.
     pub fn allows(&self, requester: &Requester) -> bool {
         self.rules.iter().any(|rule| rule.allows(requester))
+    }
+}
+
+impl Zone {
+    /// The records of one transfer of this zone, in the order of RFC 5936 section 2.2: the SOA
+    /// record of the apex, every other record that [`Zone::holds`] gives, and the same SOA record
+    /// again. The SOA is the record that the zone holds, its owner in the case of the file, so the
+    /// two ends and [`Zone::transferable`] hold the same octets.
+    ///
+    /// Each record comes once: the records of each name, the NS and DS sets of each cut, and each
+    /// glue record. A record turned off, an ANAME and the time of a record are no part of it, because
+    /// the zone holds them apart. The records of one name come together, as `holds` walks the map of
+    /// names, and no sort runs. A zone that holds no SOA record, which is a stopped zone, gives
+    /// nothing, so no stream can lack the SOA at either end.
+    pub fn transfer_order(&self) -> impl Iterator<Item = &Record<'static>> {
+        let soa = self
+            .names
+            .get(key_in(&self.apex, &mut [0; KEY]))
+            .and_then(|held| held.of(RecordType::SOA).first());
+        // By type, so no SOA sits between the two ends whatever the zone holds. A zone holds one.
+        let middle = self
+            .holds()
+            .filter(move |record| soa.is_some() && record.record_type() != RecordType::SOA);
+        soa.into_iter().chain(middle).chain(soa)
     }
 }

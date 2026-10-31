@@ -15,6 +15,9 @@
 //!   (`09-authoritative-zones/04-zone-files.md`). A refusal and a warning about a file that no
 //!   include reads each name a file that the input gave.
 //! - A zone that read holds no more records than the limit, and holds a SOA at its apex.
+//! - The records of a transfer of a zone that read keep the rules of
+//!   `tests/support/transfer_rules.rs`: the SOA at both ends and nowhere else, each record of
+//!   [`Zone::holds`] once, and the transferable part of the digest (`12-zone-replication/02-axfr.md`).
 //! - Every record the zone holds comes back from its owner and its type, record by record. The
 //!   expectation comes from [`Zone::holds`], which is the records themselves, rather than from a
 //!   second lookup. Review found the earlier oracle read out of `look_up`: a reader that answered
@@ -94,6 +97,10 @@ mod stub_rules;
 /// The rule of a second mark, shared with the replay of the regressions.
 #[path = "../../tests/support/mark_rules.rs"]
 mod mark_rules;
+
+/// The rules of the records of a transfer, shared with the replay of the regressions.
+#[path = "../../tests/support/transfer_rules.rs"]
+mod transfer_rules;
 
 /// How many names above an owner get looked up, across the whole file.
 ///
@@ -695,6 +702,14 @@ fuzz_target!(|data: &[u8]| {
                 "a warning names a file the input did not give: {warning}"
             );
         }
+    }
+
+    // The records of a transfer: the SOA at both ends and nowhere else, every record of `holds`
+    // once, and the transferable part of the digest (`12-zone-replication/02-axfr.md`).
+    let order: Vec<&Record<'static>> = zone.transfer_order().collect();
+    let held: Vec<&Record<'static>> = zone.holds().collect();
+    if let Some(broken) = transfer_rules::broken(&order, &held, &zone.transferable()) {
+        panic!("the transfer of the zone: {broken}");
     }
 
     // A record is served or turned off, never both, and turned off once, by the identity of a set
