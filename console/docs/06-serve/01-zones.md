@@ -421,7 +421,7 @@ draft as one request (ADR-038).
   load, or past 1000 lines. An edit of data takes two lines, a removal and an add.
 - A zone that is off shows its records with no edit control. A line says "Turn the zone on to
   change its records.", with "Turn on" beside it.
-- The code is in `features/zones/records-draft.ts`, `records-outcome.ts`, `records-review.ts` and
+- The code is in `features/zones/records-draft.ts`, `records-outcome.ts`, `review-rows.ts` and
   `records-save.ts`, `features/zones/use-records-save.ts`, and `features/zones/record-actions.tsx`,
   `record-dialog.tsx`, `new-records.tsx` and `records-review.tsx`. `records-save.ts` holds the
   state around a save as pure functions, and the hook runs their effects.

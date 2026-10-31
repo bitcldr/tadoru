@@ -67,13 +67,14 @@ do not.
   `info(message, description)` takes an optional second line. `stopped(message, problem, t)` is
   the error toast of a run that stopped part way, with the problem as its second line.
   `saved(message, action?)` takes an optional `ToastAction`, a button such as "Show in History".
-  The page gives its `onClick`, because `lib/` cannot use the router. `notify(notices, t, action?)`
-  shows the notices that a rule of `lib/` gives, such as `afterSave`. The toasts sit above the
+  The page gives its `onClick`, because a pure file (`lib/` or `features/<feature>/`) cannot use
+  the router. `notify(notices, t, action?)` shows the notices that a rule of a pure file gives, such
+  as `afterSave`. The toasts sit above the
   save bar (`components/providers.tsx`).
 - An effect sets no state in its own body, because the `react-hooks` lint rule refuses it. Set the
   state in a timer or in a callback instead. Example: `useNow` in `hooks/use-now.ts` sets its first
   tick in a timer of 0 ms.
-- A helper in `lib/` gives no English. It gives a key of `common.json` and its values as
+- A helper in a pure file (`lib/` or `features/<feature>/`) gives no English. It gives a key of `common.json` and its values as
   `{ key, values }`, the type `Phrase` of `lib/phrase.ts`, and the component calls
   `t(key, values)`. A name, an address or a number is data, not words, so the helper gives it as
   it is. Examples: `resultOf` in `lib/query-rows.ts` and `entryWhat` in `features/cache/view.ts`.
@@ -149,7 +150,7 @@ do not.
   `{ title, detail? }`. A problem of the console and a problem without words of the server get a
   message from `common.json`. `problemText(problem, t)` gives one line: the detail, or the title
   when there is no detail.
-- A helper in `lib/` that needs i18next takes `t` as a parameter and does not import i18next. So a
+- A helper in a pure file (`lib/` or `features/<feature>/`) that needs i18next takes `t` as a parameter and does not import i18next. So a
   test gives a stub, and Node never loads i18next.
 
 ## Tests
@@ -161,10 +162,12 @@ do not.
 - Test behavior, not implementation. Mock the network at the API client.
 - A test must be able to fail. Run it once against code that is wrong, and see it fail.
 - Every behavior change comes with a test. A fixed bug comes with the test that found it.
-- Put a rule that a test must reach in `lib/`, as data or as a pure function. Example: the sidebar
+- Put a rule that a test must reach in a pure file (`lib/` or `features/<feature>/`), as data or
+  as a pure function. Example: the sidebar
   is the data `navigation` in `lib/navigation.ts`, and `visibleNavigation` and `canOpen` apply the
   roles.
-- A context or a page keeps its rules in `lib/` too, and only wires them. Examples: `takeRead`
+- A context or a page keeps its rules in a pure file (`lib/` or `features/<feature>/`) too, and
+  only wires them. Examples: `takeRead`
   and `takeChange` in `lib/blocking/state.ts` for `BlockingProvider`, `lineProblems` in
   `features/overview/health.ts` for the health line, and `afterPass` in `features/blocklists/view.ts` for
   the blocklists page.

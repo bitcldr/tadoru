@@ -149,7 +149,7 @@ function that builds the zones, so that the test can build them for its own tree
 ```js
 import { join } from "node:path"
 
-// The features of ADR-048. A test makes sure that each folder of features/ is in this list.
+// The features of ADR-048. A test makes sure that the folders of features/ are this list.
 export const FEATURES = [
   "accounts",
   "blocklists",
@@ -182,8 +182,10 @@ export function layerZones(features) {
 }
 
 // The entry of the layers for a tree at root with these features. It names the plugin that the
-// entry above registers, with the same object, so it holds alone. The app and the test of the
-// rule both build their entry here, so the test checks the entry that the app runs.
+// entry below registers, with the same object, so it holds alone. The app and the test of the
+// rule both build their entry here, so the test checks the entry that the app runs. The rule
+// skips an import that it cannot resolve, so the resolver of TypeScript reads the alias @/ of
+// tsconfig.json.
 export function layersBlock({ root, features }) {
   return {
     files: ["**/*.{ts,tsx}"],
@@ -193,8 +195,10 @@ export function layersBlock({ root, features }) {
   }
 }
 
-// One more entry of the array that defineConfig takes.
-const layers = layersBlock({ root: import.meta.dirname, features: FEATURES })
+export default defineConfig([
+  // The entries of the other rules come first.
+  layersBlock({ root: import.meta.dirname, features: FEATURES }),
+])
 ```
 
 - `except` is relative to `from`, so `./zones` lets `features/zones/` import its own folder.
