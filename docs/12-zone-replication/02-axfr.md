@@ -1047,7 +1047,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         fuzz target `rdata_parse` checks that the bound is never below `heap_size`.
       - The target compiles with nightly here. Its 60-second smoke run is owed to CI, because this
         machine has no `cargo fuzz`.
-- [ ] `zone`: `Zone::footprint`, by structure.
+- [x] `zone`: `Zone::footprint`, by structure.
       - Every heap field of `Zone`, each map by its buckets.
       - Tests: each field, with its control.
 - [ ] `zone`: the measure of `Zone::footprint`.

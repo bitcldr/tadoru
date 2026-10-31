@@ -151,6 +151,28 @@ impl UpdatePolicy {
         &self.rules
     }
 
+    /// The octets that the policy holds on the heap, for [`Zone::footprint`]: its rules, and the
+    /// networks, the names and the types of each, at their capacities.
+    pub(crate) fn heap_bound(&self) -> usize {
+        use crate::footprint::{items, sum};
+        let rule = |rule: &UpdateRule| {
+            let types = match &rule.types {
+                UpdateTypes::Every => 0,
+                UpdateTypes::Only(types) => items::<RecordType>(types.capacity()),
+            };
+            sum([
+                items::<IpNet>(rule.networks.capacity()),
+                items::<NamePattern>(rule.names.capacity()),
+                sum(rule.names.iter().map(|pattern| pattern.name.heap_bound())),
+                types,
+            ])
+        };
+        sum([
+            items::<UpdateRule>(self.rules.capacity()),
+            sum(self.rules.iter().map(rule)),
+        ])
+    }
+
     /// The aging of the zone, `[update.aging]` of `zone.toml`, or `None` where the records that
     /// updates add never age.
     pub fn aging(&self) -> Option<&Aging> {

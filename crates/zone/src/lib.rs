@@ -42,6 +42,7 @@ mod document;
 mod edit;
 mod expire;
 mod export;
+mod footprint;
 pub mod journal;
 mod learned_stub;
 mod master;
@@ -1940,7 +1941,7 @@ impl Zone {
         warnings.extend(Self::alias_keys(&id, &names));
         let anames = Self::aname_owners(&id, &apex, anames)?;
         let empty = Self::empty_names(&id, &names, &cuts, &anames, &apex)?;
-        let zone = Self {
+        let mut zone = Self {
             id,
             apex,
             soa,
@@ -1963,6 +1964,10 @@ impl Zone {
             split: false,
             times: HashMap::new(),
         };
+        // `cuts` took names out of `names`, which leaves room and tombstones that the capacity of a
+        // map does not report. The charge of the memory of a version reads the capacity, so each
+        // map is settled before the zone is stored (`footprint`).
+        zone.settle_maps();
         zone.check_chains()?;
         zone.check_aname_places()?;
         Ok(zone)
@@ -2698,6 +2703,9 @@ impl Zone {
     /// zone with times comes here, so no zone holds a time that no record of it can carry. Review
     /// found the SOA let through (A1BP-003). The range needs no check, because [`Refreshed`] holds
     /// it.
+    ///
+    /// The map is settled as it is stored: a caller that removed times from it leaves tombstones,
+    /// and [`Zone::footprint`] reads its capacity.
     pub(crate) fn keep_times(&mut self, times: HashMap<RecordKey, Refreshed>) {
         self.times = match times.is_empty() {
             true => times,
@@ -2709,6 +2717,7 @@ impl Zone {
                     .collect()
             }
         };
+        self.times.shrink_to_fit();
     }
 
     /// Whether this zone serves `record` as written: its owner in its case, its type, its data and
