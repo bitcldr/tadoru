@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use dns_proto::{Class, IpNet, Name, RData, Record, RecordType, Ttl, Update};
 
 use super::*;
-use crate::{Overrides, SerialScheme, Zone, ZoneId};
+use crate::{Overrides, SerialScheme, Served, Zone, ZoneId, Zones};
 
 const HEAD: &str = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
                     ns IN A 192.0.2.1\n";
@@ -34,9 +34,14 @@ fn rules(each: &[&[&str]]) -> TransferRules {
 
 /// A zone at `home.arpa` of [`HEAD`] and `body`.
 fn zone(body: &str) -> Zone {
+    zone_at("home-arpa", "home.arpa", body)
+}
+
+/// A zone of `id` at `apex` of [`HEAD`] and `body`.
+fn zone_at(id: &str, apex: &str, body: &str) -> Zone {
     Zone::read(
-        ZoneId::new("home-arpa").unwrap(),
-        Name::from_text("home.arpa").unwrap(),
+        ZoneId::new(id).unwrap(),
+        Name::from_text(apex).unwrap(),
         &format!("{HEAD}{body}"),
     )
     .unwrap()
@@ -470,5 +475,191 @@ mod order {
                 "{what}"
             );
         }
+    }
+}
+
+mod lookups {
+    use super::*;
+
+    fn name(text: &str) -> Name<'static> {
+        Name::from_text(text).unwrap()
+    }
+
+    /// `home.arpa` with cuts at `kids` and `lab` and records below `deep`, which it does not cut,
+    /// and the zones below it: `kids` at a cut, `x.lab` below a cut, `deep` with no cut, and
+    /// `g.kids` below `kids`. `xhome.arpa` shares the last octets of the apex and is no zone below
+    /// it, and `example.com` is beside it.
+    fn family() -> Vec<Zone> {
+        let parent = zone(
+            "kids IN NS ns.kids\nns.kids IN A 192.168.2.2\nlab IN NS ns.lab\n\
+             ns.lab IN A 192.168.3.3\na.deep IN A 192.0.2.40\n",
+        );
+        vec![
+            parent,
+            zone_at(
+                "kids",
+                "kids.home.arpa",
+                "g IN NS ns.g\nns.g IN A 192.168.4.4\n",
+            ),
+            zone_at("x-lab", "x.lab.home.arpa", ""),
+            zone_at("deep", "deep.home.arpa", ""),
+            zone_at("g-kids", "g.kids.home.arpa", ""),
+            zone_at("xhome", "xhome.arpa", ""),
+            zone_at("example", "example.com", ""),
+        ]
+    }
+
+    fn apexes<'z>(zones: impl Iterator<Item = &'z Zone>) -> Vec<String> {
+        zones.map(|zone| zone.apex().to_string()).collect()
+    }
+
+    /// `at_apex` gives the operator's zone at its apex in any case, and the `Arc` that the set
+    /// shares: a set built from this one for another zone gives the same `Arc` for this one. Names
+    /// below an apex, a zone turned off and a zone this build serves give none.
+    #[test]
+    fn at_apex_finds_an_operators_zone_at_its_apex_in_any_case() {
+        let mut zones = family();
+        zones.push(zone_at("off", "off.home.arpa", "").with_enabled(false));
+        let set = Zones::new(zones, Served::Locally).unwrap();
+        let home = set.at_apex(&name("HOME.Arpa")).unwrap();
+        assert_eq!(home.id().as_str(), "home-arpa");
+        let next = set
+            .with_zone(zone_at("kids", "kids.home.arpa", ""))
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(home, next.at_apex(&name("home.arpa")).unwrap()),
+            "shared"
+        );
+        let kids = |set: &Zones| Arc::clone(set.at_apex(&name("kids.home.arpa")).unwrap());
+        assert!(
+            !Arc::ptr_eq(&kids(&set), &kids(&next)),
+            "the zone that changed"
+        );
+        for none in [
+            "www.home.arpa",
+            "off.home.arpa",
+            "10.in-addr.arpa",
+            "nowhere.example",
+        ] {
+            assert!(set.at_apex(&name(none)).is_none(), "{none}");
+        }
+        assert!(
+            set.covering(&name("10.in-addr.arpa")).is_some(),
+            "the built-in zone is there"
+        );
+    }
+
+    /// A stopped zone answers, with SERVFAIL, so `at_apex` gives it and the pipeline can say so.
+    #[test]
+    fn at_apex_gives_a_stopped_zone() {
+        let set = Zones::new(family(), Served::Upstream).unwrap();
+        let stopped = set.with_stopped(&[(ZoneId::new("deep").unwrap(), Arc::from("a test"))]);
+        let deep = stopped.at_apex(&name("deep.home.arpa")).unwrap();
+        assert_eq!(deep.stopped(), Some("a test"));
+        assert_eq!(
+            set.at_apex(&name("deep.home.arpa")).unwrap().stopped(),
+            None
+        );
+    }
+
+    /// `at_apex` agrees with a walk of the set for every apex and a name below each, in three
+    /// spellings of case.
+    #[test]
+    fn at_apex_agrees_with_a_walk_of_the_set() {
+        let set = Zones::new(family(), Served::Locally).unwrap();
+        let mut asked = 0;
+        for zone in set.iter() {
+            for text in [zone.apex().to_string(), format!("below.{}", zone.apex())] {
+                for spelling in [text.clone(), text.to_uppercase(), text.to_lowercase()] {
+                    let asking = name(&spelling);
+                    let model = set
+                        .iter()
+                        .find(|held| {
+                            held.origin() == Origin::Operator
+                                && held.enabled()
+                                && held.apex() == &asking
+                        })
+                        .map(|held| held.id().clone());
+                    let found = set.at_apex(&asking).map(|held| held.id().clone());
+                    assert_eq!(found, model, "{spelling}");
+                    asked += usize::from(model.is_some());
+                }
+            }
+        }
+        assert_eq!(
+            asked, 21,
+            "seven zones of an operator, three spellings each"
+        );
+    }
+
+    /// Every hosted zone below the parent is a descendant: at a cut, below a cut, with no cut, and
+    /// below another descendant. A zone beside it, one whose apex only ends in the same octets, and
+    /// the parent itself are not.
+    #[test]
+    fn every_hosted_zone_below_a_zone_is_a_descendant_at_a_cut_or_not() {
+        let set = Zones::new(family(), Served::Upstream).unwrap();
+        let of = |apex: &str| apexes(set.descendants(set.at_apex(&name(apex)).unwrap()));
+        let below = [
+            "kids.home.arpa.",
+            "x.lab.home.arpa.",
+            "deep.home.arpa.",
+            "g.kids.home.arpa.",
+        ];
+        assert_eq!(of("home.arpa"), below);
+        assert_eq!(of("kids.home.arpa"), ["g.kids.home.arpa."]);
+        assert!(of("deep.home.arpa").is_empty());
+        assert!(of("xhome.arpa").is_empty());
+    }
+
+    /// A zone turned off is no descendant, and a stopped one is: its `query_from` still guards its
+    /// names.
+    #[test]
+    fn a_zone_turned_off_is_no_descendant_and_a_stopped_one_is() {
+        let mut zones = family();
+        zones[3] = zones[3].clone().with_enabled(false);
+        let set = Zones::new(zones, Served::Upstream).unwrap();
+        let parent = set.at_apex(&name("home.arpa")).unwrap();
+        assert!(!apexes(set.descendants(parent)).contains(&"deep.home.arpa.".to_string()));
+        let set = Zones::new(family(), Served::Upstream).unwrap();
+        let stopped = set.with_stopped(&[(ZoneId::new("deep").unwrap(), Arc::from("a test"))]);
+        let parent = stopped.at_apex(&name("home.arpa")).unwrap();
+        assert!(apexes(stopped.descendants(parent)).contains(&"deep.home.arpa.".to_string()));
+    }
+
+    /// A zone that this build serves below an operator's zone is no descendant. An operator's zone
+    /// at the same apex is one.
+    #[test]
+    fn a_zone_this_build_serves_is_no_descendant() {
+        let parent = || zone_at("192", "192.in-addr.arpa", "168 IN NS ns.example.com.\n");
+        let set = Zones::new(vec![parent()], Served::Locally).unwrap();
+        assert!(
+            set.covering(&name("1.168.192.in-addr.arpa")).is_some(),
+            "the built-in zone"
+        );
+        let of =
+            |set: &Zones| apexes(set.descendants(set.at_apex(&name("192.in-addr.arpa")).unwrap()));
+        assert!(of(&set).is_empty());
+        let mine = zone_at("168", "168.192.in-addr.arpa", "");
+        let set = Zones::new(vec![parent(), mine], Served::Locally).unwrap();
+        assert_eq!(of(&set), ["168.192.in-addr.arpa."]);
+    }
+
+    /// The descendants come in the order of the set, so a warning that names one names the same one
+    /// on every run.
+    #[test]
+    fn the_descendants_come_in_the_order_of_the_set() {
+        let mut zones = family();
+        zones.swap(1, 3);
+        let set = Zones::new(zones, Served::Upstream).unwrap();
+        let parent = set.at_apex(&name("home.arpa")).unwrap();
+        assert_eq!(
+            apexes(set.descendants(parent)),
+            [
+                "deep.home.arpa.",
+                "x.lab.home.arpa.",
+                "kids.home.arpa.",
+                "g.kids.home.arpa."
+            ]
+        );
     }
 }

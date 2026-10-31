@@ -6,10 +6,11 @@
 //! other, and both reach `zone` (ADR-073).
 
 use std::net::IpAddr;
+use std::sync::Arc;
 
-use dns_proto::{IpNet, Record, RecordType};
+use dns_proto::{IpNet, Name, Record, RecordType};
 
-use crate::{KEY, Zone, key_in};
+use crate::{KEY, Origin, Zone, Zones, key_in};
 
 #[cfg(test)]
 mod tests;
@@ -117,5 +118,42 @@ impl Zone {
             .holds()
             .filter(move |record| soa.is_some() && record.record_type() != RecordType::SOA);
         soa.into_iter().chain(middle).chain(soa)
+    }
+}
+
+impl Zones {
+    /// The operator's zone that answers at `name`, its apex, behind the `Arc` that the set shares.
+    /// A transfer keeps that `Arc` and sends the version it started with, whatever the set
+    /// publishes after it (ADR-190 point 7).
+    ///
+    /// `None` for a name below an apex, for a zone turned off, and for a zone that this build
+    /// serves itself. A stopped zone is given, because it answers, with SERVFAIL. One probe of the
+    /// index, with the name lowercased on the stack.
+    pub fn at_apex(&self, name: &Name<'_>) -> Option<&Arc<Zone>> {
+        let wire = name.wire();
+        let mut lowered = [0u8; Name::MAX_WIRE];
+        let lowered = lowered.get_mut(..wire.len())?;
+        lowered.copy_from_slice(wire);
+        lowered.make_ascii_lowercase();
+        self.by_apex
+            .get(&*lowered)
+            .and_then(|at| self.zones.get(*at))
+            .filter(|zone| zone.origin == Origin::Operator)
+    }
+
+    /// Each operator's zone of this set that answers and whose apex is strictly below the apex of
+    /// `zone`, at a cut of `zone` or not, at any depth, in the order of the set (ADR-303). The
+    /// transfer of `zone` holds every record of `zone` below such an apex, which the query path
+    /// answers from the zone below. So a client that one of them refuses is refused the transfer.
+    ///
+    /// A stopped zone is one: its `query_from` still guards its names. A zone turned off and a zone
+    /// that this build serves itself are not. The walk reads the zones of the set, at most
+    /// [`crate::MAX_ZONES`] of an operator, and not the cuts of `zone`.
+    pub fn descendants<'s>(&'s self, zone: &'s Zone) -> impl Iterator<Item = &'s Zone> + 's {
+        self.answering().map(AsRef::as_ref).filter(move |below| {
+            below.origin == Origin::Operator
+                && below.apex != zone.apex
+                && below.apex.is_subdomain_of(&zone.apex)
+        })
     }
 }

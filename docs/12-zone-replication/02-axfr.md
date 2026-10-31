@@ -1037,7 +1037,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         `tests/regressions.rs`, from one file.
       - The target compiles with nightly here. Its 60-second smoke run is owed to CI, because this
         machine has no `cargo fuzz`.
-- [ ] `zone`: `Zones::at_apex` and `Zones::descendants` (ADR-303).
+- [x] `zone`: `Zones::at_apex` and `Zones::descendants` (ADR-303).
       - Tests: `at_apex` gives the `Arc` the set shares, and finds no zone turned off, no zone this
         build serves itself, and no name below an apex. `descendants` finds a hosted zone at a cut,
         one below a cut and one with no cut, a stopped one, and no zone turned off or built in.
