@@ -227,7 +227,10 @@ names, and Node then loads its file.
   make code.
 
 A source scan in `tests/components/pure-files.test.ts` finds each pure file and fails on each value
-import that these rules refuse. It also fails on a folder that holds `x.ts` and `x.tsx` ("Names").
+import that these rules refuse. It reads the code without its comments. A relative value import
+must name another pure file or a `.json` file, so a `.ts` file of `components/` fails too. An
+`import()` after a colon, after `typeof` or after `<` names a type, and the scan skips it. The scan
+also fails on a folder that holds `x.ts` and `x.tsx` ("Names").
 
 ## Dependencies
 

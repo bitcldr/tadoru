@@ -105,13 +105,27 @@ test("the fixture resolves @/ as the repository does", () => {
 // The config of the repository, as the lint of the app runs it.
 const repository = new ESLint({ cwd: ROOT })
 
-test("the config of the repository holds the rule of the layers", async () => {
-  const config = (await repository.calculateConfigForFile(join(ROOT, "lib", "format.ts"))) as Linter.Config
-  assert.deepEqual(config.rules?.["import/no-restricted-paths"], [2, { basePath: ROOT, zones: layerZones(FEATURES) }])
-  assert.deepEqual(config.settings?.["import/resolver"], {
-    typescript: { project: join(ROOT, "tsconfig.json") },
+// A stand-in file in each folder of the core and in a feature. The entry of
+// the layers matches .ts and .tsx files, so each of them gets the rule.
+const PROBES = [
+  join("components", "probe.tsx"),
+  join("contexts", "probe.tsx"),
+  join("hooks", "use-probe.ts"),
+  join("i18n", "probe.ts"),
+  join("lib", "probe.ts"),
+  join("scripts", "probe.ts"),
+  join("features", "x", "page.tsx"),
+]
+
+for (const probe of PROBES) {
+  test(`the config of the repository holds the rule of the layers for ${probe}`, async () => {
+    const config = (await repository.calculateConfigForFile(join(ROOT, probe))) as Linter.Config
+    assert.deepEqual(config.rules?.["import/no-restricted-paths"], [2, { basePath: ROOT, zones: layerZones(FEATURES) }])
+    assert.deepEqual(config.settings?.["import/resolver"], {
+      typescript: { project: join(ROOT, "tsconfig.json") },
+    })
   })
-})
+}
 
 test("the config of the repository refuses an import of app/ in lib/", async () => {
   const [result] = await repository.lintText('import { router } from "@/app/router"\n', {
