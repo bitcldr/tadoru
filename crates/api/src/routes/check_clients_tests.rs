@@ -143,7 +143,7 @@ async fn the_check_has_the_callers_of_the_save() {
 /// `file` and `setting`, apart from its `instance`. That holds for the refusals that read
 /// `blocking.toml` too: a group naming a source that it does not define, and a group gone that
 /// one of its `[[regex]]` rules names, which names the rule in `blocking.toml`. The repeat of a
-/// refused save, without a key, is `already-refused` for the check and for the save. A change that
+/// refused save, without a key, is judged again by the check and by the save (ADR-200). A change that
 /// passes is checked against the running revision and is not `unchanged`.
 #[tokio::test]
 async fn the_check_says_what_its_save_says() {
@@ -285,12 +285,13 @@ async fn the_check_says_what_its_save_says() {
         );
         assert_eq!(text(&manager).as_deref(), Some(FILE), "{body}");
 
-        // The same body again, with no key, is the command that the save refused.
+        // The same body again, with no key, is judged again, by the check and by the save alike,
+        // so both give the refusal of the change rather than `already-refused` (ADR-200).
         let again = call(&socket, check(&[*kind], body, true)).await;
         let saved = call(&socket, save(&[*kind], body)).await;
-        assert_eq!(again.status, StatusCode::CONFLICT, "{body}: {}", again.body);
-        assert_eq!(again.json()["type"], "/problems/already-refused", "{body}");
-        assert_eq!(problem(&again)["type"], problem(&saved)["type"], "{body}");
+        assert_eq!(again.status, checked.status, "{body}: {}", again.body);
+        assert_eq!(problem(&again), problem(&saved), "{body}");
+        assert_eq!(problem(&again), problem(&checked), "{body}");
     }
 
     let tv = format!("{FILE}\n[[client]]\nname = \"tv\"\naddresses = [\"192.0.2.31\"]\n");

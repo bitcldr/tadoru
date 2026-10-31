@@ -4675,14 +4675,18 @@ fn verify_against(
 /// An identifier for a command, from what it carries and what is running.
 ///
 /// Derived rather than chosen, for the submitters that have nothing to choose
-/// from: the file watcher and the command line. Two properties matter and both
-/// come from what goes into it. Submitting the same change twice at the same
+/// from: the file watcher, and an API request with no key. The command line with the server
+/// stopped puts the moment of its run in place of the revision, so each run is its own command.
+/// Two properties matter and both come from what goes into it. Submitting the same change twice at the same
 /// revision is one command, so a retry after a timeout is answered rather than
 /// applied again. And the same content at a **later** revision is a different
 /// command, so saving A, then B, then A again applies all three.
 ///
 /// `prefix` says which submitter it was, which is what keeps the two from
 /// colliding on one identifier for one change.
+///
+/// A refusal of such a command can come from the machine rather than the change, so a submitter
+/// can ask for it to be judged again as an attempt of the same identifier (ADR-200).
 pub fn command_id(prefix: &str, payload: &Payload, revision: u64) -> CommandId {
     use sha2::Digest as _;
 

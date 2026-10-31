@@ -201,7 +201,11 @@ pub(crate) async fn check_file(
     let now = now_seconds();
     let checking = tokio::task::spawn_blocking(move || {
         let _place = place;
-        config.check(&command, !keyed, now)
+        // Without a key, as the save: a repeat of a refused change is checked again (ADR-200).
+        match keyed {
+            true => config.check(&command, false, now),
+            false => config.check_without_key(&command, now),
+        }
     });
     // The check goes on to its end on its blocking thread, and writes nothing.
     let Ok(checked) = tokio::time::timeout(WRITE_TIMEOUT, checking).await else {
@@ -288,7 +292,7 @@ fn owing(problem: Problem) -> axum::response::Response {
     tag = "configuration",
     params(
         ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
-        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
     ),
     request_body(
@@ -304,7 +308,7 @@ fn owing(problem: Problem) -> axum::response::Response {
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
@@ -334,7 +338,7 @@ pub(crate) async fn check_server(
     tag = "configuration",
     params(
         ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
-        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
     ),
     request_body(
@@ -350,7 +354,7 @@ pub(crate) async fn check_server(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
@@ -380,7 +384,7 @@ pub(crate) async fn check_node(
     tag = "configuration",
     params(
         ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
-        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
     ),
     request_body(
@@ -396,7 +400,7 @@ pub(crate) async fn check_node(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` is named by its place, such as `regex[1].pattern`, and an entry of `source`, `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
@@ -426,7 +430,7 @@ pub(crate) async fn check_blocking(
     tag = "configuration",
     params(
         ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the save takes it. A check against a tag that does not run is refused with 409, as its save is"),
-        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
     ),
     request_body(
@@ -442,7 +446,7 @@ pub(crate) async fn check_blocking(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`, with its file, setting and line, as the save refuses it. A group naming a source that `blocking.toml` does not define names the group, such as `group.kids.sources`. A group gone that a `[[regex]]` rule names names the rule in `blocking.toml`, such as `regex[0].groups`. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, or reading the credential failed"),
@@ -938,11 +942,12 @@ mod tests {
         assert_eq!(json(&check)["unchanged"], false, "{check}");
     }
 
-    /// Without a key, the repeat of a change that a save refused, the same body against the same
-    /// revision, is the same command, so the check and the save each answer the refusal of the
-    /// ledger: for a setting out of its range, and for a stale `If-Match`.
+    /// Without a key, the repeat of a change that a save refused is judged again, by the check and
+    /// by the save alike, and both give the answer of the change, not `already-refused`: for a
+    /// setting out of its range, for a refusal of the preflight, and for a stale `If-Match`
+    /// (ADR-200, Codex DI-03 and DI-07). Each save of it adds one failed row.
     #[tokio::test]
-    async fn a_keyless_repeat_of_a_refused_save_answers_as_the_save() {
+    async fn the_dry_run_and_the_save_agree_after_a_refusal() {
         let (_dir, _state, router, manager, _hold) = refusing();
         let stale = {
             let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
@@ -955,6 +960,11 @@ mod tests {
             (
                 vec![JSON],
                 r#"{"max_retries": 11}"#,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                vec![JSON],
+                r#"{"max_retries": 7}"#,
                 StatusCode::UNPROCESSABLE_ENTITY,
             ),
             (
@@ -976,16 +986,272 @@ mod tests {
                 seen(&router, &manager).await == before,
                 "the check recorded something"
             );
+            let rows = manager.audit(0, 10_000).unwrap().len();
             let (saved, save) =
                 call(&router, request("PATCH", "/api/server", &headers, body)).await;
-            assert_eq!(checked, StatusCode::CONFLICT, "{check}");
-            assert!(check.contains("already-refused"), "{check}");
+            assert_eq!(checked, first, "{check}");
+            assert!(!check.contains("already-refused"), "{check}");
             assert_eq!(
                 (checked, problem(&check)),
                 (saved, problem(&save)),
                 "{body}"
             );
+            assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows + 1, "{body}");
         }
+    }
+
+    /// The history as (revision, state, command), newest first.
+    async fn history(router: &axum::Router) -> Vec<(u64, String, String)> {
+        let (status, body) = call(router, request("GET", "/api/revisions", &[], "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        json(&body)
+            .as_array()
+            .unwrap_or_else(|| panic!("no revisions: {body}"))
+            .iter()
+            .map(|row| {
+                (
+                    row["revision"].as_u64().unwrap(),
+                    row["state"].as_str().unwrap().to_owned(),
+                    row["command"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// A change sent with no key that the machine refused lands when it is sent again once the
+    /// machine takes it, as a new attempt of the same identifier. Before ADR-200 it answered
+    /// `409 already-refused` with the old reason for as long as the revision ran.
+    #[tokio::test]
+    async fn a_keyless_change_refused_by_the_machine_lands_once_the_machine_takes_it() {
+        let (_dir, _state, router, manager, hold) = refusing();
+        let send = || request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 7}"#);
+        let (status, refused) = call(&router, send()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert!(
+            refused.contains("certificate file does not read"),
+            "{refused}"
+        );
+
+        hold.refusing.store(false, SeqCst);
+        let (status, landed) = call(&router, send()).await;
+        assert_eq!(status, StatusCode::OK, "{landed}");
+        let landed = json(&landed);
+        assert_eq!(landed["revision"], 3, "{landed}");
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
+        let rows = history(&router).await;
+        assert_eq!(rows[0].0, 3, "{rows:?}");
+        assert_eq!(rows[0].1, "activated", "{rows:?}");
+        assert_eq!((rows[1].0, rows[1].1.as_str()), (2, "failed"), "{rows:?}");
+        assert_eq!(rows[0].2, format!("{}#3", rows[1].2), "{rows:?}");
+        assert_eq!(landed["command"], rows[0].2.as_str(), "{landed}");
+    }
+
+    /// A keyless change with `If-Match` that landed answers its first answer to a retry with the
+    /// same tag, after a refusal of another change and another revision too. Codex DI-02 found a
+    /// name that moved with the refusals of other changes turning that retry into a conflict.
+    #[tokio::test]
+    async fn a_keyless_if_match_retry_replays_after_a_refusal() {
+        let (_dir, _state, router, manager, _hold) = refusing();
+        let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+        let guarded = [JSON, ("if-match", tag.as_str())];
+        let send = || request("PATCH", "/api/server", &guarded, r#"{"max_retries": 4}"#);
+        let (status, first) = call(&router, send()).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+
+        let (status, refused) = call(
+            &router,
+            request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 7}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        let (status, other) = call(
+            &router,
+            request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 5}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{other}");
+        let before = history(&router).await;
+
+        let (status, again) = call(&router, send()).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        let (first, again) = (json(&first), json(&again));
+        assert_eq!(again["revision"], first["revision"], "{again}");
+        assert_eq!(again["command"], first["command"], "{again}");
+        assert_eq!(history(&router).await, before, "the retry recorded a row");
+    }
+
+    /// A stale `If-Match` without a key is judged each time it is sent, before and after a
+    /// refusal of another change: `409 stale-revision` each time, with a row each time. Codex
+    /// DI-07.
+    #[tokio::test]
+    async fn a_repeated_stale_if_match_is_judged_each_time() {
+        let (_dir, _state, router, manager, _hold) = refusing();
+        let tag = crate::entity_tag::tag_of_for_tests(&manager, 1);
+        let (status, _) = call(
+            &router,
+            request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 4}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let stale = [JSON, ("if-match", tag.as_str())];
+        let send = || request("PATCH", "/api/server", &stale, r#"{"max_retries": 5}"#);
+        for round in 0..3 {
+            if round == 2 {
+                let (status, _) = call(
+                    &router,
+                    request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 7}"#),
+                )
+                .await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            }
+            let rows = manager.audit(0, 10_000).unwrap().len();
+            let (status, answer) = call(&router, send()).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{round}: {answer}");
+            assert_eq!(
+                json(&answer)["type"],
+                "/problems/stale-revision",
+                "{answer}"
+            );
+            assert_eq!(manager.audit(0, 10_000).unwrap().len(), rows + 1, "{round}");
+        }
+    }
+
+    /// Wait, without sleeping, until `taken` places among the changes are taken: a request takes
+    /// its place after it has named its command.
+    async fn places_taken(state: &crate::ApiState, taken: usize) {
+        for _ in 0..1_000_000 {
+            if crate::WRITING_AT_ONCE - state.writing.available_permits() >= taken {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("{taken} places were never taken");
+    }
+
+    /// A keyless rollback whose answer is lost joins the first when it is sent again while the
+    /// first holds the write path, and makes one revision. Codex DI-01. A retry sent after the
+    /// rollback landed names another command, because the revision that runs is in its name, and
+    /// it makes a second rollback, as before ADR-200: a later task gives the command line a key
+    /// for it.
+    #[tokio::test]
+    async fn a_lost_keyless_rollback_answer_joins_the_first() {
+        let (_dir, state, router, manager, hold) = refusing();
+        let _release = Release(Arc::clone(&hold));
+        let (status, _) = call(
+            &router,
+            request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 4}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let entered = hold.entered.load(SeqCst);
+        hold.held.store(true, SeqCst);
+        let rollback = || {
+            let router = router.clone();
+            tokio::spawn(async move {
+                call(
+                    &router,
+                    request("POST", "/api/revisions/1/rollback", &[], ""),
+                )
+                .await
+            })
+        };
+        let first = rollback();
+        places_taken(&state, 1).await;
+        while hold.entered.load(SeqCst) == entered {
+            tokio::task::yield_now().await;
+        }
+        let second = rollback();
+        places_taken(&state, 2).await;
+        hold.held.store(false, SeqCst);
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+        assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+        let (first, second) = (json(&first.1), json(&second.1));
+        assert_eq!(first["revision"], 3, "{first}");
+        assert_eq!(second["revision"], first["revision"], "{second}");
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
+        assert_eq!(history(&router).await.len(), 3, "a second rollback");
+    }
+
+    /// Two identical keyless changes sent at once while the machine refuses them: the second waits
+    /// behind the first, finds it refused and is judged again, so each is refused on its own with
+    /// `422` and leaves a failed row. Review DI-A05 found the docs saying the second joins the
+    /// first.
+    #[tokio::test]
+    async fn a_keyless_retry_behind_a_refusal_is_judged_again() {
+        let (_dir, state, router, manager, hold) = refusing();
+        let _release = Release(Arc::clone(&hold));
+        let patch = || {
+            let router = router.clone();
+            tokio::spawn(async move {
+                call(
+                    &router,
+                    request("PATCH", "/api/server", &[JSON], r#"{"max_retries": 7}"#),
+                )
+                .await
+            })
+        };
+        let before = history(&router).await.len();
+        hold.held.store(true, SeqCst);
+        let (one, two) = (patch(), patch());
+        places_taken(&state, 2).await;
+        hold.held.store(false, SeqCst);
+        let (one, two) = (one.await.unwrap(), two.await.unwrap());
+        assert_eq!(one.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", one.1);
+        assert_eq!(two.0, StatusCode::UNPROCESSABLE_ENTITY, "{}", two.1);
+        let rows = history(&router).await;
+        assert_eq!(rows.len(), before + 2, "{rows:?}");
+        assert!(rows[..2].iter().all(|row| row.1 == "failed"), "{rows:?}");
+        assert_eq!(
+            rows[0].2,
+            format!("{}#{}", rows[1].2, rows[0].0),
+            "{rows:?}"
+        );
+        assert_eq!(manager.generations().current().unwrap(), Some(1));
+    }
+
+    /// Two keyless writers at once, one refused by the machine, land and refuse on their own. Two
+    /// identical resends of the refused one then make one attempt that lands, and the other joins
+    /// it or finds it running. Codex DI-04.
+    #[tokio::test]
+    async fn two_keyless_writers_with_one_refused() {
+        let (_dir, state, router, manager, hold) = refusing();
+        let _release = Release(Arc::clone(&hold));
+        let patch = |body: &'static str| {
+            let router = router.clone();
+            tokio::spawn(async move {
+                call(&router, request("PATCH", "/api/server", &[JSON], body)).await
+            })
+        };
+        hold.held.store(true, SeqCst);
+        let refused = patch(r#"{"max_retries": 7}"#);
+        let other = patch(r#"{"max_retries": 3}"#);
+        places_taken(&state, 2).await;
+        hold.held.store(false, SeqCst);
+        assert_eq!(refused.await.unwrap().0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(other.await.unwrap().0, StatusCode::OK);
+
+        hold.refusing.store(false, SeqCst);
+        let before = manager.audit(0, 10_000).unwrap().len();
+        hold.held.store(true, SeqCst);
+        let one = patch(r#"{"max_retries": 7}"#);
+        let two = patch(r#"{"max_retries": 7}"#);
+        places_taken(&state, 2).await;
+        hold.held.store(false, SeqCst);
+        let (one, two) = (one.await.unwrap(), two.await.unwrap());
+        assert_eq!(
+            (one.0, two.0),
+            (StatusCode::OK, StatusCode::OK),
+            "{} {}",
+            one.1,
+            two.1
+        );
+        assert_eq!(json(&one.1)["revision"], json(&two.1)["revision"]);
+        assert_eq!(
+            manager.audit(0, 10_000).unwrap().len(),
+            before + 1,
+            "two attempts"
+        );
     }
 
     /// A refusal that the try of the save can change carries `"results_owed": true`, and one that

@@ -145,6 +145,19 @@ A again is three: the third one is written against a different revision from the
 first. Deriving it from revision zero instead made the third change look like a
 repeat of the first, and it silently did not happen. Found by review.
 
+Without the header, a repeat of a change that was refused is judged again (ADR-200). The refusal
+can have come from the machine rather than the change: a port in use, a certificate file not there
+yet, a stop of the server between the record and the stage. The identifier stays the same, and the
+ledger records the new attempt as `<identifier>#<revision>`. A repeat of a change that landed gets
+its first answer while its identifier is the same: with `If-Match`, whatever ran or was refused
+since. So with `If-Match`, a retry after a lost answer never applies twice. Without a key and
+without `If-Match`, the identifier holds the revision that runs, which a change that landed moved,
+so a retry after a landing is a new change: a change that writes what runs already says so, and a
+rollback makes a revision again. A key makes every retry exact. A repeat that waits behind an
+attempt sees how it settled: it gets the answer of one that landed, and it is judged again behind
+one that was refused. Each resend of a refused change adds one failed row, and only a client's
+own send makes one.
+
 The record change of `POST /api/zones/{id}/records` departs from both rules (ADR-095). It needs a
 key on every request. The caller and the key name the command, so a second body under one key is
 `422 key-reused`, and a repeat gets the first answer.
@@ -222,8 +235,10 @@ made a change.
 
 ### A replay of a refused change says it was refused
 
-A retry of a command the server already refused answers 409 with the reason from
-the audit row. Not the status the first attempt got: the row records why a command
+A retry with the same `Idempotency-Key` of a command the server already refused answers 409 with
+the reason from the audit row. Without a key, the retry is judged again instead (ADR-200), and it
+gets the status of its own answer: `422`, `409 stale-revision` for a stale `If-Match`, or the
+revision where it lands. Not the status the first attempt got: the row records why a command
 failed, and not which status somebody was given. Answering 422 here instead is right for the
 common case, a setting the server cannot use. It is wrong for a stale revision and
 for a storage failure. Review argued both ways, and this
@@ -507,6 +522,10 @@ history must not delay a configuration change.
 - **A, then B, then A again applies three times.** Without a key and without
   `If-Match`, the same change twice applies twice, and with `If-Match` the retry
   gets the first attempt's answer.
+- **A change without a key that was refused is judged again when it is sent again**, and lands
+  once the cause is gone. A change without a key that landed answers its first answer to a retry,
+  with `If-Match` after a refusal of another change too. Two identical sends behind a refusal are
+  each judged, and each refused one adds a row.
 - **A read of the configuration carries the revision and its record as an `ETag`**, and that
   value is accepted in `If-Match`.
 - **A refusal reaches `/health`** as the last failure, and does not move the

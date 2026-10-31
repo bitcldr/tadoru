@@ -333,8 +333,9 @@ async fn a_file_that_blocking_cannot_take_is_refused() {
         ),
     ];
     for (body, setting) in &cases {
-        // The same body again with no key, under another content type, is the same change, so
-        // it replays as refused: the content type is not part of the change.
+        // The same body again with no key, under another content type, is the same change, and a
+        // refused change without a key is judged again, so it is refused for the same reason: the
+        // content type is not part of the change (ADR-200).
         for (content, again) in [(None, false), (Some("application/json"), true)] {
             let headers: Vec<(&str, &str)> = content
                 .map(|kind| ("content-type", kind))
@@ -342,7 +343,8 @@ async fn a_file_that_blocking_cannot_take_is_refused() {
                 .collect();
             let answer = call(&socket, put(&headers, body, true)).await;
             if again {
-                assert_eq!(refusal(&answer).1, "/problems/already-refused", "{body}");
+                assert_eq!(refusal(&answer).2.as_deref(), *setting, "{body}");
+                assert_ne!(refusal(&answer).1, "/problems/already-refused", "{body}");
                 assert_eq!(text(&manager).as_deref(), Some(FILE), "{body}");
                 assert_eq!(running(&manager), before, "{body}");
                 continue;
