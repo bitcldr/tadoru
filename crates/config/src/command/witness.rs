@@ -29,7 +29,7 @@ mod generation;
 mod serial_move;
 
 use gate::{Wait, WaitKind};
-pub(super) use generation::GenerationGate;
+pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use serial_move::MoveOutcome;
 
 /// The reason of a stop for a row past the bound.

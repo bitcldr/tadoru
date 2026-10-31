@@ -713,7 +713,7 @@ hold.
 | A hand edit, `tadoru config edit` or `apply`    | A generation       | The serial that the operator wrote, with a warning where the records change and the serial stays | Judged. A move rewrites the SOA line of the staged `records.zone` |
 | `PATCH /api/zones/{id}`, `POST /api/zones`, an import | A generation | The serial of the text, or `serial.next(0, now)` for a new zone | Judged, and moved in the staged text           |
 | `tadoru zone thaw`, with or without `--serial-bump` | A generation    | Against the serial of the freeze                            | Against the row, in one step from the frozen head ("The thaw") |
-| A rollback (`command/rollback.rs`)               | A generation       | Past the serials of the live zone, the running files and the journal, case A | The row joins those served serials, case B closes, and each of the four cases that kept a serial becomes a stop |
+| A rollback (`command/rollback.rs`)               | A generation       | Past the serials of the live zone, the running files and the journal, case A | The row joins the serials that the apex put back serves under any id, and each of the three cases that cannot choose a serial becomes a stop (ADR-304). Case B closes in part: an update of a zone deleted since waits for task 11, and a restore for task 17 |
 | A checkpoint, quiet or by hand                   | A generation       | None: the file takes the head                               | `Same`, and no row is written                       |
 | The revision of a restore                        | A generation, offline | The serials of the archive                               | Judged against the merged witness, and moved in its text |
 | `tadoru zone journal cut` and `remake`           | The journal, offline | Back to the cut, or to the files                         | Nothing offline. The next start judges, and moves, or stops ("The freeze") |
@@ -1025,7 +1025,7 @@ the health report names with the way out.
 | `witness`, frozen     | A frozen zone behind its row                                | `tadoru zone thaw --serial-bump`                |
 | `witness`, owed       | The zone owes a result of a change of records (ADR-095, ADR-170) | It lifts as the result settles, through the serve gate |
 | `witness`, journal    | The journal does not take the transaction                   | The way out of the journal (ADR-079)             |
-| `witness`, rollback   | A rollback or a restore cannot move a serial. The text passes a bound, or the apex of the running revision differs. Or no served serial is ahead of the others, or the next serial is not ahead of each one (SWA-14) | A hand edit of the serial |
+| `witness`, rollback   | A rollback or a restore cannot move a serial. The text cannot take it, or passes a bound. Or no served serial is ahead of the others, or the next serial is not ahead of each one (SWA-14). A zone whose apex changed counts from the row of the apex put back, and does not stop (ADR-304) | A restart, whose start judges the zone against the row alone. A hand edit of the serial before the restart |
 
 A generation that is not a rollback or a restore is refused where its move cannot be made: a hand
 edit that `$INCLUDE` splits, or whose text with the moved serial passes a bound. The refusal names
@@ -1952,13 +1952,25 @@ sees. Its line says so with "(ADR-194)".
         again: that journal proves the id of the zone, not which zone of that id wrote it, so its
         head can belong to another apex (R-W102-001). The test of a kept journal holds that limit:
         with the row behind the update, the rollback serves the serial that it puts back.
-- [ ] 10c. `config`: a rollback that cannot choose a serial stops its zone.
+- [x] 10c. `config`: a rollback that cannot choose a serial stops its zone.
       - No serial ahead of the others, a next serial not ahead of each, and a text that cannot take
         the serial stop the zone until the process ends, with a reason that names the restart. A
         stronger stop wins: a stop of the witness, a candidate at the bound, the frozen bound and a
         stop that the process holds (W10-003).
       - Tests: each case through the dry and the saved snapshot, and the precedence of each
         stronger stop.
+      - What it built. `rollback_serials` gives each stop beside the notes, and `NextSet` carries
+        it as `put_back_stops` into `judge` and `judge_generation`. The gate judges such a zone
+        where it waits for a move. A wait `Frozen`, `Owed` or `Failed` keeps its own reason and way
+        out, which a restart does not change (R-W10-004). A zone that another stop of the process, a fenced row, a row past the
+        bound, a frozen bound or a judgment of `Stop` holds keeps that stop, and only else does
+        the rollback's stop go in. `hold_generation_gate` never writes over a stop that the
+        process holds. The texts of a text that cannot take its serial are one helper,
+        `unmoved_why`, which the refusal of an edit and the stop of a rollback share. The tests
+        build a serial that the apex holds and never served with a zone turned off at it, which
+        counts as the stopped zone of phase 09 does. So each stop is the stop of fail closed that
+        the plan accepted (D9). The restart advice goes into the two new reasons alone: a restart
+        does not lift the frozen bound, and the stops of task 9d keep their words.
 - [ ] 10d. `config`: a thaw judges against the row and moves in its one frame.
       - The target from `Witnessed::thaw_to` before the record of the thaw. A plain thaw that needs
         a move is refused with the bump and its serial, and `--serial-bump` moves with no record

@@ -5,7 +5,7 @@ use super::*;
 
 /// The files of a zone `id` at `apex` with serial `serial`, and the host `ns` at
 /// `192.0.2.<host>`, as one batch that makes it.
-fn zone_files(id: &str, apex: &str, serial: u32, host: u8) -> Payload {
+pub(super) fn zone_files(id: &str, apex: &str, serial: u32, host: u8) -> Payload {
     let file = |name: &str, content: String| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
         content,
@@ -1392,7 +1392,7 @@ fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
 
 /// Write a journal of zone `id` under the state root of `dir` that ends in a freeze at `serial`,
 /// as a zone deleted while frozen leaves it, with no row of the ledger.
-fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32) {
+pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32) {
     let zones = state_root(dir).join(crate::zones::DIR).join(id);
     std::fs::create_dir_all(&zones).unwrap();
     let mut bytes = Vec::new();

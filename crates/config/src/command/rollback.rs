@@ -38,6 +38,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::ConfigManager;
+use super::witness::{Unmovable, unmoved_why};
 use crate::generation::{ConfigGeneration, FileSet};
 use crate::zones::Rewritten;
 
@@ -112,17 +113,19 @@ impl SerialNote {
 impl ConfigManager {
     /// `files`, the file set of the revision that a rollback puts back over the running revision
     /// `current`, with the serial of each zone moved forward from the serials that it serves now,
-    /// by its scheme, at the time `now`, and what to log of the serials.
+    /// by its scheme, at the time `now`, what to log of the serials, and, where the process holds
+    /// the serial witness, each zone that the rollback stops with the reason, because no serial
+    /// can be chosen or its text cannot take it.
     pub(super) fn rollback_serials(
         &self,
         mut files: FileSet,
         current: Option<u64>,
         now: i64,
-    ) -> (FileSet, Vec<SerialNote>) {
+    ) -> (FileSet, Vec<SerialNote>, Vec<(zone::ZoneId, String)>) {
         let root = &self.roots.config.path;
         // A set whose `server.toml` does not read is the check of the set's to refuse.
         let (Some(running), Some(defaults)) = (current, scheme_of(root, &files)) else {
-            return (files, Vec::new());
+            return (files, Vec::new(), Vec::new());
         };
         let record = self.recorded_generation(running).ok().flatten();
         let snapshot = self.live.as_ref().map(|live| live.snapshot());
@@ -139,6 +142,7 @@ impl ConfigManager {
             })
             .collect();
         let mut notes = Vec::new();
+        let mut stops = Vec::new();
         let mut moved = Vec::new();
         let mut bounds = Bounds::of(&files);
         // The apex of each zone of the running revision, read once where the process holds the
@@ -157,7 +161,9 @@ impl ConfigManager {
             // With the serial witness, the rollback counts from the row of the apex that it puts
             // back, and from what every zone serves at that apex now, whatever its id (ADR-304,
             // W10-001). With none, from what this zone serves now (case A of phase 09).
-            let (serials, decided) = match self.witness_row_serials(target.apex()) {
+            let row = self.witness_row_serials(target.apex());
+            let witnessed = row.is_some();
+            let (serials, decided) = match row {
                 Some(row) => {
                     let running = running_apexes.get_or_insert_with(|| {
                         record
@@ -225,29 +231,46 @@ impl ConfigManager {
             };
             match decided {
                 Step::Keep => {}
+                // With the witness, a rollback that cannot choose a serial stops its zone, which a
+                // restart lifts: the start judges the zone against the row alone (ADR-194
+                // Decision 7). With none, it warns, as phase 09 did.
+                Step::NoOrder if witnessed => stops.push((
+                    id.clone(),
+                    no_order_reason(&id, target.apex(), restored, &serials),
+                )),
                 Step::NoOrder => notes.push(SerialNote::NoOrder {
                     zone: id,
                     serial: restored,
                     served: serials,
                 }),
-                Step::Move(next) => match moved_text(root, &id, &parts, next).filter(|moved| {
-                    let (Rewritten::Kept(text) | Rewritten::Whole(text)) = moved;
-                    bounds.take(&records_of(&id), text, &files)
-                }) {
-                    Some(Rewritten::Kept(text)) => moved.push((id, text)),
-                    Some(Rewritten::Whole(text)) => {
-                        notes.push(SerialNote::Whole {
-                            zone: id.clone(),
-                            serial: next,
+                Step::Move(next) => {
+                    let text = moved_text(root, &id, &parts, next)
+                        .ok_or(Unmovable::InPlace)
+                        .and_then(|moved| {
+                            let (Rewritten::Kept(text) | Rewritten::Whole(text)) = &moved;
+                            bounds.take(&records_of(&id), text, &files)?;
+                            Ok(moved)
                         });
-                        moved.push((id, text));
+                    match text {
+                        Ok(Rewritten::Kept(text)) => moved.push((id, text)),
+                        Ok(Rewritten::Whole(text)) => {
+                            notes.push(SerialNote::Whole {
+                                zone: id.clone(),
+                                serial: next,
+                            });
+                            moved.push((id, text));
+                        }
+                        Err(why) if witnessed => stops.push((
+                            id.clone(),
+                            unwritten_reason(&id, target.apex(), restored, why, next),
+                        )),
+                        Err(_) => notes.push(SerialNote::Unwritten {
+                            zone: id,
+                            serial: restored,
+                            next,
+                        }),
                     }
-                    None => notes.push(SerialNote::Unwritten {
-                        zone: id,
-                        serial: restored,
-                        next,
-                    }),
-                },
+                }
             }
         }
         for (id, text) in moved {
@@ -255,7 +278,7 @@ impl ConfigManager {
             let scope = super::scope_of(&path);
             files.insert(path, (text.into_bytes(), scope));
         }
-        (files, notes)
+        (files, notes, stops)
     }
 
     /// Zone `id` at the files of the running revision that `record` holds, each file read as the
@@ -483,7 +506,7 @@ fn records_of(id: &zone::ZoneId) -> std::path::PathBuf {
 #[cfg(test)]
 thread_local! {
     /// The bounds of one file and of the set on this thread, where a test lowers them.
-    static LOWERED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+    pub(in crate::command) static LOWERED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 /// The size of a file set as a rollback moves serials in it, held to the bounds that the check of
@@ -502,8 +525,9 @@ impl Bounds {
     }
 
     /// Whether `text` in place of the file at `path` of `files` fits one file and the set, as
-    /// counted so far. Where it does, the set counts it.
-    fn take(&mut self, path: &Path, text: &str, files: &FileSet) -> bool {
+    /// counted so far. Where it does, the set counts it. Where it does not, the bound that it
+    /// passes.
+    fn take(&mut self, path: &Path, text: &str, files: &FileSet) -> Result<(), Unmovable> {
         let length = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
         let old = files.get(path).map_or(0, |(bytes, _)| length(bytes.len()));
         let (file, set) = (crate::max_bytes_of(path), super::MAX_TOTAL_BYTES);
@@ -513,11 +537,14 @@ impl Bounds {
             .total
             .saturating_sub(old)
             .saturating_add(length(text.len()));
-        let fits = length(text.len()) <= file && total <= set;
-        if fits {
-            self.total = total;
+        if length(text.len()) > file {
+            return Err(Unmovable::File(file));
         }
-        fits
+        if total > set {
+            return Err(Unmovable::Set(set));
+        }
+        self.total = total;
+        Ok(())
     }
 }
 
@@ -566,6 +593,43 @@ fn step(
         true => Step::Move(serial),
         false => Step::NoOrder,
     }
+}
+
+/// What a restart does for a zone that a rollback stops, for the way out of each stop.
+const RESTART: &str = "A restart lifts the stop: its start judges the zone against the serial \
+                       witness alone, and moves its serial past it";
+
+/// The reason of the stop of zone `id` at `apex`, put back at serial `restored`, where no serial is
+/// ahead of each of `served`, the serials that the apex served or holds now, row included.
+fn no_order_reason(
+    id: &zone::ZoneId,
+    apex: &dns_proto::Name<'_>,
+    restored: u32,
+    served: &[u32],
+) -> String {
+    format!(
+        "{}: the rollback puts zone {id} back at serial {restored}, and no serial is ahead of \
+         every serial that {apex} served or holds now ({served:?}) by RFC 1982, so the zone \
+         serves nothing. {RESTART}",
+        super::witness::STOP_WAITS
+    )
+}
+
+/// The reason of the stop of zone `id` at `apex`, put back at serial `restored`, whose text cannot
+/// take the serial `next`, for `why`.
+fn unwritten_reason(
+    id: &zone::ZoneId,
+    apex: &dns_proto::Name<'_>,
+    restored: u32,
+    why: Unmovable,
+    next: u32,
+) -> String {
+    format!(
+        "{}: the rollback puts zone {id} back at serial {restored}, behind a serial that {apex} \
+         served or holds now, and {}, then restart the server. {RESTART}",
+        super::witness::STOP_WAITS,
+        unmoved_why(why, next)
+    )
 }
 
 /// [`step`] where the serial witness holds the row `row`, the last serial of the apex put back,
@@ -978,7 +1042,7 @@ mod tests {
         // An export past the bound of one file is not written, and the serial stays. Review found
         // the export of a zone that its includes split taking the set past its bounds.
         let current = manager.generations.current().unwrap();
-        let (moved, _) = manager.rollback_serials(manager.files_of(made).unwrap(), current, 300);
+        let (moved, ..) = manager.rollback_serials(manager.files_of(made).unwrap(), current, 300);
         let export = u64::try_from(moved[&zone_file("records.zone")].0.len()).unwrap();
         super::LOWERED.with(|lowered| lowered.set(Some((export - 1, u64::MAX))));
         let notes = notes_of(&manager, made, 300);
