@@ -183,7 +183,10 @@ so, and how to point `SQLITE_TMPDIR` at a disk.
 `tadoru restore` opens a query log in the archive, so a log of an older build is copied there,
 on the staged copy in the temporary directory of the restore (`TMPDIR`). So the room it measures is
 the room of that directory. A `NoRoom` there names the directory, and says that the restored server
-upgrades the log at its start, rather than that the file cannot be read.
+upgrades the log at its start, rather than that the file cannot be read. After the open, the
+restore folds the write-ahead log of the staged copy into its file. Where frames stay, it refuses,
+because the install copies the main file alone and a file without its frames mixes two versions.
+Found by review.
 
 #### After the copy
 
@@ -639,6 +642,8 @@ what it adds too.
 - [x] The check of the room that the fold of migration 11 needs, and its `NoRoom`.
 - [x] `client_group` in `api`: filled by `row_for` and by the row of a dynamic update, and
       `Query::client_group`.
+- [x] The restore folds the write-ahead log of the staged query log into its file, and refuses
+      where frames stay, because the install copies the main file alone. Found by review.
 - [ ] The note of a restore tells an upgrade that fails in the staging folder from an archive that
       this build cannot read, with restores of archives at versions 9 and 10.
 - [ ] The filters in `state`: the fragments, the bounded walk over the three indexes, and the check

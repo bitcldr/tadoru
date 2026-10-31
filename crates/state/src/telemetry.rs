@@ -39,6 +39,36 @@ mod room;
 #[cfg(test)]
 mod start_tests;
 
+/// Writes a query log of an older build under `state_root`: the schema of `version` (9 or 10)
+/// and `rows` rows with a name in mixed case. For the tests of what a restore says of an
+/// archive's query log, which cannot reach the migrations.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[allow(
+    clippy::expect_used,
+    clippy::missing_panics_doc,
+    reason = "a fixture of the tests, which fail loudly"
+)]
+pub fn write_old_log(state_root: &Path, version: usize, rows: i64) {
+    let connection = crate::open::open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..version],
+    )
+    .expect("the older schema opens");
+    let key = if version < 10 { "rowid" } else { "id" };
+    for id in 1..=rows {
+        connection
+            .execute(
+                &format!(
+                    "INSERT INTO queries ({key}, at, name, qtype, rcode, answers, elapsed_us, source)
+                     VALUES (?1, ?2, ?3, 1, 0, 1, 10, 'forwarded')"
+                ),
+                params![id, 3_600 + id, format!("Host-{id:06}.Example.")],
+            )
+            .expect("a row of the older schema writes");
+    }
+}
+
 /// Outside the tests, and outside the feature `test-support` in a build with debug assertions, a
 /// gate does nothing.
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
@@ -2531,6 +2561,68 @@ fn wal_bytes(path: &Path) -> u64 {
     let mut beside = path.as_os_str().to_os_string();
     beside.push("-wal");
     std::fs::metadata(std::path::Path::new(&beside)).map_or(0, |metadata| metadata.len())
+}
+
+/// Folds the write-ahead log of the query log in a staged state root into its file, and requires
+/// that none of it is left.
+///
+/// A restore installs the main file alone and deletes the `-wal` and `-shm` beside the target, so
+/// frames left in the staged log would be lost and the file would mix versions. The probe that
+/// opens the staged log can leave frames: a checkpoint that failed on a full disk, a step that
+/// committed before a later one failed, a reader. Where frames remain after the checkpoint, this
+/// refuses and the restore installs nothing. A `-shm` that stays is harmless, because the install
+/// drops it. A log with no `-wal`, or an empty one, has nothing to fold: the file is not opened,
+/// so one that cannot be opened keeps the note of the probe. A `-wal` whose size cannot be read is
+/// an error, not an empty one.
+pub fn settle(state_root: &Path) -> Result<(), StoreError> {
+    let path = state_root.join(FILE);
+    if wal_len(&path)? == 0 {
+        return Ok(());
+    }
+    {
+        let connection =
+            Connection::open_with_flags(crate::open::resolved(&path)?, crate::open::flags())
+                .map_err(|error| StoreError::unopenable(&path, &error))?;
+        room::checkpoint_now(&connection, &path);
+    }
+    match wal_len(&path)? {
+        0 => Ok(()),
+        left => Err(StoreError::Failed {
+            operation: "settling the staged query log",
+            problem: format!(
+                "{left} bytes of its write-ahead log could not be folded into the file"
+            ),
+        }),
+    }
+}
+
+/// The size of the `-wal` beside `path`: 0 where there is none, an error where it cannot be read.
+fn wal_len(path: &Path) -> Result<u64, StoreError> {
+    let mut beside = path.as_os_str().to_os_string();
+    beside.push("-wal");
+    match std::fs::metadata(Path::new(&beside)) {
+        Ok(metadata) => Ok(metadata.len()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(StoreError::failed(
+            "reading the staged query log's -wal",
+            &error,
+        )),
+    }
+}
+
+/// Holds a read of the older log under `state_root`, so the checkpoint of a later open cannot cut
+/// its write-ahead log. For the tests of a restore that finds frames left in the staged log.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[allow(
+    clippy::expect_used,
+    reason = "a fixture of the tests, which fail loudly"
+)]
+pub fn hold_read(state_root: &Path) -> Connection {
+    let connection = Connection::open(state_root.join(FILE)).expect("the log opens");
+    connection
+        .execute_batch("BEGIN; SELECT count(*) FROM queries;")
+        .expect("the read begins");
+    connection
 }
 
 /// Whether the file is mostly free pages, so a rewrite would give real space
