@@ -5,8 +5,9 @@
 //! four bytes of each input therefore choose the type and the range, and the
 //! rest is the message.
 //!
-//! Checks that parsing never panics for any combination, and that a payload we
-//! wrote ourselves parses back to an equal value.
+//! Checks that parsing never panics for any combination, that a payload we
+//! wrote ourselves parses back to an equal value, and that `RData::wire_len`
+//! is the length of what the writer writes.
 
 #![no_main]
 
@@ -45,6 +46,11 @@ fuzz_target!(|data: &[u8]| {
     // compressed name, so the length may differ from the declared range.
     let mut written = Vec::new();
     rdata.write(&mut written);
+    assert_eq!(
+        rdata.wire_len(),
+        written.len(),
+        "the length in full is the length the writer writes"
+    );
 
     let reparsed = RData::parse(&written, rtype, 0..written.len())
         .expect("a payload we wrote ourselves must parse");

@@ -1022,6 +1022,46 @@ impl<'a> RData<'a> {
         self.write_compressed(out, &mut NameOffsets::disabled());
     }
 
+    /// The octets that [`RData::write`] appends: the payload with every name in full. A pointer
+    /// can make the payload shorter in a message, never longer, so a writer can bound a record by
+    /// this before it copies a byte of it (`12-zone-replication/02-axfr.md`).
+    pub fn wire_len(&self) -> usize {
+        match self {
+            Self::A(_) => 4,
+            Self::Aaaa(_) => 16,
+            Self::Ns(name) | Self::Cname(name) | Self::Ptr(name) | Self::Dname(name) => {
+                name.wire_len()
+            }
+            // The two names, then five numbers of four octets.
+            Self::Soa(soa) => soa.mname.wire_len() + soa.rname.wire_len() + 20,
+            Self::Mx { exchange, .. } => 2 + exchange.wire_len(),
+            Self::Txt(txt) => txt.as_bytes().len(),
+            Self::MailName(mail) => mail.name.wire_len(),
+            Self::Minfo { rmailbx, emailbx } => rmailbx.wire_len() + emailbx.wire_len(),
+            Self::Srv { target, .. } => 6 + target.wire_len(),
+            Self::Dnskey(key) => key.wire_len(),
+            Self::Rrsig(sig) => sig.wire_len(),
+            Self::Ds(ds) => ds.wire_len(),
+            Self::Nsec(nsec) => {
+                nsec.next_domain_name.wire_len() + nsec.type_bit_maps.as_bytes().len()
+            }
+            Self::Nsec3(nsec3) => nsec3.wire_len(),
+            Self::Nsec3Param(param) => param.wire_len(),
+            Self::Dhcid(dhcid) => dhcid.data().len(),
+            // Each string after its length byte.
+            Self::Hinfo(hinfo) => 2 + hinfo.cpu().len() + hinfo.os().len(),
+            Self::Rp(rp) => rp.mailbox.wire_len() + rp.text.wire_len(),
+            Self::Naptr(naptr) => naptr.wire_len(),
+            Self::Apl(apl) => apl.len(),
+            Self::Caa(caa) => caa.wire_len(),
+            Self::Tlsa(tlsa) => tlsa.wire_len(),
+            Self::Sshfp(sshfp) => sshfp.wire_len(),
+            Self::Svcb(binding) | Self::Https(binding) => binding.wire_len(),
+            Self::Uri(uri) => uri.wire_len(),
+            Self::Unknown(unknown) => unknown.data().len(),
+        }
+    }
+
     /// Append the payload, compressing the names the wire format allows.
     ///
     /// Only the types RFC 1035 defines can hold a compressed name in their
