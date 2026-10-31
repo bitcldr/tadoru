@@ -38,7 +38,12 @@ The server has no 412 answer. A stale `If-Match` gives 409 `stale-revision` on a
 | ------------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------ |
 | `@tanstack/react-query`         | 5.105                 | The cache of queries, `useQuery`, `useMutation`                                                        |
 | `@hey-api/openapi-ts`           | 0.99.0, exact         | The generator. It writes the fetch client into the output, so the console has no client package to run |
-| `@tanstack/eslint-plugin-query` | 5.105                 | Lint rules: a stable query key, no rest spread of a query                                              |
+| `@tanstack/eslint-plugin-query` | 5.105                 | Lint rules: a stable query key, no rest spread of a query, every value of a query function in its key  |
+
+The rule `exhaustive-deps` of the lint plugin holds for the code of the console. A test builds
+its queries around a stub of `fetch` and its own counters, so the rule is off in `tests/`. The
+read of the session takes the `fetch` and the deadline of a test. They do not change what the
+read means, so one comment turns the rule off for that call.
 
 Hey API is not at version 1 yet, and a minor version can change its output. So `package.json`
 pins the exact version, and a change of the version is a task of its own. The devtools of
@@ -249,7 +254,9 @@ A mutation that answers a secret, such as a new token, or that sends a password,
 The page copies the secret into the state of its component and calls `reset()` of the mutation. So
 the secret lives only as long as the dialog that shows it, as now.
 
-`Register` gives every query and every mutation the error type `Problem`. A query function throws
+`Register` gives every query and every mutation the error type `Problem`. It sets
+`defaultError` only, because the console gives no meta to a query or a mutation. The meta of a
+call is `ClientMeta` of the generated client. A query function throws
 the `Problem` of a failed `Result` with `unwrap`, so `query.error` is a `Problem`, and
 `problemMessage` shows it as now.
 
@@ -282,19 +289,36 @@ read lands, as today. It shows no answer from the cache, and this holds for page
 
 ### The end of a session
 
-The session store keeps its generation. A login, a log out, a setup and a 401 that ends the session change it.
-Then the cache must lose every answer of the old session. The order matters.
-A query that a page still watches reads again as soon as the cache drops it. That read goes out
-with no session and gets a 401.
+The session store keeps its generation. A login, a log out, a setup and a 401 that ends the
+session change it. Then the cache must lose every answer of the old session. The order matters.
+A query that a page still watches is reset, and reads again at once. That read goes out with no
+session and gets a 401.
 
 1. The frame moves to the login page first, with `ignoreBlocker: true`. The dashboard and its
    queries unmount.
-2. Then `queryClient.removeQueries()` removes every query except `["session"]`, and
-   `queryClient.getMutationCache().clear()` drops the mutations.
+2. Then `forgetAnswers` of `lib/api/end-session.ts` stops every read in flight with
+   `cancelQueries`, so no answer of the old session lands. It leaves `["session"]` alone.
+3. It removes each query that no component watches, with `removeQueries`.
+4. It resets each query that a component still watches, with `resetQueries`. The old answer goes,
+   and the query reads again at once. The OpenAPI document of `ApiProvider` is such a query. A
+   removed query stays on its observer with no read until its component draws again, so it can
+   stay at "loading". In query-core, a dropped query does not read again by itself. Only a new
+   draw of its component builds a new one.
+5. `queryClient.getMutationCache().clear()` drops the mutations.
 
-After a login, the same step runs before the move to `next`. `tests/lib/api/end-session.test.ts`
+A change in flight still answers after the end of a session, because `clear` does not stop it. So
+each change keeps the generation of the session when it starts: `startChange` of
+`lib/api/keys.ts`, in `onMutate`. `applyActions` does nothing when the generation moved, so the
+answer of an old change never reaches the cache of the next session. Every mutation hook calls `startChange` in
+`onMutate`. The blocking switch of task 5 is the first caller. `applyActions` needs the
+generation, so the type check refuses a hook that does not pass it.
+
+After a login, the same step runs before the move to `next`. After a setup, it runs before the
+move to the login page. `leaveSession` runs the move and then the step. `tests/lib/api/end-session.test.ts`
 mounts a `QueryObserver` of `@tanstack/query-core`, which needs no React. It runs the end of a
-session, and makes sure that no read goes out after it.
+session, and makes sure that a page that unmounts reads nothing after it. A page that stays
+mounted reads once more and ends nothing more, so no loop of 401 answers starts. A watched query
+with a read in flight reaches its answer, and a change that answers late changes no answer.
 
 ### Query keys
 
@@ -357,6 +381,11 @@ whether the key matches exactly or as a prefix:
 | Records of a zone                                   | invalidate `["zones", "one", id]` and `["zones", "list"]` exact, reset `["zones", "records", id]`                                                   |
 | Login, setup, log out                               | "The end of a session"                                                                                                                              |
 
+The rollback comes from the list `families` of `lib/api/keys.ts`. Each family there is plain, a
+family of pages, or kept. The rollback resets each family of pages by its prefix and marks each
+plain family stale by its prefix. So it also marks `["setup"]` stale, and it resets the query log
+`["queries"]`, whose poll merges rows into its first page.
+
 The dry run of a settings file is a mutation too, but it has no action. `tests/lib/api/keys.test.ts`
 holds the table: each change gives its actions and no other, and no change invalidates a family
 of pages.
@@ -393,7 +422,9 @@ of pages.
 - Pages of "Below this name" of the cache. A `useInfiniteQuery` under the key of the name.
 - Polling (ADR-009, ADR-020). `usePolling` and `decide` stay, with their tests. The read step of a
   poll calls `refetchQueries({ queryKey, type: "active" })` for the keys of the page, and waits for
-  them. A query that no page watches is not read. So the 15 seconds still count from the end of
+  them. A query that no page watches is not read. A poll joins a read in flight, such as one of
+  "Read again", with `cancelRefetch: false`, and does not stop it. While the pages move, `usePolling`
+  takes a read function or `{ keys }`. A page that has not moved keeps its read function. So the 15 seconds still count from the end of
   the last read, a hidden tab still stops the poll, and the pause still holds. The queries set no
   `refetchInterval`.
 - The query log (ADR-019). Its first page is a query under `["queries", filters]`. The poll never
@@ -410,11 +441,18 @@ of pages.
   time of the start of the last change, and `takeRead` of `lib/blocking/state.ts` compares the
   start of the read with it. `tests/lib/blocking/state.test.ts` holds a read over the `PUT`, lets the
   `PUT` answer first, and checks that the late read changes nothing.
-- The session (ADR-030). The read at start is `fetchQuery` of `["session"]`, with a deadline of 10
-  seconds. Its answer fills the session store, as now. Login, setup and log out are mutations that
+- The session (ADR-030). The read at start is `queryClient.query` of `["session"]`, with a
+  deadline of 10 seconds. Version 5.105 marks `fetchQuery` as deprecated and names `query` in its
+  place. Its answer fills the session store, as now. The query keeps only the kind of the state of
+  the store, such as `"active"`, so the forgery token stays in the store alone. A second read while
+  one runs joins it. Login, setup and log out are mutations that
   fill or clear the store. The store stays the source of the identity and the forgery token.
-- The contract (ADR-004). `ApiProvider` reads `["openapi"]` with `staleTime: Infinity`. The end of a
-  session removes it, so it reads again after a login.
+- The contract (ADR-004). `ApiProvider` reads `["openapi"]` with `staleTime: Infinity`. It watches
+  the query all the time, so the end of a session resets it, and it reads again. A session can
+  also become active with no login: a reload, or "Try again" after a read of the session that did
+  not reach the server. So `followSession` of `lib/api/openapi.ts` follows the session store. When
+  the session becomes active, it reads the document again, but only when the last read failed or
+  gave nothing. A document that is there is not read again.
 
 ### What stays written by hand
 
@@ -460,7 +498,7 @@ count the generated files.
       setup, OpenAPI, health and info routes to the SDK. Rewrite `tests/lib/api/client.test.ts`.
       Its new cases are broken JSON on a 200 and an abort in the middle of the body.
       Two more are a 204 and a 401 of an old generation. (about 420)
-- [ ] Add the `QueryClient`, its defaults, `Register`, `lib/api/keys.ts` and `afterChange` with its
+- [x] Add the `QueryClient`, its defaults, `Register`, `lib/api/keys.ts` and `afterChange` with its
       test. Add the end of a session with its test, and move the session read, `ApiProvider` and
       the read step of `usePolling` onto queries. (about 400)
 - [ ] Move the blocking switch: its query, its mutation, the cancel and the test of a read held

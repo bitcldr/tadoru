@@ -1,11 +1,14 @@
 // The session routes: read the session back, log in, set up the first
 // administrator, and log out. Tests give their own fetch as the last
 // parameter.
+import type { QueryClient } from "@tanstack/query-core"
+
 import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
 import type { Identity, Role } from "../session/store.ts"
 import { call, type Result } from "./client.ts"
 import * as sdk from "./gen/sdk.gen.ts"
+import { keys } from "./keys.ts"
 import {
   BAD_BODY_PROBLEM_TYPE,
   consoleProblem,
@@ -73,37 +76,54 @@ export function stopSessionCalls(): void {
   sessionCalls.stop()
 }
 
-// The read that runs, so a second call while it runs sends no request.
-let reading: Promise<void> | null = null
-
 // How long the read of the session waits for the server. After that, the
 // dashboard shows the failure and offers to read again, and not a blank page.
 const READ_DEADLINE_MS = 10_000
 
-// GET /api/session, once when the page loads (ADR-030). The cookie outlives
-// the page, so the server knows the session after a reload or in a new tab.
-// The answer fills the store as a login does. A network failure, a read
-// past the deadline and a server error (5xx) make the state "unreachable":
-// the session can still be open, so the login page does not open. Any other
-// refusal, a 401 included, leaves the store empty with the reason "start":
-// the server knows no session for this browser, or is older than the route.
-// A login or setup that starts while the read runs changes the generation,
-// and the answer of the read then changes nothing. With a session in the
-// store, nothing is read.
-export function readSession(send?: typeof fetch, deadline = READ_DEADLINE_MS): Promise<void> {
-  if (session.get() !== null) return Promise.resolve()
-  reading ??= readBack(send, deadline).finally(() => {
-    reading = null
-  })
-  return reading
+// GET /api/session, once when the page loads (ADR-030), as the query
+// ["session"] of the cache. The cookie outlives the page, so the server knows
+// the session after a reload or in a new tab. The answer fills the store as a
+// login does. A network failure, a read past the deadline and a server error
+// (5xx) make the state "unreachable": the session can still be open, so the
+// login page does not open. Any other refusal, a 401 included, leaves the
+// store empty with the reason "start": the server knows no session for this
+// browser, or is older than the route. A login or setup that starts while the
+// read runs changes the generation, and the answer of the read then changes
+// nothing. With a session in the store, nothing is read. A second call while
+// the read runs joins it, so it sends no request. It never throws: a query
+// that the cache cancels changes nothing.
+export async function readSession(
+  client: QueryClient,
+  send?: typeof fetch,
+  deadline = READ_DEADLINE_MS,
+): Promise<void> {
+  if (session.get() !== null) return
+  // send and deadline are the fetch and the deadline of a test. They do not
+  // change what the read means, so they stay out of the key.
+  await client
+    // eslint-disable-next-line @tanstack/query/exhaustive-deps
+    .query({
+      queryKey: keys.session,
+      // The query keeps what the read found, and never the session itself: the
+      // store holds the forgery token.
+      queryFn: async ({ signal }) => {
+        await readBack(send, signal, deadline)
+        return session.state().kind
+      },
+      staleTime: 0,
+    })
+    .catch(() => undefined)
 }
 
-async function readBack(send: typeof fetch | undefined, deadline: number): Promise<void> {
+// The cache gives cancel, the signal of the query. A read that the cache
+// cancelled changes nothing in the store. A read past the deadline is
+// unreachable.
+async function readBack(send: typeof fetch | undefined, cancel: AbortSignal, deadline: number): Promise<void> {
   session.beginRead()
   const generation = session.generation()
-  const signal = AbortSignal.timeout(deadline)
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(deadline)])
   const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send, meta: IGNORE_UNAUTHORIZED }))
-  if (session.generation() !== generation) return
+  if (cancel.aborted || session.generation() !== generation) return
   if (!answer.ok && notReached(answer.problem)) {
     session.unreachable(generation, answer.problem)
     return

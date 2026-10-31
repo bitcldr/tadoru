@@ -128,6 +128,13 @@ export async function call<T>(answer: Promise<Answer<T>>): Promise<Result<T>> {
   return { ok: false, problem: thrown(error) }
 }
 
+// The data of a Result, for a query function. A failed Result throws its Problem, so query.error
+// is that Problem.
+export function unwrap<T>(result: Result<T>): T {
+  if (!result.ok) throw result.problem
+  return result.data
+}
+
 function thrown(error: unknown): Problem {
   const detail = error instanceof Error ? error.message : String(error)
   return consoleProblem(error instanceof SyntaxError ? BAD_BODY_PROBLEM_TYPE : NETWORK_PROBLEM_TYPE, detail)

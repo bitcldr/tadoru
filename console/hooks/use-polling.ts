@@ -1,12 +1,15 @@
 "use client"
 
+import { type QueryKey, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 
+import { refetchActive } from "@/lib/polling/refetch"
 import { createRunner, type Runner, type RunnerRead } from "@/lib/polling/runner"
 import { decide } from "@/lib/polling/scheduler"
 
-// A read of the page. It gets a signal, and stops when the signal aborts.
-export type PollRead = RunnerRead
+// A read of the page. It gets a signal, and stops when the signal aborts. A page that holds its
+// reads in queries gives their keys instead, and each poll reads those that it watches again.
+export type PollRead = RunnerRead | { keys: readonly QueryKey[] }
 
 export type Polling = {
   lastReadAt: number | null
@@ -36,6 +39,7 @@ function isVisible(): boolean {
 // of decide. On unmount, the hook stops the read in flight. The pause is in
 // memory only, so a new mount, such as a new range, resumes the poll.
 export function usePolling(read: PollRead): Polling {
+  const client = useQueryClient()
   const visible = useSyncExternalStore(subscribeVisibility, isVisible, () => false)
   const [paused, setPaused] = useState(false)
   const [reading, setReading] = useState(false)
@@ -43,10 +47,11 @@ export function usePolling(read: PollRead): Polling {
 
   // The read of the last render. The page can give a new function on each
   // render, and a read always uses the newest one.
-  const readRef = useRef(read)
+  const pollRead = typeof read === "function" ? read : refetchActive(client, read.keys)
+  const readRef = useRef(pollRead)
   useEffect(() => {
-    readRef.current = read
-  }, [read])
+    readRef.current = pollRead
+  }, [pollRead])
 
   const runner = useRef<Runner | null>(null)
   const runnerOf = useCallback((): Runner => {

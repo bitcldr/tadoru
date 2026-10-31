@@ -1,5 +1,6 @@
 "use client"
 
+import { useQueryClient } from "@tanstack/react-query"
 import { createContext, use, useEffect, useSyncExternalStore } from "react"
 
 import { setUnauthorizedHandler } from "@/lib/api/client"
@@ -16,12 +17,13 @@ const SessionContext = createContext<store.SessionState>(store.READING)
 // moves the user.
 export function SessionProvider({ children }: Readonly<{ children: React.ReactNode }>) {
   const state = useSyncExternalStore(store.subscribe, store.state, () => store.READING)
+  const client = useQueryClient()
 
   useEffect(() => {
     setUnauthorizedHandler(store.clear)
-    void readSession()
+    void readSession(client)
     return () => setUnauthorizedHandler(null)
-  }, [])
+  }, [client])
 
   return <SessionContext value={state}>{children}</SessionContext>
 }

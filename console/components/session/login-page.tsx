@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
@@ -5,6 +6,7 @@ import { NavLink } from "@/components/nav/link"
 import { type FieldSpec, SessionForm } from "@/components/session/form"
 import { buttonVariants } from "@/components/ui/button"
 import { useSetupView } from "@/hooks/use-setup-view"
+import { forgetAnswers } from "@/lib/api/end-session"
 import { logIn } from "@/lib/api/session"
 import { SETUP_PATH } from "@/lib/navigation"
 import { nextPath } from "@/lib/session/next-path"
@@ -46,6 +48,7 @@ export function LoginPage() {
 }
 
 function LoginForm() {
+  const client = useQueryClient()
   const navigate = useNavigate()
   const next = useSearch({ from: "/auth/login" }).next
   return (
@@ -53,7 +56,11 @@ function LoginForm() {
       fields={FIELDS}
       submit="login.submit"
       send={(value) => logIn({ user: value("user"), password: value("password") })}
-      onDone={() => void navigate({ href: nextPath(next), replace: true, ignoreBlocker: true })}
+      onDone={() => {
+        // No answer of the last session reaches the next one.
+        forgetAnswers(client)
+        void navigate({ href: nextPath(next), replace: true, ignoreBlocker: true })
+      }}
     />
   )
 }
