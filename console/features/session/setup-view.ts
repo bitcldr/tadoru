@@ -1,6 +1,6 @@
 // What the login and setup pages show about setup, from GET /api/setup.
-import type { Result } from "../api/client.ts"
-import type { SetupState } from "../api/setup.ts"
+import type { Result } from "../../lib/api/client.ts"
+import type { SetupState } from "../../lib/api/setup.ts"
 
 // "reading": the answer has not come. "unknown": the read failed, or the
 // server is older than the route, so the pages show what they showed before

@@ -6,7 +6,7 @@
 // The fragment goes. Any other value becomes "/". So another origin, a path
 // that starts with "//" or holds a "\", and a path with a "." or ".." part,
 // can never be opened from a link to the login page.
-import { ACCOUNT_PATH, matchesPattern, navigation } from "../navigation.ts"
+import { ACCOUNT_PATH, matchesPattern, navigation } from "../../lib/navigation.ts"
 
 // The paths and the patterns of the pages, such as /zones/$id/.
 const PAGES: readonly string[] = [

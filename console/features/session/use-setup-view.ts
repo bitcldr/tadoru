@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 
 import type { Result } from "@/lib/api/client"
 import { readSetup, type SetupState } from "@/lib/api/setup"
-import { type SetupView, setupView } from "@/lib/session/setup-view"
+import { type SetupView, setupView } from "@/features/session/setup-view"
 
 // Reads GET /api/setup once when the page opens. An unmount stops the read.
 export function useSetupView(): SetupView {

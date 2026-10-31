@@ -3,13 +3,13 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
-import { type FieldSpec, SessionForm } from "@/components/session/form"
+import { type FieldSpec, SessionForm } from "@/features/session/form"
 import { buttonVariants } from "@/components/ui/button"
-import { useSetupView } from "@/hooks/use-setup-view"
+import { useSetupView } from "@/features/session/use-setup-view"
 import { forgetAnswers } from "@/lib/api/end-session"
 import { logIn } from "@/lib/api/session"
 import { SETUP_PATH } from "@/lib/navigation"
-import { nextPath } from "@/lib/session/next-path"
+import { nextPath } from "@/features/session/next-path"
 import { cn } from "@/lib/utils"
 
 const FIELDS: readonly FieldSpec<"user" | "password">[] = [

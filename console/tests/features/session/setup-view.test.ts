@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { consoleProblem, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { setupView } from "../../../lib/session/setup-view.ts"
+import { setupView } from "../../../features/session/setup-view.ts"
 
 const ok = (data: { needed: boolean; token_usable?: boolean }) => ({ ok: true as const, data, etag: undefined })
 

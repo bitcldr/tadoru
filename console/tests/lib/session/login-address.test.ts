@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import { ACCOUNT_PATH, navigation } from "../../../lib/navigation.ts"
 import { loginAddress } from "../../../lib/session/login-address.ts"
-import { nextPath } from "../../../lib/session/next-path.ts"
+import { nextPath } from "../../../features/session/next-path.ts"
 
 test("loginAddress opens the login page with the current path in next", () => {
   for (const reason of ["start", "expired"] as const) {
