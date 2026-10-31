@@ -1,5 +1,6 @@
+import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { RefreshAll, RowActions } from "@/features/blocklists/actions"
@@ -12,13 +13,11 @@ import { ListsReview } from "@/components/forms/list-parts"
 import { SaveBar } from "@/components/forms/save-bar"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
-import { useRead } from "@/hooks/use-read"
 import { useListsEdit } from "@/hooks/use-lists-edit"
-import { type PassAnswer, readBlocklists, type SourceReport } from "@/lib/api/blocklists"
-import type { Result } from "@/lib/api/client"
+import { type SourceReport, sourcesQuery } from "@/lib/api/blocklists"
 import type { Problem } from "@/lib/api/problem"
 import { aboutDevices, joinRows, type JoinedRow, SOURCE, takenIds } from "@/features/blocklists/edits"
-import { afterPass, isNotRunning, totalsOf } from "@/features/blocklists/view"
+import { isNotRunning, totalsOf } from "@/features/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
 import { canWrite } from "@/lib/session/store"
@@ -31,7 +30,9 @@ const SOURCES = [SOURCE]
 // the table of the sources of blocking.toml, each with its state. The design
 // is in docs/03-filter/02-blocklists.md. The page does not poll (ADR-009).
 // It reads the file and the state on open, on "Read again", and after each
-// save. It reads the state after each refresh or accept. Only an operator
+// save. It reads the state after each refresh or accept. The state is the
+// query of sourcesQuery, and the passes are the changes of
+// features/blocklists/reads.ts. Only an operator
 // and an admin see "Refresh", "Refresh all", "Accept this copy", "Add a
 // list", the menu of a row and the save bar (ADR-007, ADR-040).
 export function Blocklists() {
@@ -39,7 +40,9 @@ export function Blocklists() {
   const navigate = useNavigate()
   const session = useSession()
   // A failed read keeps the sources that the page had, with its problem.
-  const { panel, setPanel, reading, readAgain } = useRead(readBlocklists)
+  const query = useQuery(sourcesQuery())
+  const reading = query.isFetching
+  const readAgain = () => void query.refetch()
   const edit = useListsEdit(SOURCES, "source", readAgain)
   // The dialog of a source: the key of the row, or "new".
   const [dialog, setDialog] = useState<string | null>(null)
@@ -55,20 +58,6 @@ export function Blocklists() {
   const [allRunning, setAllRunning] = useState(false)
   const [rowRunning, setRowRunning] = useState<string | null>(null)
   const passing = allRunning || rowRunning !== null
-  // The rows when a pass ends. The answer comes after the render that
-  // started the pass, so it reads the rows here.
-  const latest = useRef(panel.data)
-  useEffect(() => {
-    latest.current = panel.data
-  }, [panel.data])
-
-  // A done answer replaces its row at once. A failure or a 202 reads the
-  // whole list again, because the state on the server can differ.
-  const onPass = (result: Result<PassAnswer>) => {
-    const next = latest.current ? afterPass(latest.current, result) : null
-    if (next) setPanel({ data: next, problem: null })
-    else readAgain()
-  }
   const readBoth = () => {
     readAgain()
     edit.readAgain()
@@ -87,9 +76,9 @@ export function Blocklists() {
   const writer = session !== null && canWrite(session.identity.role)
   const { state } = edit
   const draft = draftOf(state, "source")
-  const rows = joinRows(rowsOf(state, "source"), panel.data)
+  const sources = query.data ?? null
+  const rows = joinRows(rowsOf(state, "source"), sources)
   const changes = entryChanges(state, "source")
-  const sources = panel.data
   // The dialog: "new", the source that it edits, or null. A source that went
   // away, such as by a pick of the other list, closes its dialog.
   const editing = dialog === null || dialog === "new" ? null : (draft.list.find((item) => item.key === dialog) ?? null)
@@ -123,7 +112,6 @@ export function Blocklists() {
             source={report}
             waiting={reading || allRunning || (rowRunning !== null && rowRunning !== report.id)}
             onRunning={setRowRunning}
-            onPass={onPass}
           />
         ) : null}
         <SourceMenu
@@ -179,8 +167,6 @@ export function Blocklists() {
               sources={sources}
               waiting={reading || rowRunning !== null || edit.saving}
               onRunning={setAllRunning}
-              onRead={(data) => setPanel({ data, problem: null })}
-              onDone={readAgain}
             />
           ) : null}
           {writer && state.loaded ? (
@@ -190,7 +176,7 @@ export function Blocklists() {
           ) : null}
         </div>
       </div>
-      {panel.problem && state.loaded ? <StateProblem problem={panel.problem} /> : null}
+      {query.error && state.loaded ? <StateProblem problem={query.error} /> : null}
       {edit.panel.problem && state.loaded ? <ProblemLines problem={edit.panel.problem} /> : null}
       {draft.theirs !== null ? (
         <div role="status" className="flex flex-wrap items-center gap-3 text-sm">

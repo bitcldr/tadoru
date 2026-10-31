@@ -345,6 +345,7 @@ family of its routes.
 
 The devices page reads `/api/clients`, the file of the devices, so its key is
 `["settings", "clients"]`. A read that carries an `ETag` gives `{ data, etag }` as its query data.
+Each `["settings", file]` key holds `Settings<T>` of `lib/api/settings.ts`, `{ settings, etag }`.
 The zones keep the list, one zone and the records apart under their second part. So a change of a
 zone can read the zone again with no read of its records.
 
@@ -473,6 +474,14 @@ of pages.
   only while the query holds a list that the answer fits, as the merge of the query log does
   (Decision 4). `tests/features/blocklists/reads.test.ts` holds a read of the page over a read of
   the run, and checks that the older list does not land.
+  The blocklists page watches the query, so it reads the list again after each pass and at the end
+  of each run.
+- The devices. `devicesQuery` of `lib/api/devices.ts` reads `/api/clients` under
+  `["settings", "clients"]`, with `Settings<T>` as its data and a `select` that gives the policy.
+  The devices page, the dialog of a pattern on the Rules page, and the question before the removal
+  of a blocklist watch it. The question watches it only while it is open, and names no group while
+  its read runs or after it failed. The path panel of the query log still calls `readDevices` on its
+  own.
 - The session (ADR-030). The read at start is `queryClient.query` of `["session"]`, with a
   deadline of 10 seconds. Version 5.105 marks `fetchQuery` as deprecated and names `query` in its
   place. Its answer fills the session store, as now. The query keeps only the kind of the state of
@@ -551,7 +560,7 @@ gives the new path of each file.
       `applyPoll`. (about 260)
 - [x] Write the changes of the blocklists in `features/blocklists/reads.ts`: the pass of a source
       and "Refresh all", on the generated client, with the guarded cancel and its test. (about 420)
-- [ ] Move the filter pages onto the server state: the blocklists page and its actions, the devices
+- [x] Move the filter pages onto the server state: the blocklists page and its actions, the devices
       page under `["settings", "clients"]`, and the reads of the groups in the dialogs of the Rules
       page and the blocklists. (about 370)
 - [ ] Move the reads of `useSettingsForm` for each file and each scope: the loading state of a page opened again, and the merge of a new answer under a draft, with its
@@ -563,7 +572,8 @@ gives the new path of each file.
       replace and export. (about 380)
 - [ ] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
       draft. (about 380)
-- [ ] Remove `request`, `nextPanel` and the reads that no page uses. Update "How a request travels", "Polling" and "State" of
+- [ ] Remove `request`, `nextPanel` and the reads that no page uses. Move the read of the devices in
+      `features/query-log/path-panel.tsx` onto `devicesQuery`. Update "How a request travels", "Polling" and "State" of
       `01-architecture.md`, `02-api-client.md`, and "The API client" and "Tests" of
       `06-typescript-style.md`. Zeus adds the line of `lib/api/gen/` to the hard rules of
       `AGENTS.md`, and the line of `pnpm api:types` in "Commands". (about 300)

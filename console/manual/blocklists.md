@@ -8,8 +8,8 @@ For each list, it shows the state of the list, its rules, its size and its last 
 overview say "1 of 3 blocklists serve no rules"? Then use this page to find the list and the
 cause. To open the page, click "Blocklists" in the sidebar.
 
-The page reads the lists when you open the page, when you click "Read again", and after you save a
-change. It does not read again by itself.
+The page reads the lists when you open the page, when you click "Read again", after you save a
+change, and after each refresh or accept. It does not read again by itself.
 
 An `operator` and an `admin` can add, change, move and remove a list. "Change the lists" below says
 how.
@@ -89,6 +89,7 @@ but no button that changes them.
 
 - "Refresh" is under each row. Click it to make the server read that list now. The row is gray
   while the server reads the list. When the read is done, the row shows the new state at once.
+  Then the page reads the lists again, and the buttons wait for that read.
   A message then says what the list serves, for example "ours serves 12 rules". If the list
   serves nothing, the message says "far-away serves no rules", with the words of the server. If
   the server refused the new copy, or did not reach its address, the list keeps its old copy. The
@@ -126,7 +127,7 @@ the list, the row says "Serving", and "Last read" says "Refused".
 3. Click "Serve this copy" to serve the copy, or "Cancel" to keep the list as it is.
 
 When the server serves the copy, the row shows "Serving", and a message says how many rules the
-list serves. The accepted copy takes the place of an older copy. The server still checks the size
+list serves. Then the page reads the lists again, and the buttons wait for that read. The accepted copy takes the place of an older copy. The server still checks the size
 of a copy that you accept.
 
 If the server did not read all of the copy, you cannot accept it. Then the row says "The server

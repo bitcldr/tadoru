@@ -195,9 +195,9 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 
 - `canWrite(role)` in `lib/session/store.ts` is true for `operator` and `admin`. Only they see
   "Refresh", "Refresh all" and "Accept this copy". ADR-007 refuses a disabled stand-in.
-- "Refresh" of one row: the row waits for the answer. A `done` answer replaces the row at once. A
-  failure or a 202 makes the page read the whole list again, because the state on the server can
-  differ.
+- "Refresh" of one row: the row waits for the answer. A `done` answer replaces the row at once. Then
+  the page reads the whole list again after each answer, because the state on the server can
+  differ (`passChange` in `features/blocklists/reads.ts`).
 - While the pass of one row runs, the actions of the other rows and "Refresh all" wait for it too.
   The server runs one pass at a time, so a second pass only gets a 409.
 - A read and a pass never run at the same time. While a pass runs, "Read again" waits. While a
@@ -324,7 +324,8 @@ The helpers are in `features/blocklists/view.ts`. Each one that gives text gives
 - "Remove" asks first: "Remove far-away?", with "After the save, the server stops blocking the names
   of this list.". A group can name the source. Then the question also names the group. It says that
   the server refuses the save until the group stops naming the source. If `GET /api/clients` fails,
-  the question has no line about groups, and the server still refuses such a save. A removed row
+  the question has no line about groups, and the server still refuses such a save. Each open reads
+  the groups again, and the question names no group while the read runs. A removed row
   stays, struck out, with "Undo", until the save.
 - "Move up" and "Move down" move the entry one place. The focus stays on the menu button of the row.
   A changed row has a mark at its left edge, with the word "new", "changed", "moved" or "removed"

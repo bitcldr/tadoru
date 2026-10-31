@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { EntryMenu, type MenuItem } from "@/components/forms/list-parts"
-import { readDevices } from "@/lib/api/devices"
-import { groupsNaming } from "@/features/blocklists/sources"
+import { devicesQuery } from "@/lib/api/devices"
+import { shownGroups } from "@/features/blocklists/sources"
 
 type RowMenuProps = {
   id: string
@@ -40,22 +41,13 @@ type RemoveProps = {
 // save. A failed read of the groups gives no line about groups.
 export function RemoveQuestion({ id, onClose, onRemove, finalFocus }: RemoveProps) {
   const { t } = useTranslation()
-  const [groups, setGroups] = useState<string[]>([])
   // The question keeps its last id while it closes, so its words do not
   // change during the animation.
   const [shown, setShown] = useState(id ?? "")
   if (id !== null && id !== shown) setShown(id)
-  useEffect(() => {
-    if (id === null) return
-    const controller = new AbortController()
-    void readDevices(controller.signal).then((result) => {
-      if (!controller.signal.aborted) setGroups(result.ok ? groupsNaming(result.data, id) : [])
-    })
-    return () => {
-      controller.abort()
-      setGroups([])
-    }
-  }, [id])
+  // Each open reads the groups again (shownGroups).
+  const devices = useQuery({ ...devicesQuery(), enabled: id !== null })
+  const groups = shownGroups(id, devices)
   return (
     <Ask
       open={id !== null}

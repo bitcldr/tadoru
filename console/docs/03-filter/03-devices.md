@@ -29,6 +29,9 @@ what that group blocks. Without this page, the user must read `clients.toml` on 
     parts are `block_v4`, `block_v6`, `cname_blocking`, `canary` and `private_relay`. An absent
     part means that `blocking.toml` decides.
 - `readDevices(signal?, send?)` in `lib/api/devices.ts` reads it. It exists from phase 01.
+  `devicesQuery()` there is its query, under `["settings", "clients"]`, with the tag of the read in
+  its data (`07-server-state.md`). The devices page, the dialog of a pattern and the question before
+  the removal of a blocklist watch it.
 - The server has no read or write of `clients.toml` as a form yet (C11 in
   `docs/99-reference/server-requests.md`). So no control edits a device or a group. The edit
   controls come in the release of the server that writes `clients.toml` (ADR-007).
