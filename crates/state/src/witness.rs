@@ -328,6 +328,11 @@ pub struct SerialWitness {
     /// through it on every platform, as root too.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     fail_next: std::sync::atomic::AtomicBool,
+    /// The seam of a write that fails after its commit, as a failed sync can: the next
+    /// [`SerialWitness::record`] commits and then gives an error, so a test of `config` meets a
+    /// write whose rows are on the disk though the caller was told that it failed (W9-004).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fail_after_commit: std::sync::atomic::AtomicBool,
 }
 
 impl SerialWitness {
@@ -355,6 +360,8 @@ impl SerialWitness {
             path,
             #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             fail_next: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            fail_after_commit: std::sync::atomic::AtomicBool::new(false),
         };
         Ok((store, opened))
     }
@@ -599,6 +606,16 @@ impl SerialWitness {
         transaction
             .commit()
             .map_err(|error| StoreError::failed("committing the serial witness", &error))?;
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if self
+            .fail_after_commit
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::failed(
+                "syncing the serial witness",
+                &"the test seam failed this write after its commit",
+            ));
+        }
         Ok(intent)
     }
 
@@ -616,6 +633,20 @@ impl SerialWitness {
     #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
     #[allow(dead_code)]
     fn fail_next_write(&self) {}
+
+    /// Make the next [`SerialWitness::record`] commit and then fail, as a sync that fails after a
+    /// commit does: its rows are on the disk, and the caller hears of an error (W9-004). It builds
+    /// as [`SerialWitness::fail_next_write`] does.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn fail_next_write_after_commit(&self) {
+        self.fail_after_commit
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The twin of [`SerialWitness::fail_next_write_after_commit`] for a build with no hook.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn fail_next_write_after_commit(&self) {}
 
     /// Write `row` as it is, with no rule of the table of transitions and no check of the bound,
     /// as a hand edit or a damaged write would leave it. No write of this store makes a row past
