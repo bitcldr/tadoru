@@ -663,7 +663,7 @@ estimated changed lines as git counts them, tests and docs included.
 - [x] Move the cache and the devices into `features/`, as the first proof of the rules. The two
       scans of `FOLDERS` leave out only a missing `features/`, and each other folder must be
       there. (about 90)
-- [ ] Move the overview into `features/overview/`. (about 180)
+- [x] Move the overview into `features/overview/`. (about 180)
 - [ ] Move the query log into `features/query-log/`. (about 110)
 - [ ] Move the blocklists and the rules into `features/`. (about 220)
 - [ ] Move the settings forms and `use-settings-form` into `features/settings/`. (about 90)

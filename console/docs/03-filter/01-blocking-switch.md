@@ -148,13 +148,13 @@ The choices are data, in the order of the page map:
 
 ### The health line
 
-- `healthProblems(health, now, current)` in `lib/overview/health.ts` takes a `Switch` or null.
+- `healthProblems(health, now, current)` in `features/overview/health.ts` takes a `Switch` or null.
   With a `Switch`, the problem of blocking comes from it, and the console does not use
   `blocking_disabled`. With null, nothing changes.
 - The overview keeps the health answer in its panel, with the time of its read, and builds the
   problems at each render. If the provider has a `Switch`, the overview passes it. So a change of
   the switch shows in the health line at once, with no read of `/api/health`.
-- `lineProblems(read, clock, current)` in `lib/overview/health.ts` gives the problems at a
+- `lineProblems(read, clock, current)` in `features/overview/health.ts` gives the problems at a
   render. It takes the later of the clock and the time of the read. With no `Switch`, the end of a
   timed off in `blocking_disabled` counts from the time of the read. The clock of the line ticks
   only while a timed off runs, which `needsClock(read, current)` tells. While a timed off runs,
@@ -215,7 +215,7 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
 - `tests/lib/blocking/state.test.ts`: a read that works, a failed read with and without a state, a
   read that started before a change, a read during a failed change, and a change that works or
   fails.
-- `tests/lib/overview/health.test.ts`: the problem of blocking with a `Switch` of `on`, with an
+- `tests/features/overview/health.test.ts`: the problem of blocking with a `Switch` of `on`, with an
   off `Switch`, and without a `Switch`. `lineProblems` with the `Switch` of the provider, with
   none, at the end of a timed off, at the end of a timed off in `blocking_disabled`, and with a
   clock older than the read. `needsClock` of each case.

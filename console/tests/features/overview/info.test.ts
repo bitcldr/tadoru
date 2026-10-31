@@ -3,8 +3,8 @@ import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
 import type { Info } from "../../../lib/api/info.ts"
-import { lineProblems } from "../../../lib/overview/health.ts"
-import { restartProblem, runningPhrase } from "../../../lib/overview/info.ts"
+import { lineProblems } from "../../../features/overview/health.ts"
+import { restartProblem, runningPhrase } from "../../../features/overview/info.ts"
 
 // 2026-10-24 08:12:00 UTC, one minute after the start. The tests run with
 // TZ=UTC.

@@ -91,7 +91,7 @@ a time zone such as UTC+5:30, it misses every bucket.
 
 ### The health line
 
-`healthProblems(health, now)` in `lib/overview/health.ts` gives a list of
+`healthProblems(health, now)` in `features/overview/health.ts` gives a list of
 `{ key, level, values, href? }`. An empty list means "All systems normal". `now` is the clock of
 the browser. It gives the end time of a timed disable, and the days left of a certificate.
 `healthLevel(problems)` gives the worst level: `failing`, `degraded` or `normal`.
@@ -140,7 +140,7 @@ overview reads it with the health answer, and keeps it in `HealthRead` as `info`
 keeps the info of the read before, so a short failure does not hide a restart that waits. On an
 older server with no route, `info` stays `null`, and the line shows no more than before.
 
-- `runningPhrase(info, readAt)` in `lib/overview/info.ts` gives the small line under the
+- `runningPhrase(info, readAt)` in `features/overview/info.ts` gives the small line under the
   problems: "Tadoru 0.1.0 (build c1847881), running since 2026-10-24 08:11.". The build is the
   first 8 characters of the commit. A server that did not know its commit gives no build. The
   start is the time of the read minus `uptime_seconds`, not `started_at`. A machine with no clock
@@ -154,7 +154,7 @@ older server with no route, `info` stays `null`, and the line shows no more than
 
 ### The cards
 
-`overviewCards(hours)` in `lib/overview/cards.ts` gives the four cards of the hours. `rulesCard(sources)`
+`overviewCards(hours)` in `features/overview/card-data.ts` gives the four cards of the hours. `rulesCard(sources)`
 gives the card "Rules on lists" from its own read.
 
 - Queries: the sum of `queries`.
@@ -173,7 +173,7 @@ would do nothing.
 
 ### The chart
 
-- `hourlySeries(hours, from, to)` in `lib/overview/series.ts` gives one point per hour, in steps
+- `hourlySeries(hours, from, to)` in `features/overview/series.ts` gives one point per hour, in steps
   of 3,600,000 ms from `from`. An hour without a bucket gives 0, so the time axis has no holes.
 - Each point has `cached`, `answered`, `blocked` and `failed`. `answered` is
   `queries - cached - blocked - failed`, and never below 0. The server counts these four apart,
@@ -186,7 +186,7 @@ would do nothing.
   Failed are two steps of `crimson`, and Failed is the full color. Each chart has a legend with
   words, so a color is never alone. ADR-018 gives the tokens and their values.
 - The time axis names every third hour in the range of 24 hours, and the first hour of each day
-  in a longer range. `axisTicks(points, range)` in `lib/overview/series.ts` picks them in the time
+  in a longer range. `axisTicks(points, range)` in `features/overview/series.ts` picks them in the time
   zone of the browser. The tip of a bar gives its hour, its queries, and the count of each part.
   The queries are the count of the server, as on the cards. A cached failure is in two parts, so
   the parts can add up to more.
@@ -210,7 +210,7 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
   long name is cut with an ellipsis, and its full text is in the `title` of its cell.
 - One poll cycle reads the two top lists with `limit=10`, beside the other routes. Each list has
   its own loading and error state. A list with no rows says "No queries in this range".
-- `donutParts(parts)` in `lib/overview/donuts.ts` gives every part, biggest first. A part of 0 is
+- `donutParts(parts)` in `features/overview/donuts.ts` gives every part, biggest first. A part of 0 is
   left out. Each part has its number and its percent for the legend. The percent has one decimal.
   The tenths that rounding leaves go to the parts with the biggest remainders, so the percents of
   one donut add up to 100. A donut has at most 6 parts. The one donut of today has four, so
@@ -227,7 +227,7 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 
 `hasParameter(spec, method, path, name)` joins `hasRoute` and `hasField` in
 `lib/api/capabilities.ts`. It reads the `parameters` of the operation and of the path. The query
-log uses it for its filters. The probes of the panels are data, in `lib/overview/waiting.ts`.
+log uses it for its filters. The probes of the panels are data, in `features/overview/waiting.ts`.
 
 | Panel                   | Probe                                       | Request |
 | ----------------------- | ------------------------------------------- | ------- |
@@ -241,7 +241,7 @@ The probes guess the names that the server will use. A wrong guess keeps a panel
 change of one line fixes it. A waiting panel keeps its title and place, and says "Arrives with a
 later Tadoru release".
 
-`WaitingPanel` in `components/overview/waiting-panel.tsx` draws one. `probeView(api, probe)` in
+`WaitingPanel` in `features/overview/waiting-panel.tsx` draws one. `probeView(api, probe)` in
 `lib/api/capabilities.ts` gives what it shows: gray bars while the OpenAPI document loads, or the
 waiting line. The filters of the query log use the same function. A document that the console
 cannot read keeps the panel waiting. No waiting panel draws content yet, so each one keeps its
@@ -336,11 +336,11 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 - `tests/lib/api/health.test.ts`, `stats.test.ts`, `blocklists.test.ts` and `info.test.ts`: each
   function calls
   its method and path, and gives the data or the problem of the answer.
-- `tests/lib/api/capabilities.test.ts` and `tests/lib/overview/waiting.test.ts`: each probe
+- `tests/lib/api/capabilities.test.ts` and `tests/features/overview/waiting.test.ts`: each probe
   answers "waiting" for the fixture, and "ready" for a copy of the fixture with its probe added.
-- `tests/lib/overview/info.test.ts`: the line with and without a build, the start from the
+- `tests/features/overview/info.test.ts`: the line with and without a build, the start from the
   uptime, and the restart problem with settings, with none and with no info.
-- `tests/lib/overview/`: the problems, the range, the cards, the series, the top rows and the
+- `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.
 - `tests/components/inline-style.test.ts`: no `style=` and no `<style` in `app/`, `components/`

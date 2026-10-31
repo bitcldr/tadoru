@@ -186,7 +186,7 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
   change are in `lib/blocking/state.ts`. `useNow` in `hooks/use-now.ts` renders the countdown of
   the switch again each second, only while a timed off runs.
 - The health line of the overview takes the state of the switch through `lineProblems` in
-  `lib/overview/health.ts`. Its time is the later of `useNow` and the time of the read. So a clock
+  `features/overview/health.ts`. Its time is the later of `useNow` and the time of the read. So a clock
   that stopped never moves the days left of a certificate back.
 - The blocklists page and the devices page do not poll. Each page reads on open and on "Read
   again". The blocklists page also reads after each refresh or accept, and after a 202 of
@@ -256,7 +256,7 @@ A panel or a filter that needs a later server shows a waiting line (ADR-013, ADR
 says what it looks for in the OpenAPI document: a route, a field of a schema, or a parameter of
 a route. `probeState` in `lib/api/capabilities.ts` gives `waiting` or `ready`. `hasParameter`
 finds a parameter on the operation or on its path. The probes are data, in
-`lib/overview/waiting.ts` and `lib/polling/log-filters.ts`. Each probe guesses the name that the server
+`features/overview/waiting.ts` and `lib/polling/log-filters.ts`. Each probe guesses the name that the server
 will use, so a wrong guess changes one line.
 
 ## The query log

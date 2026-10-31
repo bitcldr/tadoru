@@ -1,9 +1,9 @@
 // The points of the chart "Queries per hour, by answer". The server answers
 // only the hours that have a bucket, so this file fills the holes with zeros.
 // The rules are in docs/02-monitor/02-overview.md.
-import type { Hour } from "../api/stats.ts"
-import { HOUR_MS } from "../hours.ts"
-import type { OverviewRange } from "../polling/overview-range.ts"
+import type { Hour } from "../../lib/api/stats.ts"
+import { HOUR_MS } from "../../lib/hours.ts"
+import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 
 // The four parts of a bar.
 export type SeriesKey = "cached" | "answered" | "blocked" | "failed"

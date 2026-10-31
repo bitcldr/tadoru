@@ -4,12 +4,12 @@
 // words. The rules are in docs/02-monitor/02-overview.md.
 import { isSameDay } from "date-fns"
 
-import type { Health } from "../api/health.ts"
-import type { Info } from "../api/info.ts"
-import { type Switch, switchAt, switchOf } from "../blocking/switch.ts"
-import { formatHour, formatHourOfDate } from "../format.ts"
-import { DAY_MS } from "../hours.ts"
-import type { Phrase } from "../phrase.ts"
+import type { Health } from "../../lib/api/health.ts"
+import type { Info } from "../../lib/api/info.ts"
+import { type Switch, switchAt, switchOf } from "../../lib/blocking/switch.ts"
+import { formatHour, formatHourOfDate } from "../../lib/format.ts"
+import { DAY_MS } from "../../lib/hours.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 import { restartProblem } from "./info.ts"
 
 export type HealthLevel = "failing" | "degraded" | "normal"

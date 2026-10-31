@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 import { Loading, PanelSection } from "@/components/feedback/states"
 import { useApi } from "@/contexts/api"
 import { probeView } from "@/lib/api/capabilities"
-import { PANEL_PROBES, type PanelName } from "@/lib/overview/waiting"
+import { PANEL_PROBES, type PanelName } from "@/features/overview/waiting"
 
 type WaitingPanelProps = {
   title: string

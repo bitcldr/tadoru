@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
 import { rangeOf } from "../../../lib/polling/overview-range.ts"
-import { axisTicks, hasQueries, hourlySeries, SERIES } from "../../../lib/overview/series.ts"
+import { axisTicks, hasQueries, hourlySeries, SERIES } from "../../../features/overview/series.ts"
 import { withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000

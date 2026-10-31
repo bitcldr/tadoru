@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
-import { answeredParts, type DonutPart, donutParts } from "../../../lib/overview/donuts.ts"
+import { answeredParts, type DonutPart, donutParts } from "../../../features/overview/donuts.ts"
 
 function tenthsOf(parts: readonly DonutPart[]): number {
   return parts.reduce((sum, part) => sum + Math.round(part.percent * 10), 0)
