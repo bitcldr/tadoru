@@ -29,6 +29,10 @@ mod escape_rules;
 #[path = "support/mark_rules.rs"]
 mod mark_rules;
 
+/// The rules of the records of a transfer, as the fuzz target `zone_read` holds them.
+#[path = "support/transfer_rules.rs"]
+mod transfer_rules;
+
 /// The targets that have a replay below. A regression directory of another target would sit there
 /// untested, so `every_regression_directory_is_replayed` fails on one.
 const REPLAYED: &[&str] = &["zone_read", "zone_update", "replay_fold", "zone_rewrite"];
@@ -487,9 +491,9 @@ fn a_learned_stub_outside_its_bounds_is_not_loaded() {
     );
 }
 
-/// Every input reads to a zone or a refusal without a panic, and a zone holds a SOA at its apex. The
-/// text of `records.zone` read as a static stub gives its servers or a refusal, as the target reads
-/// it.
+/// Every input reads to a zone or a refusal without a panic, and a zone holds a SOA at its apex and
+/// the rules of its transfer (`tests/support/transfer_rules.rs`). The text of `records.zone` read as
+/// a static stub gives its servers or a refusal, as the target reads it.
 #[test]
 fn every_input_reads_without_a_panic() {
     for (name, bytes) in inputs("zone_read") {
@@ -503,6 +507,10 @@ fn every_input_reads_without_a_panic() {
                 matches!(zone.look_up(&apex, RecordType::SOA), Found::Data(_)),
                 "{name}: no SOA at the apex"
             );
+            let order: Vec<&dns_proto::Record<'static>> = zone.transfer_order().collect();
+            let holds: Vec<&dns_proto::Record<'static>> = zone.holds().collect();
+            let broken = transfer_rules::broken(&order, &holds, &zone.transferable());
+            assert_eq!(broken, None, "{name}: the transfer");
         }
     }
 }

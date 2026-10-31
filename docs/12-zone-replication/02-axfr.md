@@ -1027,7 +1027,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         A rule has one condition until `05-tsig.md` adds `key`, which brings the test of the AND.
       - Tests: the address read canonical, the bounds, and the rules kept through an update, a
         replay and a stop.
-- [ ] `zone`: `Zone::transfer_order`.
+- [x] `zone`: `Zone::transfer_order`.
       - Tests: every record of `holds` once, the SOA first and last and nowhere else, no `;off`
         record, no ANAME, and the NS and DS sets of a cut with their glue. The set equals
         `Zone::transferable`, the transferable part of the digest of `01-serial-witness.md`. The
@@ -1035,6 +1035,8 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         stopped zone gives nothing.
       - A property test over drawn zones. The same rules run in the fuzz target `zone_read` and in
         `tests/regressions.rs`, from one file.
+      - The target compiles with nightly here. Its 60-second smoke run is owed to CI, because this
+        machine has no `cargo fuzz`.
 - [ ] `zone`: `Zones::at_apex` and `Zones::descendants` (ADR-303).
       - Tests: `at_apex` gives the `Arc` the set shares, and finds no zone turned off, no zone this
         build serves itself, and no name below an apex. `descendants` finds a hosted zone at a cut,
