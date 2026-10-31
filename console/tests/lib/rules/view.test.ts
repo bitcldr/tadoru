@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { keyMaker } from "../../../lib/settings/list-changes.ts"
-import { initialLists, withListsRead } from "../../../lib/settings/lists-draft.ts"
+import { keyMaker } from "../../../lib/drafts/list-changes.ts"
+import { initialLists, withListsRead } from "../../../lib/drafts/lists-draft.ts"
 import { emptyPhrase, RULE_LISTS, RULE_TABS, ruleTab, totalsOf } from "../../../lib/rules/view.ts"
 
 test("the three lists are block, allow and regex, none of them moves, and each names its entries", () => {

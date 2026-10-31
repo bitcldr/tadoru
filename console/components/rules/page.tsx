@@ -24,8 +24,8 @@ import { entryText, filterRows, type RuleList } from "@/lib/rules/entries"
 import { listOfKey, otherNames, removedNames, reviewGroups, ruleTabMarks, takenNames } from "@/lib/rules/edits"
 import { emptyPhrase, RULE_LISTS, RULE_TABS, ruleTab, totalsOf } from "@/lib/rules/view"
 import { canWrite } from "@/lib/session/store"
-import { historyHref } from "@/lib/settings/form"
-import { draftOf, type ListsState, type Row, rowsOf, waitingLists } from "@/lib/settings/lists-draft"
+import { historyHref } from "@/lib/drafts/form"
+import { draftOf, type ListsState, type Row, rowsOf, waitingLists } from "@/lib/drafts/lists-draft"
 
 // The add button of each tab.
 const ADD: Record<RuleList, string> = { block: "rules.addBlock", allow: "rules.addAllow", regex: "rules.addRegex" }

@@ -8,9 +8,9 @@ import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { changeBlocking, checkBlocking, readBlocking } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
-import { type Check, checkSignal } from "@/lib/settings/check"
-import type { Entry } from "@/lib/settings/list-changes"
-import { keyMaker } from "@/lib/settings/list-changes"
+import { type Check, checkSignal } from "@/lib/drafts/check"
+import type { Entry } from "@/lib/drafts/list-changes"
+import { keyMaker } from "@/lib/drafts/list-changes"
 import {
   addEntry,
   afterCheckClosed,
@@ -31,13 +31,13 @@ import {
   startListsSave,
   undoRemove,
   withListsRead,
-} from "@/lib/settings/lists-draft"
+} from "@/lib/drafts/lists-draft"
 import { sendGuarded } from "@/lib/drafts/save"
 
 // The draft of lists of tables of blocking.toml and its save (ADR-040), such
 // as the sources or the names of the Rules page. `specs` is the same for the
 // whole life of the page. The rules are the pure functions of
-// lib/settings/lists-draft.ts. This hook keeps their state, reads the file,
+// lib/drafts/lists-draft.ts. This hook keeps their state, reads the file,
 // and runs their effects: the toasts and the read again. `afterSave` runs
 // where a save reads the file again, such as a read of the state of the
 // sources. A read that started before a save or a pick drops its answer, so

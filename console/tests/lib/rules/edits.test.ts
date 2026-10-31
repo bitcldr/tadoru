@@ -10,7 +10,7 @@ import {
   takenNames,
 } from "../../../lib/rules/edits.ts"
 import { RULE_LISTS, totalsOf } from "../../../lib/rules/view.ts"
-import { keyMaker } from "../../../lib/settings/list-changes.ts"
+import { keyMaker } from "../../../lib/drafts/list-changes.ts"
 import {
   addEntry,
   editEntry,
@@ -18,7 +18,7 @@ import {
   type ListsState,
   removeEntry,
   withListsRead,
-} from "../../../lib/settings/lists-draft.ts"
+} from "../../../lib/drafts/lists-draft.ts"
 
 const TAG = '"7.0123456789abcdef0123456789abcdef"'
 const TAG2 = '"8.0123456789abcdef0123456789abcdef"'

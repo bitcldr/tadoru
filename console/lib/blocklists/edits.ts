@@ -1,5 +1,5 @@
 // The draft of the sources of blocking.toml on the Blocklists page. It is the
-// draft of lists of lib/settings/lists-draft.ts with one list, `source`: a
+// draft of lists of lib/drafts/lists-draft.ts with one list, `source`: a
 // list that the user reorders, whose entries keep their id (ADR-040.5,
 // ADR-042). This file adds what is the sources' own: the state of each row
 // and the ids that a dialog cannot take. The design is in
@@ -14,7 +14,7 @@ import {
   type Mark,
   type Row,
   rowsOf,
-} from "../settings/lists-draft.ts"
+} from "../drafts/lists-draft.ts"
 
 export type { Mark }
 

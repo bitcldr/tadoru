@@ -5,7 +5,7 @@
 // design is in docs/03-filter/04-rules.md (ADR-040).
 
 import type { Phrase } from "../phrase.ts"
-import type { Entry, Keyed } from "../settings/list-changes.ts"
+import type { Entry, Keyed } from "../drafts/list-changes.ts"
 
 export type RuleList = "block" | "allow" | "regex"
 

@@ -25,8 +25,8 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { Problem } from "@/lib/api/problem"
 import { problemText } from "@/lib/feedback/problem-message"
-import { type Check, checkLines, type CheckTone } from "@/lib/settings/check"
-import type { ListChange } from "@/lib/settings/list-changes"
+import { type Check, checkLines, type CheckTone } from "@/lib/drafts/check"
+import type { ListChange } from "@/lib/drafts/list-changes"
 
 // The parts that the pages share which edit lists of tables, such as the
 // sources of the Blocklists page and the names of the Rules page: the menu

@@ -9,7 +9,7 @@ import {
   plainEntries,
   rekeyed,
   sameEntries,
-} from "../../../lib/settings/list-changes.ts"
+} from "../../../lib/drafts/list-changes.ts"
 
 const nameOf = (entry: Readonly<Record<string, unknown>>) => String(entry.id ?? entry.pattern ?? "")
 

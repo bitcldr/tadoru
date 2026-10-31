@@ -9,8 +9,8 @@
 
 import { type Draft, editDraft } from "../drafts/draft.ts"
 import { fieldsOf, type Field, type SettingsFile } from "../drafts/fields.ts"
-import type { AfterRead } from "./form.ts"
-import { mergeNotice } from "./merge.ts"
+import type { AfterRead } from "../drafts/form.ts"
+import { mergeNotice } from "../drafts/merge.ts"
 import { type Input, valueOf } from "../drafts/values.ts"
 
 const ADDRESSES = ["block_v4", "block_v6"] as const

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { checkLines } from "../../../lib/settings/check.ts"
-import { keyMaker } from "../../../lib/settings/list-changes.ts"
+import { checkLines } from "../../../lib/drafts/check.ts"
+import { keyMaker } from "../../../lib/drafts/list-changes.ts"
 import {
   addEntry,
   draftOf,
@@ -27,7 +27,7 @@ import {
   undoRemove,
   waitingLists,
   withListsRead,
-} from "../../../lib/settings/lists-draft.ts"
+} from "../../../lib/drafts/lists-draft.ts"
 
 // The sources of blocking.toml: a list that the user reorders, whose
 // entries keep their id (ADR-042).

@@ -3,9 +3,9 @@
 // groups of the review, the list of a key and the marks of the tabs. The
 // design is in docs/03-filter/04-rules.md (ADR-040, ADR-043).
 
-import type { ListChange } from "../settings/list-changes.ts"
-import { draftOf, entryChanges, type ListsState, rowsOf } from "../settings/lists-draft.ts"
-import type { TabMark } from "../settings/tabs.ts"
+import type { ListChange } from "../drafts/list-changes.ts"
+import { draftOf, entryChanges, type ListsState, rowsOf } from "../drafts/lists-draft.ts"
+import type { TabMark } from "../drafts/tabs.ts"
 import { entryText, type RuleList } from "./entries.ts"
 import { RULE_TABS } from "./view.ts"
 

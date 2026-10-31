@@ -17,7 +17,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import type { Phrase } from "@/lib/phrase"
 import { nameEntryOf, nameInputs, otherListLine } from "@/lib/rules/entries"
-import type { Entry } from "@/lib/settings/list-changes"
+import type { Entry } from "@/lib/drafts/list-changes"
 
 type NameDialogProps = {
   list: "block" | "allow"

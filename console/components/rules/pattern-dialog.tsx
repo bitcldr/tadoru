@@ -34,7 +34,7 @@ import {
   withAction,
   withMode,
 } from "@/lib/rules/entries"
-import type { Entry } from "@/lib/settings/list-changes"
+import type { Entry } from "@/lib/drafts/list-changes"
 
 type PatternDialogProps = {
   // The pattern to edit, or none for a new one.

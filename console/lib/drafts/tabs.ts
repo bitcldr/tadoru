@@ -3,8 +3,8 @@
 // groups are TABS in fields.ts (ADR-024). The design is in
 // docs/04-server/01-forms.md, under "The tabs".
 
-import type { Draft } from "../drafts/draft.ts"
-import { fieldsOf, type SettingsFile, TABS, type TabGroup } from "../drafts/fields.ts"
+import type { Draft } from "./draft.ts"
+import { fieldsOf, type SettingsFile, TABS, type TabGroup } from "./fields.ts"
 
 // The id of the last tab, "Other settings", for the settings of the answer
 // that the table does not know.

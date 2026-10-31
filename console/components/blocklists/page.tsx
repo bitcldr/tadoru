@@ -24,8 +24,8 @@ import { afterPass, isNotRunning, totalsOf } from "@/lib/blocklists/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 import { formatBytes } from "@/lib/format"
 import { canWrite } from "@/lib/session/store"
-import { historyHref } from "@/lib/settings/form"
-import { draftOf, entryChanges, rowsOf } from "@/lib/settings/lists-draft"
+import { historyHref } from "@/lib/drafts/form"
+import { draftOf, entryChanges, rowsOf } from "@/lib/drafts/lists-draft"
 
 const SOURCES = [SOURCE]
 

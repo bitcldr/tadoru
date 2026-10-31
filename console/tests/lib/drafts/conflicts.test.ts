@@ -10,7 +10,7 @@ import {
   waiting,
 } from "../../../lib/drafts/conflicts.ts"
 import { type Draft, newDraft } from "../../../lib/drafts/draft.ts"
-import { afterRead } from "../../../lib/settings/form.ts"
+import { afterRead } from "../../../lib/drafts/form.ts"
 import { serverTag } from "../../helpers.ts"
 
 const BASE = { max_retries: 2, cache_bytes: 1024, forwarders: ["1.1.1.1"] }

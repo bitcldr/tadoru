@@ -3,7 +3,7 @@
 // under "A pattern".
 
 import type { Translate } from "../feedback/problem-message.ts"
-import type { Entry } from "../settings/list-changes.ts"
+import type { Entry } from "../drafts/list-changes.ts"
 
 // `answer` is null for the answer of the group, and for an allow rule, which
 // answers nothing.

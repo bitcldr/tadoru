@@ -11,7 +11,7 @@ import { refreshAllSummary, type RunOutcome } from "../../lib/blocklists/refresh
 import { passPhrase } from "../../lib/blocklists/view.ts"
 import { pickFirstPhrase } from "../../lib/drafts/conflicts.ts"
 import { restartPhrase } from "../../lib/drafts/draft.ts"
-import { savedPhrase, stillStoredPhrase } from "../../lib/settings/form.ts"
+import { savedPhrase, stillStoredPhrase } from "../../lib/drafts/form.ts"
 
 type Messages = { [key: string]: string | Messages }
 
