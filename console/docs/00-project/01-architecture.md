@@ -248,7 +248,7 @@ The DNS page and the This node page are one form, `SettingsForm` in
 - The History page uses `sendGuarded` for a rollback too, with the `tag` of the running row in
   `If-Match` (ADR-026, ADR-029). So a rollback has the same resends. It uses `keyFor` and
   `pendingAfter` with the revision as the body, so it has the same rule of the key. `afterRollBack`
-  in `lib/revisions/view.ts` gives its pending key and its toasts.
+  in `features/history/view.ts` gives its pending key and its toasts.
 
 ## Panels and filters that wait for the server
 

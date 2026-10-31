@@ -107,7 +107,7 @@ script.
 
 - Only an `admin` opens the page. Another role sees "Only an administrator can see this page", as
   today.
-- `accountRows(accounts, me)` in `lib/accounts/view.ts` gives the rows by name. The row of the
+- `accountRows(accounts, me)` in `features/accounts/view.ts` gives the rows by name. The row of the
   user says "(you)". A role that the console does not know shows the word of the server.
 - The menu of a row ("...") holds "Edit", "Set password" and "Remove". The row of the user has no
   menu, and links to Your account. An `admin` who removes their own account or role locks
@@ -120,8 +120,8 @@ script.
   yet", with the words of the server. The row then shows "None" and its "Set password".
 - "Edit" opens a dialog with the name, the shown name and the role. It sends only the changed
   fields. An emptied shown name sends `""`, which clears it.
-- `newAccountBody`, `accountChange` and `roleChoices` in `lib/accounts/view.ts`, and `makeAccount`
-  in `lib/accounts/make.ts`, hold these rules outside React. A role that the console does not know
+- `newAccountBody`, `accountChange` and `roleChoices` in `features/accounts/view.ts`, and `makeAccount`
+  in `features/accounts/make.ts`, hold these rules outside React. A role that the console does not know
   stays a choice of "Edit", so a save does not change it by mistake.
 - "Set password" opens a dialog with the password and the password again. It says that every
   session of that account ends.
@@ -151,7 +151,7 @@ script.
 
 - Who: `actor_name`, or "Setup" for `setup` and "Command line" for `cli`.
 - The history reads the first page with `limit=200` (`FIRST_HISTORY_PAGE` in
-  `lib/accounts/paging.ts`). "Load older changes" under the table reads the page below the
+  `features/accounts/paging.ts`). "Load older changes" under the table reads the page below the
   smallest `seq` loaded, with `before` and `limit=200` (`olderChangesPage`). `afterOlderChanges`
   puts its rows under the rows loaded, and a row that is there already does not come twice.
 - The pages follow the rules of the History page (ADR-034, extended by ADR-037). Only an empty page, or a page with
@@ -208,7 +208,7 @@ script.
   "Password" holds the password form, and "Tokens" holds the tokens of the user. The list of
   tabs has the name "Parts of your account" for a screen reader.
 - The active tab is `?tab=password` or `?tab=tokens` in the address, so a reload or a link keeps
-  it. `ACCOUNT_TABS` and `accountTab(value)` in `lib/accounts/tabs.ts` hold the tabs and the rule.
+  it. `ACCOUNT_TABS` and `accountTab(value)` in `features/accounts/tabs.ts` hold the tabs and the rule.
   No parameter, and an id that no tab has, give "Password". A click on a tab replaces the address
   with `replaceState`, so "Back" leaves the page. The settings pages share this code:
   `useAddressTab(parse)` in `hooks/use-address-tab.ts` reads the tab, `useOpenTab()` of the same
@@ -225,12 +225,12 @@ script.
 - Every role opens the page. The name and the role come from the session store.
 - "Change password" checks with `passwordProblem` that the new password holds at least 12
   characters and that the two match. Its problem names the field that it shows under. Then
-  `changeOwnPassword` in `lib/accounts/own-password.ts` sends `setPassword` with `current`. After
+  `changeOwnPassword` in `features/accounts/password-change.ts` sends `setPassword` with `current`. After
   a 204, it ends the session of the console. After a 401, it reads the tokens once, as the next
   points say.
 - A 401 puts the words of the server under "Current password". A 422 puts them under "New
   password". A 429 and a 503 show the `failed` toast. `ownPasswordPlace(problem)` in
-  `lib/accounts/view.ts` holds this rule: "current", "new" or "toast" for every other problem.
+  `features/accounts/view.ts` holds this rule: "current", "new" or "toast" for every other problem.
 - A session that truly expired also answers 401 `unauthenticated` here. The console does not tell
   the two apart by the words of `detail`, because those words can change. So the words of the
   server show under "Current password". Then the page reads `GET /api/tokens` once, with the 401
@@ -365,7 +365,7 @@ script.
 - [x] Take the API types of the pages of `GET /api/accounts/history` and of `seq`. Give
       `readAccountHistory` its page, with its tests (server task 7 of 04-revision-history).
 - [x] Write `pagesHistory`, `olderChangesPage`, `afterOlderChanges` and `loadedChanges` in
-      `lib/accounts/paging.ts` on the shared rules of `lib/older-pages.ts`, with their tests. Add
+      `features/accounts/paging.ts` on the shared rules of `lib/older-pages.ts`, with their tests. Add
       "Load older changes" under the history, and update `manual/accounts.md`.
 
 ## Testing
@@ -375,16 +375,16 @@ script.
   `setPassword` sends `ignoreUnauthorized`, so a 401 does not end the session. `createToken` with
   no label sends no body, and with a label sends `{ label }`. A 403, a 404, a 409 of each type and
   a 422 each give the problem of the server.
-- `tests/lib/accounts/view.test.ts`: `accountRows` sorts by name, marks the user, and gives the
+- `tests/features/accounts/view.test.ts`: `accountRows` sorts by name, marks the user, and gives the
   word of the server for an unknown role. `historyRows` gives the words of each action, "Setup"
   and "Command line", and the word of the server for an unknown action. `tokenRows` names the
   account or keeps the id. `ownTokens` keeps only the tokens of the user. `passwordProblem` of a
   short password, two passwords that differ, and a good pair. Each time inside `withZone`.
   `ownPasswordPlace` puts a 401 under the current password, a 422 under the new password, and
   every other problem in a toast.
-- `tests/lib/accounts/make.test.ts`: `makeAccount` sends the password with no `current` after the
+- `tests/features/accounts/make.test.ts`: `makeAccount` sends the password with no `current` after the
   account exists, sends no password after a refusal, and names an account with no password.
-- `tests/lib/accounts/words.test.ts`: holds `common.json` to the table above. Task 20 holds the
+- `tests/features/accounts/words.test.ts`: holds `common.json` to the table above. Task 20 holds the
   `accounts.*` rows. Tasks 21 to 23 add the rows of the tokens and of Your account.
 - By hand: each account action and each of its errors, a password change that opens the login
   page with no `next`, a new token with "Copy", and a revoke. Both pages at 360 px and wide, in
@@ -401,15 +401,15 @@ script.
   URL or in the console.
 - `tests/lib/api/accounts.test.ts`: `readAccountHistory` sends `before` and `limit` in the query
   string, and a 400 of a bad page gives the problem of the server.
-- `tests/lib/accounts/paging.test.ts`: the first page asks for 200. `olderChangesPage` asks below
+- `tests/features/accounts/paging.test.ts`: the first page asks for 200. `olderChangesPage` asks below
   the smallest `seq`. `pagesHistory` is true only for rows with `seq`, and rows with no `seq` get
   no "Load older changes". A row loaded already does not come twice, by its `seq`.
 - `tests/lib/older-pages.test.ts` holds the shared rules: an empty page or a page with no new row
   ends the list, a failed page keeps the rows and its problem, and a new first page leaves the
   older pages.
-- `tests/lib/accounts/view.test.ts`: `historyRows` keeps the order of the server, also when a
+- `tests/features/accounts/view.test.ts`: `historyRows` keeps the order of the server, also when a
   newer change has an older time.
-- `tests/lib/accounts/tabs.test.ts`: `ACCOUNT_TABS` holds "Password" then "Tokens", each label
+- `tests/features/accounts/tabs.test.ts`: `ACCOUNT_TABS` holds "Password" then "Tokens", each label
   has English text, and `accountTab` gives the tab of `?tab=`. No parameter, an empty one and an
   unknown id give "Password".
 - The check of the tabs on 2026-10-24, in headless Chrome against a scratch Tadoru: a click on

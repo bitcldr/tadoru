@@ -109,7 +109,7 @@ The design stays small, so a change after the review is cheap.
 
 ### The table
 
-- `revisionRows(revisions)` in `lib/revisions/view.ts` gives the rows in the order of the server.
+- `revisionRows(revisions)` in `features/history/view.ts` gives the rows in the order of the server.
   Each row has the revision, the time, the words of who, the summary of the server, what
   changed, and the state. Each text is a `Phrase`.
 - Who: the `actor` for `api`, "On the server" for `filesystem`, "From the cluster" for `cluster`,
@@ -130,7 +130,7 @@ The design stays small, so a change after the review is cheap.
 
 - The What column shows the summary of the server first, because it holds the values, such as
   "set max_retries to 4 in server.toml". A row without `changed` shows only the summary.
-- For a row with `changed`, `whatOf(changed)` in `lib/revisions/changes.ts` gives a line for
+- For a row with `changed`, `whatOf(changed)` in `features/history/changes.ts` gives a line for
   each file under the summary, in `muted-foreground`. The line gives the change and the file, then
   the settings: "Changed server.toml: max_retries, failure_ttl". `added` says "Added", `replaced`
   says "Changed" and `removed` says "Removed". A change that a newer server sends shows its word
@@ -156,7 +156,7 @@ The design stays small, so a change after the review is cheap.
 
 ### The pages
 
-- The page reads the first page with `limit=200` (`FIRST_PAGE` in `lib/revisions/paging.ts`).
+- The page reads the first page with `limit=200` (`FIRST_PAGE` in `features/history/paging.ts`).
 - "Load older revisions" under the table reads the page below the smallest revision loaded, with
   `before` and `limit=200` (`olderPage`). `afterOlder` puts its rows under the rows loaded, and a
   row that is there already does not come twice.
@@ -183,7 +183,7 @@ The design stays small, so a change after the review is cheap.
 - If no row carries `restorable` at all, as from an older server of contract 2, `canRollBack`
   keeps the old guess: one of the 10 newest `activated` rows below the running revision
   (`marksRestorable`). When any row carries the field, only the field counts.
-- "Roll back to this" opens the question `RollBack` of `components/revisions/roll-back.tsx`:
+- "Roll back to this" opens the question `RollBack` of `features/history/roll-back.tsx`:
   "Roll back to revision 38?" The description says "Every settings file goes back to its content
   at revision 38, as a new revision. The changes after it are undone. Accounts do not change."
   The action is "Roll back". The focus starts on "Cancel".
@@ -210,7 +210,7 @@ The design stays small, so a change after the review is cheap.
 ### The preview
 
 - The question reads the first page of the preview as it opens, with `limit=200`
-  (`PREVIEW_PAGE` in `lib/revisions/preview.ts`). The page gives the question a new `key` at
+  (`PREVIEW_PAGE` in `features/history/preview.ts`). The page gives the question a new `key` at
   each "Roll back to this", so each question reads again. Closing the question stops the read.
 - `previewOf(outcome)` gives the state: `ready`, `unknown` for a 404 or a 405, or `failed`. While
   it reads, gray rows and the line "Loading" for a screen reader show, and the section is
@@ -338,20 +338,20 @@ The design stays small, so a change after the review is cheap.
       `readRevisions` its page, with its tests.
 - [x] Mark the running revision from `running`, in place of the guess from the states. Write
       ADR-034, with the tests of `runningRevision`.
-- [x] Write `pageEnds`, `olderPage`, `afterOlder` and `loaded` in `lib/revisions/paging.ts`, with
+- [x] Write `pageEnds`, `olderPage`, `afterOlder` and `loaded` in `features/history/paging.ts`, with
       their tests. Add "Load older revisions" to the page, and update `manual/history.md`.
 - [x] Take the API types of `restorable` and of the 500 `/problems/storage` of the list.
 - [x] Offer "Roll back to this" on the rows with `restorable: true`, and keep the guess for a
       server that sends no `restorable`, with the tests of `canRollBack`. Write ADR-035, remove
       the C8 rollback row of `server-requests.md`, and update `manual/history.md`.
-- [x] Take the API types of `changed`. Write `whatOf` in `lib/revisions/changes.ts`, with its
+- [x] Take the API types of `changed`. Write `whatOf` in `features/history/changes.ts`, with its
       tests and the words of the files.
 - [x] Show what changed under the summary in the What column, with "Show all changes" for a
       long list, and on a phone. Update `manual/history.md`, and the C8 row of
       `server-requests.md`, which stays until the server release.
 - [x] Take the API types of `GET /api/revisions/{revision}/difference`. Show what a rollback
       changes in its question, and send the `tag` of the preview in `If-Match`, with the tests of
-      `lib/revisions/preview.ts`. Write ADR-039, update `manual/history.md`, and add the C8 row
+      `features/history/preview.ts`. Write ADR-039, update `manual/history.md`, and add the C8 row
       of the preview to `server-requests.md`, which stays until the server release.
 
 ## Testing
@@ -362,7 +362,7 @@ The design stays small, so a change after the review is cheap.
   of the server.
 - `tests/lib/api/revisions.test.ts` also: `readRevisions` sends `before` and `limit` in the query
   string, and a 400 of a bad page and a 500 `/problems/storage` give the problem of the server.
-- `tests/lib/revisions/view.test.ts`: who and the state of each origin and each state, with the word
+- `tests/features/history/view.test.ts`: who and the state of each origin and each state, with the word
   of the server for an unknown one. `runningRevision` gives the row that the server marks
   `running`, not a newer `activated` row, and gives `null` when no row loaded runs. Then no row
   offers a rollback. With no `running` field on any row, it gives the newest `activated` row, and
@@ -373,19 +373,19 @@ The design stays small, so a change after the review is cheap.
   guess: `canRollBack` of each role, the running row, a `failed` row and a running row with no
   `tag`. The 10th `activated` row below the running one gives true, and the 11th gives false.
   Each time inside `withZone("America/New_York", ...)`.
-- `tests/lib/revisions/paging.test.ts`: the first page asks for 200. A short page leaves the list
+- `tests/features/history/paging.test.ts`: the first page asks for 200. A short page leaves the list
   open, and an empty page or a page with no new row ends it. `olderPage` asks below the smallest
   revision. An older page goes under the rows loaded, with no row twice. A server that marks no
   row `running` gets no "Load older revisions". A failed page keeps the rows and its problem. A
   new first page leaves the older pages.
-- `tests/lib/revisions/changes.test.ts`: the word of each change, with and without settings, and
+- `tests/features/history/changes.test.ts`: the word of each change, with and without settings, and
   the word of the server for an unknown change. An empty list of a changed file says only
   comments or layout. A count alone says the count. The short form shows 3 files and 5 settings,
   and counts the rest with the counts of the server. The full form comes only when the short one
   leaves out a name. No file with a count says the count alone, and no file with no count gives
   no what. A name that looks like markup comes out of i18next and `lineParts` as it is. A row
   with `changed` keeps its summary, and a row without it has no what.
-- `tests/lib/revisions/preview.test.ts`: the first page asks for 200 files. A first page gives
+- `tests/features/history/preview.test.ts`: the first page asks for 200 files. A first page gives
   the files, the running revision, its tag and the next page. A 404 or a 405 shows no preview,
   with the detail of the server, and a 422, a 503 and a 500 keep the problem. The rollback sends
   the tag of the list where the preview has the same tag. A preview of a newer running revision
@@ -397,7 +397,7 @@ The design stays small, so a change after the review is cheap.
   file gives the words of the What column, and each value its JSON or "Default".
 - `tests/lib/api/revisions.test.ts` also: `readDifference` sends `GET` to the path of the
   revision with `limit` and `after`, and a 404, a 422 and a 503 give the problem of the server.
-- `tests/lib/revisions/words.test.ts`: holds `common.json` to the table above, with each key of
+- `tests/features/history/words.test.ts`: holds `common.json` to the table above, with each key of
   the files that a revision changed, and of the preview.
 - By hand: a rollback, a stale rollback from a second tab, a row of `?revision=` in the list and
   out of it, and a `viewer` with no "Roll back to this". The page at 360 px and wide, in both
