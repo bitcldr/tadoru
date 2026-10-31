@@ -2,8 +2,8 @@
 // it. A second browse or flush while one runs answers 429. A flush that
 // answers 500 of type `snapshot-not-removed` flushed the memory and not the
 // file on disk. Tests give their own fetch as the last parameter.
-import { type Result, request } from "./client.ts"
-import { withQuery } from "./query-string.ts"
+import { call, type Result } from "./client.ts"
+import { browse, flush } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 
 export type CacheView = Gen.CacheView
@@ -27,14 +27,13 @@ export function browseCache(
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<CacheView>> {
-  const path = withQuery("/api/cache", { name, after, limit })
-  return request<CacheView>("GET", path, { signal }, send)
+  return call(browse({ query: { name, after, limit }, signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second flush of one
-// name leaves what the first left. request sends the forgery token.
+// name leaves what the first left. The client sends the forgery token.
 export function flushCache(target: FlushTarget, send?: typeof fetch): Promise<Result<CacheFlushed>> {
-  return request<CacheFlushed>("POST", "/api/cache/flush", { body: flushBody(target) }, send)
+  return call(flush({ body: flushBody(target), fetch: send }))
 }
 
 // The body that the server accepts. It never sends `name` with `all`.

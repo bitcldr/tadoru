@@ -351,8 +351,9 @@ zone can read the zone again with no read of its records.
 Each `lib/api/<domain>.ts` gives the options of its reads, such as `zoneQuery(id)`, which hold the
 key and the query function. It imports the types of TanStack Query with `import type` only. So
 `lib/` keeps no import of React, and a test of `lib/` still runs in Node. Options that need the
-rules of one page live in `features/<page>/reads.ts`, such as `hourlyQuery(range)` of the overview.
-Options of a key that more than one page reads stay in `lib/api/<domain>.ts`.
+rules of one page live in `features/<page>/reads.ts`, such as `hourlyQuery(range)` of the overview
+and `cacheQuery(name)` of the cache. Options of a key that more than one page reads stay in
+`lib/api/<domain>.ts`.
 
 ### Changes
 
@@ -423,6 +424,10 @@ of pages.
 - Pages of the records of a zone. A `useInfiniteQuery`, with `{ from, version }` as the page
   parameter. A 409 of a page resets the query, and the reader starts from the first page.
 - Pages of "Below this name" of the cache. A `useInfiniteQuery` under the key of the name.
+  "Read again" is `refetch`, which reads the first page and then each later page with the `more` of
+  the new page before. So the view stays on the screen while it reads, as "Read again" does on the
+  other pages. The flush resets the key, so the page shows its loading rows after it. A 429 gets one
+  more read after a second through the `retry` and `retryDelay` of the query.
 - The overview. Each route is a query. The keys of the hours and the top lists hold the name of the
   range, such as `["stats", "hourly", "7d"]`, and not its ends. Each read takes the ends from the
   clock when it starts, so each poll reads the same query and keeps its data. The time of the
@@ -522,7 +527,7 @@ gives the new path of each file.
 - [x] Move the blocking switch: its query, its mutation, the cancel and the test of a read held
       over the `PUT`. (about 200)
 - [x] Move the overview, with its route functions and its tests. (about 320)
-- [ ] Move the cache, with its route functions and its tests. (about 370)
+- [x] Move the cache, with its route functions and its tests. (about 370)
 - [ ] Move the query log: its first page, its poll plan, "Load older queries", and the test that
       the older rows stay after a poll. (about 320)
 - [ ] Move the filter pages: blocklists, rules and devices, except their settings form, with their

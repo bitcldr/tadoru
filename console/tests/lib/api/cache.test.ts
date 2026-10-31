@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test"
 
 import { browseCache, flushCache } from "../../../lib/api/cache.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
+import { type Call, followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
 
@@ -43,11 +43,10 @@ test("browseCache leaves out the parameters it does not get", async () => {
 })
 
 test("browseCache passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void browseCache({ name: "." }, controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("flushCache of one name sends { name } with the forgery token", async () => {

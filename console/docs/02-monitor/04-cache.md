@@ -114,12 +114,19 @@ The design stays small, so a change after the review is cheap.
   the next page with `after`. If `names_hidden` is true, the list says "Hidden by privacy
   settings".
 - The totals line uses `totals.answers`. The other three stores show as small text under it.
+- The read is an infinite query under `["cache", name]`, in `features/cache/reads.ts`, and each
+  page of "Show more" is a page of it. "Read again" reads the name and each page again, and keeps
+  the view on the screen while it reads. A failed page of "Show more" gives a toast, and the view
+  stays.
 - The page reads on open, on "Read again", and after a flush. It does not poll, because ADR-009
   names only the overview and the query log, and the server refuses a second browse while one
   runs.
 - A 429 of a browse says that another browse runs. A browse that the page stopped, such as for a
   new name, still runs on the server. So after the first 429 of a read, the page waits one second
-  and reads once more (`busyRetryMs`). A second 429 shows.
+  and reads once more (`busyRetryMs`). A second 429 shows. The rule is the `retry` of the query,
+  so it covers a page of "Show more" too.
+- While "Read again" runs, the red line above the totals hides the problem of the read before, and
+  a failed page of "Show more" never shows there (`alertProblem`).
 
 ### The flush
 
@@ -135,8 +142,10 @@ The design stays small, so a change after the review is cheap.
 - `flushedMessage(counts, t, language)` joins the parts in the form of the language, such as "3
   answers and 2 links of trust". A flush that removed nothing says "The cache held nothing to
   flush.".
-- After a flush, the page reads the name again. It also reads again after a 500 or a 503, because
-  the cache can differ then. A 429 changed nothing, so the page does not read again.
+- After a flush, the page drops the view, shows its loading rows and reads the first page of the
+  name again: the flush resets `["cache"]` (`07-server-state.md`, "Changes"). It also reads again
+  after a 500 or a 503, because the cache can differ then. A 429 changed nothing, so the page does
+  not read again.
 - A flush can end after the user left the page. Its toast still says what went, because the flush
   happened. The page reads nothing again.
 - A 429, a 500 of type `snapshot-not-removed` and a 503 each give the `failed` toast with the
@@ -230,6 +239,12 @@ in the form of the language, such as "4,120".
   octets, `serverName`, `crumbsOf`, `entryPart`, the keys of each entry kind and validation state,
   `flushQuestion` for each target, `flushSummary` without the parts of 0, `flushedMessage` with
   one, two and three parts, `appendBelow`, and `busyRetryMs`.
+- `tests/features/cache/reads.test.ts`: the next page reads after the `more` of the page before.
+  "Read again" reads each page with the `more` of the new pages, and stops where the new first page
+  has none. A failed "Show more" keeps the view, and its problem shows in no alert, also while
+  "Read again" runs. A 429 of a read and of "Show more" is read once more after a second. A flush
+  reads the first page again, a 429 flush reads nothing, and a flush that answers after the
+  session ended reads nothing.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, and a flush as `viewer` and as `operator`.
 - Check in Chrome on 2026-10-18 (task 24 of the plan): headless Chrome read a fresh
