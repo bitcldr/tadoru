@@ -803,3 +803,362 @@ fn a_waiting_zone_gets_no_warning_to_raise_its_serial() {
     assert!(manager.witness_wait_of(&super::waits::lab()).is_some());
     assert!(!logged.contains("did not move forward"), "{logged}");
 }
+
+/// The files of `lab-test` with an `$INCLUDE` line that reads `hosts.zone`, at `serial`.
+fn split_lab(serial: u32, host: u8) -> Vec<Payload> {
+    let file = |name: &str, content: String| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/lab-test/{name}")),
+        content,
+    };
+    vec![
+        file(
+            "records.zone",
+            format!(
+                "{}$INCLUDE hosts.zone\n",
+                records_at("lab.test", serial, host)
+            ),
+        ),
+        file("hosts.zone", String::from("host IN A 192.0.2.99\n")),
+    ]
+}
+
+/// A hand edit whose `records.zone` an `$INCLUDE` line splits, with records changed and the
+/// serial kept, is refused, and names the file and the serial to write: the text cannot take it in
+/// place. The control: the same edit with that serial written by hand lands.
+#[test]
+fn a_hand_edit_that_cannot_take_its_serial_is_refused_with_the_serial_to_write() {
+    let (dir, manager, live) = running(1);
+    let gone = Payload::DeleteFile {
+        path: std::path::PathBuf::from("zones/lab-test/records.zone"),
+    };
+    let mut made = vec![gone];
+    made.extend(split_lab(5, 7));
+    generation(&manager, "split", Payload::Batch(made), NOW + 5);
+    assert_eq!(served(&live, "lab-test").0, 5);
+    let edit = |serial: u32| Payload::ReplaceFile {
+        path: std::path::PathBuf::from("zones/lab-test/records.zone"),
+        content: format!("{}$INCLUDE hosts.zone\n", records_at("lab.test", serial, 9)),
+    };
+    let refused = manager
+        .submit(crate::command::tests::command("kept", edit(5)), NOW + 10)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("zones/lab-test/records.zone")
+            && refused.contains("$INCLUDE")
+            && refused.contains("Write serial 6 in its SOA record"),
+        "{refused}"
+    );
+    assert_eq!(served(&live, "lab-test").0, 5);
+    generation(&manager, "raised", edit(6), NOW + 20);
+    assert_eq!(served(&live, "lab-test").0, 6);
+    drop((manager, dir));
+}
+
+/// The first adoption of a configuration root meets the row of an apex that served past its text:
+/// a restore is the way out of a bad revision, so a serial never refuses it, and its text, which
+/// an `$INCLUDE` line splits, is written whole at the moved serial with a warning. The control: a
+/// text that takes the serial in place keeps its layout, its comment included.
+#[test]
+fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
+    for split in [true, false] {
+        let (dir, manager) = crate::command::tests::manager();
+        let zone = dir.path().join("config/zones/lab-test");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(
+            zone.join("zone.toml"),
+            "name = \"lab.test\"\nkind = \"primary\"\n",
+        )
+        .unwrap();
+        let tail = match split {
+            true => "$INCLUDE hosts.zone\n",
+            false => "; kept by hand\n",
+        };
+        std::fs::write(
+            zone.join("records.zone"),
+            format!("{}{tail}", records_at("lab.test", 1, 7)),
+        )
+        .unwrap();
+        std::fs::write(zone.join("hosts.zone"), "host IN A 192.0.2.99\n").unwrap();
+        manager.open_witness(NOW).unwrap();
+        {
+            let mut witness = manager.witness_lock();
+            let held = witness.as_mut().unwrap();
+            let ahead = WitnessRow {
+                apex: wire("lab.test"),
+                first: 10,
+                serial: 10,
+                digest: Some([7; 32]),
+                digest_version: zone::ContentDigest::VERSION,
+                state: WitnessState::Served,
+                zone_id: Some(String::from("lab-test")),
+                served_at: NOW,
+                max_expire: Some(604_800),
+            };
+            held.store
+                .record(&[state::WitnessWrite::Serve(ahead.clone())])
+                .unwrap();
+            held.rows.insert(ahead.apex.clone(), ahead);
+            held.seed_owed = false;
+        }
+        let logged = crate::zones::tests::logged(|| {
+            assert_eq!(manager.adopt(NOW).unwrap(), Some(1), "split {split}");
+        });
+        let staged = String::from_utf8(
+            manager.files_of(1).unwrap()[std::path::Path::new("zones/lab-test/records.zone")]
+                .0
+                .clone(),
+        )
+        .unwrap();
+        let adopted = manager.snapshot_of(1).unwrap();
+        let lab = adopted
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "lab-test")
+            .unwrap();
+        assert_eq!(lab.soa().serial, 11, "split {split}: {staged}");
+        assert!(!staged.contains("$INCLUDE"), "split {split}: {staged}");
+        assert_eq!(
+            staged.contains("; kept by hand"),
+            !split,
+            "split {split}: {staged}"
+        );
+        assert_eq!(
+            logged.contains("wrote its records.zone whole"),
+            split,
+            "split {split}: {logged}"
+        );
+        assert_eq!(
+            row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
+            Some(11),
+            "split {split}"
+        );
+    }
+}
+
+/// A thaw whose thawed zone would serve behind the serial that its apex served is refused, and the
+/// zone stays frozen, until task 10 moves a thaw in its one frame. The control: the same thaw with
+/// the row where the freeze left it lands, and writes the row of the thawed serial.
+#[test]
+fn a_thaw_that_would_need_a_move_is_refused() {
+    for raised in [true, false] {
+        let (dir, manager, live) = running(1);
+        let id = super::waits::lab();
+        manager
+            .freeze(
+                &id,
+                crate::command::tests::id("freeze"),
+                crate::command::tests::by_hand(),
+                NOW + 10,
+            )
+            .unwrap();
+        std::fs::write(
+            dir.path().join("config/zones/lab-test/records.zone"),
+            records_at("lab.test", 3, 9),
+        )
+        .unwrap();
+        if raised {
+            let mut witness = manager.witness_lock();
+            let held = witness.as_mut().unwrap();
+            let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
+            ahead.serial = 5;
+            held.store
+                .record(&[state::WitnessWrite::Import(ahead.clone())])
+                .unwrap();
+            held.rows.insert(ahead.apex.clone(), ahead);
+        }
+        let thawed = manager.thaw(
+            &id,
+            crate::command::tests::id("thaw"),
+            crate::command::tests::by_hand(),
+            NOW + 20,
+            crate::command::ThawSerial::AsWritten,
+        );
+        match raised {
+            true => {
+                let refusal = thawed.unwrap_err().to_string();
+                assert!(
+                    refusal.contains("such as 6")
+                        && refusal.contains("tadoru zone thaw lab-test --serial-bump")
+                        && !refusal.contains("restart"),
+                    "{refusal}"
+                );
+                assert_eq!(served(&live, "lab-test").0, 1);
+            }
+            false => {
+                thawed.unwrap();
+                assert_eq!(served(&live, "lab-test").0, 3);
+                assert_eq!(
+                    row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
+                    Some(3)
+                );
+            }
+        }
+    }
+}
+
+/// Lower the bound of a file and of the set that the moves of this thread meet, for `run`.
+fn lowered<T>(bounds: (Option<u64>, Option<u64>), run: impl FnOnce() -> T) -> T {
+    super::super::generation::LOWERED.with(|lowered| lowered.set(bounds));
+    let ran = run();
+    super::super::generation::LOWERED.with(|lowered| lowered.set((None, None)));
+    ran
+}
+
+/// A move that would take the set past its bound refuses the edit with that bound and its way
+/// out, and stops the zone of a rollback, which lands (R-W9-002). A move that would take the file
+/// past its own bound refuses the edit and says to make the file smaller (R-W9A-003). The
+/// controls: the same edit with the bounds as they are lands, and moves.
+#[test]
+fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
+    let (_dir, manager, live) = running(1);
+    let edit = || replaced(records_at("lab.test", 1, 9));
+    for (name, bounds, says) in [
+        ("set", (None, Some(1)), "octets in total. Make it smaller"),
+        (
+            "file",
+            (Some(10), None),
+            "octets of a file. Make the file smaller",
+        ),
+    ] {
+        let refused = lowered(bounds, || {
+            manager.submit(crate::command::tests::command(name, edit()), NOW + 10)
+        });
+        let refusal = refused.unwrap_err().to_string();
+        assert!(
+            refusal.contains(says) && refusal.contains("serial 2"),
+            "{refusal}"
+        );
+        assert_eq!(served(&live, "lab-test").0, 1);
+    }
+    generation(&manager, "landed", edit(), NOW + 20);
+    assert_eq!(served(&live, "lab-test").0, 2);
+
+    let before = manager.generations.current().unwrap().unwrap();
+    generation(
+        &manager,
+        "five",
+        replaced(records_at("lab.test", 5, 8)),
+        NOW + 30,
+    );
+    {
+        let mut witness = manager.witness_lock();
+        let held = witness.as_mut().unwrap();
+        let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
+        ahead.serial = 10;
+        held.store
+            .record(&[state::WitnessWrite::Import(ahead.clone())])
+            .unwrap();
+        held.rows.insert(ahead.apex.clone(), ahead);
+    }
+    lowered((None, Some(1)), || {
+        generation(&manager, "back", Payload::Rollback { to: before }, NOW + 40);
+    });
+    let stop = stop_in(&live, "lab-test").unwrap();
+    assert!(
+        stop.as_deref()
+            .is_some_and(|reason| reason.contains("octets in total")),
+        "{stop:?}"
+    );
+}
+
+/// The bound of the set counts the set as each move leaves it, so a move that shrinks its text
+/// leaves room for a later move that grows another (R-W92-003). Zone `a-test`, written at serial
+/// 4294967290 behind its row of 5, moves to 6 and loses nine octets. Then `lab-test`, written at its
+/// row of 9 with other records, moves to 10 and gains one. With the bound of the set at the size of
+/// the set that they leave, the edit lands. The control: one octet below it, the edit is refused.
+#[test]
+fn the_bound_of_the_set_credits_a_move_that_shrinks_its_text() {
+    let (_dir, manager, live) = running(9);
+    add_zone(&manager, "a", 5, NOW + 5);
+    let a = std::path::Path::new("zones/a-test/records.zone");
+    let edit = || {
+        Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: a.to_path_buf(),
+                content: records_at("a.test", 4_294_967_290, 7),
+            },
+            replaced(records_at("lab.test", 9, 8)),
+        ])
+    };
+    // The size of a set of files, from the files of its generation.
+    let size_of = |manager: &ConfigManager| {
+        let revision = manager.generations.current().unwrap().unwrap();
+        let directory = manager.generations.directory(revision);
+        let size =
+            move |path: &std::path::Path| std::fs::metadata(directory.join(path)).unwrap().len();
+        let recorded = manager.recorded_generation(revision).unwrap().unwrap();
+        let total: u64 = recorded
+            .manifest
+            .iter()
+            .map(|entry| size(&entry.path))
+            .sum();
+        (total, size)
+    };
+    let (total, size) = size_of(&manager);
+    let length = |text: String| u64::try_from(text.len()).unwrap();
+    let after = total - size(a) - size(std::path::Path::new("zones/lab-test/records.zone"))
+        + length(records_at("a.test", 6, 7))
+        + length(records_at("lab.test", 10, 8));
+    let refused = lowered((None, Some(after - 1)), || {
+        manager.submit(crate::command::tests::command("short", edit()), NOW + 10)
+    });
+    let refusal = refused.unwrap_err().to_string();
+    assert!(refusal.contains("octets in total"), "{refusal}");
+    assert_eq!(
+        (served(&live, "a-test").0, served(&live, "lab-test").0),
+        (5, 9)
+    );
+    lowered((None, Some(after)), || {
+        generation(&manager, "exact", edit(), NOW + 20);
+    });
+    assert_eq!(
+        (served(&live, "a-test").0, served(&live, "lab-test").0),
+        (6, 10)
+    );
+    assert_eq!(size_of(&manager).0, after, "the set that the moves left");
+}
+
+/// A change that does not name the files of a zone writes no text of it: a zone whose text an
+/// `$INCLUDE` line splits, behind its row, meets the reconcile of a start with an edit of another
+/// file, and the edit lands while the zone waits for its move (R-W9A-005). The control is
+/// `a_hand_edit_that_cannot_take_its_serial_is_refused_with_the_serial_to_write`, where the edit
+/// names the zone.
+#[test]
+fn a_bystander_that_cannot_take_its_serial_waits() {
+    let (dir, manager, live) = running(1);
+    let gone = Payload::DeleteFile {
+        path: std::path::PathBuf::from("zones/lab-test/records.zone"),
+    };
+    let mut made = vec![gone];
+    made.extend(split_lab(5, 7));
+    generation(&manager, "split", Payload::Batch(made), NOW + 5);
+    drop((manager, live));
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let mut ahead = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
+    ahead.serial = 9;
+    store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();
+    drop(store);
+    let mut landed = None;
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 10, |manager| {
+        landed = Some(manager.submit(
+            crate::command::tests::command(
+                "note",
+                Payload::CreateFile {
+                    path: std::path::PathBuf::from("notes/a.md"),
+                    content: String::from("a note\n"),
+                },
+            ),
+            NOW + 10,
+        ));
+    });
+    replayed.unwrap();
+    assert!(landed.unwrap().is_ok());
+    let stop = stop_in(&live, "lab-test").unwrap();
+    assert!(
+        stop.as_deref()
+            .is_some_and(|reason| reason.contains("its serial moves past the serial 9")),
+        "{stop:?}"
+    );
+    assert!(manager.witness_wait_of(&super::waits::lab()).is_some());
+}
