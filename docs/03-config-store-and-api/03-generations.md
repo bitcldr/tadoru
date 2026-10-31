@@ -476,6 +476,11 @@ first boot. Writing the defaults and adopting them leaves the history that is st
 with nothing pointing into it. So a start refuses and names the newest generation it
 found. Found by review.
 
+With no pointer and no generation, a start adopts the files of the config root. A start whose
+adoption is refused stops, and the next start judges the files again: the cause can be the build,
+the machine or a stop of the last start rather than the files (ADR-199). Each refused attempt
+stays in the history as a failed revision, so the first revision that runs can be 2 or later.
+
 An earlier draft started on compiled-in defaults when nothing verified. The reason given
 was that damaged history must not become an outage. That trade is wrong here. Defaults are not this
 operator's configuration: their zones, their forwarders and their blocking are all in the

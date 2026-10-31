@@ -1580,7 +1580,7 @@ node.toml, setting quic_idle_timeout_seconds: 4 seconds is outside 5 to 300 seco
 node.toml, setting api_listen: names an address, and the management API on the network needs a certificate. Name tls_certificate_file and tls_private_key_file, or acme_names
 node.toml, setting api_listen: 0.0.0.0:8453 listens on every address. Answering from an address the query did not arrive on makes a client discard the reply. Name each address instead
 node.toml, setting api_listen: 192.168.1.2:853 is also in tls_listen, and one TCP port serves one protocol
-tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:5343, and this build holds no console. Build with the console feature, or use api_listen
+tadoru: the configuration files were not adopted, so nothing was started: ./data/config, setting configuration: console_listen names 192.168.1.2:5343, and this build holds no console. Build with the console feature, or use api_listen. Put it right and start again. Each start judges the files again
 ```
 
 - Name the two certificate files, or `acme_names`, the same as for DNS over TLS.
@@ -1589,6 +1589,37 @@ tadoru: ./data/config, setting configuration: console_listen names 192.168.1.2:5
 - Give the door a port that no other TCP listener of this server uses, 8453 by default.
 - A binary built without the console refuses an address in `console_listen`. Use a binary built
   with it, or serve the API alone on `api_listen`.
+
+The last line comes from the first start of a server, before it runs any revision. See
+[A first start that does not adopt the files](#a-first-start-that-does-not-adopt-the-files).
+
+## A first start that does not adopt the files
+
+The first start of a server takes the files of the config root as its first revision. When it
+cannot, it stops, and says why:
+
+```
+tadoru: the configuration files were not adopted, so nothing was started: <the reason>. Put it right and start again. Each start judges the files again
+```
+
+- The reason can be in the files, such as a setting out of range. It can also be outside them: a
+  binary built without the console, a port that another program holds, a certificate file that is
+  not there yet, or an address that this machine does not have.
+- Put the cause right, and start the server again. You do not need to change a file when the
+  cause was outside the files.
+- Each refused start stays in the history of revisions as a failed revision with its reason. So
+  the first revision that runs can be revision 2 or later.
+- `/health` reports the refused start as `last_failure`, after the server starts, until a later
+  change is refused.
+
+An older release said this instead, at every start after the first refusal:
+
+```
+tadoru: command adopt:0dee53ca8a168ed0d437e232 was already refused: <the reason>
+```
+
+It repeated the first answer even after the cause was put right. Install this release and start
+again. It reads the same data directory and judges the files again.
 
 ## A right password that a login refuses
 

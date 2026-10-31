@@ -914,10 +914,16 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The configuration files as they stand become the first generation, if
     // there is not one already. Everything after this compares against a
     // generation, and on a first boot there is none to compare against.
-    if let Some(revision) = manager.adopt(unix_time())?
-        && revision == 1
+    // A refusal is judged again at the next start, so the message says so: the cause can be the
+    // build or the machine rather than the files (ADR-199).
+    if let Some(revision) = manager
+        .adopt(unix_time())
+        .map_err(|error| refuse_adoption(&error))?
     {
-        tracing::info!(revision, "adopted the configuration files as revision 1");
+        tracing::info!(
+            revision,
+            "adopted the configuration files as revision {revision}"
+        );
     }
 
     // One pass over the config root before anything reads it, so an edit made
@@ -2746,6 +2752,17 @@ fn install_metrics(address: SocketAddr) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+/// What a start says when it cannot adopt the configuration files as its first revision.
+///
+/// The next start judges the files again, so a cause outside them, such as a build without the
+/// console or a port in use, ends once it is put right (ADR-199).
+fn refuse_adoption(error: &config::CommandError) -> String {
+    format!(
+        "the configuration files were not adopted, so nothing was started: {error}. Put it right \
+         and start again. Each start judges the files again"
+    )
+}
+
 /// Refuse a start with no pointer where the store of the generations is not known to be empty.
 ///
 /// No pointer, where the store holds an entry named like a revision, is damage, not a first boot. A
@@ -2790,6 +2807,20 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A refused adoption says that the files were not adopted, gives the reason, and says that the
+    /// next start judges them again (ADR-199).
+    #[test]
+    fn a_refused_adoption_says_what_was_not_done() {
+        let refused = config::CommandError::Stopping;
+        let said = refuse_adoption(&refused);
+        assert!(
+            said.starts_with("the configuration files were not adopted"),
+            "{said}"
+        );
+        assert!(said.contains(&refused.to_string()), "{said}");
+        assert!(said.contains("Each start judges the files again"), "{said}");
+    }
 
     /// `--version` prints the build after the version where the build knew its commit, and the
     /// version alone where it did not.

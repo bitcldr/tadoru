@@ -130,6 +130,13 @@ API client, hashes the key with the change instead. One key then cannot answer f
 a change it was never sent with. A retry also stays one command after the revision
 moved underneath it (`09-http-api.md`).
 
+The adoption at a start is the one command that is never replayed (ADR-199). It is named by
+the files and by the revision it takes, read under the lock with the test that nothing runs.
+A refused or interrupted attempt spends its number, so the next start judges the files again.
+Its refusal can come from the build, the machine or a stop of the last start, and none of
+those changes the files. A name of the files alone answered "already refused" for ever. The
+test that nothing runs, not the name, is what makes an adoption happen once.
+
 ### A caller can ask for "unless it is already running"
 
 `submit_if_changed` is `submit` with one step in front of it. Under the lock, it builds the

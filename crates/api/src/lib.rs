@@ -986,6 +986,9 @@ pub(crate) mod testing {
         /// write the pointer: a change refused after its stage, whose row says `failed`.
         pub(crate) pointer_in_the_way: std::sync::atomic::AtomicBool,
         pub(crate) refusing: std::sync::atomic::AtomicBool,
+        /// Set, the first adoption is refused, as a build without the console refuses
+        /// `console_listen`, and the next one is taken.
+        pub(crate) refuse_adoption: std::sync::atomic::AtomicBool,
     }
 
     impl Hold {
@@ -1027,6 +1030,7 @@ pub(crate) mod testing {
         let live = Arc::new(Live::starting());
         let pointer = roots.state.path.join("generations").join("current");
         let checking = Arc::clone(&hold);
+        let adopting = Arc::clone(&hold);
         let manager = Arc::new(
             ConfigManager::open(&roots)
                 .unwrap()
@@ -1044,10 +1048,22 @@ pub(crate) mod testing {
                     while hold.held.load(std::sync::atomic::Ordering::SeqCst) {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
+                    if hold
+                        .refuse_adoption
+                        .swap(false, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        return Err(String::from("this build holds no console"));
+                    }
                     hold.refusal(snapshot)
                 }))
                 .with_check(Box::new(move |snapshot| checking.refusal(snapshot))),
         );
+        if adopting
+            .refuse_adoption
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            manager.adopt(90).unwrap_err();
+        }
         manager.adopt(100).unwrap();
 
         let store = state::AuthStore::open(&roots.state.path).unwrap();

@@ -127,17 +127,89 @@ fn a_start_with_console_listen_set_refuses_in_a_build_without_the_console() {
         "{files}console_listen = [\"127.0.0.1:{}\"]\n",
         common::port()
     );
-    match start(&asked, &dir.path().join("console")) {
-        Start::Refused(stderr) => {
-            assert!(stderr.contains("console_listen names"), "{stderr}");
-            assert!(stderr.contains("this build holds no console"), "{stderr}");
+    // Twice on one data directory: the second start judges the files again and gives the reason,
+    // rather than the answer of the first (ADR-199).
+    for _ in 0..2 {
+        match start(&asked, &dir.path().join("console")) {
+            Start::Refused(stderr) => {
+                assert!(stderr.contains("console_listen names"), "{stderr}");
+                assert!(stderr.contains("this build holds no console"), "{stderr}");
+                assert!(stderr.contains("were not adopted"), "{stderr}");
+                assert!(!stderr.contains("already refused"), "{stderr}");
+            }
+            Start::Published => panic!("a start with console_listen published"),
         }
-        Start::Published => panic!("a start with console_listen published"),
     }
 
     match start(&files, &dir.path().join("control")) {
         Start::Published => {}
         Start::Refused(stderr) => panic!("the control did not start: {stderr}"),
+    }
+}
+
+/// A start owns the state root before it adopts anything: with another process holding it, the
+/// start refuses and the ledger holds no row, so no other process records a revision between the
+/// read of the next number of an adoption and its record (ADR-199, review AP-01). Control: the
+/// same data directory starts once the claim is let go, and adopts revision 1.
+#[test]
+fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let state_root = dir.path().join("state");
+    std::fs::create_dir_all(&state_root).expect("the state root can be made");
+    let claim = state::Owner::take(&state_root).expect("the test takes the state root");
+
+    match start(&listening(), dir.path()) {
+        Start::Refused(stderr) => assert!(!stderr.contains("adopted"), "{stderr}"),
+        Start::Published => panic!("a start published under another owner"),
+    }
+    let ledger = state::ControlStore::open(&state_root).expect("the ledger opens");
+    assert_eq!(
+        ledger.revisions(None, 10).expect("the history reads"),
+        vec![]
+    );
+    drop(ledger);
+
+    drop(claim);
+    match start(&listening(), dir.path()) {
+        Start::Published => {}
+        Start::Refused(stderr) => panic!("the control did not start: {stderr}"),
+    }
+    let ledger = state::ControlStore::open(&state_root).expect("the ledger opens");
+    let rows = ledger.revisions(None, 10).expect("the history reads");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].revision, Some(1));
+}
+
+/// A first start that a fact outside the files refused, here a certificate file that is not there
+/// yet, starts on the same data directory once the file is in place, with no edit of a file. The
+/// adoption was named by the files alone, so the second start answered "already refused" for ever
+/// (ADR-199).
+#[test]
+fn a_start_refused_for_a_missing_certificate_starts_once_it_is_there() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let (chain, key) = made(dir.path());
+    let later = dir.path().join("tls/later.crt");
+    let node = format!(
+        "{}tls_listen = [\"127.0.0.1:{}\"]\ntls_certificate_file = {:?}\n\
+         tls_private_key_file = {:?}\n",
+        listening(),
+        common::port(),
+        later.display().to_string(),
+        key.display().to_string(),
+    );
+    let data = dir.path().join("data");
+    match start(&node, &data) {
+        Start::Refused(stderr) => {
+            assert!(stderr.contains("tls_certificate_file names"), "{stderr}");
+            assert!(stderr.contains("were not adopted"), "{stderr}");
+        }
+        Start::Published => panic!("a start with no certificate file published"),
+    }
+
+    std::fs::copy(&chain, &later).expect("the certificate can be put in place");
+    match start(&node, &data) {
+        Start::Published => {}
+        Start::Refused(stderr) => panic!("the second start was refused: {stderr}"),
     }
 }
 
