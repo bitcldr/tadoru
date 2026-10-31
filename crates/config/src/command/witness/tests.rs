@@ -922,5 +922,6 @@ fn a_remake_that_fails_names_what_it_moved() {
 
 mod crashes;
 mod gate;
+mod generation;
 mod moves;
 mod waits;

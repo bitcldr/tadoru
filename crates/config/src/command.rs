@@ -1926,7 +1926,11 @@ impl ConfigManager {
                 generation,
                 mut snapshot,
                 replay,
+                gate,
             }) => {
+                // The waits and the stops of the serve gate, before the stops of the process are
+                // kept on the snapshot, which publishes them.
+                self.hold_generation_gate(gate);
                 // The thaw goes into the journal after the flip and before the publish. A zone
                 // whose thaw could not be appended is stopped, which `keep_stops` below publishes
                 // (`06-freeze-thaw.md`).
@@ -2054,6 +2058,7 @@ impl ConfigManager {
             replay,
             marks,
             unmoved,
+            gate,
         } = self.judge(command, revision, current, &next, now, Run::Save)?;
         let NextSet {
             files,
@@ -2079,6 +2084,12 @@ impl ConfigManager {
 
         // 3. Mark it staged, with what was staged, so a restart can finish it.
         self.control.stage(&command.id, &generation.to_bytes()?)?;
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        crash_point(CrashBefore::Rows);
+        // The rows of the serial witness, after the stage and before the flip: the row moves
+        // before the source, and a crash after the stage leaves a command that the start finishes
+        // (ADR-194). A failed write refuses the generation.
+        self.write_generation_rows(&gate)?;
         #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         crash_point(CrashBefore::Flip);
 
@@ -2107,6 +2118,7 @@ impl ConfigManager {
             generation,
             snapshot,
             replay,
+            gate,
         })
     }
 
@@ -2443,8 +2455,12 @@ impl ConfigManager {
         // through a `[[forward]]` at a cut that an update already removed (ADR-070).
         // The rules of a set run here alone, on the set that this generation serves: a rule that
         // the files break and a journal mends refuses nothing.
-        let (snapshot, replay) =
+        let (mut snapshot, replay) =
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
+        // The serve gate of the generation: each zone that it brings to serving with new content,
+        // judged against the row of its apex, before anything is staged (ADR-194).
+        let gate =
+            self.judge_generation(&command.payload, (&mut snapshot, &replay), &unchanged, now)?;
         // The room of the set once each zone with updates is checkpointed, on the files and the
         // zones that this generation serves (ADR-096).
         let room = match run {
@@ -2463,6 +2479,7 @@ impl ConfigManager {
             replay,
             marks,
             unmoved,
+            gate,
         })
     }
 
@@ -3261,6 +3278,8 @@ struct Flipped {
     snapshot: Snapshot,
     /// What the check replayed, settled once the snapshot is published.
     replay: updates::GenerationReplay,
+    /// The waits and the stops of the serve gate, held once the generation flipped.
+    gate: witness::GenerationGate,
 }
 
 /// The set that a command makes, from [`ConfigManager::next_set`]: what a revision would hold,
@@ -3296,6 +3315,8 @@ struct Judged {
     /// Each zone of a hand edit whose records changed and whose serial is not ahead, with the
     /// serial before and after, warned of once the generation is active.
     unmoved: Vec<(zone::ZoneId, u32, u32)>,
+    /// What the serve gate of the generation judged (ADR-194).
+    gate: witness::GenerationGate,
 }
 
 /// Check that a file set is a configuration this server can run on, and return
@@ -6383,6 +6404,9 @@ pub(crate) enum CrashBefore {
     Judge,
     /// Past the stage of the directory, before the row says `staged`.
     Mark,
+    /// Past the stage, before the rows of the serial witness.
+    Rows,
+    /// Past the rows of the serial witness, before the flip.
     Flip,
     /// Past the flip, before the warnings of a hand edit whose serial did not move.
     UnmovedWarning,
