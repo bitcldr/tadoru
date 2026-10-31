@@ -11,9 +11,9 @@ fn records(serial: u32, host: u8) -> String {
     )
 }
 
-/// Write the records of `lab.test` through a generation, as a hand edit with the server
-/// stopped that the reconcile of the next start adopts. The generation path does not judge it
-/// yet (task 9), so the gate of the start does.
+/// Write the records of `lab.test` through a generation. The tests here write it with no witness
+/// held ([`offline`]), as a command with the server stopped, so the gate of the next start judges
+/// it: a generation of a process that holds the witness judges it itself (task 9).
 fn edit(manager: &ConfigManager, serial: u32, host: u8, now: i64) {
     generation(
         manager,
@@ -55,8 +55,8 @@ fn a_start_with_nothing_changed_writes_no_row_and_a_changed_zone_waits() {
     drop(manager);
     assert_eq!(rows_of(&dir), before, "nothing changed writes no row");
 
-    let (manager, live, _witness, replayed) =
-        started(&dir, NOW + 200, |manager| edit(manager, 1, 9, NOW + 200));
+    offline(&dir, NOW + 200, |manager| edit(manager, 1, 9, NOW + 200));
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
     replayed.unwrap();
     assert_eq!(
         stop_in(&live, "lab-test"),
@@ -77,8 +77,8 @@ fn a_start_with_nothing_changed_writes_no_row_and_a_changed_zone_waits() {
 fn an_ahead_zone_writes_its_row_and_a_failed_write_refuses_the_start() {
     let dir = seeded();
     let before = rows_of(&dir);
+    offline(&dir, NOW + 100, |manager| edit(manager, 5, 9, NOW + 100));
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
-        edit(manager, 5, 9, NOW + 100);
         manager
             .witness_lock()
             .as_ref()
@@ -86,8 +86,7 @@ fn an_ahead_zone_writes_its_row_and_a_failed_write_refuses_the_start() {
             .store
             .fail_next_write();
     });
-    // The generation of the reconcile publishes before the replay, which task 9 judges. The
-    // replay refuses the start, and its publish never comes.
+    // The replay refuses the start, and its publish never comes.
     assert!(replayed.is_err());
     drop(live);
     drop(manager);
@@ -115,18 +114,20 @@ fn an_ahead_zone_writes_its_row_and_a_failed_write_refuses_the_start() {
 fn a_candidate_past_the_bound_stops_its_zone() {
     for (serial, stops) in [(2_147_483_649, true), (2_147_483_648, false)] {
         let dir = seeded();
-        let (manager, _live, _witness, replayed) = started(&dir, NOW + 50, |manager| {
+        offline(&dir, NOW + 50, |manager| {
             edit(manager, 1 << 30, 8, NOW + 50)
         });
+        let (manager, _live, _witness, replayed) = started(&dir, NOW + 50, |_| {});
         replayed.unwrap();
         drop(manager);
         assert_eq!(
             row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
             Some((1, 1 << 30))
         );
-        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
+        offline(&dir, NOW + 100, |manager| {
             edit(manager, serial, 9, NOW + 100)
         });
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
         let replayed = replayed.unwrap();
         let stop = stop_in(&live, "lab-test").unwrap();
         drop(manager);
@@ -198,8 +199,8 @@ fn a_frozen_zone_behind_its_row_waits_for_the_bump() {
 fn a_zone_that_another_stop_holds_is_not_judged() {
     for damaged in [true, false] {
         let dir = seeded();
-        let (manager, _live, _witness, replayed) =
-            started(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+        offline(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+        let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
         replayed.unwrap();
         // A file in place of a journal that no ledger names stops the zone for its journal.
         let id = zone::ZoneId::new("lab-test").unwrap();
@@ -239,8 +240,8 @@ fn a_zone_that_another_stop_holds_is_not_judged() {
 #[test]
 fn a_freeze_refuses_a_zone_that_waits() {
     let dir = seeded();
-    let (manager, _live, _witness, replayed) =
-        started(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+    offline(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     let id = zone::ZoneId::new("lab-test").unwrap();
     let refused = manager
@@ -273,8 +274,8 @@ fn a_freeze_refuses_a_zone_that_waits() {
 #[test]
 fn a_generation_keeps_a_zone_that_waits_stopped() {
     let dir = seeded();
-    let (manager, live, _witness, replayed) =
-        started(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+    offline(&dir, NOW + 100, |manager| edit(manager, 1, 9, NOW + 100));
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     let waiting = stop_in(&live, "lab-test").unwrap();
     assert!(waiting.is_some());

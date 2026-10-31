@@ -68,9 +68,10 @@ pub(super) fn waiting() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
+    offline(&dir, NOW + 100, |manager| {
         edit_lab(manager, 1, 9, NOW + 100)
     });
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     assert!(stop_in(&live, "lab-test").unwrap().is_some());
     (dir, manager, live)

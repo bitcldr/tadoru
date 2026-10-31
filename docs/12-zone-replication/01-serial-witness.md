@@ -1719,17 +1719,51 @@ sees. Its line says so with "(ADR-194)".
         kind that a try of this process settles. The cut and the remake come after a damaged tail
         that stops the zone, because a journal command takes a zone with an anchor only where the
         start stops it for its journal.
-- [ ] 9. `config`: the generation path (ADR-194).
+- [ ] 9. `config`: the generation path (ADR-194). The plan pass of Codex (W9-001 to W9-009) and
+      the decisions of 2026-10-30 split it into 9.0 to 9h. The plan is a generation that judges
+      each zone that it brings to serving with new content, inside its checks, writes the rows
+      after its stage and before its flip, and moves a serial that must move in its staged text.
       - Each zone whose content changed is judged in the staging. A move goes in the staged text
         through `serial_moved`, the rows are written before the flip in one batch, and the record of
         the replaced text goes with the generation.
       - A hand edit that cannot be moved, or that passes the bound, is refused with the serial to
         write. A generation over a kept frozen journal checks the bound from H. The start finishes
         the projection of a moved generation.
+- [x] 9.0. `config`: the tests of the start gate write their edits with no witness held, as a
+      command of the command line with the server stopped, so they keep testing the gate once a
+      generation of a process that holds the witness judges its zones.
+- [ ] 9a. `config`: a generation judges each zone that it brings to serving, and writes the rows
+      after its stage and before its flip.
+      - The zones it judges: an operator's zone, turned on, that no stop, wait or owed seed holds,
+        whose records or apex changed, or that the live snapshot does not serve at its id and
+        apex. `Same` serves, `Ahead` puts its row in the batch, `MovePast` waits for a
+        `SerialMove`, and a candidate past the bound refuses a change of the files and stops the
+        zone of a rollback or a restore.
+      - A write of the rows that fails can be on the disk all the same (W9-004): the rows read back
+        from the store, and where that read fails, each zone of the batch stops.
+- [ ] 9b. `config`: tests of the order and the failures of the rows of a generation.
+      - A hook right before the rename of the pointer reads the new row and the old pointer
+        (W9-006). A failed write, before and after its commit, refuses the generation. A crash
+        after the stage, before or after the rows, ends with one move.
+- [ ] 9c. `config`: a generation moves a serial in its staged text, and records the text that the
+      move replaced.
+      - Only a zone that the replay of the generation serves at its files moves in its text
+        (W9-002). The row of the command stores what it changed once, the moved bytes included
+        (W9-001). The warning of phase 09 for a serial that stays goes for a zone that the witness
+        judged.
       - Tests: a hand edit that keeps the serial moves it, and the configuration root holds the
-        moved serial. A zone made again under another id counts past its old row. A crash between
-        the flip and the projection, and a crash between the rows and the flip, each end with one
-        move. An import over a kept frozen journal past the bound is refused, with its control.
+        moved serial. A zone made again under another id counts past its old row.
+- [ ] 9d. `config`: a generation that cannot move a serial. A change of the files is refused with
+      the serial to write, a rollback writes the export or stops the zone, and a thaw or a
+      checkpoint that would need a move is refused until task 10.
+- [ ] 9e. `config`: the waits of a generation. A zone that the replay does not serve at its files
+      waits for a `SerialMove` (D2). A generation that serves the staged text of a zone that waits
+      `Move`, `Refused` or `Off` judges it, and the wait ends where it serves (D3).
+- [ ] 9f. `config`: the start finishes the projection of a moved text. Tests: a crash between the
+      flip and the projection, and a projection that fails and a reconcile after it.
+- [ ] 9g. `config`: a generation over a kept frozen journal checks the bound from H. Test: an import
+      over a kept frozen journal past the bound is refused, with its control.
+- [ ] 9h. `config`: the owed wake (ADR-300).
       - An owed result that settles after a generation wakes its move, but the generation left the
         head unsettled (ADR-095 Decision 6), so the move stops the zone until the next start.
         Reconcile the head before the wake queues the move, so the move rebuilds and judges again
