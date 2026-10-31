@@ -974,9 +974,10 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - `01-wire-format-and-transports/08-fuzzing.md`, `ci.yml` and `nightly-fuzz.yml` list the
         target. Zeus adds it to `AGENTS.md` outside the commit, because that file is not in the
         tree.
-- [ ] `dns-proto`: the property test of a transfer.
-      - A property test with a seeded generator: random zones go through `Pack` and back through
-        `Reader`. Its control is a broken writer that drops the last record, and that run must fail.
+- [x] `dns-proto`: the property test of a transfer.
+      - A property test with a seeded generator: random zones of 21 types, the DNSSEC types and
+        SVCB and HTTPS among them, go through `Pack` and back through `Reader`. Its control is a broken writer that drops the last record, and that run must fail.
+        A second control drops the closing SOA, and copies put in a zone read back without them.
 - [ ] `dns-proto`: the fuzz target `transfer_read`.
       - Its input is a stream of whole frames and a mode. A model of its own predicts the outcome,
         and in a `Done` the target checks each rule of the table on its own: the ID, the type of
