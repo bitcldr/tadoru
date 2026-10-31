@@ -226,7 +226,7 @@ fn a_thaw_of_a_frozen_waiting_zone_wakes_its_move() {
             crate::command::tests::id("thaw-1"),
             crate::command::tests::by_hand(),
             NOW + 120,
-            crate::command::ThawSerial::AsWritten,
+            crate::command::ThawSerial::Bump,
         )
         .unwrap();
     assert!(stop_in(&live, "example-test").unwrap().is_some());
