@@ -74,6 +74,18 @@ pub enum WitnessStop {
     HistoryLost,
 }
 
+/// Why no thaw from a frozen head moves past a row in its one frame ([`Witnessed::thaw_to`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThawStop {
+    /// No serial ahead of W lies inside the bound from F: the history of the apex has no room for
+    /// any move. Only `tadoru zone witness reset` makes room.
+    Exhausted,
+    /// A serial ahead of W has room, and none of them lies one step ahead of the head: no thaw
+    /// frame from the head reaches past the row. A cut or a remake of the journal does not drop a
+    /// standing freeze, and a reset keeps W, so no command of this build is a way out (R-W102-003).
+    OutOfReach,
+}
+
 /// The steps of a move of the serial of a journal from C to a target N ([`Witnessed::plan`]). The
 /// replay of a journal takes a change transaction only where its serial is ahead of the one before
 /// it (`ReplayError::SerialNotAhead`). So a move whose N is not ahead of C goes in more than one
@@ -309,6 +321,34 @@ impl Witnessed {
         row.move_past(reason, scheme, now)
     }
 
+    /// The serial that a thaw from the frozen head `head` writes in its one frame, past this row:
+    /// the first of `wanted`, W plus 1 and `head` plus 1 that lies ahead of `head`, ahead of W and
+    /// inside the bound from F (SWD-004). A thaw frame goes from `head` to its serial, so that
+    /// serial must be ahead of `head` by RFC 1982, and the witness needs it ahead of W inside the
+    /// bound. W plus 1 is the serial with the most room left, and it reaches past the row wherever
+    /// W lies less than 2^31 - 1 ahead of `head` ([`thaws_past`]). `head` plus 1 serves a row that
+    /// lies behind the head.
+    ///
+    /// # Errors
+    ///
+    /// [`ThawStop::Exhausted`] where W plus 1 passes the bound, so no serial has room, and
+    /// [`ThawStop::OutOfReach`] where serials have room and none of the three is one step ahead of
+    /// `head`.
+    pub fn thaw_to(&self, head: u32, wanted: u32) -> Result<u32, ThawStop> {
+        let next = self.serial.wrapping_add(1);
+        if !is_inside_bound(next, self.first) {
+            return Err(ThawStop::Exhausted);
+        }
+        [wanted, next, head.wrapping_add(1)]
+            .into_iter()
+            .find(|&serial| {
+                is_ahead(serial, head)
+                    && is_ahead(serial, self.serial)
+                    && is_inside_bound(serial, self.first)
+            })
+            .ok_or(ThawStop::OutOfReach)
+    }
+
     /// The move past W: `scheme.next(W, now)` where it lies inside the bound, else W plus 1 where
     /// that does, else `Stop(Bound)`. A clock of `unixtime` or `date` can jump past the bound, and
     /// W plus 1 is then the step with the most room left.
@@ -345,6 +385,95 @@ mod tests {
 
     fn served(first: u32, serial: u32) -> Witnessed {
         Witnessed::new(first, serial, Some(digest(1)), 1, RowState::Served).unwrap()
+    }
+
+    /// The serial of a thaw past a row, written by hand. With F = H = 1000: a wanted serial ahead
+    /// of both is taken, and where the row lies H + 2^31 - 2 ahead, a wanted serial that passes one
+    /// step from H gives way to W + 1 = H + 2^31 - 1. A row at H + 2^31 - 1 from F = H leaves no
+    /// room, and so does F = 0 with H = W = 2^31 - 1: the history is spent. With F = H + 100 and
+    /// W = H + 2^31 - 1 a serial has room, and none lies one step ahead of H. A row behind H takes
+    /// H + 1. Across the wrap of 2^32, the wanted serial 3 is one step ahead of H = 2^32 - 6.
+    #[test]
+    fn a_thaw_moves_one_frame_past_its_row_or_says_why_not() {
+        let thaw = |first: u32, serial: u32, head: u32, wanted: u32| {
+            served(first, serial).thaw_to(head, wanted)
+        };
+        assert_eq!(thaw(1000, 1000, 1000, 1005), Ok(1005));
+        assert_eq!(
+            thaw(1000, 2_147_484_646, 1000, 2_147_484_653),
+            Ok(2_147_484_647)
+        );
+        assert_eq!(
+            thaw(1000, 2_147_484_647, 1000, 2_147_484_648),
+            Err(ThawStop::Exhausted)
+        );
+        assert_eq!(
+            thaw(0, 2_147_483_647, 2_147_483_647, 2_147_483_648),
+            Err(ThawStop::Exhausted)
+        );
+        assert_eq!(
+            thaw(1100, 2_147_484_647, 1000, 2_147_484_652),
+            Err(ThawStop::OutOfReach)
+        );
+        assert_eq!(thaw(1000, 1000, 1005, 1001), Ok(1006));
+        assert_eq!(thaw(4_294_967_290, 4_294_967_290, 4_294_967_290, 3), Ok(3));
+    }
+
+    /// Over a seeded sample of rows, heads and wanted serials, near the row, near the bound and
+    /// near one step from the head: a serial that a thaw takes is ahead of the head, ahead of W and
+    /// inside the bound; `Exhausted` comes exactly where W + 1 passes the bound; and a row less
+    /// than 2^31 - 1 ahead of the head with room always gives a serial. Each outcome turns up.
+    #[test]
+    fn a_thaw_lands_ahead_of_its_head_and_its_row() {
+        let mut state: u64 = 0x5851_f42d_4c95_7f2d;
+        let mut draw = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut counts = [0usize; 3];
+        for _ in 0..300_000 {
+            let first = (draw() >> 32) as u32;
+            let offset = match draw() % 3 {
+                0 => (draw() >> 33) as u32,
+                1 => HALF - 1 - (draw() % 4) as u32,
+                _ => (draw() % 4) as u32,
+            };
+            let row_serial = first.wrapping_add(offset);
+            let row = served(first, row_serial);
+            let near = (draw() % 7) as u32;
+            let head = match draw() % 5 {
+                0 => (draw() >> 32) as u32,
+                1 => row_serial.wrapping_sub(near),
+                2 => row_serial.wrapping_sub(HALF - 4).wrapping_sub(near),
+                3 => first.wrapping_sub(near),
+                _ => row_serial.wrapping_add(near),
+            };
+            let wanted = match draw() % 3 {
+                0 => (draw() >> 32) as u32,
+                1 => row_serial.wrapping_add(near).wrapping_sub(2),
+                _ => head.wrapping_add(HALF).wrapping_add(near).wrapping_sub(3),
+            };
+            let room = is_inside_bound(row_serial.wrapping_add(1), first);
+            match row.thaw_to(head, wanted) {
+                Ok(serial) => {
+                    assert!(is_ahead(serial, head), "{row:?} {head} {wanted} {serial}");
+                    assert!(is_ahead(serial, row_serial), "{row:?} {head} {wanted}");
+                    assert!(is_inside_bound(serial, first), "{row:?} {head} {wanted}");
+                    counts[0] += 1;
+                }
+                Err(ThawStop::Exhausted) => {
+                    assert!(!room, "{row:?} {head} {wanted}");
+                    counts[1] += 1;
+                }
+                Err(ThawStop::OutOfReach) => {
+                    assert!(room && !thaws_past(head, row_serial), "{row:?} {head}");
+                    counts[2] += 1;
+                }
+            }
+        }
+        assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
     }
 
     /// A thaw from the head H moves past the row in one step up to H + 2^31 - 2, and not at
