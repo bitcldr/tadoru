@@ -1724,7 +1724,7 @@ sees. Its line says so with "(ADR-194)".
         kind that a try of this process settles. The cut and the remake come after a damaged tail
         that stops the zone, because a journal command takes a zone with an anchor only where the
         start stops it for its journal.
-- [ ] 9. `config`: the generation path (ADR-194). The plan pass of Codex (W9-001 to W9-009) and
+- [x] 9. `config`: the generation path (ADR-194). The plan pass of Codex (W9-001 to W9-009) and
       the decisions of 2026-10-30 split it into 9.0 to 9h. The plan is a generation that judges
       each zone that it brings to serving with new content, inside its checks, writes the rows
       after its stage and before its flip, and moves a serial that must move in its staged text.
@@ -1876,7 +1876,7 @@ sees. Its line says so with "(ADR-194)".
         (R-W9A-004), and a bystander stops rather than refuses (R-W9A-005). Tests: an import over a
         journal frozen at 100 whose apex served 3 lands frozen, and a rollback that brings back a
         zone over a kept frozen journal past the bound lands with the zone stopped (R-W9A-007).
-- [ ] 9h. `config`: the owed wake (ADR-300).
+- [x] 9h. `config`: the owed wake (ADR-300).
       - An owed result that settles after a generation wakes its move, but the generation left the
         head unsettled (ADR-095 Decision 6), so the move stops the zone until the next start.
         Reconcile the head before the wake queues the move, so the move rebuilds and judges again
@@ -1888,6 +1888,25 @@ sees. Its line says so with "(ADR-194)".
         a missing journal is not made again, and the replays of other held zones are not counted.
         Publish the new reason after the witness lock is let go, and test an owed wake with another
         held zone (R-W82-002).
+      - What it built. ADR-300, which the maintainer chose on 2026-10-30, amends ADR-095 Decision 6
+        for a zone whose move waits on the result. Each generation keeps in the wait the head that
+        its replay gave a zone whose head stays unsettled (`Wait::replayed`, W9-005), and the try
+        that settles the result gives the head back from it where the command, the journal and its
+        place, the history and the revision that runs all agree. The wake publishes the reason of
+        the move again once the lock of the witness is let go, so the checks of the move read its
+        stop as their own. Tests: the move lands after a generation, also where the generation came
+        before the first move, a replay with another history keeps the stop, and the published stop
+        is the reason of the wait after the wake, each with its control. The test of the stop of
+        R-W82-002 holds the text that `held_replays` and `remake_missing` compare.
+      - The review changed it. A stop that holds the zone until the process ends, such as one for
+        its journal that a generation found, keeps its reason through the wake, and a wait no
+        longer masks the stop that a generation's own reading gave its zone (R-W9-003). Tests: a
+        journal damaged while the move waits for an owed result keeps the zone stopped for its
+        journal through a generation and the settle, and after the wake the replays of the move
+        count another held zone and the move lands (R-W9A-010). After the wake, the repair of a
+        missing journal reads the same stop as its own and makes the journal again, for a zone
+        whose journal a cut left with no frame. A zone whose journal holds a frame past its files
+        reads as lost instead, and nothing is made again (R-W92-004).
 - [ ] 10. `config`: the rollback and the thaw (ADR-194).
       - The rollback counts from the row, case B closes, and its four cases that kept a serial
         become stops.
@@ -1906,6 +1925,13 @@ sees. Its line says so with "(ADR-194)".
         through the seam, refuses the change before the append: the update gets SERVFAIL, the change
         gets `503`, and the reason names the witness. An update that sends a serial behind the row
         gets the next serial.
+      - After an owed wake, a move that makes a missing journal again (ADR-079) then stops its zone
+        with "the journal ... is lost or differs". The owed path leaves the head naming the journal
+        that a cut left, and the journal made again has a new id. Where no result is owed, there is
+        no head and the move lands. It fails safe: the zone stops until a restart and serves nothing
+        unjudged. `remake_missing` should move or clear the old head of the zone it makes again.
+        Test: an owed wake over a cut journal with no frame ends in a served move. The fix round of
+        task 9 found it.
 - [ ] 12. `config` and `tadoru`: the start and the freeze (ADR-194).
       - The order of the start: the settle of the audit rows, the replay, the adoption of the edits
         that wait, the serve gate, then the moves.
@@ -2085,4 +2111,4 @@ sees. Its line says so with "(ADR-194)".
 - `03-config-store-and-api/14-backup-restore.md` - what a backup carries and what a restore does.
 - `00-project/05-storage-layout.md` - the files of the state root.
 - ADR-005, ADR-007, ADR-012, ADR-022, ADR-037, ADR-068, ADR-069, ADR-070, ADR-075, ADR-079, ADR-082,
-  ADR-095 Decisions 6 and 12, ADR-156, ADR-170, ADR-172, ADR-191 and ADR-194.
+  ADR-095 Decisions 6 and 12, ADR-156, ADR-170, ADR-172, ADR-191, ADR-194, ADR-198 and ADR-300.

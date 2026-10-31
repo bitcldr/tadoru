@@ -493,6 +493,7 @@ impl ConfigManager {
                         zones: Arc::clone(&built),
                         head: None,
                         revision: snapshot.revision,
+                        replayed: None,
                     };
                     gate.waits.push((id.clone(), wait));
                 }
