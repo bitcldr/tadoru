@@ -56,6 +56,7 @@ mod stub_set;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod testing;
+mod transfer;
 mod update;
 mod witness;
 
@@ -86,6 +87,7 @@ pub use stub_learn::{LearnError, Learned, Learning};
 pub use stub_set::{
     MAX_STUBS, StubInForce, StubSetError, StubSource, StubZone, Stubs, StubsInForce,
 };
+pub use transfer::{Requester, TransferRule, TransferRules};
 pub use update::{
     Applied, Change, Ignored, MAX_UPDATE_RECORDS, TimeChangeError, Times, TimesError, UpdateError,
 };
@@ -1475,6 +1477,7 @@ pub struct Overrides {
     default_ttl: Option<u32>,
     serial: Option<SerialScheme>,
     query_from: Option<Vec<dns_proto::IpNet>>,
+    transfer: Option<TransferRules>,
 }
 
 impl Overrides {
@@ -1489,7 +1492,15 @@ impl Overrides {
             default_ttl,
             serial,
             query_from,
+            transfer: None,
         }
+    }
+
+    /// These values with the `[[transfer.allow]]` rules of the zone's `zone.toml`, or with `None`
+    /// where it names none, so the rules of `[zones]` decide (ADR-190 point 2).
+    #[must_use]
+    pub fn with_transfer(self, transfer: Option<TransferRules>) -> Self {
+        Self { transfer, ..self }
     }
 
     /// The lifetime of a record that the API adds to the zone without one.
@@ -1505,6 +1516,11 @@ impl Overrides {
     /// The networks whose clients get answers from the zone.
     pub fn query_from(&self) -> Option<&[dns_proto::IpNet]> {
         self.query_from.as_deref()
+    }
+
+    /// Who can transfer the zone. `Some` with no rule closes it.
+    pub fn transfer(&self) -> Option<&TransferRules> {
+        self.transfer.as_ref()
     }
 }
 
