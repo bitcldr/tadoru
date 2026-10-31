@@ -15,6 +15,7 @@
 //! See `docs/03-config-store-and-api/08-state-stores.md` and
 //! `docs/03-config-store-and-api/11-query-log.md`.
 
+use std::borrow::Cow;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -2241,7 +2242,9 @@ fn write_batch(
                 row.client
                     .filter(|_| clients)
                     .map(|address| address.to_string()),
-                row.name.as_deref().filter(|_| names),
+                // In lower case, as migration 10 wrote the older rows, so a name compares with
+                // `=` on the index (`10-web-console/06-query-log.md`, "Names in lower case").
+                row.name.as_deref().filter(|_| names).map(lower_case),
                 row.qtype,
                 row.rcode,
                 row.answers,
@@ -2301,6 +2304,20 @@ fn write_batch(
             let _ = connection.execute_batch("ROLLBACK");
             Err(StoreError::failed("writing a query log batch", &error))
         }
+    }
+}
+
+/// A name as `queries` holds it: the ASCII letters in lower case, and every other byte as it is.
+///
+/// DNS compares names in this way (RFC 4343), and `lower` of SQLite folds in this way too, which
+/// migration 10 wrote the older rows with. The presentation form that `Name` writes escapes every
+/// byte outside printable ASCII as digits, so no escape changes. Borrowed where nothing folds,
+/// which is most names.
+fn lower_case(name: &str) -> Cow<'_, str> {
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
     }
 }
 
@@ -2689,6 +2706,86 @@ mod tests {
         assert_eq!(answered.rows[0].source, Source::Forwarded);
         assert_eq!(answered.rows[0].policy, Policy::Applied);
         assert_eq!(answered.dropped_in_range, 0);
+    }
+
+    /// The writer folds the name of every row to lower case, a question and an update alike, and
+    /// the ASCII letters alone: an escaped byte and a letter outside ASCII stay. A name the row
+    /// does not carry stays missing, and `block_name` keeps its case. Break: write `name` as it
+    /// came, or fold it with `str::to_lowercase`.
+    #[test]
+    fn the_writer_writes_every_name_in_lower_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let question = |at: i64, name: Option<&str>| QueryRow {
+            name: name.map(String::from),
+            ..QueryRow::new(at, 1, 0, Source::Forwarded)
+        };
+        telemetry.log.record(QueryRow {
+            block_name: Some(String::from("Ads.Example.")),
+            ..question(1, Some("WWW.Example.COM."))
+        });
+        telemetry.log.record(QueryRow {
+            name: Some(String::from("Home.Arpa.")),
+            kind: Kind::Update,
+            ..QueryRow::new(2, 6, 0, Source::Local)
+        });
+        telemetry.log.record(question(3, Some(r"A\.B.\195X\$.")));
+        telemetry
+            .log
+            .record(question(4, Some("\u{dc}N\u{cf}.Example.")));
+        telemetry.log.record(question(5, None));
+        drop(telemetry.writer);
+
+        let connection = rusqlite::Connection::open(&telemetry.store.path).unwrap();
+        let mut statement = connection
+            .prepare("SELECT name, block_name FROM queries ORDER BY id")
+            .unwrap();
+        let rows: Vec<(Option<String>, Option<String>)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let name = |text: &str| Some(String::from(text));
+        assert_eq!(
+            rows,
+            [
+                (name("www.example.com."), name("Ads.Example.")),
+                (name("home.arpa."), None),
+                (name(r"a\.b.\195x\$."), None),
+                (name("\u{dc}n\u{cf}.example."), None),
+                (None, None),
+            ]
+        );
+    }
+
+    /// The fold of the writer is `lower` of SQLite, which migration 10 wrote the older rows with,
+    /// on every character: so an old row and a new row hold one name in one form. A NUL at the
+    /// start, in the middle and at the end does not end the fold of either. Text that another tool
+    /// wrote into the file and that is not UTF-8 is out of scope: Rust holds no such `str`. Break:
+    /// fold with `str::to_lowercase`, or a SQLite built with ICU, whose `lower` folds `\u{c0}`.
+    #[test]
+    fn the_fold_is_lower_of_sqlite() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        let lower = |text: &str| -> String {
+            connection
+                .query_row("SELECT lower(?1)", [text], |row| row.get(0))
+                .unwrap()
+        };
+        let every: Vec<char> = (0..=u32::from(char::MAX))
+            .filter_map(char::from_u32)
+            .collect();
+        for chunk in every.chunks(4096) {
+            let text: String = chunk.iter().collect();
+            assert_eq!(lower_case(&text), lower(&text), "from {:?}", chunk[0]);
+        }
+        for (text, expected) in [
+            ("\0WWW.Example.", "\0www.example."),
+            ("WWW\0.Example.", "www\0.example."),
+            ("WWW.Example.\0", "www.example.\0"),
+        ] {
+            assert_eq!(lower(text), expected, "{text:?}");
+            assert_eq!(lower_case(text), expected, "{text:?}");
+        }
     }
 
     /// Every string a caller hands over is cut to the bound before it joins the queue.
@@ -4119,7 +4216,8 @@ mod tests {
         // Names off, then a row that still carries one.
         telemetry.store.reload(Retention::default(), false, true);
         telemetry.log.record(QueryRow {
-            name: Some(String::from("example.test.")),
+            // In two cases, so a fold that runs past the switch writes a name it brings back.
+            name: Some(String::from("Example.TEST.")),
             client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
             // Three more names by another road: a rule is a name, a pattern rule is a name in
             // an expression, and a chain is the names a CNAME walked. Review asked for the rule
@@ -4433,6 +4531,70 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    /// Two queries for one name in two cases count as one name in the top list of their hour.
+    /// Break: write `name` as it came.
+    #[test]
+    fn a_name_in_two_cases_counts_once_in_its_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let hour = 400 * 24 * HOUR_MS;
+        for (at, name) in [(hour, "WWW.Example.COM."), (hour + 1, "www.example.com.")] {
+            telemetry.log.record(QueryRow {
+                name: Some(String::from(name)),
+                ..QueryRow::new(at, 1, 0, Source::Forwarded)
+            });
+        }
+        telemetry.store.fold_now(&telemetry.log).unwrap();
+
+        let connection = rusqlite::Connection::open(&telemetry.store.path).unwrap();
+        let mut statement = connection
+            .prepare("SELECT name, queries FROM stats_domains WHERE hour = ?1 ORDER BY name")
+            .unwrap();
+        let keys: Vec<(String, i64)> = statement
+            .query_map([hour], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|(key, _)| key != OTHER)
+            .collect();
+        assert_eq!(keys, [(String::from("www.example.com."), 2)]);
+    }
+
+    /// An hour that an older build folded holds one name in two cases, and a top list over the
+    /// range sums them as one name in lower case. `other` still carries what the list leaves out.
+    /// Break: group by `name` in `top`, and the list has two keys of 3 and 4.
+    #[test]
+    fn the_top_list_sums_the_cases_of_an_older_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        let hour = 400 * 24 * HOUR_MS;
+        let raw = rusqlite::Connection::open(&telemetry.store.path).unwrap();
+        raw.execute_batch(&format!(
+            "INSERT INTO stats_hourly (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us)
+                 VALUES ({hour}, 10, 2, 0, 0, 3, 3, 3);
+             INSERT INTO stats_domains (hour, name, queries, blocked) VALUES
+                 ({hour}, 'WWW.Example.COM.', 3, 1),
+                 ({hour}, 'www.example.com.', 4, 0),
+                 ({hour}, 'other', 3, 1);"
+        ))
+        .unwrap();
+
+        let reader = telemetry.store.reader().unwrap();
+        let top = reader.top(Top::Domains, 0, i64::MAX, 10).unwrap();
+        let rows: Vec<(&str, u64, u64)> = top
+            .iter()
+            .map(|ranked| (ranked.key.as_str(), ranked.queries, ranked.blocked))
+            .collect();
+        assert_eq!(rows, [("www.example.com.", 7, 1), (OTHER, 3, 1)]);
+
+        // A limit of one leaves the rest to `other`, which still sums to the bucket.
+        let top = reader.top(Top::Domains, 0, i64::MAX, 1).unwrap();
+        let rows: Vec<(&str, u64, u64)> = top
+            .iter()
+            .map(|ranked| (ranked.key.as_str(), ranked.queries, ranked.blocked))
+            .collect();
+        assert_eq!(rows, [("www.example.com.", 7, 1), (OTHER, 3, 1)]);
     }
 
     /// The top list is bounded per hour, and the remainder row keeps the total
@@ -4910,9 +5072,12 @@ impl Reader {
     ) -> Result<Vec<Ranked>, StoreError> {
         let statement = match which {
             Top::Domains => {
-                "SELECT name, SUM(queries), SUM(blocked) FROM stats_domains
+                // By `lower(name)`, because an hour that an older build folded holds a name
+                // in each case a client sent, and the rows hold it in lower case now. So the
+                // range lists one name once. `other` is in lower case already.
+                "SELECT lower(name), SUM(queries), SUM(blocked) FROM stats_domains
                  WHERE hour >= ?1 AND hour <= ?2
-                 GROUP BY name ORDER BY SUM(queries) DESC, name LIMIT ?3"
+                 GROUP BY lower(name) ORDER BY SUM(queries) DESC, lower(name) LIMIT ?3"
             }
             Top::Clients => {
                 "SELECT client, SUM(queries), SUM(blocked) FROM stats_clients

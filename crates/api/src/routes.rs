@@ -4272,7 +4272,9 @@ pub struct Query {
     /// `store_clients` off, and for a row an older build wrote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
-    /// Absent for a row written with `store_names` off.
+    /// The name asked for, or for an update the zone, in lower case: the letters A to Z are
+    /// folded, and a byte outside ASCII stays as its escape, such as `\195`. A row of this build
+    /// or of an earlier release holds it so. Absent for a row written with `store_names` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The record type asked for, as its number: 1 is A, 28 is AAAA, 15 is MX.
