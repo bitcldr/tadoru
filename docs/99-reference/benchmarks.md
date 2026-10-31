@@ -1821,3 +1821,85 @@ gave their room back, the same worst case held 14.3 MB a store, because each lis
 its 32 or 256 sessions. A put costs about twice what it cost before, 3 µs against about 330 µs for
 a handshake, and a put of a full address, which scans its 32 entries, costs the same. The expiry
 of a whole store takes about 1.5 ms, once per 12 hours at most.
+
+## The footprint of one version of a zone
+
+Measured 2026-10-31 in release mode, on the machine of the sections above (16 cores of an AMD EPYC
+9R14, glibc 2.26, Linux 5.10), at a load average of 3 to 4. The code is commit `cbabca7f`, which
+adds the charge, with the test of the commit that records this section, on top of `0a11710f`. The
+charge is `Zone::footprint` of `12-zone-replication/02-axfr.md`, "The
+retained memory": every heap field of a zone at its capacity, each block rounded by
+`dns_proto::heap_block` as glibc lays it out, each hash table by its buckets after the maps are
+settled, each record by `Record::heap_bound`, and one 32nd more for the room that the allocator
+keeps between the blocks.
+
+The memory comes from `crates/zone/tests/footprint.rs`:
+`cargo test -p zone --release --test footprint -- --ignored --nocapture measure_the_footprint`.
+Each case runs in a fresh child process. The child reads the zone six times and keeps every
+version, and reads `VmRSS` after each. The first version fills the free lists of the allocator, so
+each of the five later versions gives a step. The table gives the largest step, which is what the
+test gates. Each zone holds the SOA, the NS of the apex and its address, and the lines of its shape:
+
+- `flat`: one A record at each owner.
+- `dense`: ten A records at each owner.
+- `deep`: one A record at each owner `xN.yN.zN`, so each record makes three names.
+- `txt`: one TXT record of 1,004 octets at each owner.
+- `timed`: `flat` with a `;refreshed=` mark on each record.
+- `cuts`: a cut with its NS record and the A record of its server below it.
+- `svcb`: an SVCB record of 32,764 ids of one octet, the most that its data holds.
+- `apl`: an APL record of 16,383 prefixes of no octet, the most that its data holds.
+
+Three runs. The charge is the same in each, and the largest step differs by less than 1 percent in
+every row, so the table gives the first run.
+
+| Case           | Records | Names   | Largest step | Footprint  | Ratio | Step a record | Step a name |
+| -------------- | ------- | ------- | ------------ | ---------- | ----- | ------------- | ----------- |
+| `flat` 1k      | 1,003   | 1,002   | 823,296      | 835,131    | 1.01  | 820           | 821         |
+| `flat` 10k     | 10,003  | 10,002  | 7,766,016    | 8,004,975  | 1.03  | 776           | 776         |
+| `flat` 100k    | 100,000 | 99,999  | 75,190,272   | 77,521,801 | 1.03  | 751           | 751         |
+| `dense` 100k   | 100,000 | 10,002  | 26,972,160   | 27,803,754 | 1.03  | 269           | 2,696       |
+| `deep` 100k    | 100,000 | 299,993 | 92,930,048   | 95,829,129 | 1.03  | 929           | 309         |
+| `txt` 20k      | 20,003  | 20,002  | 36,081,664   | 37,123,383 | 1.03  | 1,803         | 1,803       |
+| `timed` 100k   | 100,000 | 99,999  | 91,865,088   | 92,911,747 | 1.01  | 918           | 918         |
+| `cuts` 30k     | 60,003  | 30,002  | 42,262,528   | 43,271,745 | 1.02  | 704           | 1,408       |
+| `svcb` 16      | 19      | 18      | 29,454,336   | 30,361,089 | 1.03  | 1,550,228     | 1,636,352   |
+| `apl` 64       | 67      | 66      | 67,244,032   | 69,529,548 | 1.03  | 1,003,642     | 1,018,848   |
+
+The ratio is the footprint over the largest step. It is 1.01 to 1.03 in every row, so in these
+cases the charge is at least what one version holds, and counts at most 3 percent more. The blocks
+alone, without the 32nd, read up to 0.6 percent below the largest step for the zones of cuts and
+of times. That is the room that glibc keeps between the blocks, and the 32nd covers it. A zone
+whose compile takes most names out for its cuts held a map of names with room for all of them,
+until compile settled its maps: the zone of 30,000 cuts took 51.8 MB a version before, and 42.3 MB
+after. Settling also clears the tombstones that removals leave, which can make a map report a
+capacity below its buckets, and the charge reads the capacity. One version
+of the largest zones takes 75 to 93 MB, so the budget of 256 MiB holds two or three retained
+versions of a zone of 100,000 records. A cost per record does not exist: it is 269 to 929 octets
+for zones of A records, by the shape of the names, and a million octets for a record of the worst
+SVCB or APL shape. That is why the charge reads the structure.
+
+The test `the_footprint_holds_what_a_version_of_a_zone_holds` gates the same rule under `cargo
+test`, on one smaller case of each shape. Each case is sized so that each step is 8 MiB or more,
+and a smaller step fails it. The steps must agree within a tenth, and the largest step must be at
+most the charge, with no tolerance. The ratio does not gate. Without the 32nd, the zones of cuts
+and of times fail it. Two controls hold the measure: a buffer of
+64 MiB, and batches of 200,000 small blocks kept after a warm-up that freed as many. The first such
+batch reads low, because it takes the freed blocks again, and the later ones read whole.
+
+The time comes from `crates/zone/benches/footprint.rs`: `cargo bench -p zone --bench footprint`.
+Each run gives the median estimate of criterion. `svcb-16` and `apl-64` are the zones of the table.
+
+| Case                    | Run 1    | Run 2    | Run 3    | Median   |
+| ----------------------- | -------- | -------- | -------- | -------- |
+| `footprint/1k`          | 8.608 µs | 8.600 µs | 8.574 µs | 8.600 µs |
+| `footprint/10k`         | 110.8 µs | 111.2 µs | 115.9 µs | 111.2 µs |
+| `footprint/100k`        | 2.657 ms | 3.089 ms | 2.706 ms | 2.706 ms |
+| `footprint/svcb-16`     | 377.8 µs | 399.9 µs | 380.7 µs | 380.7 µs |
+| `footprint/apl-64`      | 885.4 µs | 880.0 µs | 921.0 µs | 885.4 µs |
+
+The charge of a zone of 100,000 records costs about 3 ms, beside 54 ms for its digest. The
+pipeline reads it once for each version that a transfer retains, after the cheap limits, so a
+client past its starts or its places costs none.
+
+Not measured: a version that shares its glue with the one before, as a copy of `Zones::with_frozen`
+does, whose marginal cost is below its charge, and allocators other than glibc.

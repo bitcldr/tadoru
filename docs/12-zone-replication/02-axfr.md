@@ -1050,7 +1050,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
 - [x] `zone`: `Zone::footprint`, by structure.
       - Every heap field of `Zone`, each map by its buckets.
       - Tests: each field, with its control.
-- [ ] `zone`: the measure of `Zone::footprint`.
+- [x] `zone`: the measure of `Zone::footprint`.
       - The gate: in a fresh child, the slope of resident memory over several versions held at
         once, less 1 MiB, never passes `footprint`, for zones of A records, many names, TXT, times,
         cuts, and worst-shape SVCB and APL. The ratio is recorded and does not gate.

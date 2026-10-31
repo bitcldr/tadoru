@@ -21,7 +21,8 @@ toml.workspace = true
 # `docs/04-blocking-and-first-deploy/11-first-deploy-safety.md` left open pending a number, and the
 # cost of an update, of a replay and of the readers of a journal
 # (`docs/09-authoritative-zones/05-dynamic-updates.md`), and the cost of the digest of a zone
-# (`docs/12-zone-replication/01-serial-witness.md`).
+# (`docs/12-zone-replication/01-serial-witness.md`), and the cost of the footprint of a zone
+# (`docs/12-zone-replication/02-axfr.md`).
 criterion.workspace = true
 
 [features]
@@ -60,4 +61,8 @@ harness = false
 
 [[bench]]
 name = "digest"
+harness = false
+
+[[bench]]
+name = "footprint"
 harness = false
