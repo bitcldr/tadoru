@@ -629,8 +629,10 @@ impl Reader {
 closing SOA. `Current` and `OverTcp` hold the SOA alone. `03-ixfr.md` adds the form `Incremental`.
 
 `Limits` holds the most records, the most messages and the most octets that the caller takes. The
-octets count each whole message as it arrives, not only its records. `09-secondary-zone-types.md`
-passes `zone::MAX_RECORDS` and the bounds of messages and octets that it decides.
+octets count each whole message as it arrives, not only its records. The records count both SOA
+records, so `09-secondary-zone-types.md` passes `zone::MAX_RECORDS` plus one, and the bounds of
+messages and octets that it decides. The memory of a reader follows both the records and the
+octets: a pointer of two octets on the wire reads as a name of up to 255.
 
 In the mode `Ixfr`, the form comes from the first records of the answer. Z is the serial of its
 first SOA, and C the serial of the mode:
@@ -648,30 +650,44 @@ first SOA, and C the serial of the mode:
 `is_ahead` moves from `zone` to `dns-proto` in the task of the reader, because the reader compares
 serials. `zone::is_ahead` stays as a re-export, so one rule of RFC 1982 exists.
 
-The checks, each a variant of `TransferError`:
+The checks, each a variant of `TransferError`, run in this order for each message. The first that
+fails ends the answer.
 
-| Check                                                                    | Error           |
-| ------------------------------------------------------------------------ | --------------- |
-| The message reads as a DNS message                                       | `Malformed`     |
-| QR is 1, OPCODE is 0                                                     | `NotAnAnswer`   |
-| The ID is the ID of the query                                            | `WrongId`       |
-| RCODE is NOERROR. Else the answer ends with that code                    | `Rcode(Rcode)`  |
-| The first message holds one question: the apex, class IN, and the type of the mode. A later one holds none or that one | `Question` |
-| The authority section is empty                                           | `Authority`     |
-| The first record is the SOA of the apex                                  | `FirstNotSoa`   |
-| The class of each record is IN                                           | `Class`         |
-| Each owner is the apex or a name below it                                | `OutOfZone`     |
-| The SOA of the apex that comes next ends the answer, and equals the first | `SoaMismatch` |
-| In the mode `Ixfr`, the answer takes one form of the table above        | `Sequence`      |
-| A message after the first holds at least one record in its answer section | `Empty`        |
-| No record follows the end in its message                                 | `AfterEnd`      |
-| Over UDP, the one message holds the whole answer                         | `Unfinished`    |
-| The stream does not end before the answer is whole: `finish`             | `Unfinished`    |
-| The records, the messages and the octets received stay inside the limits | `TooLarge`      |
+| Order | Check                                                                                   | Error           |
+| ----- | --------------------------------------------------------------------------------------- | --------------- |
+| 1     | The messages and the octets received stay inside the limits, before the message is read | `TooLarge`      |
+| 2     | The message is at most 65,535 octets, and reads as a DNS message                        | `Malformed`     |
+| 3     | QR is 1, OPCODE is 0                                                                    | `NotAnAnswer`   |
+| 4     | The ID is the ID of the query                                                           | `WrongId`       |
+| 5     | RCODE is NOERROR. Else the answer ends with that code                                   | `Rcode(Rcode)`  |
+| 6     | The first message holds one question: the apex in any case, class IN, and the type of the mode. A later one holds none or that one | `Question` |
+| 7     | The authority section is empty                                                          | `Authority`     |
+| 8     | The first message holds a record: else `FirstNotSoa`. A later one holds a record in its answer section | `Empty` |
+| 9     | For each answer record in order: no record follows the end in its message               | `AfterEnd`      |
+| 10    | The first record is the SOA of the apex, of class IN                                    | `FirstNotSoa`   |
+| 11    | Each other record has class IN                                                          | `Class`         |
+| 12    | Each other owner is the apex or a name below it                                         | `OutOfZone`     |
+| 13    | Each other record has a type that holds data: not 0, 65535, OPT, or 128 to 255 (RFC 6895 section 3.1) | `NotData` |
+| 14    | An SOA record is at the apex                                                            | `SoaMismatch`   |
+| 15    | The records received stay inside the limit, each one counted as it passes 9 to 14       | `TooLarge`      |
+| 16    | In the mode `Ixfr`, the answer takes one form of the table above                        | `Sequence`      |
+| 17    | The SOA of the apex that comes next ends the answer, and equals the first in full: owner, class, TTL and data | `SoaMismatch` |
+| 18    | Over UDP, the one message holds the whole answer                                        | `Unfinished`    |
+| 19    | The stream does not end before the answer is whole: `finish`                            | `Unfinished`    |
 
+The types 251 to 255 (IXFR, AXFR, MAILB, MAILA and ANY) never reach row 13: the reader of a
+message refuses a question type as a record, so they fail at row 2. TSIG (250) and the rest of 128
+to 255 reach it.
+
+Each count of the limits uses checked arithmetic, so a limit near the largest `usize` cannot wrap.
 The limits count what arrives, duplicates included. A primary that sends one record without end
 reaches the limit of records, and the reader stops. A primary that sends empty messages without end
 gets `Empty` at the first one, and the limits of messages and octets bound the rest.
+
+A message ends with the record that ends the answer: a record after the closing SOA in the same
+message is `AfterEnd`. A message after the end is no message of the reader, which `Done` consumed.
+On a connection that carries other queries, the transport hands the reader only the messages of
+its ID, and a message of that ID after the end is the transport's to refuse.
 
 What the reader leaves alone:
 
@@ -911,13 +927,17 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - A record alone past the aim. A record of 65,500 octets of data that fills 65,535 octets,
         and `Oversized` at 65,501, at RDLENGTH 65,535 and 65,536, and for 1 MiB. The question and
         the OPT record of the first message count. An empty iterator gives no message.
-- [ ] `dns-proto`: `transfer::Reader` in the mode `Axfr`, with `Step`, `Transferred::Whole`,
+- [x] `dns-proto`: `transfer::Reader` in the mode `Axfr`, with `Step`, `Transferred::Whole`,
       `Limits` and `TransferError` (ADR-196).
       - Each check of the table, in its order. The limits count what arrives: records, messages and
         the octets of each whole message. `Empty`, and `finish` with `Unfinished`.
-      - Tests: each error with its control. A stream of three messages with a record set split
-        across two. A stream of one record repeated, stopped by the limit. An empty second message.
-        A stream that ends early. TC and AA do not matter.
+      - Tests: each check of the header with its control. A stream of three messages with a record
+        set split across two, as the base of every test of the reader.
+- [ ] `dns-proto`: tests of the checks of the question, the records and the limits of the reader.
+      - Each error with its control: the question, an authority record, the first record, an empty
+        message, the class, the zone, an SOA that is not the first, a record after the end.
+      - A stream that ends early. Each limit, exactly. A stream of one record repeated, stopped by
+        the limit. TC and AA do not matter.
 - [ ] `dns-proto`: the duplicates of a transfer, dropped by canonical form without the TTL. The
       first copy stays, with the lowest TTL of its copies.
       - Tests: a copy in another case, and two TTLs in each order.
