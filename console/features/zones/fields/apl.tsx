@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { type FieldsProps, useRowFocus } from "@/components/zones/fields/parts"
+import { type FieldsProps, useRowFocus } from "@/features/zones/fields/parts"
 import { textOf } from "@/lib/phrase"
 import type { AplForm } from "@/lib/zones/record-forms"
 

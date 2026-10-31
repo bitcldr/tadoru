@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
-import { type FieldsProps, type FormOf, HexInput, useFieldError } from "@/components/zones/fields/parts"
+import { type FieldsProps, type FormOf, HexInput, useFieldError } from "@/features/zones/fields/parts"
 
 // The field of DHCID: the identity in base64.
 export function DhcidFields({ form, errors, onChange }: FieldsProps<FormOf<"DHCID">>) {

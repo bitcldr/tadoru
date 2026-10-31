@@ -5,7 +5,7 @@ import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
-import { ZoneRowMenu } from "@/components/zones/row-menu"
+import { ZoneRowMenu } from "@/features/zones/row-menu"
 import { STATE_CLASS } from "@/components/zones/state-class"
 import { textOf } from "@/lib/phrase"
 import { canWrite, type Role } from "@/lib/session/store"

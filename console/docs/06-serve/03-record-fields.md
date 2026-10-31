@@ -92,11 +92,11 @@ pure functions give each change of the entry, so a test reaches every path:
 
 ### The fields of each type
 
-The fields of each type are one component in its own file of `components/zones/fields/`, such as
+The fields of each type are one component in its own file of `features/zones/fields/`, such as
 `mx.tsx` with `MxFields`. Types that share one form share one file: `address.tsx` for A and AAAA,
 and `name.tsx` for CNAME, DNAME, PTR and NS. `parts.tsx` holds the pieces that more than one type
 uses, such as `RecordInput`, `HexInput` and the select of a registry.
-`components/zones/record-fields.tsx` holds only the switch over the type. So a new type adds one
+`features/zones/record-fields.tsx` holds only the switch over the type. So a new type adds one
 file and one case, and no file grows with each type.
 
 Each field shows its name, its help text and its error, in that order (`03-design-system.md`). A
@@ -179,7 +179,7 @@ Some fields need more than the table says:
 ### The parameters of SVCB and HTTPS
 
 Each row of Parameters has Key, a select, and Value, a text box, with a remove button. The rows
-follow the pattern of the servers of a static stub (`components/zones/stub-servers.tsx`). Key
+follow the pattern of the servers of a static stub (`features/zones/stub-servers.tsx`). Key
 offers the eight keys that the server reads by name, and "Another key", which adds Key number.
 
 | Key               | Value                                                                    | Written as                     |
@@ -509,7 +509,7 @@ fields". Each task adds its words to the table above.
 - [x] Write `lib/zones/record-text.ts` (`dataWords`) and `lib/zones/record-forms.ts` with the
       forms of A, AAAA, CNAME, DNAME, PTR, NS and MX, `strictIpv4` and the three entry functions,
       with their tests. Add the fields and the text to the dialog in
-      `components/zones/record-dialog.tsx` and `components/zones/record-fields.tsx`: the switch,
+      `features/zones/record-dialog.tsx` and `features/zones/record-fields.tsx`: the switch,
       the line of the record, and the read back of an edit. Add the words and extend
       `tests/lib/zones/words.test.ts` to this table. Update the dialog in `01-zones.md` and
       `manual/zones.md`. About 700 lines, in three commits: the design, the lib, the dialog.

@@ -669,7 +669,7 @@ estimated changed lines as git counts them, tests and docs included.
 - [x] Move the settings forms and `use-settings-form` into `features/settings/`. (about 90)
 - [x] Move the History page and the accounts into `features/`. (about 350)
 - [x] Move the login and setup pages into `features/session/`. (about 45)
-- [ ] Move the parts of the zones into `features/zones/`. (about 180)
+- [x] Move the parts of the zones into `features/zones/`. (about 180)
 - [ ] Move the rules of the records of a zone and `use-records-save` into `features/zones/`.
       (about 190)
 - [ ] Move the rest of the zones into `features/zones/`: the rules of the list and of a zone, and

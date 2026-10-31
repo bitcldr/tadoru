@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
-import { type FieldsProps, type FormOf, RecordInput, useFieldError } from "@/components/zones/fields/parts"
+import { type FieldsProps, type FormOf, RecordInput, useFieldError } from "@/features/zones/fields/parts"
 
 // The fields of HINFO: the hardware and the system.
 export function HinfoFields({ form, errors, onChange }: FieldsProps<FormOf<"HINFO">>) {

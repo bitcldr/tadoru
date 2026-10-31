@@ -4,7 +4,7 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
-import { RecordActions } from "@/components/zones/record-actions"
+import { RecordActions } from "@/features/zones/record-actions"
 import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"

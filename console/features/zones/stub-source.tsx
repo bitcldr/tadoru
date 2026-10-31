@@ -7,7 +7,7 @@ import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/co
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Textarea } from "@/components/ui/textarea"
-import { StubServers } from "@/components/zones/stub-servers"
+import { StubServers } from "@/features/zones/stub-servers"
 import type { AddDraft, StubSourceKind } from "@/lib/zones/add"
 
 const SOURCES: { value: StubSourceKind; label: string; help: string }[] = [

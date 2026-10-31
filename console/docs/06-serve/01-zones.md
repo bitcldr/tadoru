@@ -290,8 +290,8 @@ The menu of the page holds "Turn off" or "Turn on", "Freeze" or "Thaw", and "Rem
   "Zone home.arpa thawed as revision 44".
 
 The code is `zoneMenu(zone, role)` in `lib/zones/view.ts`, `lib/zones/change.ts` (`stampZone`,
-`questionKeys`, `pageStep`), `hooks/use-zone-change.ts`, `components/zones/zone-menu.tsx` and
-`components/zones/thaw-dialog.tsx`.
+`questionKeys`, `pageStep`), `hooks/use-zone-change.ts`, `features/zones/zone-menu.tsx` and
+`features/zones/thaw-dialog.tsx`.
 
 - The read of the page keeps `etag`, with `stampZone`. "Turn off", "Turn on" and "Remove zone" send
   it in `If-Match`. A read with no tag fails them with the `failed` toast, as the list does.
@@ -422,7 +422,7 @@ draft as one request (ADR-038).
 - A zone that is off shows its records with no edit control. A line says "Turn the zone on to
   change its records.", with "Turn on" beside it.
 - The code is in `lib/zones/records-draft.ts`, `records-outcome.ts`, `records-review.ts` and
-  `records-save.ts`, `hooks/use-records-save.ts`, and `components/zones/record-actions.tsx`,
+  `records-save.ts`, `hooks/use-records-save.ts`, and `features/zones/record-actions.tsx`,
   `record-dialog.tsx`, `new-records.tsx` and `records-review.tsx`. `records-save.ts` holds the
   state around a save as pure functions, and the hook runs their effects.
 

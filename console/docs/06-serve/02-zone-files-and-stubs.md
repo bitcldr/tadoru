@@ -334,8 +334,8 @@ the whole body, so a change of kind, of a field or of the file gives a new key.
   It is a disabled line, as "Thaw the zone first." is. Its words are "Takes updates: replace its
   records on the server." The way is on the server: freeze the zone, copy the file to its
   `records.zone`, and thaw it. `manual/zones.md` says so.
-- The dialog is `components/zones/replace-dialog.tsx`. It names what goes, as the design system asks
-  of a destructive question. It holds `components/zones/zone-file-field.tsx`, the file field that
+- The dialog is `features/zones/replace-dialog.tsx`. It names what goes, as the design system asks
+  of a destructive question. It holds `features/zones/zone-file-field.tsx`, the file field that
   task 4 builds for the Add dialog, with the same tests of size and text. The action is "Replace
   records", with the `destructive` variant of the button. The menu item "Replace records from a
   file" has the `destructive` variant too, as "Remove zone" has. Both lead to a question that
@@ -444,14 +444,14 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 - [x] Write the `text` option of `request`, and `importZone` and `replaceRecords` in
       `lib/api/zones.ts`, with their tests.
 - [x] Add "From a zone file" to the Add dialog, with the shared field
-      `components/zones/zone-file-field.tsx` and `lib/zones/import.ts` (`fileTooLarge`, `zoneText`,
+      `features/zones/zone-file-field.tsx` and `lib/zones/import.ts` (`fileTooLarge`, `zoneText`,
       `nameFromFile`, `fileSize`, `importProblem`), with their tests. Update `manual/zones.md`.
 - [x] Prepare the page of one zone for the replace: the new `dialog` step of `PageStep`, `replace`
       in `outcome.ts` and in `pageStep`, and `replace` and `updatesOnServer` in `zoneMenu`. Adjust
-      `components/zones/thaw-dialog.tsx` and `hooks/use-zone-change.ts` to the new step, with their
+      `features/zones/thaw-dialog.tsx` and `hooks/use-zone-change.ts` to the new step, with their
       tests.
 - [x] Add "Replace records from a file" to the page of one zone:
-      `components/zones/replace-dialog.tsx` and the replace path of `hooks/use-zone-change.ts`.
+      `features/zones/replace-dialog.tsx` and the replace path of `hooks/use-zone-change.ts`.
       Update `manual/zones.md`.
 - [x] Check the three forms of an add and the replace in Chrome against a scratch Tadoru. Read
       `manual/zones.md` whole against the screens, and write what the check found under Testing.
