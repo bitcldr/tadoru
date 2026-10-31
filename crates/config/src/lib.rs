@@ -43,6 +43,8 @@ mod peak;
 use std::path::Path;
 
 #[cfg(all(debug_assertions, feature = "test-support"))]
+pub use command::crash_next_stage_for_tests;
+#[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::fail_journal_step_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::fail_next_thaw_append_for_tests;

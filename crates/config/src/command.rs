@@ -1496,6 +1496,49 @@ impl ConfigManager {
             .map(|applied| Some(applied.revision))
     }
 
+    /// Whether the generations on the disk, with no pointer, are what a first start left part
+    /// way: each directory of a revision has a row that never activated, and no revision of the
+    /// ledger ever ran. A start then lets the recovery settle them rather than refuse a lost
+    /// pointer, and the recovery finishes a staged one or writes the rest off (ADR-199).
+    ///
+    /// A row at `failed` counts as an attempt as well as one at `received` or `staged`. It is what
+    /// the recovery leaves of a row at `received`, and what a refused attempt leaves, so a start
+    /// that refused it again would stop for ever, the fault that ADR-199 removes. No revision ever
+    /// ran, so no history is lost by adopting over it.
+    ///
+    /// `false` where a pointer names a revision, where the store holds no directory of a revision,
+    /// where one cannot be listed, where an entry named like a revision is no directory that the
+    /// list holds (a file, a link, `01`), where a directory has no row or a row that activated,
+    /// and where any revision ever ran. Each of those is damage or a history, which the start
+    /// refuses.
+    pub fn first_start_unfinished(&self) -> Result<bool, CommandError> {
+        if self
+            .generations
+            .current()
+            .map_err(CommandError::Invalid)?
+            .is_some()
+            || self.control.last_activated()?.is_some()
+        {
+            return Ok(false);
+        }
+        if !self.generations.holds_only_revision_directories() {
+            return Ok(false);
+        }
+        let Ok(on_disk) = self.generations.revisions_strict() else {
+            return Ok(false);
+        };
+        if on_disk.is_empty() {
+            return Ok(false);
+        }
+        for revision in on_disk {
+            match self.control.by_revision(revision)? {
+                Some(row) if row.state != CommandState::Activated => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
     /// Apply one command, or say why not.
     ///
     /// The order of the writes is what makes a crash recoverable, and it is the
@@ -1915,10 +1958,12 @@ impl ConfigManager {
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
         let generation = staged.generation().clone();
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        crash_point(CrashBefore::Mark);
 
         // 3. Mark it staged, with what was staged, so a restart can finish it.
         self.control.stage(&command.id, &generation.to_bytes()?)?;
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         crash_point(CrashBefore::Flip);
 
         // 4. Flip the pointer. This is the point of no return. A crash between
@@ -6206,7 +6251,9 @@ impl ConfigManager {
 
 /// Where a test stops the applier as a crash stops it: before the record of the command, before
 /// the flip of its generation, or after the flip and before the projection into the config root.
-#[cfg(test)]
+/// A test of the binary reaches two of them, through [`crash_next_stage_for_tests`].
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CrashBefore {
     Record,
@@ -6214,6 +6261,8 @@ pub(crate) enum CrashBefore {
     Changes,
     /// Past that write, before the checks of the set.
     Judge,
+    /// Past the stage of the directory, before the row says `staged`.
+    Mark,
     Flip,
     /// Past the flip, before the warnings of a hand edit whose serial did not move.
     UnmovedWarning,
@@ -6229,7 +6278,7 @@ thread_local! {
     };
 }
 
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// The point of the next crash that a test asked for on this thread.
     pub(crate) static CRASH_BEFORE: std::cell::Cell<Option<CrashBefore>> = const {
@@ -6239,13 +6288,31 @@ thread_local! {
 
 /// A panic at `at`, where a test asked for one there, so nothing after it is written: what a crash
 /// leaves. The test catches it and opens the roots again, as a start does.
-#[cfg(test)]
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 fn crash_point(at: CrashBefore) {
     if CRASH_BEFORE.with(|crash| crash.get()) == Some(at) {
         CRASH_BEFORE.with(|crash| crash.set(None));
         panic!("a crash before the {at:?}, for a test");
     }
 }
+
+/// Make the next save of this thread panic past the stage of its generation: before the row says
+/// `staged` where `marked` is false, and before the flip where it is true. For a test of a start
+/// after a first adoption that stopped there (ADR-199, review AD-02).
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn crash_next_stage_for_tests(marked: bool) {
+    let at = match marked {
+        true => CrashBefore::Flip,
+        false => CrashBefore::Mark,
+    };
+    CRASH_BEFORE.with(|crash| crash.set(Some(at)));
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost (`04-command-write-path.md`).
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn crash_next_stage_for_tests() {}
 
 #[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
@@ -10689,6 +10756,133 @@ mod tests {
         assert!(refused.to_string().contains(id.as_str()), "{refused}");
         assert_eq!(manager.generations.current().unwrap(), None);
         assert!(manager.generations.revisions().is_empty());
+    }
+
+    /// The manager of a start after a crash at `at` in the first adoption, before its recovery.
+    fn after_a_first_crash(at: CrashBefore) -> (tempfile::TempDir, ConfigManager) {
+        let (dir, manager) = manager();
+        CRASH_BEFORE.with(|crash| crash.set(Some(at)));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| manager.adopt(100)));
+        CRASH_BEFORE.with(|crash| crash.set(None));
+        assert!(crashed.is_err(), "the crash came");
+        drop(manager);
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        assert_eq!(manager.generations.current().unwrap(), None);
+        assert!(
+            manager.generations.holds_revision().unwrap(),
+            "nothing was staged"
+        );
+        (dir, manager)
+    }
+
+    /// A first start that stopped past the mark of its stage and before the flip is no lost
+    /// pointer: the recovery finishes it, and the next adopt finds it running (ADR-199).
+    #[test]
+    fn a_first_start_that_stopped_before_its_flip_is_finished() {
+        let (_dir, manager) = after_a_first_crash(CrashBefore::Flip);
+        assert!(manager.first_start_unfinished().unwrap());
+
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.finished.len(), 1, "{recovered:?}");
+        assert_eq!(manager.generations.current().unwrap(), Some(1));
+        assert_eq!(manager.adopt(300).unwrap(), None);
+        let (states, _) = adoption_rows(&manager);
+        assert_eq!(states, vec![(Some(1), CommandState::Activated)]);
+        assert!(!manager.first_start_unfinished().unwrap());
+    }
+
+    /// One that stopped between the stage and its mark leaves a directory and a row at `received`.
+    /// The recovery writes the row off, and the next adopt takes revision 2.
+    #[test]
+    fn a_first_start_that_stopped_before_its_mark_is_tried_again() {
+        let (_dir, manager) = after_a_first_crash(CrashBefore::Mark);
+        assert!(manager.first_start_unfinished().unwrap());
+
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.discarded.len(), 1, "{recovered:?}");
+        assert!(
+            manager.first_start_unfinished().unwrap(),
+            "a failed row is still an attempt"
+        );
+        assert_eq!(manager.adopt(300).unwrap(), Some(2));
+        assert_eq!(manager.generations.current().unwrap(), Some(2));
+        let (states, _) = adoption_rows(&manager);
+        assert_eq!(
+            states,
+            vec![
+                (Some(2), CommandState::Activated),
+                (Some(1), CommandState::Failed)
+            ]
+        );
+    }
+
+    /// A directory of a revision with a row at `failed`, no pointer, and no revision that ever ran,
+    /// as a start after a write-off finds it, is a first start: the next adopt takes the files as
+    /// the next revision. Refusing it would bring the stuck start back (review AD-01, rejected).
+    #[test]
+    fn a_revision_with_a_failed_row_and_no_pointer_is_a_first_start() {
+        let (dir, manager) = after_a_first_crash(CrashBefore::Mark);
+        manager.recover(200).unwrap();
+        drop(manager);
+
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        let (states, _) = adoption_rows(&manager);
+        assert_eq!(states, vec![(Some(1), CommandState::Failed)]);
+        assert!(manager.generations.directory(1).is_dir());
+        assert!(manager.first_start_unfinished().unwrap());
+        assert!(manager.recover(300).unwrap().is_empty());
+        assert_eq!(manager.adopt(400).unwrap(), Some(2));
+        assert_eq!(manager.generations.current().unwrap(), Some(2));
+    }
+
+    /// An entry named like a revision that is no directory the list holds, beside the directory
+    /// of a first start, is damage: a file, a link, and a name such as `01` (review AT-01).
+    #[test]
+    fn an_entry_like_a_revision_that_is_no_directory_is_no_first_start() {
+        let (_dir, manager) = after_a_first_crash(CrashBefore::Flip);
+        assert!(manager.first_start_unfinished().unwrap());
+        let store = manager
+            .generations
+            .directory(1)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        std::fs::write(store.join("2"), b"").unwrap();
+        assert!(!manager.first_start_unfinished().unwrap(), "a file");
+        std::fs::remove_file(store.join("2")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(store.join("1"), store.join("3")).unwrap();
+            assert!(!manager.first_start_unfinished().unwrap(), "a link");
+            std::fs::remove_file(store.join("3")).unwrap();
+        }
+        std::fs::create_dir(store.join("01")).unwrap();
+        assert!(!manager.first_start_unfinished().unwrap(), "a name like 01");
+        std::fs::remove_dir(store.join("01")).unwrap();
+        assert!(manager.first_start_unfinished().unwrap());
+    }
+
+    /// A pointer that is gone after a revision ran, and a directory of a revision that the ledger
+    /// does not hold, are no first start: the start refuses them as before.
+    #[test]
+    fn a_lost_pointer_is_no_unfinished_first_start() {
+        let (dir, manager) = manager();
+        assert!(!manager.first_start_unfinished().unwrap(), "an empty store");
+        std::fs::create_dir_all(manager.generations.directory(7)).unwrap();
+        assert!(
+            !manager.first_start_unfinished().unwrap(),
+            "a directory with no row"
+        );
+        std::fs::remove_dir_all(manager.generations.directory(7)).unwrap();
+
+        assert_eq!(manager.adopt(100).unwrap(), Some(1));
+        assert!(!manager.first_start_unfinished().unwrap(), "a pointer");
+        drop(manager);
+        std::fs::remove_file(dir.path().join("state/generations/current")).unwrap();
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        assert_eq!(manager.generations.current().unwrap(), None);
+        assert!(!manager.first_start_unfinished().unwrap(), "a revision ran");
     }
 
     /// Two adopts at once make one generation: the second waits for the lock of the applier, and

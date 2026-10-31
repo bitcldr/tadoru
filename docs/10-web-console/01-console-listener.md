@@ -1589,7 +1589,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
       hash, so a start of a build without the console refuses `console_listen`, the log records the
       refusal, and a later start of a build with the console finds the same name and repeats the
       refusal for ever. The maintainer found it on 2026-10-31 and asked for the fix.
-- [ ] A first start that stops between the write of its first revision and the switch to it
+- [x] A first start that stops between the write of its first revision and the switch to it
       starts again: the start lets recovery finish before it refuses a missing pointer. The
       maintainer chose on 2026-10-31 to fix it with the refusal above.
 - [ ] The watcher of the config root, `tadoru config apply` and an API write with no key name

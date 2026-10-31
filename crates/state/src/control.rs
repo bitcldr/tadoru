@@ -1940,6 +1940,27 @@ impl ControlStore {
             .transpose()
     }
 
+    /// The newest revision whose command activated, or `None` where no revision ever ran. A start
+    /// with no pointer asks it: a ledger that ran a revision lost its pointer, and one that never
+    /// ran one holds only the attempts of a first start (ADR-199).
+    pub fn last_activated(&self) -> Result<Option<u64>, StoreError> {
+        let highest: Option<i64> = self
+            .lock()
+            .query_row(
+                "SELECT MAX(revision) FROM commands WHERE state = ?1 AND revision IS NOT NULL",
+                params![CommandState::Activated.label()],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading the last activated revision", &error))?;
+        highest
+            .map(|revision| {
+                u64::try_from(revision).map_err(|_| {
+                    StoreError::unreadable("commands", "the revisions", "a negative revision")
+                })
+            })
+            .transpose()
+    }
+
     /// Every command that made a revision, newest first: the history of the configuration, which
     /// `GET /api/revisions` lists. The filter runs before the limit, so a page of changes of
     /// records does not push the revisions off it. Review found the route filtering after the

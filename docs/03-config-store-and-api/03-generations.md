@@ -476,6 +476,12 @@ first boot. Writing the defaults and adopting them leaves the history that is st
 with nothing pointing into it. So a start refuses and names the newest generation it
 found. Found by review.
 
+One case is no damage: a first start that stopped between the stage of its first revision and the
+flip. Then each directory of a revision has a row in the ledger that never activated, and no
+revision ever ran. The start lets the recovery settle those rows: it finishes a row at `staged`,
+and writes off one at `received`, whose directory stays. A directory with no row, or a ledger that
+ran a revision, is still refused (ADR-199).
+
 With no pointer and no generation, a start adopts the files of the config root. A start whose
 adoption is refused stops, and the next start judges the files again: the cause can be the build,
 the machine or a stop of the last start rather than the files (ADR-199). Each refused attempt

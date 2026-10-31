@@ -7411,6 +7411,11 @@ the maintainer found that day. Findings AP-01 to AP-05 of the plan pass.
      wrote by hand, and its answer is returned as an error.
   3. Every refused start stays in the history as a failed revision with its reason. Nothing prunes
      these rows now. A prune follows if the list grows.
+  4. A start with no pointer, whose directories of revisions each have a row that never activated,
+     and whose ledger never ran a revision, is a first start that stopped part way, not a lost
+     pointer. It lets the recovery settle those rows: a staged one is finished, and after a row
+     written off, the start adopts the files as the next revision. Any other directory without a
+     pointer is still refused.
 - **Why it is safe:**
   - The replay of a name protects a caller that retries a change: the change does not land twice,
     and a refusal is not reported as a success. An adoption has no such caller. It runs once at a
