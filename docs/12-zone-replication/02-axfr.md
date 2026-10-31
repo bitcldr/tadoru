@@ -966,16 +966,17 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         TCP it reads.
 - [ ] `zone`: `is_ahead` becomes a re-export of `dns_proto::is_ahead` (needs the zone work of
       `01-serial-witness.md` landed).
-- [ ] `dns-proto`: the fuzz target `transfer_pack` and the property test.
+- [x] `dns-proto`: the fuzz target `transfer_pack`.
       - `transfer_pack`: each message reads as a message, holds the records in their order, and
         stays inside 65,535 octets. Each message is what `Message::write` writes for its parts.
         Its seeds are record sets that `cargo test -p dns-proto seeds` writes, and `cargo test`
         replays them through the target.
-      - A property test with a seeded generator: random zones go through `Pack` and back through
-        `Reader`. Its control is a broken writer that drops the last record, and that run must fail.
       - `01-wire-format-and-transports/08-fuzzing.md`, `ci.yml` and `nightly-fuzz.yml` list the
         target. Zeus adds it to `AGENTS.md` outside the commit, because that file is not in the
         tree.
+- [ ] `dns-proto`: the property test of a transfer.
+      - A property test with a seeded generator: random zones go through `Pack` and back through
+        `Reader`. Its control is a broken writer that drops the last record, and that run must fail.
 - [ ] `dns-proto`: the fuzz target `transfer_read`.
       - Its input is a stream of whole frames and a mode. A model of its own predicts the outcome,
         and in a `Done` the target checks each rule of the table on its own: the ID, the type of
