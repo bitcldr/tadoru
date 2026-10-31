@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+
 use rusqlite::{Connection, OpenFlags};
 
 use super::{Cursor, MAX_PAGE, Page, Position, Walk, statement};
@@ -327,5 +330,148 @@ fn each_walk_reads_along_its_index() {
         let plan = plan(statement(walk, client));
         assert!(plan.contains(index), "{plan}");
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+    }
+}
+
+/// A small generator of the property test, seeded so a failure repeats.
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        // xorshift64*
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+
+    fn at(&mut self) -> i64 {
+        i64::try_from(self.below(200)).unwrap()
+    }
+}
+
+/// Walks backward and forward from one first read, while batches with any `at` land and rows of
+/// any `id` are pruned between the pages. Each row comes once, in the order of its walk, each one
+/// that matched when it came, and every row that matches and outlives the walks comes: from the
+/// older walk under the ceiling, and from the newer reads above it.
+#[test]
+fn each_row_comes_once_while_rows_are_written_and_pruned() {
+    for seed in 1..=64_u64 {
+        let mut random = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let log = log();
+        let (from, to) = if random.below(2) == 0 {
+            (i64::MIN, i64::MAX)
+        } else {
+            (40, 160)
+        };
+        let client: Option<IpAddr> = (random.below(2) == 0).then(|| A.parse().unwrap());
+        let matches = |at: i64, row_client: &str| {
+            (from..=to).contains(&at) && client.is_none_or(|asked| asked.to_string() == row_client)
+        };
+        let mut alive: BTreeMap<i64, (i64, &str)> = BTreeMap::new();
+        let write = |random: &mut Seeded, alive: &mut BTreeMap<i64, (i64, &str)>| {
+            let count = random.below(4) + 1;
+            let rows: Vec<(i64, &str)> = (0..count)
+                .map(|_| (random.at(), if random.below(2) == 0 { A } else { B }))
+                .collect();
+            for (id, row) in log.write(&rows).into_iter().zip(rows) {
+                alive.insert(id, row);
+            }
+        };
+        for _ in 0..random.below(8) {
+            write(&mut random, &mut alive);
+        }
+        let read = |cursor: Cursor, random: &mut Seeded, alive: &BTreeMap<i64, (i64, &str)>| {
+            let limit = usize::try_from(random.below(5) + 1).unwrap();
+            let page = log.reader.page(from, to, client, cursor, limit).unwrap();
+            for logged in &page.rows {
+                let (at, row_client) = alive[&logged.id];
+                assert_eq!(logged.row.at, at, "seed {seed}");
+                assert!(
+                    matches(at, row_client),
+                    "seed {seed}: {} does not match",
+                    logged.id
+                );
+            }
+            let order: Vec<(i64, i64)> = page.rows.iter().map(|l| (l.row.at, l.id)).collect();
+            assert!(
+                order.windows(2).all(|pair| pair[0] > pair[1]),
+                "seed {seed}: {order:?}"
+            );
+            let newest = alive.keys().next_back().copied().unwrap_or(0);
+            assert_eq!(page.caught_up, page.after >= newest, "seed {seed}");
+            page
+        };
+
+        let first = read(Cursor::Newest, &mut random, &alive);
+        let ceiling = first.after;
+        let mut older: Vec<(i64, i64)> = Vec::new();
+        let mut newer: Vec<i64> = Vec::new();
+        older.extend(first.rows.iter().map(|l| (l.row.at, l.id)));
+        let (mut before, mut after) = (first.before, first.after);
+        let mut step = 0;
+        while step < 60
+            || before.is_some()
+            || after < alive.keys().next_back().copied().unwrap_or(0)
+        {
+            step += 1;
+            // Past the writes, each read moves a walk by a row at least, so it ends.
+            assert!(step < 1000, "seed {seed}: the walks did not end");
+            match (step < 60).then(|| random.below(4)) {
+                Some(0) => write(&mut random, &mut alive),
+                Some(1) if !alive.is_empty() => {
+                    let skip = usize::try_from(random.below(alive.len() as u64)).unwrap();
+                    let id = *alive.keys().nth(skip).unwrap();
+                    log.prune(id);
+                    alive.remove(&id);
+                }
+                Some(2) | None if before.is_some() => {
+                    let position = before.unwrap();
+                    let page = read(Cursor::Before(position), &mut random, &alive);
+                    for logged in &page.rows {
+                        assert!(
+                            logged.id <= ceiling,
+                            "seed {seed}: {} past the ceiling",
+                            logged.id
+                        );
+                        assert!(
+                            (logged.row.at, logged.id) < (position.at, position.id),
+                            "seed {seed}"
+                        );
+                    }
+                    older.extend(page.rows.iter().map(|l| (l.row.at, l.id)));
+                    before = page.before;
+                }
+                _ => {
+                    let page = read(Cursor::After(after), &mut random, &alive);
+                    assert!(ids(&page).iter().all(|&id| id > after), "seed {seed}");
+                    newer.extend(ids(&page));
+                    after = page.after;
+                }
+            }
+        }
+
+        assert!(
+            older.windows(2).all(|pair| pair[0] > pair[1]),
+            "seed {seed}: {older:?}"
+        );
+        let older: BTreeSet<i64> = older.into_iter().map(|(_, id)| id).collect();
+        let newer_set: BTreeSet<i64> = newer.iter().copied().collect();
+        assert_eq!(
+            newer_set.len(),
+            newer.len(),
+            "seed {seed}: a newer row came twice"
+        );
+        assert!(older.is_disjoint(&newer_set), "seed {seed}");
+        for (&id, &(at, row_client)) in &alive {
+            if matches(at, row_client) {
+                let walk = if id <= ceiling { &older } else { &newer_set };
+                assert!(walk.contains(&id), "seed {seed}: row {id} never came");
+            }
+        }
     }
 }
