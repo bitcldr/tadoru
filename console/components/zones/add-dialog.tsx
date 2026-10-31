@@ -3,7 +3,7 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { TextField } from "@/components/accounts/form"
+import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"

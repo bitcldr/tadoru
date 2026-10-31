@@ -1,6 +1,6 @@
 // The rules of the History page: the rows of the table, the running
-// revision, the rows that offer "Roll back to this", the words of a rollback,
-// and the header line of a settings form. The design is in
+// revision, the rows that offer "Roll back to this" and the words of a
+// rollback. The design is in
 // docs/04-server/04-history.md. The component calls `t`, so this file gives
 // keys of common.json and no English. The server gives each time in seconds
 // since the Unix epoch.
@@ -196,20 +196,4 @@ export function markedRevision(value: string | null): number | null {
 // The line when the marked revision is not in the answer.
 export function notInListPhrase(revision: number): Phrase {
   return { key: "revisions.notInList", values: { revision } }
-}
-
-// The second line of the header of a settings form: "Running revision 43,
-// by dana: set max_retries to 4 in server.toml". The who and the summary
-// come from the row of that revision. Without the row, the line gives the
-// revision alone.
-export function headerPhrase(revision: number, revisions: readonly Revision[]): Phrase {
-  const row = revisions.find((other) => other.revision === revision)
-  if (row === undefined) return { key: "settings.header.revision", values: { revision } }
-  const { summary, origin } = row
-  if (origin === "api" && row.actor) {
-    return { key: "settings.header.byActor", values: { revision, actor: row.actor, summary } }
-  }
-  if (origin === "filesystem") return { key: "settings.header.byFile", values: { revision, summary } }
-  if (origin === "cluster") return { key: "settings.header.byCluster", values: { revision, summary } }
-  return { key: "settings.header.byOther", values: { revision, origin, summary } }
 }
