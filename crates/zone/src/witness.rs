@@ -188,6 +188,14 @@ pub fn is_inside_bound(serial: u32, first: u32) -> bool {
     serial.wrapping_sub(first) < 1 << 31
 }
 
+/// Whether a thaw from the frozen head `head` moves past the serial `witness` of the row in one
+/// step: `witness` plus 1 lies ahead of `head` by RFC 1982 order, which holds where `witness` lies
+/// less than 2^31 - 1 ahead of `head`, modulo 2^32 (SWD-004, SWF-005). A `witness` behind `head`
+/// fails it too, because a thaw from `head` cannot reach `witness` plus 1.
+pub fn thaws_past(head: u32, witness: u32) -> bool {
+    witness.wrapping_sub(head) < (1 << 31) - 1
+}
+
 impl Witnessed {
     /// A row with the first serial `first` and the last serial `serial`. A `serial` at or past the
     /// bound from `first` is [`WitnessError::PastBound`].
@@ -337,6 +345,29 @@ mod tests {
 
     fn served(first: u32, serial: u32) -> Witnessed {
         Witnessed::new(first, serial, Some(digest(1)), 1, RowState::Served).unwrap()
+    }
+
+    /// A thaw from the head H moves past the row in one step up to H + 2^31 - 2, and not at
+    /// H + 2^31 - 1, H + 2^31, H + 2^31 + 1 or H - 1, across the wrap of 2^32 too. Each serial is
+    /// written by hand.
+    #[test]
+    fn a_thaw_moves_past_a_row_less_than_2_pow_31_minus_1_ahead_of_its_head() {
+        for head in [0_u32, 5, 4_294_967_290] {
+            assert!(thaws_past(head, head), "{head}");
+            assert!(thaws_past(head, head.wrapping_add(2_147_483_646)), "{head}");
+            for refused in [
+                2_147_483_647_u32,
+                2_147_483_648,
+                2_147_483_649,
+                4_294_967_295,
+            ] {
+                assert!(
+                    !thaws_past(head, head.wrapping_add(refused)),
+                    "{head} + {refused}"
+                );
+            }
+        }
+        assert!(thaws_past(4_294_967_290, 3), "across the wrap");
     }
 
     /// The judgment of candidate `serial` with digest 1 against `row`, by `increment`.

@@ -1863,8 +1863,19 @@ sees. Its line says so with "(ADR-194)".
         whose projection fails, then an unrelated generation, or a second move of the same zone,
         whose projection fails too, and a reconcile that makes no revision, no serial and no frame
         of it.
-- [ ] 9g. `config`: a generation over a kept frozen journal checks the bound from H. Test: an import
+- [x] 9g. `config`: a generation over a kept frozen journal checks the bound from H. Test: an import
       over a kept frozen journal past the bound is refused, with its control.
+      - What it built. `zone::thaws_past(head, witness)` holds the rule: the row lies less than
+        2^31 - 1 ahead of H, modulo 2^32. The gate checks it for each frozen zone that it judges,
+        which is a zone that the generation makes or brings back: a zone that served frozen keeps
+        its files until its thaw, so the gate does not meet it. A change of the files is refused,
+        and names `tadoru zone journal cut` and `remake` with the server stopped. A rollback and a
+        restore stop the zone instead. A frozen zone whose candidate is behind its row waits
+        `Frozen`, published stopped and so thawed, until `--serial-bump`.
+      - The review changed it. A row behind H passes, since any serial ahead of H is ahead of it
+        (R-W9A-004), and a bystander stops rather than refuses (R-W9A-005). Tests: an import over a
+        journal frozen at 100 whose apex served 3 lands frozen, and a rollback that brings back a
+        zone over a kept frozen journal past the bound lands with the zone stopped (R-W9A-007).
 - [ ] 9h. `config`: the owed wake (ADR-300).
       - An owed result that settles after a generation wakes its move, but the generation left the
         head unsettled (ADR-095 Decision 6), so the move stops the zone until the next start.

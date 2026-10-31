@@ -1389,3 +1389,208 @@ fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
     assert_eq!(served(&live, "lab-test").0, 3);
     assert_eq!(super::waits::lab_transactions(&dir), []);
 }
+
+/// Write a journal of zone `id` under the state root of `dir` that ends in a freeze at `serial`,
+/// as a zone deleted while frozen leaves it, with no row of the ledger.
+fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32) {
+    let zones = state_root(dir).join(crate::zones::DIR).join(id);
+    std::fs::create_dir_all(&zones).unwrap();
+    let mut bytes = Vec::new();
+    zone::journal::Header {
+        zone: zone::ZoneId::new(id).unwrap(),
+        id: zone::journal::JournalId::new([4; 16]),
+        base: 0,
+        base_checksum: [0; 32],
+        replacement: None,
+    }
+    .write(&mut bytes);
+    zone::journal::Transaction::freeze(1, serial, 900, [2; 16])
+        .write(&mut bytes)
+        .unwrap();
+    std::fs::write(zones.join(crate::journal::FILE), bytes).unwrap();
+}
+
+/// Put the row of `apex` at first and last serial `serial` into the witness that `manager` holds.
+fn seat_row(manager: &ConfigManager, apex: &str, serial: u32) {
+    let mut witness = manager.witness_lock();
+    let held = witness.as_mut().unwrap();
+    let row = WitnessRow {
+        apex: wire(apex),
+        first: serial,
+        serial,
+        digest: Some([7; 32]),
+        digest_version: zone::ContentDigest::VERSION,
+        state: WitnessState::Served,
+        zone_id: None,
+        served_at: NOW,
+        max_expire: Some(604_800),
+    };
+    held.store
+        .record(&[state::WitnessWrite::Serve(row.clone())])
+        .unwrap();
+    held.rows.insert(row.apex.clone(), row);
+}
+
+/// An import of a zone over a kept journal that ends in a freeze at H, where its apex served
+/// H + 2^31 - 1, is refused: no thaw from H could move past that row in one step, and the refusal
+/// names the cut and the remake. The controls: at H + 2^31 - 2 the zone comes in frozen and waits
+/// for `--serial-bump`, and with no row it comes in frozen and serves.
+#[test]
+fn an_import_over_a_kept_frozen_journal_checks_the_bound_from_its_head() {
+    const H: u32 = 5;
+    for (ahead, lands) in [
+        (Some(2_147_483_647), false),
+        (Some(2_147_483_646), true),
+        (None, true),
+    ] {
+        let (dir, manager, live) = running(1);
+        kept_frozen_journal(&dir, "new-test", H);
+        if let Some(ahead) = ahead {
+            seat_row(&manager, "new.test", H + ahead);
+        }
+        let made = manager.submit(
+            crate::command::tests::command("import", zone_files("new-test", "new.test", H, 9)),
+            NOW + 10,
+        );
+        match lands {
+            false => {
+                let refusal = made.unwrap_err().to_string();
+                assert!(
+                    refusal.contains("frozen at serial 5")
+                        && refusal.contains("tadoru zone journal cut"),
+                    "{refusal}"
+                );
+                assert_eq!(stop_in(&live, "new-test"), None);
+            }
+            true => {
+                made.unwrap();
+                let stop = stop_in(&live, "new-test").unwrap();
+                match ahead {
+                    Some(_) => assert!(
+                        stop.as_deref()
+                            .is_some_and(|reason| reason.contains("--serial-bump")),
+                        "{stop:?}"
+                    ),
+                    None => assert_eq!(stop, None),
+                }
+                let frozen = live
+                    .load()
+                    .zones
+                    .iter()
+                    .find(|zone| zone.id().as_str() == "new-test")
+                    .and_then(|zone| zone.frozen());
+                // A stopped zone is published thawed, so the zone that serves shows the freeze.
+                let shown = ahead.is_none().then_some(H);
+                assert_eq!(frozen.map(|freeze| freeze.serial), shown, "{ahead:?}");
+            }
+        }
+    }
+}
+
+/// A zone that served frozen at its apex is no zone that a generation makes, so its bound from
+/// H is not checked again: a change of another file lands, though its row lies past it, as only a
+/// write outside the table of transitions leaves it.
+#[test]
+fn a_zone_served_frozen_before_is_not_checked_again() {
+    let (_dir, manager, live) = running(1);
+    let id = super::waits::lab();
+    manager
+        .freeze(
+            &id,
+            crate::command::tests::id("freeze"),
+            crate::command::tests::by_hand(),
+            NOW + 10,
+        )
+        .unwrap();
+    {
+        let mut witness = manager.witness_lock();
+        let held = witness.as_mut().unwrap();
+        let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
+        ahead.serial = 1 << 31;
+        held.store
+            .record(&[state::WitnessWrite::Import(ahead.clone())])
+            .unwrap();
+        held.rows.insert(ahead.apex.clone(), ahead);
+    }
+    generation(
+        &manager,
+        "note",
+        Payload::CreateFile {
+            path: std::path::PathBuf::from("notes/a.md"),
+            content: String::from("a note\n"),
+        },
+        NOW + 20,
+    );
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+}
+
+/// A row behind the frozen head H needs nothing of a thaw, since any serial ahead of H is ahead of
+/// it: an import over a kept journal frozen at 100, where the apex served 3, lands frozen and
+/// takes its row (R-W9A-004). The control: a row 2^31 - 1 past H is refused, in
+/// `an_import_over_a_kept_frozen_journal_checks_the_bound_from_its_head`.
+#[test]
+fn a_row_behind_the_frozen_head_passes_the_bound_from_it() {
+    let (dir, manager, live) = running(1);
+    kept_frozen_journal(&dir, "new-test", 100);
+    seat_row(&manager, "new.test", 3);
+    generation(
+        &manager,
+        "import",
+        zone_files("new-test", "new.test", 100, 9),
+        NOW + 10,
+    );
+    let frozen = live
+        .load()
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "new-test")
+        .and_then(|zone| zone.frozen());
+    assert_eq!(frozen.map(|freeze| freeze.serial), Some(100));
+    assert_eq!(
+        row(&manager_rows(&manager), "new.test").map(|row| row.serial),
+        Some(100)
+    );
+}
+
+/// A rollback that brings back a zone over a kept journal frozen at H, where the apex served
+/// H + 2^31 - 1, is the way out of a bad revision: it lands, and the zone stops with the way out of
+/// the bound from H (R-W9A-007).
+#[test]
+fn a_rollback_over_a_kept_frozen_journal_past_the_bound_stops_the_zone() {
+    const H: u32 = 5;
+    let (dir, manager, live) = running(1);
+    generation(
+        &manager,
+        "new",
+        zone_files("new-test", "new.test", H, 9),
+        NOW + 10,
+    );
+    let made = manager.generations.current().unwrap().unwrap();
+    let gone = |name: &str| Payload::DeleteFile {
+        path: std::path::PathBuf::from(format!("zones/new-test/{name}")),
+    };
+    generation(
+        &manager,
+        "delete",
+        Payload::Batch(vec![gone("zone.toml"), gone("records.zone")]),
+        NOW + 20,
+    );
+    kept_frozen_journal(&dir, "new-test", H);
+    {
+        let mut witness = manager.witness_lock();
+        let held = witness.as_mut().unwrap();
+        let mut far = held.rows.get(&wire("new.test")).unwrap().clone();
+        far.serial = H + 2_147_483_647;
+        held.store
+            .record(&[state::WitnessWrite::Serve(far.clone())])
+            .unwrap();
+        held.rows.insert(far.apex.clone(), far);
+    }
+    generation(&manager, "back", Payload::Rollback { to: made }, NOW + 30);
+    let stop = stop_in(&live, "new-test").unwrap();
+    assert!(
+        stop.as_deref()
+            .is_some_and(|reason| reason.contains("frozen at serial 5")),
+        "{stop:?}"
+    );
+}
