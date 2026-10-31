@@ -1,5 +1,6 @@
+import { useQuery } from "@tanstack/react-query"
 import { useSearch } from "@tanstack/react-router"
-import { useCallback, useState } from "react"
+import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { type Retry } from "@/components/feedback/states"
@@ -13,22 +14,20 @@ import { PollBar } from "@/components/polling/poll-bar"
 import { RangeControl } from "@/components/polling/range-control"
 import { useApi } from "@/contexts/api"
 import { usePolling } from "@/hooks/use-polling"
-import { readBlocklists } from "@/lib/api/blocklists"
+import { sourcesQuery } from "@/lib/api/blocklists"
 import { probeView } from "@/lib/api/capabilities"
-import { readHealth } from "@/lib/api/health"
-import { readInfo } from "@/lib/api/info"
-import { type Hour, readHourly, readTop } from "@/lib/api/stats"
+import { healthQuery } from "@/lib/api/health"
+import { infoQuery } from "@/lib/api/info"
+import { keys } from "@/lib/api/keys"
 import { rulesCard } from "@/features/overview/card-data"
-import { answeredParts, type DonutPart } from "@/features/overview/donuts"
+import { answeredParts } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
-import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange, rangeOf } from "@/lib/polling/overview-range"
-import { hourlySeries, type SeriesKey, type SeriesPoint } from "@/features/overview/series"
-import { type TopRow, topRows } from "@/lib/top-rows"
+import { hourlyQuery, topQuery } from "@/features/overview/reads"
+import { OVERVIEW_RANGES, overviewHref, type OverviewRange, parseRange } from "@/lib/polling/overview-range"
+import { hourlySeries } from "@/features/overview/series"
+import { topRows } from "@/lib/top-rows"
 import { PANEL_PROBES } from "@/features/overview/waiting"
-import { EMPTY_PANEL, mapOutcome, nextPanel, type Panel, pollFailure } from "@/lib/polling/panel"
-
-// The rows that a top list shows. The server sends no more than this.
-const TOP_LIMIT = 10
+import { type Panel, panelOf, pollFailure } from "@/lib/polling/panel"
 
 // The overview: the range control, the poll bar, the health line, the cards,
 // the chart, the top lists and the donuts. The design is in
@@ -43,8 +42,9 @@ export function Overview() {
   )
 }
 
-// Reads the range from `?range=`. A new range mounts a new poll, so the read
-// of the old range stops, and its answer never fills the new one. The range
+// Reads the range from `?range=`. A new range mounts a new poll, and the
+// queries of the range have the range in their key, so the answer of the old
+// range never fills the new one. The range
 // control goes to the panels, so it shares one row with the poll bar.
 function RangedOverview() {
   const { t } = useTranslation()
@@ -61,61 +61,45 @@ function RangedOverview() {
   return <OverviewPanels key={range} range={range} control={control} />
 }
 
-// One poll cycle reads every route of the panels in parallel. Each route
-// fills its own panel, so a failed route fails only its panel.
+// Each route is a query, and each poll reads them all again in parallel.
+// Each query fills its own panel, so a failed route fails only its panel.
+// The rows of the top lists come from `select`, so they change only with a
+// new answer.
 function OverviewPanels({ range, control }: { range: OverviewRange; control: React.ReactNode }) {
-  const [health, setHealth] = useState<Panel<HealthRead>>(EMPTY_PANEL)
-  const [hours, setHours] = useState<Panel<Hour[]>>(EMPTY_PANEL)
-  const [series, setSeries] = useState<Panel<SeriesPoint[]>>(EMPTY_PANEL)
-  const [rules, setRules] = useState<Panel<number | "none">>(EMPTY_PANEL)
-  const [topNames, setTopNames] = useState<Panel<TopRow[]>>(EMPTY_PANEL)
-  const [topDevices, setTopDevices] = useState<Panel<TopRow[]>>(EMPTY_PANEL)
-  const [answered, setAnswered] = useState<Panel<DonutPart<SeriesKey>[]>>(EMPTY_PANEL)
+  const healthRead = useQuery(healthQuery())
+  const info = useQuery(infoQuery())
+  const hourly = useQuery(hourlyQuery(range))
+  const sources = useQuery(sourcesQuery())
+  const names = useQuery({ ...topQuery("names", range), select: topRows })
+  const devices = useQuery({ ...topQuery("devices", range), select: topRows })
+  const polling = usePolling({
+    keys: [
+      keys.health,
+      keys.info,
+      keys.hourly(range),
+      keys.blockingSources,
+      keys.top("names", range),
+      keys.top("devices", range),
+    ],
+  })
 
-  const read = useCallback(
-    async (signal: AbortSignal) => {
-      const now = Date.now()
-      const span = rangeOf(range, now)
-      const [healthResult, infoResult, hoursResult, sourcesResult, namesResult, devicesResult] = await Promise.all([
-        readHealth(signal),
-        readInfo(signal),
-        readHourly(span, signal),
-        readBlocklists(signal),
-        readTop({ list: "names", ...span, limit: TOP_LIMIT }, signal),
-        readTop({ list: "devices", ...span, limit: TOP_LIMIT }, signal),
-      ])
-      // A stopped read gives a problem of its own. The page has closed or
-      // moved to another range, so the answer is dropped.
-      if (signal.aborted) return
-      // The panel keeps the answer, not the problems. The health line builds
-      // them at each render, with the switch of the top bar (ADR-020). A
-      // failed read of the info keeps the info of the read before, so a
-      // short failure does not hide a restart that still waits.
-      setHealth((panel) =>
-        nextPanel(
-          panel,
-          mapOutcome(healthResult, (health) => ({
-            health,
-            readAt: now,
-            info: infoResult.ok ? infoResult.data : (panel.data?.info ?? null),
-          })),
-        ),
-      )
-      setHours((panel) => nextPanel(panel, hoursResult))
-      setSeries((panel) =>
-        nextPanel(
-          panel,
-          mapOutcome(hoursResult, (data) => hourlySeries(data, span.from, span.to)),
-        ),
-      )
-      setAnswered((panel) => nextPanel(panel, mapOutcome(hoursResult, answeredParts)))
-      setTopNames((panel) => nextPanel(panel, mapOutcome(namesResult, topRows)))
-      setTopDevices((panel) => nextPanel(panel, mapOutcome(devicesResult, topRows)))
-      setRules((panel) => nextPanel(panel, rulesCard(sourcesResult)))
-    },
-    [range],
-  )
-  const polling = usePolling(read)
+  // The panel keeps the answer, not the problems. The health line builds
+  // them at each render, with the switch of the top bar (ADR-020). The query
+  // of the info keeps its last answer after a failed read, so a short failure
+  // does not hide a restart that still waits.
+  const health: Panel<HealthRead> = panelOf({
+    data: healthRead.data && { health: healthRead.data, readAt: healthRead.dataUpdatedAt, info: info.data ?? null },
+    error: healthRead.error,
+  })
+  const hoursData = hourly.data
+  const hours = panelOf({ data: hoursData?.hours, error: hourly.error })
+  const points = useMemo(() => hoursData && hourlySeries(hoursData.hours, hoursData.from, hoursData.to), [hoursData])
+  const parts = useMemo(() => hoursData && answeredParts(hoursData.hours), [hoursData])
+  const series = panelOf({ data: points, error: hourly.error })
+  const answered = panelOf({ data: parts, error: hourly.error })
+  const rules = rulesCard(sources)
+  const topNames = panelOf(names)
+  const topDevices = panelOf(devices)
   const retry: Retry = { onRetry: polling.readNow, busy: polling.reading }
   const { t } = useTranslation()
   // The server cannot split "How answered" into its sources yet. The line

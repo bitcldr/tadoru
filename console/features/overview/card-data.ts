@@ -2,10 +2,10 @@
 // common.json, and the component formats them with lib/format.ts. The rules
 // are in docs/02-monitor/02-overview.md.
 import type { SourceReport } from "../../lib/api/blocklists.ts"
-import type { Result } from "../../lib/api/client.ts"
+import type { Problem } from "../../lib/api/problem.ts"
 import type { Hour } from "../../lib/api/stats.ts"
 import { formatHour, formatHourOfDate } from "../../lib/format.ts"
-import type { Outcome } from "../../lib/polling/panel.ts"
+import type { Panel } from "../../lib/polling/panel.ts"
 import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 
 // Percentiles of hours cannot be added into one percentile of the range. So
@@ -46,12 +46,12 @@ export function overviewCards(hours: readonly Hour[]): OverviewCards {
 // adds 0. A server that keeps no lists answers 503, and gives "none": the
 // card then says "No blocklists". It is not null, because a panel with null
 // data has no read yet. The server names no problem type for that 503,
-// so the status alone decides.
-export function rulesCard(sources: Result<SourceReport[]>): Outcome<number | "none"> {
-  if (!sources.ok) {
-    return sources.problem.status === 503 ? { ok: true, data: "none" } : { ok: false, problem: sources.problem }
-  }
-  return { ok: true, data: sources.data.reduce((sum, source) => sum + (source.serving?.rules ?? 0), 0) }
+// so the status alone decides. `data` and `error` are those of the query,
+// which keeps the last answer after a failed read.
+export function rulesCard({ data, error }: { data?: SourceReport[]; error: Problem | null }): Panel<number | "none"> {
+  if (error?.status === 503) return { data: "none", problem: null }
+  const rules = data?.reduce((sum, source) => sum + (source.serving?.rules ?? 0), 0)
+  return { data: rules ?? null, problem: error }
 }
 
 // The hours come oldest first, so the oldest of two equal worst hours wins.

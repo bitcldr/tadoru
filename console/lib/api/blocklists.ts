@@ -1,9 +1,12 @@
 // GET /api/blocking/sources, the refresh and accept of one source, and the
 // refresh of every source. A server that keeps no lists answers 503. Tests
 // give their own fetch as the last parameter.
-import { type Result, request } from "./client.ts"
+import type { QueryFunctionContext } from "@tanstack/query-core"
+
+import { type Result, request, unwrap } from "./client.ts"
 import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import { keys } from "./keys.ts"
 
 export type SourceReport = Gen.SourceReport
 export type SourceRun = Gen.SourceRun
@@ -20,6 +23,16 @@ export type RunAnswer = { kind: "done"; sources: SourceRun[] } | { kind: "runnin
 
 export function readBlocklists(signal?: AbortSignal, send?: typeof fetch): Promise<Result<SourceReport[]>> {
   return request<SourceReport[]>("GET", "/api/blocking/sources", { signal }, send)
+}
+
+// The query of the sources. A 503 of a server that keeps no lists is its error, as any failure.
+export function sourcesQuery(send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.blockingSources,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readBlocklists(signal, send)),
+  }
 }
 
 // The server takes no Idempotency-Key here, because a second refresh reads

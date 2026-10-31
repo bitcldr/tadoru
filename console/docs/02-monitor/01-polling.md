@@ -14,9 +14,10 @@ needs a way to stop the page from changing.
 
 ## Routes
 
-Polling calls no route itself. The page gives it a `read` function. That function reads every
-route of the page in parallel, and each panel keeps its own `Result`. So a failed route fails
-only its panel.
+Polling calls no route itself. A page whose reads are queries gives it `{ keys }`, and each poll
+reads again, in parallel, the queries of those keys that the page watches. A page that has not
+moved yet gives a `read` function that reads every route of the page in parallel. Either way,
+each panel has its own read, so a failed route fails only its panel.
 
 ## Design
 
@@ -59,8 +60,9 @@ the read in flight, and that read sets no time of a last read.
 
 ### The panels
 
-`lib/polling/panel.ts` holds the state of one panel: its last data and the problem of its last
-read. `nextPanel` keeps the last data when a read fails. `pollFailure` gives the poll bar the first
+`lib/polling/panel.ts` holds the state of one panel: its last data and the problem of its last read.
+`nextPanel` keeps the last data when a read fails. `panelOf(query)` gives the panel of a query,
+which keeps its data after a failed read in the same way. `pollFailure` gives the poll bar the first
 problem of a panel that still shows its data. A panel with no data shows its problem itself.
 
 ### The poll bar

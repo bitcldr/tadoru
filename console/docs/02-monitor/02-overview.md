@@ -15,7 +15,11 @@ must read each settings page to find a problem, and cannot see how busy the serv
 
 ## Routes
 
-One poll cycle reads these six routes in parallel. Each panel keeps its own `Result`.
+Each route is a query of the cache of queries (`07-server-state.md`), and one poll cycle reads them
+all again in parallel. Each panel shows its own query. The keys of the hours and the top lists name
+the range, and each read takes the ends of the range from the clock when it starts
+(`features/overview/reads.ts`). So when one poll crosses the start of a UTC hour, a top list can
+cover a range one hour later than the hours. The next poll reads them all again and heals it.
 
 | Route                       | Role     | What the page does with the answer                                    |
 | --------------------------- | -------- | --------------------------------------------------------------------- |
@@ -48,8 +52,8 @@ These routes do not exist yet. Each one has a row in `docs/99-reference/server-r
 ### The route functions
 
 Each read takes its parameters, then an optional `AbortSignal`, then `send`, and returns a
-`Result`. `withQuery(path, params)` in `lib/api/query-string.ts` builds the query string. It
-leaves out an `undefined` value and encodes the rest.
+`Result`. The generated client builds the query string. It leaves out an `undefined` value and
+encodes the rest.
 
 - `readHealth(signal?, send?)` in `lib/api/health.ts`.
 - `readHourly({ from, to }, signal?, send?)` and `readTop({ list, from, to, limit }, ...)` in
@@ -57,6 +61,9 @@ leaves out an `undefined` value and encodes the rest.
   or `clients`.
 - `readBlocklists(signal?, send?)` in `lib/api/blocklists.ts`.
 - `readInfo(signal?, send?)` in `lib/api/info.ts`.
+- The queries: `healthQuery`, `infoQuery` and `sourcesQuery` in `lib/api/`, because other pages
+  read those keys too. `hourlyQuery(range)` and `topQuery(list, range)` in
+  `features/overview/reads.ts`, because they hold the rule of the range.
 
 ### The format helpers
 
@@ -340,6 +347,8 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
   answers "waiting" for the fixture, and "ready" for a copy of the fixture with its probe added.
 - `tests/features/overview/info.test.ts`: the line with and without a build, the start from the
   uptime, and the restart problem with settings, with none and with no info.
+- `tests/features/overview/reads.test.ts`: the hours and a top list read the ends of the range at
+  the time of the read, under a key of the range, and a failed read throws its problem.
 - `tests/features/overview/`: the problems, the range, the cards, the series, the top rows and the
   donut parts. One test sets `process.env.TZ` to `Asia/Kolkata`, and checks that `from` and each
   point still meet the buckets of the server. It sets the old zone back at the end.

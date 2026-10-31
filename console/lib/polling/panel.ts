@@ -26,6 +26,11 @@ export function stampRead<T>(outcome: Outcome<T>, now: () => number = Date.now):
 
 export const EMPTY_PANEL: Panel<never> = { data: null, problem: null }
 
+// The panel of a query. The query keeps its data after a failed read, as nextPanel does.
+export function panelOf<T>(query: { data: T | undefined; error: Problem | null }): Panel<T> {
+  return { data: query.data ?? null, problem: query.error }
+}
+
 export function nextPanel<T>(panel: Panel<T>, outcome: Outcome<T>): Panel<T> {
   return outcome.ok ? { data: outcome.data, problem: null } : { data: panel.data, problem: outcome.problem }
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { readHourly, readTop } from "../../../lib/api/stats.ts"
-import { heldFetch, json, stubFetch } from "../../helpers.ts"
+import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const FROM = 1789134000000
 const TO = 1789137600000
@@ -25,11 +25,10 @@ test("readHourly sends GET /api/stats/hourly with from and to, and gives the hou
 })
 
 test("readHourly passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readHourly({ from: FROM, to: TO }, controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("readHourly gives the problem of a 503", async () => {
@@ -65,11 +64,10 @@ test("readTop leaves out a limit that it does not get", async () => {
 })
 
 test("readTop passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readTop({ list: "names", from: FROM, to: TO, limit: 10 }, controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("readTop gives the problem of a 503", async () => {

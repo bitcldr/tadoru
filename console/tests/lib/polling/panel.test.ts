@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import { EMPTY_PANEL, mapOutcome, nextPanel, pollFailure, stampRead } from "../../../lib/polling/panel.ts"
+import { EMPTY_PANEL, mapOutcome, nextPanel, panelOf, pollFailure, stampRead } from "../../../lib/polling/panel.ts"
 
 const PROBLEM: Problem = { type: "console/network", title: "No answer", status: 0 }
 const OTHER: Problem = { type: "about:blank", title: "Busy", status: 503 }
@@ -68,4 +68,11 @@ test("stampRead keeps the problem of a failed read, and never asks for the time"
     throw new Error("called")
   })
   assert.deepEqual(failure, { ok: false, problem: PROBLEM })
+})
+
+test("the panel of a query has no data before its first answer, and keeps it after a failed read", () => {
+  assert.deepEqual(panelOf({ data: undefined, error: null }), EMPTY_PANEL)
+  assert.deepEqual(panelOf({ data: undefined, error: PROBLEM }), { data: null, problem: PROBLEM })
+  assert.deepEqual(panelOf({ data: [1], error: null }), { data: [1], problem: null })
+  assert.deepEqual(panelOf({ data: [1], error: PROBLEM }), { data: [1], problem: PROBLEM })
 })
