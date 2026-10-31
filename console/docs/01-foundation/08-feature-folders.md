@@ -650,7 +650,7 @@ Each task is one commit that passes the five checks. The tasks start after task 
 `07-server-state.md` merges, and they come before its task 5. The numbers in parentheses are the
 estimated changed lines as git counts them, tests and docs included.
 
-- [ ] Add the lint rule of the layers: `layerZones`, `layersBlock`, `FEATURES`, the resolver of TypeScript at an
+- [x] Add the lint rule of the layers: `layerZones`, `layersBlock`, `FEATURES`, the resolver of TypeScript at an
       exact version, `tests/fixtures/layout/` and `tests/eslint-layout.test.ts`. Change the
       scopes `revisions` and `queries` to `history` and `query-log` in `04-doc-style.md`.
       (about 380)

@@ -20,6 +20,7 @@
     "allowImportingTsExtensions": true
   },
   "include": ["**/*.ts", "**/*.tsx", "**/*.mts"],
-  // .next is a leftover of the Next.js build, in a checkout that once ran it.
-  "exclude": ["node_modules", "out", ".next"]
+  // .next is a leftover of the Next.js build, in a checkout that once ran it. The imports of
+  // tests/fixtures/layout resolve only in its own tree (tests/eslint-layout.test.ts).
+  "exclude": ["node_modules", "out", ".next", "tests/fixtures/layout"]
 }
