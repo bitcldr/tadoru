@@ -32,14 +32,19 @@ http-body-util.workspace = true
 bytes.workspace = true
 # The QUIC client of DNS over QUIC to an upstream (ADR-001 names quinn).
 quinn.workspace = true
+# The certificate of the encrypted test servers of `resolver::testing`. Only `test-signing` turns
+# it on, and only the dev-dependencies of other crates turn that on.
+rcgen = { workspace = true, optional = true }
 
 # Lets a test elsewhere send the walk's queries to a server on loopback. Only a dev-dependency
 # turns it on, and the hook needs debug assertions as well, so no release build carries it, even
 # one of `--all-targets`.
 [features]
 test-routes = []
-# The signed test tree of `resolver::testing`, for the tests of the crates that drive a chase.
-test-signing = []
+# `resolver::testing`, for the tests of the crates that drive a chase: the signed test tree, and a
+# resolver on loopback over DNS over TLS, DNS over HTTPS or DNS over QUIC, with a certificate that
+# rcgen makes. The server of DNS over HTTPS needs the `server` feature of hyper.
+test-signing = ["dep:rcgen", "hyper/server"]
 # `InFlight::after_send`, for the tests of the pipeline that join a flight between the send of its
 # answer and its leader leaving. It needs debug assertions as well, so no release build carries it.
 test-flight = []

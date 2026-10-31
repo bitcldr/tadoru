@@ -41,6 +41,8 @@ pub mod stub;
 pub mod subnet;
 pub mod synthesis;
 pub mod telemetry;
+#[cfg(any(test, feature = "test-signing"))]
+pub mod testing;
 pub mod tls;
 pub mod upstream;
 pub mod walk;
@@ -59,8 +61,6 @@ pub use budget::{DEFAULT_MAX_SOCKETS, SocketBudget};
 pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use chain::{Above, Chain, Heard, Link, Proved};
-#[cfg(any(test, feature = "test-signing"))]
-pub use chase::testing;
 pub use chase::{
     Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker, Trust, Validator, Verdict,
 };
