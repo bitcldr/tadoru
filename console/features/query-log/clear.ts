@@ -1,8 +1,8 @@
 // Clearing names or devices from the rows of the query log (POST
 // /api/queries/redact). The server calls the device column `client`.
-import type { Problem } from "../api/problem.ts"
-import type { Cleared, ClearColumn } from "../api/queries.ts"
-import type { Phrase } from "../phrase.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { Cleared, ClearColumn } from "../../lib/api/queries.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 
 // The keys of the menu item, the question, its description, the purge box
 // and the button, for one column.

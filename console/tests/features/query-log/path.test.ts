@@ -6,7 +6,7 @@ import i18next from "i18next"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import type { Query } from "../../../lib/api/queries.ts"
-import { extendedErrorName, markValues, pathOf, splitMarks } from "../../../lib/queries/path.ts"
+import { extendedErrorName, markValues, pathOf, splitMarks } from "../../../features/query-log/path.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {

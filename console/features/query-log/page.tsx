@@ -7,19 +7,19 @@ import { useTranslation } from "react-i18next"
 
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { PollBar } from "@/components/polling/poll-bar"
-import { ClearLog } from "@/components/queries/clear-log"
-import { Filters } from "@/components/queries/filters"
-import { QueryTable, ROW_HEIGHT } from "@/components/queries/table"
+import { ClearLog } from "@/features/query-log/clear-log"
+import { Filters } from "@/features/query-log/filters"
+import { QueryTable, ROW_HEIGHT } from "@/features/query-log/table"
 import { Button } from "@/components/ui/button"
 import { usePolling } from "@/hooks/use-polling"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { type QueryFilter, readQueries } from "@/lib/api/queries"
 import { failed } from "@/lib/feedback/toast"
 import { EMPTY_PANEL, type Panel, pollFailure } from "@/lib/polling/panel"
-import { isAddress } from "@/lib/queries/address"
+import { isAddress } from "@/features/query-log/address"
 import { type LogFilters, parseFilters } from "@/lib/polling/log-filters"
-import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/lib/queries/log"
-import { firstPage, showPending } from "@/lib/queries/paging"
+import { applyOlder, applyPoll, firstLog, type LogState, olderQuery, pollPlan } from "@/features/query-log/log"
+import { firstPage, showPending } from "@/features/query-log/paging"
 
 // The query log: the title with Clear, the time range, one row with the
 // device filter and the poll bar, the line of dropped rows and the rows. The
@@ -87,7 +87,7 @@ function LogPanel({ filters, pollPlace }: { filters: LogFilters; pollPlace: HTML
 
   // The poll reads the rows after the newest one. With no row yet, it reads
   // the first page. After a full poll further down, it waits for "Show the
-  // newest" (pollPlan in lib/queries/log.ts).
+  // newest" (pollPlan in features/query-log/log.ts).
   const read = useCallback(
     async (signal: AbortSignal) => {
       const plan = pollPlan(rows.current, filters, Date.now())

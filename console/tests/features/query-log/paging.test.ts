@@ -12,7 +12,7 @@ import {
   showPending,
   takeNewer,
   takeOlder,
-} from "../../../lib/queries/paging.ts"
+} from "../../../features/query-log/paging.ts"
 
 const NOW = 1_760_000_000_000
 

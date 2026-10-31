@@ -11,7 +11,7 @@ import { type DevicePolicy, readDevices } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { formatDateTime } from "@/lib/format"
 import { type LogRange, logHref } from "@/lib/polling/log-filters"
-import { markValues, type PathLine, type PathStop, pathOf, splitMarks } from "@/lib/queries/path"
+import { markValues, type PathLine, type PathStop, pathOf, splitMarks } from "@/features/query-log/path"
 import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/query-rows"
 
 // The color of the stop of the decision. A state color marks its state, and

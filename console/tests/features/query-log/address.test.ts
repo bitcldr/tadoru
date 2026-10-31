@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { isAddress } from "../../../lib/queries/address.ts"
+import { isAddress } from "../../../features/query-log/address.ts"
 
 test("isAddress takes IPv4 addresses", () => {
   for (const text of ["192.168.1.20", "0.0.0.0", "255.255.255.255", "10.0.0.1"]) {

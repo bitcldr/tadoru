@@ -18,8 +18,8 @@ export const RANGE_MS: Readonly<Record<LogRange, number | null>> = {
 }
 
 // The filters of the page. `device` is the text of `?device=`, or `null` for
-// any device. The page checks it with `isAddress` of address.ts before a
-// read.
+// any device. The page checks it with `isAddress` of
+// features/query-log/address.ts before a read.
 export type LogFilters = { range: LogRange; device: string | null }
 
 // The search of the query log, for its route: `?range=` and `?device=`. A key
