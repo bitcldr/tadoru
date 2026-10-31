@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query"
 import { createRoute, createRouter, lazyRouteComponent, Outlet, redirect } from "@tanstack/react-router"
 
 import { AccountsPage } from "@/components/accounts/admin-page"
@@ -145,9 +146,10 @@ const routeTree = rootRoute.addChildren({
 
 // Every link ends in "/". The query string is plain text, so every value is a string, as it is in
 // the address. No page of the router draws: the console has its own error and "not found" pages.
-export function makeRouter() {
+export function makeRouter(queryClient: QueryClient) {
   return createRouter({
     routeTree,
+    context: { queryClient },
     trailingSlash: "always",
     // Back and Forward bring a page back to where it was. The router keeps the positions in
     // sessionStorage. A position is no secret, so ADR-003 allows it.

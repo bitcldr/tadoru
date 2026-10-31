@@ -1,0 +1,155 @@
+// The keys of the cache of queries, and what each change of the server does to them
+// (07-server-state.md, "Query keys" and "Changes"). Each key starts with the family of its routes,
+// so a reader can see it, and a prefix matches a family. No React here: a test runs it in Node.
+import type { QueryClient, QueryKey } from "@tanstack/query-core"
+
+import * as session from "../session/store.ts"
+
+export type SettingsFile = "server" | "node" | "blocking" | "clients"
+
+export const keys = {
+  openapi: ["openapi"],
+  session: ["session"],
+  setup: ["setup"],
+  health: ["health"],
+  info: ["info"],
+  stats: ["stats"],
+  hourly: (span: string) => ["stats", "hourly", span],
+  top: (list: string, span: string) => ["stats", "top", list, span],
+  blocking: ["blocking"],
+  blockingState: ["blocking", "state"],
+  blockingSources: ["blocking", "sources"],
+  queries: ["queries"],
+  queryPage: (filters: Readonly<Record<string, unknown>>) => ["queries", filters],
+  cache: ["cache"],
+  cacheName: (name: string) => ["cache", name],
+  settings: (file: SettingsFile) => ["settings", file],
+  revisions: ["revisions", "list"],
+  difference: (revision: string) => ["revisions", "difference", revision],
+  accounts: ["accounts", "list"],
+  accountHistory: ["accounts", "history"],
+  tokens: ["tokens"],
+  zones: ["zones", "list"],
+  zone: (id: string) => ["zones", "one", id],
+  records: (id: string) => ["zones", "records", id],
+} as const satisfies Record<string, QueryKey | ((...parts: never[]) => QueryKey)>
+
+// Each family of keys, by what a change does to it. "pages": the family holds pages read with a
+// cursor or a version, so a change resets it and never marks it stale. "kept": the end of a
+// session and a rollback leave it. Each other family is "plain".
+export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "kept" }[] = [
+  { key: keys.openapi, kind: "kept" },
+  { key: keys.session, kind: "kept" },
+  { key: keys.setup, kind: "plain" },
+  { key: keys.health, kind: "plain" },
+  { key: keys.info, kind: "plain" },
+  { key: keys.stats, kind: "plain" },
+  { key: keys.blocking, kind: "plain" },
+  // The poll of the log merges its newer rows into the first page (ADR-019).
+  { key: keys.queries, kind: "pages" },
+  { key: keys.cache, kind: "pages" },
+  { key: ["settings"], kind: "plain" },
+  { key: keys.revisions, kind: "pages" },
+  { key: ["revisions", "difference"], kind: "plain" },
+  { key: keys.accounts, kind: "plain" },
+  { key: keys.accountHistory, kind: "pages" },
+  { key: keys.tokens, kind: "plain" },
+  { key: keys.zones, kind: "plain" },
+  { key: ["zones", "one"], kind: "plain" },
+  { key: ["zones", "records"], kind: "pages" },
+]
+
+// "invalidate" marks a plain query stale, and a page that watches it reads again. "reset" drops
+// the pages of a query and reads the first page again, so no older page is read with an old cursor
+// or version. "set" writes the answer of the change into the key, with no read. exact: false
+// matches each key that starts with the key.
+export type Action =
+  { do: "invalidate" | "reset"; key: QueryKey; exact: boolean } | { do: "set"; key: QueryKey; data: unknown }
+
+// The changes of the server that make answers stale. A login, a setup and a log out are not here:
+// they end the session (end-session.ts).
+export type Change =
+  | { kind: "settings"; file: SettingsFile }
+  | { kind: "rollback" }
+  | { kind: "blocking-switch"; state: unknown }
+  | { kind: "blocklists" }
+  | { kind: "cache-flush" }
+  | { kind: "log-clear" }
+  | { kind: "account" }
+  | { kind: "token" }
+  | { kind: "zone-list" }
+  | { kind: "zone"; id: string }
+  | { kind: "zone-file"; id: string }
+  | { kind: "records"; id: string }
+
+const invalidate = (key: QueryKey, exact = true): Action => ({ do: "invalidate", key, exact })
+const reset = (key: QueryKey, exact = true): Action => ({ do: "reset", key, exact })
+
+// The actions of each change, as the table of 07-server-state.md, "Changes", gives them.
+export function afterChange(change: Change): Action[] {
+  switch (change.kind) {
+    case "settings": {
+      const actions = [invalidate(keys.settings(change.file)), reset(keys.revisions)]
+      if (change.file === "clients") return actions
+      actions.push(invalidate(keys.health))
+      if (change.file === "blocking") actions.push(invalidate(keys.blocking, false))
+      return actions
+    }
+    case "rollback":
+      return families.flatMap(({ key, kind }) => {
+        if (kind === "kept") return []
+        return [kind === "pages" ? reset(key, false) : invalidate(key, false)]
+      })
+    case "blocking-switch":
+      return [{ do: "set", key: keys.blockingState, data: change.state }]
+    case "blocklists":
+      return [invalidate(keys.blockingSources), invalidate(keys.health)]
+    case "cache-flush":
+      return [reset(keys.cache, false)]
+    case "log-clear":
+      return [reset(keys.queries, false), invalidate(keys.stats, false)]
+    case "account":
+      return [invalidate(keys.accounts), reset(keys.accountHistory)]
+    case "token":
+      return [invalidate(keys.tokens)]
+    case "zone-list":
+      return [invalidate(keys.zones), reset(keys.revisions)]
+    case "zone":
+      return [invalidate(keys.zones), invalidate(keys.zone(change.id)), reset(keys.revisions)]
+    case "zone-file":
+      return [...afterChange({ kind: "zone", id: change.id }), reset(keys.records(change.id))]
+    case "records":
+      return [invalidate(keys.zone(change.id)), invalidate(keys.zones), reset(keys.records(change.id))]
+  }
+}
+
+// Keeps the session of a change when it starts, and gives the function that runs the actions of
+// the change when it answers. A mutation calls it in onMutate, and the answer in onSuccess.
+export function startChange(client: QueryClient): (change: Change) => Promise<void> {
+  const startedUnder = session.generation()
+  return (change) => applyActions(client, afterChange(change), startedUnder)
+}
+
+// Runs the actions of a change on the cache. The end of a session does not stop a change in flight.
+// So a change that answers in a later session, after a log out or a login, does nothing: its answer
+// never reaches the next session. A reset first stops the read in flight, so its answer never
+// lands over the first page that the reset reads.
+export async function applyActions(
+  client: QueryClient,
+  actions: readonly Action[],
+  startedUnder: number,
+): Promise<void> {
+  if (session.generation() !== startedUnder) return
+  await Promise.all(
+    actions.map(async (action) => {
+      if (action.do === "set") {
+        client.setQueryData(action.key, action.data)
+        return
+      }
+      const filters = { queryKey: action.key, exact: action.exact }
+      if (action.do === "invalidate") return client.invalidateQueries(filters)
+      await client.cancelQueries(filters)
+      return client.resetQueries(filters)
+    }),
+  )
+}

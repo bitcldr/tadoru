@@ -1,6 +1,8 @@
 // The lint of the console (06-single-page-app.md, "The stack"): the recommended rules of
-// typescript-eslint, of React, of the hooks of React and of the routes of TanStack Router, and
+// typescript-eslint, of React, of the hooks of React, of the routes of TanStack Router and of the
+// queries of TanStack Query (07-server-state.md), and
 // the rules of accessibility and imports that eslint-config-next gave before the move.
+import query from "@tanstack/eslint-plugin-query"
 import router from "@tanstack/eslint-plugin-router"
 import { defineConfig, globalIgnores } from "eslint/config"
 import importPlugin from "eslint-plugin-import"
@@ -19,6 +21,7 @@ export default defineConfig([
   react.configs.flat["jsx-runtime"],
   reactHooks.configs.flat.recommended,
   router.configs["flat/recommended"],
+  query.configs["flat/recommended"],
   {
     plugins: { "jsx-a11y": jsxA11y, import: importPlugin },
     settings: { react: { version: "detect" } },
@@ -50,5 +53,12 @@ export default defineConfig([
         },
       ],
     },
+  },
+  // A test builds its queries around a stub of fetch and its own counters, which are no part of
+  // the answer. So the rule that every value of a query function is in its key holds for the code
+  // of the console only.
+  {
+    files: ["tests/**"],
+    rules: { "@tanstack/query/exhaustive-deps": "off" },
   },
 ])

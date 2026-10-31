@@ -1,4 +1,5 @@
-import { createRootRoute, type ErrorComponentProps, Outlet } from "@tanstack/react-router"
+import type { QueryClient } from "@tanstack/react-query"
+import { createRootRouteWithContext, type ErrorComponentProps, Outlet } from "@tanstack/react-router"
 
 import { CrashMessage } from "@/components/feedback/crash"
 import { NotFoundPage } from "@/components/feedback/not-found"
@@ -22,8 +23,11 @@ function Root() {
   )
 }
 
+// What every route gets from the router: the one cache of queries.
+export type RouterContext = { queryClient: QueryClient }
+
 // The root of the route table: the providers, the error page and the "not found" page.
-export const rootRoute = createRootRoute({
+export const rootRoute = createRootRouteWithContext<RouterContext>()({
   component: Root,
   errorComponent: CrashPage,
   notFoundComponent: NotFoundPage,
