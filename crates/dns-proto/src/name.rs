@@ -591,6 +591,26 @@ mod tests {
     /// `example.com` with no compression, then a byte that must be left alone.
     const SIMPLE: &[u8] = b"\x07example\x03com\x00!";
 
+    /// Folding the presentation form to ASCII lower case is folding the bytes of the name, for
+    /// every byte: no escape holds a letter, so a byte outside A to Z, `\195` among them, keeps its
+    /// form. The query log folds the text it stores this way (`10-web-console/06-query-log.md`).
+    /// Break: write an escape with a letter, such as `\x{byte:02X}`, in `fmt_label`.
+    #[test]
+    fn the_text_in_lower_case_is_the_name_in_lower_case() {
+        for byte in 0..=u8::MAX {
+            let lowered = if (0x41..=0x5A).contains(&byte) {
+                byte + 0x20
+            } else {
+                byte
+            };
+            let text = |byte: u8| {
+                let wire = [2, b'x', byte, 0];
+                Name::parse(&wire, 0).unwrap().0.to_string()
+            };
+            assert_eq!(text(byte).to_ascii_lowercase(), text(lowered), "{byte}");
+        }
+    }
+
     /// The labels below the owner stay, with their case, and the owner's labels become the target's.
     /// `eq_exact` refuses a pair that `==` accepts, which is the whole difference between them.
     #[test]

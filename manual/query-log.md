@@ -26,6 +26,14 @@ When the query arrived, which client asked, what was asked for, what was answere
 long this server took, and where the answer came from. The source is `cache`, `stale`,
 `synthesized`, `forwarded`, `recursed`, `local` or `blocked`.
 
+The name is written in lower case. DNS does not tell `WWW.Example.COM` from `www.example.com`, so
+the log keeps one form, and the busiest names count the two as one name. Only the letters A to Z
+change. A byte outside ASCII is written as `\` and three digits, such as `\195`, and it stays as it
+is. Some resolvers mix the case of the names they ask on purpose, and the log does not keep that
+case. The upgrade to this build wrote the rows of an earlier release in lower case as well. The
+hourly lists of the busiest names that an earlier release made keep the case the client sent, and
+the list of a range adds the cases of a name together.
+
 `recursed` is an answer the server walked to from the root. `stale` is an answer from the cache
 past its time to live, because no current answer came in time. Its rows show which names an outage
 touched. `synthesized` is an answer the server built from a signed zone's proof that a range of
