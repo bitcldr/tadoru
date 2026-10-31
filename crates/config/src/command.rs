@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
-use tadoru_core::{ChangeOrigin, CommandId, CommandState};
+use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 
 use crate::atomic;
 use crate::error::ConfigError;
@@ -260,6 +260,10 @@ pub enum CommandOutcome {
     /// went wrong: the file has not changed since it was applied.
     Unchanged(CommandId),
     Refused(CommandId, String),
+    /// Refused before, and the ledger answers with that refusal again rather than judge it: the
+    /// newest attempt of the id was refused, and the caller asked for no new attempt or its bound
+    /// is reached (ADR-200).
+    RefusedBefore(CommandId, String),
 }
 
 /// What a command did.
@@ -423,6 +427,9 @@ impl From<Closed> for CommandError {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod absent_files;
 pub mod acme;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod attempts;
 mod audit_prune;
 mod blocks;
 mod checkpoint;
@@ -1136,7 +1143,7 @@ impl ConfigManager {
     /// that landed must get its first answer, whatever the state is now, so the route reads this
     /// first. Review found a retry of a creation refused because the defaults moved after it.
     pub fn repeat_of(&self, id: &CommandId) -> Result<Option<CommandError>, CommandError> {
-        Ok(self.control.get(id)?.map(repeat_answer))
+        Ok(self.control.newest_attempt(id)?.map(repeat_answer))
     }
 
     /// Apply `command` where revision `base` still runs: the revision that the caller checked
@@ -1153,11 +1160,43 @@ impl ConfigManager {
         if_changed: bool,
         now: i64,
     ) -> Result<Applied, CommandError> {
+        self.submit_on_with(command, base, if_changed, Again::Never, now)
+    }
+
+    /// Apply `command`, a change of an API request sent with no key, where its id is derived from
+    /// the change: [`ConfigManager::submit_on`] where the route gives a `base`, and else
+    /// [`ConfigManager::submit_if_changed`]. A repeat of a change that landed gets its first
+    /// answer. A repeat of a change that was refused is judged again as a new attempt,
+    /// `<id>#<revision>`, because a refusal can come from the machine, the build or a stop of the
+    /// server rather than from the change (ADR-200). The lookup runs under the lock, so a repeat
+    /// that waited behind an attempt gets its answer where it landed, and is judged again where it
+    /// was refused.
+    pub fn submit_without_key(
+        &self,
+        command: Command,
+        base: Option<u64>,
+        now: i64,
+    ) -> Result<Applied, CommandError> {
+        match base {
+            Some(base) => self.submit_on_with(command, base, true, Again::Always, now),
+            None => self.submit_if_changed_with(command, Again::Always, now),
+        }
+    }
+
+    /// [`ConfigManager::submit_on`], with what a refused newest attempt of the id means.
+    fn submit_on_with(
+        &self,
+        command: Command,
+        base: u64,
+        if_changed: bool,
+        again: Again,
+        now: i64,
+    ) -> Result<Applied, CommandError> {
         // A payload that makes no revision is refused by its name first, whatever the base and the
         // ledger say, so neither a stale base nor a repeat answers for it.
         refuse_no_revision(&command.payload, &self.roots)?;
         let mut tried = self.hold_applying_tried()?;
-        if let Some(recorded) = self.control.get(&command.id)? {
+        if let Some(recorded) = self.control.answer_of(&command.id, again)? {
             return Err(repeat_answer(recorded));
         }
         if self.generations.current().map_err(CommandError::Invalid)? != Some(base) {
@@ -1166,7 +1205,7 @@ impl ConfigManager {
         if if_changed && let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
         }
-        self.apply_locked(tried.generation(), command, now)
+        self.apply_locked(tried.generation(), command, again, now)
     }
 
     /// Refuse a request with `problem`, where revision `base` still runs, without applying anything.
@@ -1203,7 +1242,7 @@ impl ConfigManager {
         }
         let _applying = self.hold_applying()?;
         if let Some(command) = keyed
-            && let Some(recorded) = self.control.get(&command.id)?
+            && let Some(recorded) = self.control.newest_attempt(&command.id)?
         {
             return Err(repeat_answer(recorded));
         }
@@ -1300,6 +1339,22 @@ impl ConfigManager {
         F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
         T: Default,
     {
+        self.apply_all_with(decide, Again::Never, now)
+    }
+
+    /// [`ConfigManager::apply_all`], where `again` says what a command whose newest attempt was
+    /// refused gets: the reconcile at a start judges such an edit again (ADR-200). A refusal that
+    /// the ledger answers again is [`CommandOutcome::RefusedBefore`].
+    pub fn apply_all_with<F, T>(
+        &self,
+        decide: F,
+        again: Again,
+        now: i64,
+    ) -> Result<(Vec<CommandOutcome>, T), CommandError>
+    where
+        F: FnOnce(u64) -> Result<(Vec<Command>, T), CommandError>,
+        T: Default,
+    {
         // The try of every owed result comes with the lock, before `decide` reads anything, and
         // each command after the first tries again (task 7a4).
         let mut tried = self.hold_applying_tried()?;
@@ -1313,11 +1368,27 @@ impl ConfigManager {
         let mut outcomes = Vec::new();
         for command in commands {
             let id = command.id.clone();
-            outcomes.push(match self.apply_locked(tried.generation(), command, now) {
-                Ok(applied) => CommandOutcome::Applied(applied),
-                Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
-                Err(error) => CommandOutcome::Refused(id, error.to_string()),
-            });
+            // A refusal names the row that holds it: a new attempt of the id has a name of its
+            // own, and a refusal that the ledger answered names its newest attempt (DI-A04).
+            let mut named = None;
+            outcomes.push(
+                match self.apply_named(tried.generation(), command, again, now, &mut named) {
+                    Ok(applied) => CommandOutcome::Applied(applied),
+                    Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
+                    Err(CommandError::AlreadyFailed {
+                        id: recorded,
+                        problem,
+                    }) => {
+                        let reason = CommandError::AlreadyFailed {
+                            id: recorded.clone(),
+                            problem,
+                        }
+                        .to_string();
+                        CommandOutcome::RefusedBefore(recorded, reason)
+                    }
+                    Err(error) => CommandOutcome::Refused(named.unwrap_or(id), error.to_string()),
+                },
+            );
         }
         Ok((outcomes, found))
     }
@@ -1492,7 +1563,7 @@ impl ConfigManager {
         // No repeat is an answer here. The name holds a number past every row, so a row of that
         // name is one that somebody wrote by hand, and its answer would say that a revision runs
         // where none does, or replay a refusal (review AP-03).
-        self.apply_locked(tried.generation(), command, now)
+        self.apply_locked(tried.generation(), command, Again::Never, now)
             .map(|applied| Some(applied.revision))
     }
 
@@ -1548,7 +1619,7 @@ impl ConfigManager {
     pub fn submit(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
         // Held for the whole command, which is what makes the ordering true.
         let mut tried = self.hold_applying_tried()?;
-        self.apply_locked(tried.generation(), command, now)
+        self.apply_locked(tried.generation(), command, Again::Never, now)
     }
 
     /// Apply this command unless what it would write is already running.
@@ -1571,13 +1642,23 @@ impl ConfigManager {
     /// work even when the content matches, because its work is to make the config root
     /// and the generation agree. All three were found by review or by a test.
     pub fn submit_if_changed(&self, command: Command, now: i64) -> Result<Applied, CommandError> {
+        self.submit_if_changed_with(command, Again::Never, now)
+    }
+
+    /// [`ConfigManager::submit_if_changed`], with what a refused newest attempt of the id means.
+    fn submit_if_changed_with(
+        &self,
+        command: Command,
+        again: Again,
+        now: i64,
+    ) -> Result<Applied, CommandError> {
         // A payload that makes no revision is no change of files that a revision can hold already.
         refuse_no_revision(&command.payload, &self.roots)?;
         let mut tried = self.hold_applying_tried()?;
         if let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
         }
-        self.apply_locked(tried.generation(), command, now)
+        self.apply_locked(tried.generation(), command, again, now)
     }
 
     /// Check `command` as a save of it checks it, and keep nothing: the dry run of
@@ -1611,8 +1692,20 @@ impl ConfigManager {
     /// refused gets that refusal again, as its save does. The check records nothing, so a key
     /// stays free for the save.
     pub fn check(&self, command: &Command, if_changed: bool, now: i64) -> DryRun {
+        self.check_with(command, if_changed, Again::Never, now)
+    }
+
+    /// [`ConfigManager::check`] of a change sent with no key, as
+    /// [`ConfigManager::submit_without_key`] saves it: a repeat of a change that was refused is
+    /// checked again, and a repeat of one that landed or has not settled gets its first answer.
+    pub fn check_without_key(&self, command: &Command, now: i64) -> DryRun {
+        self.check_with(command, true, Again::Always, now)
+    }
+
+    /// [`ConfigManager::check`], with what a refused newest attempt of the id means.
+    fn check_with(&self, command: &Command, if_changed: bool, again: Again, now: i64) -> DryRun {
         let mut results_owed = false;
-        let outcome = self.check_held(command, if_changed, now, &mut results_owed);
+        let outcome = self.check_held(command, if_changed, again, now, &mut results_owed);
         DryRun {
             outcome,
             results_owed,
@@ -1624,6 +1717,7 @@ impl ConfigManager {
         &self,
         command: &Command,
         if_changed: bool,
+        again: Again,
         now: i64,
         results_owed: &mut bool,
     ) -> Result<CheckedChange, CommandError> {
@@ -1645,7 +1739,7 @@ impl ConfigManager {
         self.no_waiting_thaw()?;
         // A save meets its repeat in the record of its command, after the thaw that waits
         // (`apply_locked`), with a key and without. This reads the ledger and writes nothing.
-        if let Some(recorded) = self.control.get(&command.id)? {
+        if let Some(recorded) = self.control.answer_of(&command.id, again)? {
             return Err(repeat_answer(recorded));
         }
         *results_owed = self.owes_a_try();
@@ -1744,7 +1838,22 @@ impl ConfigManager {
         &self,
         tried: updates::Tried<'_>,
         command: Command,
+        again: Again,
         now: i64,
+    ) -> Result<Applied, CommandError> {
+        self.apply_named(tried, command, again, now, &mut None)
+    }
+
+    /// [`ConfigManager::apply_locked`], which puts in `named` the name that the command was
+    /// recorded under, where it was recorded: its id, or the name of a new attempt of it. So a
+    /// refusal is reported under the row that holds it (review DI-A04).
+    fn apply_named(
+        &self,
+        tried: updates::Tried<'_>,
+        mut command: Command,
+        again: Again,
+        now: i64,
+        named: &mut Option<CommandId>,
     ) -> Result<Applied, CommandError> {
         // Every build checks it: a generation of another manager would run with neither its lock
         // nor its try.
@@ -1775,16 +1884,23 @@ impl ConfigManager {
         #[cfg(test)]
         crash_point(CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
-        //    repeated identifier stops here with the answer it got before.
+        //    repeated identifier stops here with the answer it got before, unless `again` asks
+        //    for a new attempt of a refused one, which goes on under the name of that attempt
+        //    (ADR-200).
         let summary = summarize(&command.payload);
-        let revision = match self
-            .control
-            .record(&command.id, &command.origin, &summary, now)?
-        {
-            state::Outcome::Recorded(revision) => revision,
-            // The answer the first attempt got, which is not always yes.
-            state::Outcome::AlreadyRecorded(recorded) => return Err(repeat_answer(recorded)),
-        };
+        let revision =
+            match self
+                .control
+                .record_attempt(&command.id, &command.origin, &summary, again, now)?
+            {
+                state::Outcome::Recorded(attempt) => {
+                    *named = Some(attempt.id.clone());
+                    command.id = attempt.id;
+                    attempt.revision
+                }
+                // The answer the first attempt got, which is not always yes.
+                state::Outcome::AlreadyRecorded(recorded) => return Err(repeat_answer(recorded)),
+            };
 
         // Everything up to the flip can fail, and a failure has to be written
         // down as well as returned. A refusal nobody recorded is a change that

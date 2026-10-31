@@ -516,7 +516,7 @@ impl ConfigManager {
             files: checked,
         });
         let clear = ClearPrepared { manager: self };
-        let applied = self.apply_locked(tried, command, now);
+        let applied = self.apply_locked(tried, command, tadoru_core::Again::Never, now);
         drop(clear);
         let applied = applied?;
         if !layout_kept {
