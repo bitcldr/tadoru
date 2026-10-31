@@ -7208,6 +7208,11 @@ fn submit_payload(
 /// The running revision and the moment, mixed into one number. The revision is
 /// what the watcher uses, and the moment is what lets a person try the same text
 /// again after fixing whatever refused it.
+///
+/// Its own in practice, not by proof: two runs share a name only with the same change, the same
+/// revision and the same nanosecond, and the claim of the state root runs them one at a time. An
+/// `apply` and an `edit` also compare the text with what runs before they submit. A rollback does
+/// not, and makes a revision of its own each run (ADR-019).
 fn attempt_salt(manager: &ConfigManager) -> u64 {
     let revision = manager
         .generations()
@@ -8510,6 +8515,57 @@ mod tests {
         let manager = ConfigManager::open(&roots).unwrap();
         manager.adopt(100).unwrap();
         (dir, roots)
+    }
+
+    /// Two offline rollbacks to a revision that the machine refuses are two attempts, each judged
+    /// on its own, as each run of the command line is named by its moment. Codex DI-08 asked for
+    /// it: a rollback does not compare the text with what runs, so only its name keeps a second
+    /// run from the refusal of the first.
+    #[test]
+    fn two_offline_rollbacks_after_a_refusal_are_two_attempts() {
+        let (_dir, roots) = adopted();
+        {
+            // A revision that this machine refuses, written past the checks of the binary.
+            let manager = ConfigManager::open(&roots).unwrap();
+            let command = |name: &str, setting: &str, value: &str, path: &str| config::Command {
+                id: config::CommandId::new(name).unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: Payload::Set {
+                    path: PathBuf::from(path),
+                    setting: setting.to_owned(),
+                    value: value.to_owned(),
+                },
+            };
+            let held = command(
+                "held",
+                "outbound_addresses",
+                r#"["192.0.2.1"]"#,
+                "node.toml",
+            );
+            assert_eq!(manager.submit(held, 100).unwrap().revision, 2);
+            let next = command("next", "max_retries", "7", "server.toml");
+            assert_eq!(manager.submit(next, 110).unwrap().revision, 3);
+        }
+        let first = rollback(&roots, 2).unwrap_err();
+        let second = rollback(&roots, 2).unwrap_err();
+        for refused in [&first, &second] {
+            assert!(refused.contains("cannot send from it"), "{refused}");
+            assert!(!refused.contains("already refused"), "{refused}");
+        }
+        let manager = ConfigManager::open(&roots).unwrap();
+        let rows = manager.revisions(None, 10).unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.revision, row.state))
+                .collect::<Vec<_>>()[..2],
+            [
+                (Some(5), tadoru_core::CommandState::Failed),
+                (Some(4), tadoru_core::CommandState::Failed)
+            ]
+        );
+        assert_ne!(rows[0].id, rows[1].id, "two runs share a name");
+        assert_eq!(manager.generations().current().unwrap(), Some(3));
     }
 
     /// `blocking.toml` with this text, through the write path, so the config root and the

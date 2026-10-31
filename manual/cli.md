@@ -241,8 +241,9 @@ The configuration changed while you typed. Run `tadoru config edit clients.toml`
 what you typed is at /run/tadoru/edit-4242-1761480000-0-clients.toml
 ```
 
-The server remembers a refused change by its text. The same text, sent again while the same
-revision runs, gets the first refusal again. Fix the text before you send it again.
+A refused change is checked again when you send it again, so fix what refused it first: the text,
+or the machine, such as a port in use or a certificate file that is not there yet. A change that
+landed is not applied twice: the same text sent again prints that the file is unchanged.
 
 `rollback` writes the old content as a new revision rather than moving a pointer
 backwards. The history keeps going forwards, so it loses nothing about which revision ran.

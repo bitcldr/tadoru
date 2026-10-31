@@ -156,8 +156,8 @@ async fn the_check_has_the_callers_of_the_save() {
 /// The check says what its save says (PLAN-K02). Each body is checked, which writes nothing, then
 /// saved: a JSON body with `PATCH`, a text body with `PUT`. A refusal is the same problem, with
 /// the same `setting`, apart from its `instance`. A rule of `regex` is named by its place, and an
-/// entry of `source` by its list. The repeat of a refused save, without a key, is `already-refused`
-/// for the check and for the save. A change that passes is checked against the running revision
+/// entry of `source` by its list. The repeat of a refused save, without a key, is judged again by
+/// the check and by the save, which give the refusal of the change (ADR-200). A change that passes is checked against the running revision
 /// and is not `unchanged`.
 #[tokio::test]
 async fn the_check_says_what_its_save_says() {
@@ -230,12 +230,13 @@ async fn the_check_says_what_its_save_says() {
         }
         assert_eq!(text(&manager).as_deref(), Some(FILE), "{body}");
 
-        // The same body again, with no key, is the command that the save refused.
+        // The same body again, with no key, is judged again, by the check and by the save alike,
+        // so both give the refusal of the change rather than `already-refused` (ADR-200).
         let again = call(&socket, check(&[*kind], body, true)).await;
         let saved = call(&socket, save(&[*kind], body)).await;
-        assert_eq!(again.status, StatusCode::CONFLICT, "{body}: {}", again.body);
-        assert_eq!(again.json()["type"], "/problems/already-refused", "{body}");
-        assert_eq!(problem(&again)["type"], problem(&saved)["type"], "{body}");
+        assert_eq!(again.status, checked.status, "{body}: {}", again.body);
+        assert_eq!(problem(&again), problem(&saved), "{body}");
+        assert_eq!(problem(&again), problem(&checked), "{body}");
     }
 
     for (kind, body) in [

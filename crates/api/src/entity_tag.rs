@@ -601,12 +601,17 @@ mod tests {
             let (status, _, answer) = call(&router, send(route, &[""], None)).await;
             assert_eq!(status, StatusCode::CONFLICT, "{at}: {answer}");
             assert_eq!(without_sent(&answer, words), expected, "{at}");
+            // Without a key, a repeat of a refused change is judged again, so it is stale again
+            // rather than `already-refused` (ADR-200).
             if index == 0 {
                 let (_, _, again) = call(&router, send(route, &[stale.as_str()], None)).await;
-                let twice = without_sent(&again, &stale_words);
-                assert_eq!(twice["type"], "/problems/already-refused", "{at}: {again}");
+                assert_eq!(
+                    without_sent(&again, &stale_words),
+                    expected,
+                    "{at}: {again}"
+                );
                 let (_, _, again) = call(&router, send(route, &[""], None)).await;
-                assert_eq!(without_sent(&again, words), twice, "{at}: {again}");
+                assert_eq!(without_sent(&again, words), expected, "{at}: {again}");
             }
             let key = Some(format!("stale-{index}"));
             let (_, _, answer) = call(&router, send(route, &[stale.as_str()], key.clone())).await;
