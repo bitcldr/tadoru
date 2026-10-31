@@ -2474,6 +2474,9 @@ impl ConfigManager {
         // its head goes (task 7a2a).
         self.detach_owed_at_files(&replay.at_files);
         self.hold_owed_heads();
+        // The head that this replay gave each zone that waits for its move and whose head stays
+        // unsettled, so the settle of what it owes can give the head back (ADR-300).
+        self.note_replayed_heads(&|id| replay.head_of(id));
     }
 
     /// Keep the stop of each zone in `snapshot` that this process stopped, for a generation of this
@@ -2507,8 +2510,16 @@ impl ConfigManager {
             .map(|(id, reason)| (id.clone(), Arc::clone(reason)))
             .collect();
         drop(stopped);
+        // A wait does not mask a stop that the generation's own reading gave the zone, such as
+        // one for its journal (R-W9-003).
+        let read_stopped: Vec<zone::ZoneId> = snapshot
+            .zones
+            .iter()
+            .filter(|zone| zone.stopped().is_some())
+            .map(|zone| zone.id().clone())
+            .collect();
         for (id, reason) in waits {
-            if !stops.iter().any(|(stopped, _)| *stopped == id) {
+            if !stops.iter().any(|(stopped, _)| *stopped == id) && !read_stopped.contains(&id) {
                 stops.push((id, reason));
             }
         }

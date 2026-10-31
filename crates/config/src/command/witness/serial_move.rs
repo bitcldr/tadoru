@@ -204,6 +204,20 @@ impl ConfigManager {
             return;
         }
         let running = self.live.as_ref().map(|live| live.revision());
+        // A stop that holds the zone until the process ends, such as one for its journal that a
+        // generation found, keeps its own reason: the wait goes, and that reason stays published
+        // (R-W9-003).
+        let lasting = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .cloned();
+        if let Some(reason) = lasting {
+            self.drop_wait(id);
+            self.stop_zone(id, &reason);
+            return;
+        }
         if gone || running != Some(revision) {
             self.lasting(
                 id,
@@ -212,18 +226,121 @@ impl ConfigManager {
             );
             return;
         }
-        if let Some(wait) = self
+        let woken = self
             .witness_lock()
             .as_mut()
             .and_then(|held| held.waits.get_mut(id))
-        {
-            wait.kind = WaitKind::Move;
-            // The reason of the move again, with no word of the result that settled.
-            if let Some(reason) = wait.reason.split(OWED).next() {
-                wait.reason = Arc::from(reason);
-            }
+            .map(|wait| {
+                wait.kind = WaitKind::Move;
+                // The reason of the move again, with no word of the result that settled.
+                if let Some(reason) = wait.reason.split(OWED).next() {
+                    wait.reason = Arc::from(reason);
+                }
+                Arc::clone(&wait.reason)
+            });
+        // The stop that the zone publishes is the reason of its wait, which the checks of the
+        // move read as the move's own, so the new reason is published, once the lock of the
+        // witness is let go (R-W82-002).
+        if let (Some(reason), Some(live)) = (woken, &self.live) {
+            let published = live.snapshot();
+            live.publish_zones(
+                Arc::new(published.zones.with_stopped(&[(id.clone(), reason)])),
+                |zones| {
+                    if let Some(commit) = &self.zones_commit {
+                        commit(zones);
+                    }
+                },
+            );
         }
         tracing::info!(zone = %id, %command, "the move of the serial of a zone wakes: the result that it waited for settled");
+    }
+
+    /// Keep, in the wait of each zone, the head that `replayed` gives it, where its head stays
+    /// `Unsettled`, and nothing elsewhere: the evidence of the last generation's replay of a zone
+    /// that owes a result (ADR-300, W9-005).
+    pub(in crate::command) fn note_replayed_heads(
+        &self,
+        replayed: &dyn Fn(&zone::ZoneId) -> Option<Head>,
+    ) {
+        let ids: Vec<zone::ZoneId> = self
+            .witness_lock()
+            .as_ref()
+            .map(|held| held.waits.keys().cloned().collect())
+            .unwrap_or_default();
+        let evidence: Vec<(zone::ZoneId, Option<Head>)> = ids
+            .into_iter()
+            .map(|id| {
+                let unsettled = matches!(self.head(&id), Some(Head::Unsettled { .. }));
+                let head = replayed(&id).filter(|_| unsettled);
+                (id, head)
+            })
+            .collect();
+        if let Some(held) = self.witness_lock().as_mut() {
+            for (id, head) in evidence {
+                if let Some(wait) = held.waits.get_mut(&id) {
+                    wait.replayed = head;
+                }
+            }
+        }
+    }
+
+    /// Give the head of zone `id` back after the result of `command` settled with `restore`, the
+    /// head that the result names, where the zone waits for its move and a generation ran since
+    /// (ADR-300, which amends ADR-095 Decision 6 for this case alone). It comes back only where
+    /// everything agrees: the wait names that command or waits for its move with no command, the
+    /// head is still `Unsettled` at the place of `restore`, and the replay of the generation that
+    /// runs gave the zone that place, in the same journal, with the same history. That generation
+    /// read the journal to its end under the lock of the applier, and the barrier held every writer
+    /// of the journal since, so the zone that serves holds the journal up to that place. Else the
+    /// head stays, and the move stops the zone until a start, as before.
+    pub(in crate::command) fn reconcile_waiting_head(
+        &self,
+        id: &zone::ZoneId,
+        command: &CommandId,
+        restore: Head,
+    ) {
+        let Head::At { place, history, .. } = restore else {
+            return;
+        };
+        if self.head(id) != Some(Head::Unsettled { known: place }) {
+            return;
+        }
+        let running = self.live.as_ref().map(|live| live.revision());
+        let evidence = self
+            .witness_lock()
+            .as_ref()
+            .and_then(|held| held.waits.get(id))
+            .filter(|wait| match &wait.kind {
+                WaitKind::Move => true,
+                WaitKind::Owed { command: owed } => {
+                    owed.as_ref().is_none_or(|owed| owed == command)
+                }
+                _ => false,
+            })
+            .filter(|wait| Some(wait.revision) == running)
+            .and_then(|wait| wait.replayed);
+        let Some(Head::At {
+            place: replayed,
+            history: read,
+            revision,
+            header_base,
+        }) = evidence
+        else {
+            return;
+        };
+        if replayed != place || read != history || Some(revision) != running {
+            return;
+        }
+        self.set_head(
+            id,
+            Head::At {
+                place,
+                history,
+                revision,
+                header_base,
+            },
+        );
+        tracing::info!(zone = %id, %command, revision, "the head of a zone whose move waited for a settled result comes back from the replay of the generation that runs");
     }
 
     /// Wake the move of zone `id` that waits for a thaw, once the thaw of the zone landed in its

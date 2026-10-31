@@ -7489,6 +7489,51 @@ that follow ADR-199. Findings DI-01 to DI-09 of the plan pass.
   - A request with no key whose answer was lost, sent again after its revision moved, has a new
     name, as before. A key makes that exact, and a later task gives `tadoru config rollback` one.
 
+## ADR-300: A zone whose serial move waits on an owed result takes its head back from the replay of a later generation, where everything agrees (amends ADR-095 Decision 6 for that case alone)
+
+Decided 2026-10-30 by the maintainer, with task 9 of `12-zone-replication/01-serial-witness.md`.
+Finding R-W82-001 of the short check of task 8, and W9-005 of the plan pass of task 9.
+
+- **Context:**
+  - ADR-095 Decision 6 gives the head of a zone back, once the try of an owed result settles it,
+    only where the live revision is the revision of the row. Otherwise the try writes the ledger
+    alone, and the head stays `Unsettled`. A zone with an unsettled head takes no write of its
+    journal until the next start.
+  - A `SerialMove` is a writer of the journal (ADR-194 Decision 8, ADR-198). A zone that waits for
+    its move holds no other way to serve. Where a generation ran while it owed a result, the move
+    meets the unsettled head once the result settles, and stops the zone until a restart, though
+    nothing is in doubt any more.
+  - The generation that ran read the journal of the zone to its end under the lock of the applier,
+    and published the zone at that place. The barrier of the owed result held every writer of the
+    journal since (ADR-095 Decision 6).
+- **Decision:**
+  1. Each generation keeps, in the wait of each zone that waits for its move and whose head stays
+     `Unsettled`, the head that its replay gave the zone: the place, the history, the revision and
+     the base of the header. A change of the kind of the wait keeps it, as `Move` to `Owed`, and
+     the next generation replaces it.
+  2. Once a try settles an owed result as done, and the head stays `Unsettled` by the rule of
+     Decision 6, the head comes back from that evidence where everything agrees: the wait names
+     the command of the result, or waits for its move with no command; the head is still
+     `Unsettled` at the place that the result names; and the evidence names that place, in the
+     same journal, with the same history, under the revision that runs. Then the move rebuilds
+     its candidate and judges it again, in the same process.
+  3. Anything else keeps the rule of Decision 6: the head stays, and the move stops the zone until
+     a start. A zone that waits for no move keeps the rule as it is.
+- **Why it is safe:** the generation's own reading is the evidence that the zone it serves holds the
+  journal up to that place with that history, and the barrier kept every writer away since. A
+  writer that came between would have moved the head or the journal, and the evidence would not
+  agree.
+- **Rejected:**
+  - The same rule for every zone that owes a result. It changes what the update path does after a
+    generation, and a test of phase 09 holds that path to Decision 6. The finding needs the move
+    alone.
+  - Keeping the stop until a restart. The zone answers SERVFAIL with nothing in doubt.
+- **Consequences:**
+  - `Wait::replayed` holds the evidence, `ConfigManager::note_replayed_heads` keeps it at the end of
+    `settle_generation`, and `ConfigManager::reconcile_waiting_head` gives the head back in the try
+    of the result.
+  - The test `an_owed_result_holds_the_move_until_it_settles` asserts the move where a generation
+    came between, and a test holds a replay whose history differs to the stop.
 ## ADR-305: A TLS session of DoT and DoH ends 12 hours after the full handshake that began its chain, a flood of full handshakes cannot push out a resumed one, and a ticket key of DoQ and DoH3 opens for 12 hours (amends ADR-175 points 3, 4, 5 and 7)
 
 Decided 2026-10-30, with the tasks of `08-encrypted-transports/01-dot.md` that bound a chain of
@@ -7602,3 +7647,4 @@ pass of Codex (TS-001 to TS-010).
     wipe a key it drops, so nothing here promises it.
   - A chain of TLS 1.3 resumptions of DoQ and DoH3 still has no bound as a whole. A task of
     `03-doq.md` takes it.
+
