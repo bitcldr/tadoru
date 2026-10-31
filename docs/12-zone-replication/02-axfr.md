@@ -989,10 +989,10 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - `08-fuzzing.md` and the two workflows list the target, and Zeus adds it to `AGENTS.md`.
       - The 60-second smoke runs of both targets run in CI, because this machine has no
         `cargo fuzz`.
-- [ ] `dns-proto`: a model of the reader in the target `transfer_read`.
+- [x] `dns-proto`: a model of the reader in the target `transfer_read`.
       - A second reader of its own, with its own map of copies and its own serial order, reads the
         same frames by the order of the checks and predicts each outcome to the variant and its
-        fields, the case of the records included.
+        fields, the case of the records included, and the frame at which the answer ended.
 - [ ] `zone`: `TransferRule`, `TransferRules`, `Requester`, `Overrides::with_transfer` and
       `Overrides::transfer`, `Zone::transfer_order`, `Zones::at_apex` and `Zones::children_at_cuts`.
       - The eight callers of `Overrides::new` stay as they are.
@@ -1081,6 +1081,19 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - AXFR and IXFR questions against the zones of its fixture. Each answer reads back through
         `Reader`, in its mode, to the records of its zone.
       - A 60-second smoke run.
+- [ ] `zone`: one lifetime for each set of a transferred zone, the lowest of its records, as RFC 2181
+      section 5.2 asks. The reader lowers the lifetime across exact copies of one record alone, so
+      `www A 192.0.2.1 300` and `www A 192.0.2.2 60` read back with two lifetimes in one set. The
+      build of a secondary zone in `09-secondary-zone-types.md` owns the rule, and that file takes
+      this line when it is written. Found by the review of the reader (R-AXA-003).
+- [ ] `dns-proto`: two gaps of the tests of the reader that the short check of its review found.
+      - The duplicate rule `twice` of the target compares the data of AFSDB, RT, SIG, PX, NXT, KX
+        and A6 octet for octet. Two copies whose embedded name differs in case alone are then
+        missed. Fold those layouts too, and test TYPE18 and A6 case variants, with NSEC as the
+        control (R-AX2-001).
+      - The test that `SvcParam` counts its value without building it compares lengths alone. A
+        count that builds the value passes it too. Count the calls of `value()` in a test build
+        (R-AX2-002).
 
 ## Testing
 

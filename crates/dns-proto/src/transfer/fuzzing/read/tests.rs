@@ -359,3 +359,42 @@ fn check_done_holds_the_question_of_each_message() {
     };
     assert_eq!(with(0, capitals), Ok(()));
 }
+
+/// The comparison of the reader with the model fails where the reader gives another outcome for the
+/// same frames. The control is what the reader gave, which agrees.
+#[test]
+fn a_reader_that_differs_from_the_model_is_reported() {
+    for label in ["axfr-in-many-messages", "ixfr-current-at-c", "wrong-id"] {
+        let (_, bytes) = read_seeds().into_iter().find(|(l, _)| *l == label).unwrap();
+        let input = Input::read(&bytes).unwrap();
+        let (seen, fed) = harness(&input);
+        assert_eq!(agrees(&input, &seen, &fed), Ok(()), "{label}");
+        let wrong = Seen {
+            outcome: Err(TransferError::Empty),
+            trailing: seen.trailing,
+        };
+        assert!(agrees(&input, &wrong, &fed).is_err(), "{label}");
+    }
+}
+
+/// A harness that feeds one more frame than the reader took is reported: the model ends at the
+/// frame of the end, one before the last fed. The control is the frames the harness fed.
+#[test]
+fn a_harness_that_feeds_one_more_frame_is_reported() {
+    let (_, bytes) = read_seeds()
+        .into_iter()
+        .find(|(l, _)| *l == "trailing-frame")
+        .unwrap();
+    let input = Input::read(&bytes).unwrap();
+    let (seen, fed) = harness(&input);
+    assert!(seen.trailing);
+    assert_eq!(agrees(&input, &seen, &fed), Ok(()));
+    let mut frames = fed.frames.clone();
+    frames.push(input.frames[input.frames.len() - 1]);
+    let more = Fed {
+        frames,
+        last: fed.last,
+        finished: false,
+    };
+    assert!(agrees(&input, &seen, &more).is_err());
+}

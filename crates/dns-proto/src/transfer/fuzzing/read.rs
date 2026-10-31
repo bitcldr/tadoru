@@ -15,16 +15,22 @@
 //! The harness feeds each frame to the reader, and calls `finish` where the frames run out first.
 //! After a `Done`, a later frame of the same ID is a trailing frame of the transfer, which the
 //! harness reports and the reader never sees. The target works out from the frames after the last
-//! one fed whether a frame trailed, apart from the flag of the harness. It never panics, and a
-//! `Done` must hold each rule on its own: each message had the ID and the question of the mode, no
+//! one fed whether a frame trailed, apart from the flag of the harness. The model reads the same
+//! frames by the order of the checks of `read.rs`, with code of its own: its own map of copies, its
+//! own serial order. The outcome must be the model's, to the variant and its fields, and the reader
+//! must end at the frame where the model ends. It never panics, and a `Done` must hold each rule
+//! on its own: each message had the ID and the question of the mode, no
 //! message an authority record, the answer ended at its last record, the SOA came first and last,
 //! no record came twice by a rule built apart from the key of the reader, the form of an IXFR
 //! answer, and the limits.
 
 use std::collections::BTreeMap;
 
-use crate::transfer::{Limits, Mode, Reader, Step, TransferError, Transferred};
-use crate::{Message, Name, RData, Record, RecordType};
+use crate::message::MAX_MESSAGE_LEN;
+use crate::transfer::{Bound, Limits, Mode, Reader, Step, TransferError, Transferred};
+use crate::{
+    Class, Message, MessageKind, Name, Opcode, ProtoError, RData, Rcode, Record, RecordType,
+};
 
 /// The limits of an octet of 0: wide, but small enough that one input stays fast.
 const WIDE: Limits = Limits {
@@ -183,6 +189,219 @@ fn serial_of(record: &Record<'_>) -> Option<u32> {
     }
 }
 
+/// The identity of a record as the model writes it: owner, type, class and data, in canonical
+/// form, with no TTL.
+fn identity(record: &Record<'_>) -> Vec<u8> {
+    let mut key = Vec::new();
+    record.name.write_canonical(&mut key);
+    key.extend(record.record_type().value().to_be_bytes());
+    key.extend(record.class.value().to_be_bytes());
+    let at = key.len();
+    if record.rdata.write_canonical(&mut key).is_err() {
+        key.truncate(at);
+        record.rdata.write(&mut key);
+    }
+    key
+}
+
+/// The state of the model between records.
+enum Form {
+    Start,
+    Deciding(Record<'static>),
+    Whole {
+        soa: Record<'static>,
+        records: Vec<Record<'static>>,
+        first_copy: BTreeMap<Vec<u8>, usize>,
+    },
+}
+
+/// The model: what the reader must give for `fed`, ended by `finish` where it does not end, and
+/// the place in `fed` of the frame that ended the answer, or `None` where the frames ran out first.
+fn model(input: &Input<'_>, fed: &[&[u8]]) -> (Result<Transferred, TransferError>, Option<usize>) {
+    let mut ended = None;
+    let outcome = model_at(input, fed, &mut ended);
+    (outcome, ended)
+}
+
+/// The model, which sets `ended` to the frame it reads, so that every return of a frame names it.
+fn model_at(
+    input: &Input<'_>,
+    fed: &[&[u8]],
+    ended: &mut Option<usize>,
+) -> Result<Transferred, TransferError> {
+    let (client, datagram) = match input.mode {
+        Mode::Axfr => (None, false),
+        Mode::Ixfr { serial, datagram } => (Some(serial), datagram),
+    };
+    let qtype = if client.is_some() {
+        RecordType::IXFR
+    } else {
+        RecordType::AXFR
+    };
+    let apex = &input.apex;
+    let mut form = Form::Start;
+    let (mut records_in, mut messages_in, mut octets_in) = (0usize, 0usize, 0usize);
+    let over =
+        |have: usize, more: usize, most: usize| have.checked_add(more).is_none_or(|sum| sum > most);
+    for (index, &bytes) in fed.iter().enumerate() {
+        *ended = Some(index);
+        if over(messages_in, 1, input.limits.messages) {
+            return Err(TransferError::TooLarge(Bound::Messages));
+        }
+        messages_in += 1;
+        if over(octets_in, bytes.len(), input.limits.octets) {
+            return Err(TransferError::TooLarge(Bound::Octets));
+        }
+        octets_in += bytes.len();
+        if bytes.len() > MAX_MESSAGE_LEN {
+            return Err(TransferError::Malformed(ProtoError::MessageTooLong {
+                len: bytes.len(),
+            }));
+        }
+        let message = Message::parse(bytes).map_err(TransferError::Malformed)?;
+        if message.flags.kind() != MessageKind::Response || message.flags.opcode() != Opcode::QUERY
+        {
+            return Err(TransferError::NotAnAnswer);
+        }
+        if message.id != input.id {
+            return Err(TransferError::WrongId {
+                expected: input.id,
+                got: message.id,
+            });
+        }
+        if message.rcode() != Rcode::NOERROR {
+            return Err(TransferError::Rcode(message.rcode()));
+        }
+        if datagram && message.flags.truncated() {
+            return Err(TransferError::Truncated);
+        }
+        let first = matches!(form, Form::Start);
+        let ours =
+            |q: &crate::Question<'_>| q.name == *apex && q.qclass == Class::IN && q.qtype == qtype;
+        let question_ok = match message.questions.len() {
+            0 => !first,
+            1 => ours(&message.questions[0]),
+            _ => false,
+        };
+        if !question_ok {
+            return Err(TransferError::Question);
+        }
+        if !message.authorities.is_empty() {
+            return Err(TransferError::Authority);
+        }
+        if message.answers.is_empty() {
+            return Err(if first {
+                TransferError::FirstNotSoa
+            } else {
+                TransferError::Empty
+            });
+        }
+        let mut done = false;
+        for record in message.answers {
+            if done {
+                return Err(TransferError::AfterEnd);
+            }
+            let is_soa = record.record_type() == RecordType::SOA;
+            if matches!(form, Form::Start) {
+                if !(is_soa && record.name == *apex && record.class == Class::IN) {
+                    return Err(TransferError::FirstNotSoa);
+                }
+            } else if record.class != Class::IN {
+                return Err(TransferError::Class(record.class));
+            } else if !record.name.is_subdomain_of(apex) {
+                return Err(TransferError::OutOfZone(record.name.into_owned()));
+            } else if matches!(record.record_type().value(), 0 | 41 | 128..=255 | 65_535) {
+                return Err(TransferError::NotData(record.record_type()));
+            } else if is_soa && record.name != *apex {
+                return Err(TransferError::SoaMismatch);
+            }
+            if over(records_in, 1, input.limits.records) {
+                return Err(TransferError::TooLarge(Bound::Records));
+            }
+            records_in += 1;
+            let record = record.into_owned();
+            form = match form {
+                Form::Start if client.is_some() => Form::Deciding(record),
+                Form::Start => Form::Whole {
+                    soa: record,
+                    records: Vec::new(),
+                    first_copy: BTreeMap::new(),
+                },
+                Form::Deciding(soa) if record == soa => {
+                    done = true;
+                    Form::Whole {
+                        soa,
+                        records: Vec::new(),
+                        first_copy: BTreeMap::new(),
+                    }
+                }
+                Form::Deciding(_) if is_soa => return Err(TransferError::Sequence),
+                Form::Deciding(soa) => {
+                    let first_copy = BTreeMap::from([(identity(&record), 0)]);
+                    Form::Whole {
+                        soa,
+                        records: vec![record],
+                        first_copy,
+                    }
+                }
+                Form::Whole {
+                    soa,
+                    records,
+                    first_copy,
+                } if is_soa => {
+                    if record != soa {
+                        return Err(TransferError::SoaMismatch);
+                    }
+                    done = true;
+                    Form::Whole {
+                        soa,
+                        records,
+                        first_copy,
+                    }
+                }
+                Form::Whole {
+                    soa,
+                    mut records,
+                    mut first_copy,
+                } => {
+                    match first_copy.get(&identity(&record)) {
+                        Some(&at) => records[at].ttl = records[at].ttl.min(record.ttl),
+                        None => {
+                            first_copy.insert(identity(&record), records.len());
+                            records.push(record);
+                        }
+                    }
+                    Form::Whole {
+                        soa,
+                        records,
+                        first_copy,
+                    }
+                }
+            };
+        }
+        if done {
+            let Form::Whole { soa, records, .. } = form else {
+                return Err(TransferError::Unfinished);
+            };
+            return Ok(Transferred::Whole { soa, records });
+        }
+        if let (Form::Deciding(soa), 0, Some(client)) = (&form, index, client) {
+            let server = serial_of(soa).unwrap_or(0);
+            if server == client || ahead(client, server) {
+                return Ok(Transferred::Current { soa: soa.clone() });
+            }
+            if datagram {
+                return Ok(Transferred::OverTcp { soa: soa.clone() });
+            }
+        }
+        if datagram {
+            return Err(TransferError::Unfinished);
+        }
+    }
+    *ended = None;
+    Err(TransferError::Unfinished)
+}
+
 fn in_full(record: &Record<'_>) -> Vec<u8> {
     let mut out = Vec::new();
     // A record that read always writes again; a failure shows as an empty record.
@@ -244,9 +463,7 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
         return Err("a message of another ID, or with an authority record".to_owned());
     }
     let ours = |question: &crate::Question<'_>| {
-        question.name == input.apex
-            && question.qclass == crate::Class::IN
-            && question.qtype == qtype
+        question.name == input.apex && question.qclass == Class::IN && question.qtype == qtype
     };
     let first_holds = matches!(first.questions.as_slice(), [question] if ours(question));
     let later_hold = messages[1..]
@@ -308,12 +525,43 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
     Ok(())
 }
 
+/// Whether the reader, as the harness saw it, agrees with the model on the frames it fed: the same
+/// outcome to the variant and its fields, the records of a whole answer in their case, which
+/// equality folds, and the same frame at which the answer ended (review R-AXA-001, R-AX-003).
+fn agrees(input: &Input<'_>, seen: &Seen, fed: &Fed<'_>) -> Result<(), String> {
+    let (expected, ended) = model(input, &fed.frames);
+    if seen.outcome != expected {
+        return Err(format!(
+            "the reader gave {:?}, the model {expected:?}",
+            seen.outcome
+        ));
+    }
+    if let (Ok(Transferred::Whole { records, .. }), Ok(Transferred::Whole { records: model, .. })) =
+        (&seen.outcome, &expected)
+        && records.iter().map(in_full).ne(model.iter().map(in_full))
+    {
+        return Err("the records differ from the model in their case".to_owned());
+    }
+    let reader_ended = if fed.finished {
+        None
+    } else {
+        fed.frames.len().checked_sub(1)
+    };
+    if reader_ended != ended {
+        return Err(format!(
+            "the reader ended at frame {reader_ended:?}, the model at {ended:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// The `transfer_read` target: see the module documentation.
 pub fn transfer_read_for_fuzzing(data: &[u8]) -> Result<(), String> {
     let Some(input) = Input::read(data) else {
         return Ok(());
     };
     let (seen, fed) = harness(&input);
+    agrees(&input, &seen, &fed)?;
     if let Ok(done) = &seen.outcome {
         check_done(&input, &fed.frames, done)?;
     }

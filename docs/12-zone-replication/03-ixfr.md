@@ -903,6 +903,10 @@ A task that needs an ADR says so.
       - Tests: a boundary SOA with the right serial and another lifetime fails, and so does one with
         another MNAME. A chain past Z and a chain that loops fail. A difference across two messages
         is read whole. Each error has its control.
+      - Where Z equals C, the answer `[SOA, SOA]` matches two rows of the table of forms: "the same
+        SOA as the first record" and "an SOA of the apex with the serial C". The table has the row
+        of `SerialOrder` first. Say that the first row that matches decides, and put the row of the
+        same SOA first, as `02-axfr.md` does. The plan of the reader found it (F7).
 - [ ] 4. `dns-proto`: the fuzz target `transfer_read` gains the mode `Ixfr`, and a property test.
       - The target checks each rule of the incremental table on its own in a `Done`: the start at
         C, each boundary in full, the arc, the closing SOA, nothing after the end, and the limits. It
