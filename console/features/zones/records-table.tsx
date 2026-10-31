@@ -1,19 +1,15 @@
-import { useVirtualizer } from "@tanstack/react-virtual"
-import { useMemo, useRef } from "react"
+import { RiArrowLeftSLine, RiArrowRightSLine } from "@remixicon/react"
+import { useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { Button } from "@/components/ui/button"
 import { RecordActions } from "@/features/zones/record-actions"
-import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
-import { spacerHeights } from "@/lib/virtual"
+import { textOf } from "@/lib/phrase"
+import { changedPages, pageMoves, pagePlace, pagerShows, placePhrase } from "@/features/zones/record-pages"
 import { editedData, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
 import { type RecordMenuItem, splitRecord } from "@/features/zones/view"
-
-// The height of a row in pixels before the browser measures it. A record with
-// long data wraps, so the table measures each row it draws.
-const ROW_HEIGHT = 40
-const PHONE_ROW_HEIGHT = 56
 
 type Line = ReturnType<typeof splitRecord> & { off: boolean; source: RecordLine }
 
@@ -30,60 +26,127 @@ export type RecordsEditing = {
   onUndo: (line: RecordLine) => void
 }
 
-// The records of a zone in a real table. Only the rows near the view are
-// drawn, and a spacer row above and one below hold the height of the rest
-// (up to 100,000 records). Names, types, TTLs and data use the mono face. On
-// a phone, each record stacks in two lines in one cell. With `editing`, a
-// last column holds the change of a row, "Undo" and the menu.
+// The records of a zone in a real table, one page of 50 at a time, with
+// "Previous", "Next" and the place in the list under it. The table pages over
+// the records that the page loaded, so the draft sees every loaded line
+// (record-pages.ts). Names, types, TTLs and data use the mono face. On a
+// phone, each record stacks in two lines in one cell. With `editing`, a last
+// column holds the change of a row, "Undo" and the menu, and a line under the
+// table offers each other page that holds a change.
+//
+// The page starts at the first page on each new read: "Read again" and a
+// save give the records a new key, and a read that starts again from the
+// first page shows the loading state, so the table mounts again.
 export function RecordsTable({
   records,
   apex,
+  more,
   editing,
 }: {
   records: readonly RecordLine[]
   apex: string
+  // The server holds more records than the page loaded.
+  more: boolean
   editing?: RecordsEditing
 }) {
+  const { t } = useTranslation()
   const phone = useIsMobile()
+  const box = useRef<HTMLDivElement>(null)
+  const table = useRef<HTMLDivElement>(null)
+  const [page, setPage] = useState(0)
+  const place = pagePlace(page, records.length)
+  const moves = pageMoves(place)
   const lines = useMemo<Line[]>(
-    () => records.map((line) => ({ ...splitRecord(line.record, apex), off: line.off, source: line })),
-    [records, apex],
+    () =>
+      records
+        .slice(place.start, place.end)
+        .map((line) => ({ ...splitRecord(line.record, apex), off: line.off, source: line })),
+    [records, apex, place.start, place.end],
   )
-  // A new layout counts new row heights, so the table mounts again.
-  return <Rows key={phone ? "phone" : "wide"} lines={lines} phone={phone} editing={editing} />
+  const changed = editing ? changedPages(records, editing.edits, place.index) : []
+  // The new page starts at the top of the table, where the page had
+  // scrolled past it. The focus goes to the table after React draws the
+  // page, because the button that moved can be disabled or gone.
+  const goTo = (index: number) => {
+    setPage(index)
+    if ((box.current?.getBoundingClientRect().top ?? 0) < 0) box.current?.scrollIntoView({ block: "start" })
+    setTimeout(() => table.current?.focus({ preventScroll: true }), 0)
+  }
+  return (
+    <div ref={box} className="flex scroll-mt-4 flex-col gap-3">
+      <Rows ref={table} lines={lines} phone={phone} editing={editing} />
+      {pagerShows(records.length, more) ? (
+        <nav
+          aria-label={t("zones.pages.label")}
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
+        >
+          <p aria-live="polite" className="text-muted-foreground text-sm tabular-nums">
+            {textOf(placePhrase(place, more), t)}
+          </p>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={moves.previous === null}
+              onClick={() => moves.previous !== null && goTo(moves.previous)}
+            >
+              <RiArrowLeftSLine aria-hidden="true" data-icon="inline-start" />
+              {t("zones.pages.previous")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={moves.next === null}
+              onClick={() => moves.next !== null && goTo(moves.next)}
+            >
+              {t("zones.pages.next")}
+              <RiArrowRightSLine aria-hidden="true" data-icon="inline-end" />
+            </Button>
+          </div>
+        </nav>
+      ) : null}
+      {changed.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted-foreground">{t("zones.pages.changed", { count: changed.length })}</span>
+          {changed.map((page) => (
+            <Button
+              key={page}
+              variant="ghost"
+              size="xs"
+              className="tabular-nums"
+              aria-label={t("zones.pages.goTo", { page: page + 1 })}
+              onClick={() => goTo(page)}
+            >
+              {page + 1}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
-// Rows draws the scroll box itself. The virtualizer reads the box in a layout
-// effect, and React sets the ref of a box that a parent draws only after that
-// effect. Such a box is still empty at the first draw, and no row shows.
-function Rows({ lines, phone, editing }: { lines: Line[]; phone: boolean; editing?: RecordsEditing }) {
+// The rows of one page. The page scrolls, so the table has no scroll box of
+// its own. The box takes the focus after a move to another page.
+function Rows({
+  ref,
+  lines,
+  phone,
+  editing,
+}: {
+  ref: React.Ref<HTMLDivElement>
+  lines: Line[]
+  phone: boolean
+  editing?: RecordsEditing
+}) {
   const { t } = useTranslation()
-  const box = useRef<HTMLDivElement>(null)
-  const headerHeight = phone ? 0 : ROW_HEIGHT
-  // TanStack Virtual gives new values at each scroll, so the React Compiler
-  // skips this component, as it should.
-  // eslint-disable-next-line react-hooks/incompatible-library
-  const virtualizer = useVirtualizer({
-    count: lines.length,
-    getScrollElement: () => box.current,
-    estimateSize: () => (phone ? PHONE_ROW_HEIGHT : ROW_HEIGHT),
-    scrollMargin: headerHeight,
-    overscan: 12,
-  })
-  const items = virtualizer.getVirtualItems()
-  const { above, below } = spacerHeights(items, virtualizer.getTotalSize(), headerHeight)
-  const aboveRef = useDomHeight(above)
-  const belowRef = useDomHeight(below)
-  const span = phone ? 1 : editing ? 5 : 4
-
   return (
-    // The browser does not move the view when rows come in above it.
     <div
-      ref={box}
+      ref={ref}
       role="region"
-      tabIndex={0}
+      tabIndex={-1}
       aria-label={t("zones.records")}
-      className="focus-visible:ring-ring max-h-[70dvh] overflow-auto rounded-lg border outline-none [overflow-anchor:none] focus-visible:ring-2"
+      className="focus-visible:ring-ring overflow-clip rounded-lg border outline-none focus-visible:ring-2"
     >
       <table className="w-full table-fixed text-sm" aria-label={t("zones.records")}>
         {phone ? null : (
@@ -119,12 +182,7 @@ function Rows({ lines, phone, editing }: { lines: Line[]; phone: boolean; editin
           </>
         )}
         <tbody>
-          <tr aria-hidden="true">
-            <td ref={aboveRef} colSpan={span} className="p-0" />
-          </tr>
-          {items.map((item) => {
-            const line = lines[item.index]
-            if (line === undefined) return null
+          {lines.map((line) => {
             const edit = editing?.edits.get(line.source.record)
             const removed = edit?.kind === "remove"
             const muted = line.off || removed ? "text-muted-foreground" : ""
@@ -163,12 +221,7 @@ function Rows({ lines, phone, editing }: { lines: Line[]; phone: boolean; editin
               />
             ) : null
             return (
-              <tr
-                key={item.key}
-                ref={virtualizer.measureElement}
-                data-index={item.index}
-                className={`border-b align-top font-mono ${muted}`}
-              >
+              <tr key={line.source.record} className={`border-b align-top font-mono last:border-b-0 ${muted}`}>
                 {phone ? (
                   <td className="flex flex-col gap-0.5 px-3 py-2">
                     <div className="flex items-center gap-3">
@@ -199,9 +252,6 @@ function Rows({ lines, phone, editing }: { lines: Line[]; phone: boolean; editin
               </tr>
             )
           })}
-          <tr aria-hidden="true">
-            <td ref={belowRef} colSpan={span} className="p-0" />
-          </tr>
         </tbody>
       </table>
     </div>

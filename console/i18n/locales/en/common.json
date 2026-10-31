@@ -1528,6 +1528,16 @@
     "loadMore_one": "Load the next {{count}} record",
     "loadMore": "Load the next {{count}} records",
     "recordsMoved": "The records changed while they loaded. They are read again from the start.",
+    "pages": {
+      "label": "Pages of records",
+      "place": "{{first}}–{{last}} of {{total}}",
+      "placeMore": "{{first}}–{{last}} of {{total}} loaded",
+      "previous": "Previous",
+      "next": "Next",
+      "changed_one": "Changes on page",
+      "changed": "Changes on pages",
+      "goTo": "Go to page {{page}}"
+    },
     "off": "Off",
     "owner": "Name",
     "type": "Type",

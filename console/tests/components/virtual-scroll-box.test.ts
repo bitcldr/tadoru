@@ -39,8 +39,8 @@ test("each virtual table holds its own scroll box", () => {
     readFileSync(path, "utf8").includes("useVirtualizer({"),
   )
   assert.ok(
-    files.some((path) => relative(ROOT, path) === join("features", "zones", "records-table.tsx")),
-    "the scan does not find the records table of a zone",
+    files.some((path) => relative(ROOT, path) === join("features", "query-log", "table.tsx")),
+    "the scan does not find the table of the query log",
   )
   const faults = files.flatMap((path) =>
     scrollBoxFaults(readFileSync(path, "utf8")).map((fault) => `${relative(ROOT, path)}: ${fault}`),

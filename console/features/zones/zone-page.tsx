@@ -360,7 +360,7 @@ function Records({ id, apex, editing, onTag, onRead }: RecordsProps) {
   return (
     <>
       {notice ? <p className="text-muted-foreground text-sm">{textOf(notice, t)}</p> : null}
-      <RecordsTable records={records} apex={apex} editing={editing} />
+      <RecordsTable records={records} apex={apex} more={next !== null} editing={editing} />
       <StaleProblem problem={problem} />
       {next ? (
         <div>

@@ -92,6 +92,7 @@ test("the page and the table use the keys of the table", () => {
     "features/zones/use-remove-zone.ts",
     "features/zones/use-zone-change.ts",
     "features/zones/change.ts",
+    "features/zones/record-pages.ts",
   ]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
@@ -144,6 +145,13 @@ test("the page and the table use the keys of the table", () => {
     "zones.backToZones",
     "zones.download",
     "zones.loadMore",
+    "zones.pages.label",
+    "zones.pages.place",
+    "zones.pages.placeMore",
+    "zones.pages.previous",
+    "zones.pages.next",
+    "zones.pages.changed",
+    "zones.pages.goTo",
     "zones.off",
     "zones.owner",
     "zones.type",
