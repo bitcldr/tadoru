@@ -50,7 +50,7 @@ Under the field, the page shows the labels of the name from the root down, for e
 names", `com` and `example`. Click a label to open that name. The last label is the name that is open.
 
 On the right is "Read again". Click it to read the name again, for example after a change at the
-source.
+source. It also reads again the labels that "Show more" added.
 
 ## The totals
 
@@ -129,7 +129,7 @@ To flush:
 
 After the flush, a message counts what went, for example "Cache flushed: 3 answers and 2 links of
 trust". If the cache held nothing, the message says "The cache held nothing to flush.". The page
-then reads the name again.
+then reads the name again, with the first 100 labels below it.
 
 The counts in the message:
 

@@ -1,5 +1,6 @@
+import { useInfiniteQuery } from "@tanstack/react-query"
 import { useNavigate, useSearch } from "@tanstack/react-router"
-import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react"
+import { type FormEvent, useId } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Below } from "@/features/cache/below"
@@ -18,27 +19,19 @@ import {
 import { Button } from "@/components/ui/button"
 import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { browseCache, type CacheView } from "@/lib/api/cache"
+import type { CacheView } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
-import {
-  appendBelow,
-  busyRetryMs,
-  cacheHref,
-  crumbsOf,
-  isBusy,
-  ROOT,
-  serverName,
-  toAsciiName,
-} from "@/features/cache/view"
+import { cacheQuery } from "@/features/cache/reads"
+import { alertProblem, cacheHref, crumbsOf, isBusy, ROOT, serverName, toAsciiName } from "@/features/cache/view"
 import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import { failed } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"
-import { EMPTY_PANEL, nextPanel, type Panel } from "@/lib/polling/panel"
 
 // The cache page: the name field, the breadcrumb, the totals, the entries of
 // the name and the names below it. The design is a draft in
 // docs/02-monitor/04-cache.md. The page does not poll. It reads on open, on
-// "Read again", for "Show more", and after a flush.
+// "Read again", for "Show more", and after a flush. The read is the query of
+// features/cache/reads.ts.
 export function CacheBrowser() {
   const { t } = useTranslation()
   return (
@@ -111,73 +104,31 @@ function LookUp({ typed, invalid }: { typed: string; invalid: boolean }) {
   )
 }
 
-// The read that runs now: the name itself, or the next page of the names
-// below.
-type Reading = "name" | "more" | null
-
+// The server refuses a second browse while one runs, so the buttons wait for
+// each read. A new name mounts a new query, and the read of the old name
+// stops. A failed read keeps the view that the page had, with its problem.
 function CacheName({ name }: { name: string }) {
   const { t } = useTranslation()
-  // A failed read keeps the view that the page had, with its problem.
-  const [panel, setPanel] = useState<Panel<CacheView>>(EMPTY_PANEL)
-  const [reading, setReading] = useState<Reading>("name")
+  const query = useInfiniteQuery(cacheQuery(name))
+  const busy = query.isFetching
 
-  // One read at a time, because the server refuses a second browse while
-  // one runs. A new read and an unmount stop the read before.
-  const flight = useRef<AbortController | null>(null)
-  const start = useCallback(() => {
-    flight.current?.abort()
-    const controller = new AbortController()
-    flight.current = controller
-    return controller.signal
-  }, [])
+  // "Read again" reads the name and each page of "Show more" again, and
+  // keeps the view on the screen while it reads.
+  const readAgain = () => void query.refetch()
 
-  // "Read again" counts up, and each count reads the name once. A browse
-  // that the page stopped still runs on the server, so a 429 gets one more
-  // read after a second (busyRetryMs).
-  const [round, setRound] = useState(0)
-  useEffect(() => {
-    const signal = start()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const browse = (tries: number) => {
-      void browseCache({ name }, signal).then((result) => {
-        if (signal.aborted) return
-        const waitMs = result.ok ? null : busyRetryMs(result.problem, tries)
-        if (waitMs !== null) {
-          timer = setTimeout(() => browse(tries + 1), waitMs)
-          return
-        }
-        setPanel((old) => nextPanel(old, result))
-        setReading(null)
-      })
-    }
-    browse(0)
-    return () => {
-      clearTimeout(timer)
-      flight.current?.abort()
-    }
-  }, [name, round, start])
-
-  const readAgain = () => {
-    setReading("name")
-    setRound((count) => count + 1)
+  // A failed page of "Show more" keeps the view, and its toast names the
+  // problem.
+  const showMore = async () => {
+    const result = await query.fetchNextPage()
+    if (result.isFetchNextPageError) failed(busyProblem(result.error, t), t)
   }
 
-  const showMore = async (view: CacheView) => {
-    if (!view.more) return
-    const signal = start()
-    setReading("more")
-    const result = await browseCache({ name, after: view.more }, signal)
-    if (signal.aborted) return
-    setPanel((old) => (result.ok && old.data ? { ...old, data: appendBelow(old.data, result.data) } : old))
-    setReading(null)
-    if (!result.ok) failed(busyProblem(result.problem, t), t)
-  }
-
-  const { data: view, problem } = panel
+  const view = query.data
+  const problem = alertProblem(query)
   let body: React.ReactNode
-  if (view === null) {
+  if (view === undefined) {
     body =
-      problem && reading === null ? (
+      problem && !busy ? (
         <Failure problem={busyProblem(problem, t)} onRetry={readAgain} />
       ) : (
         <Loading rows={6} className="h-10" />
@@ -192,7 +143,7 @@ function CacheName({ name }: { name: string }) {
         ) : null}
         <Totals view={view} />
         <Entries view={view} />
-        <Below view={view} busy={reading !== null} onMore={() => void showMore(view)} />
+        <Below view={view} busy={busy} onMore={() => void showMore()} />
       </>
     )
   }
@@ -202,10 +153,10 @@ function CacheName({ name }: { name: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Crumbs name={view?.name ?? name} />
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled={reading !== null} onClick={readAgain}>
+          <Button variant="outline" size="sm" disabled={busy} onClick={readAgain}>
             {t("cache.readAgain")}
           </Button>
-          {view ? <Flush view={view} busy={reading !== null} onFlushed={readAgain} /> : null}
+          {view ? <Flush view={view} busy={busy} /> : null}
         </div>
       </div>
       {body}

@@ -197,6 +197,22 @@ export function appendBelow(view: CacheView, next: CacheView): CacheView {
   return { ...view, below: [...view.below, ...next.below], more: next.more ?? null, names_hidden: next.names_hidden }
 }
 
+// The view of the pages of a read: the first page, with the labels of each next page at its end.
+// A read with data has at least one page.
+export function viewOf(pages: readonly CacheView[]): CacheView {
+  return pages.reduce((view, next) => appendBelow(view, next))
+}
+
+// The problem of the alert above the totals, from the state of the query. A failed page of "Show
+// more" has its toast instead. While "Read again" runs, the problem of the read before is old.
+export function alertProblem(query: {
+  error: Problem | null
+  isFetchNextPageError: boolean
+  isRefetching: boolean
+}): Problem | null {
+  return query.isFetchNextPageError || query.isRefetching ? null : query.error
+}
+
 // The server refuses a second browse or flush while one runs, with a 429.
 export function isBusy(problem: Problem): boolean {
   return problem.status === 429
