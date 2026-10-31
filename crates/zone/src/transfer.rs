@@ -95,6 +95,16 @@ impl TransferRules {
     pub fn allows(&self, requester: &Requester) -> bool {
         self.rules.iter().any(|rule| rule.allows(requester))
     }
+
+    /// The octets that the rules hold on the heap, for [`Zone::footprint`].
+    pub(crate) fn heap_bound(&self) -> usize {
+        use crate::footprint::{items, sum};
+        let networks = self
+            .rules
+            .iter()
+            .map(|rule| items::<IpNet>(rule.networks.capacity()));
+        sum([items::<TransferRule>(self.rules.capacity()), sum(networks)])
+    }
 }
 
 impl Zone {
