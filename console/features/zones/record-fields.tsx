@@ -1,5 +1,3 @@
-"use client"
-
 import { AddressFields } from "@/features/zones/fields/address"
 import { AplFields } from "@/features/zones/fields/apl"
 import { CaaFields } from "@/features/zones/fields/caa"

@@ -1,5 +1,3 @@
-"use client"
-
 import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"

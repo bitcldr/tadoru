@@ -1,5 +1,3 @@
-"use client"
-
 import { useLocation } from "@tanstack/react-router"
 import { RiExpandUpDownLine, RiLogoutBoxRLine, RiPaletteLine, RiUserLine } from "@remixicon/react"
 import { useState } from "react"

@@ -1,5 +1,3 @@
-"use client"
-
 import { NavLink } from "@/components/nav/link"
 import { buttonVariants } from "@/components/ui/button"
 import type { overviewHref } from "@/lib/polling/overview-range"

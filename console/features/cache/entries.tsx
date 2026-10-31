@@ -1,5 +1,3 @@
-"use client"
-
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
 import { Trans, useTranslation } from "react-i18next"

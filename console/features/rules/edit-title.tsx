@@ -1,5 +1,3 @@
-"use client"
-
 import { useTranslation } from "react-i18next"
 
 // The title of the dialog of an entry that the user changes, such as

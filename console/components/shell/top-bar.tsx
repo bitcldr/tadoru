@@ -1,5 +1,3 @@
-"use client"
-
 import { useLocation } from "@tanstack/react-router"
 import { RiSideBarLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"

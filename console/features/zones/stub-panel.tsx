@@ -1,5 +1,3 @@
-"use client"
-
 import { useTranslation } from "react-i18next"
 
 import { STATE_CLASS } from "@/features/zones/state-class"

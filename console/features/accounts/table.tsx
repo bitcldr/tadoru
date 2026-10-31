@@ -1,5 +1,3 @@
-"use client"
-
 import { RiMoreLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"

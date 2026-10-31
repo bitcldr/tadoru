@@ -1,5 +1,3 @@
-"use client"
-
 import { RiArrowDownSLine, RiErrorWarningLine, RiShieldLine } from "@remixicon/react"
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"

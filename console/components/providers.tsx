@@ -1,5 +1,3 @@
-"use client"
-
 import { Toaster } from "sonner"
 
 import { ApiProvider } from "@/contexts/api"

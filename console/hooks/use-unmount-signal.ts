@@ -1,5 +1,3 @@
-"use client"
-
 import { useCallback, useEffect, useRef } from "react"
 
 // A function that gives the signal of the life of a component. The signal

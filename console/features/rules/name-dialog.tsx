@@ -1,5 +1,3 @@
-"use client"
-
 import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 

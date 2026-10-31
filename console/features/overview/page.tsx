@@ -1,5 +1,3 @@
-"use client"
-
 import { useSearch } from "@tanstack/react-router"
 import { useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
