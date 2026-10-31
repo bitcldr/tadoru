@@ -2212,7 +2212,7 @@ async fn patch_blocking(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`) by its key, while the same text sent again without a key is judged again, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use, or a key that `blocking.toml` does not take"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -4215,7 +4215,7 @@ async fn patch_clients(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`) by its key, while the same text sent again without a key is judged again, or a key that names a change of the records of a zone"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A file the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`: a group naming a source it does not define, or a group gone that one of its `[[regex]]` rules names"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
@@ -6347,7 +6347,8 @@ pub(crate) fn still_writing(name: &str) -> Problem {
         format!(
             "the write path has held this for {} seconds, so this change is neither applied nor \
              refused yet. It is command {name}. Send it again with the same Idempotency-Key to get \
-             its outcome, or read /api/revisions and look for that identifier",
+             its outcome, or read /api/revisions and look for that identifier, or for it with \
+             `#` and a revision after it, the name of a later attempt of a change sent with no key",
             WRITE_TIMEOUT.as_secs(),
         ),
     )
@@ -6474,10 +6475,12 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
     let writing = tokio::task::spawn_blocking(move || {
         let _place = place;
         let _keep = keep;
-        match base {
-            Some(base) => config.submit_on(command, base, !keyed, now),
-            None if keyed => config.submit(command, now),
-            None => config.submit_if_changed(command, now),
+        // Without a key, a repeat of a refused change is judged again as a new attempt, and a
+        // repeat of one that landed or has not settled gets its first answer (ADR-200).
+        match (keyed, base) {
+            (true, Some(base)) => config.submit_on(command, base, false, now),
+            (true, None) => config.submit(command, now),
+            (false, base) => config.submit_without_key(command, base, now),
         }
     });
 

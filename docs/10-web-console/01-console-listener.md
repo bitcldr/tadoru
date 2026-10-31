@@ -1601,7 +1601,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
 - [x] The reconcile at a start judges a refused edit of the config root once again, until the edit
       was refused five times, a refusal of a pass of the watcher counted too, and every pass of the
       watcher keeps the refusal. The maintainer chose both on 2026-10-31.
-- [ ] An API write with no key, and so `tadoru config apply` while the server runs, is judged again
+- [x] An API write with no key, and so `tadoru config apply` while the server runs, is judged again
       when it is sent again after a refusal. The maintainer chose it on 2026-10-31.
 - [ ] `tadoru config rollback` sends a key of its own while the server runs, made once for each
       run, so a retry after a lost answer joins the first rollback and makes no second one.

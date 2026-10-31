@@ -123,12 +123,25 @@ again, and the answer is the outcome the first attempt had.
 Without this the retry after a timeout applies the change twice, which for a
 list-shaped setting means the entry appears twice.
 
-A submitter with nothing to choose from derives the identifier from the change and
-the revision it was written against. The revision is what keeps A, then B, then A
-again three commands rather than two. A submitter that chose a key, which is an
+The watcher has nothing to choose from, so it derives the identifier from the change and
+the revision it was written against, and so does an API request with no key. The revision is
+what keeps A, then B, then A again three commands rather than two. The command line with the
+server stopped names each run by the revision and the moment, so each run is judged on its own. A submitter that chose a key, which is an
 API client, hashes the key with the change instead. One key then cannot answer for
 a change it was never sent with. A retry also stays one command after the revision
 moved underneath it (`09-http-api.md`).
+
+A refusal is not always about the change. A port in use, a certificate file not there yet, a
+build without the console or a stop of the server between the record and the stage refuse a
+change that is right. So two submitters ask for a refused identifier to be judged again (ADR-200):
+an API request with no key, and the reconcile at a start, until the identifier was refused five
+times. The ledger records the new attempt as `<identifier>#<revision>`, in one transaction with
+the lookup of the newest attempt, under the lock of the applier. A row that landed answers whatever
+the submitter asks, and so does a row that has not settled. A request that waited for the lock
+behind an attempt sees how it settled: it gets the answer of one that landed, and with no key it
+is judged again behind one that was refused. Every repeat reads the newest attempt, the dry run
+included, and reads the other attempts by name and state alone. A chosen identifier cannot hold
+`#`, which is kept for the names of attempts.
 
 The adoption at a start is the one command that is never replayed (ADR-199). It is named by
 the files and by the revision it takes, read under the lock with the test that nothing runs.

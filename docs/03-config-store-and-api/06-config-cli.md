@@ -209,7 +209,8 @@ beside the runtime directory. It then sends the same `PUT`, with the revision it
 from. `rollback` posts to the rollback route. None of them sends an idempotency key,
 because the server derives the identifier from the change and the revision that is
 running, which is the rule that keeps a change back to an older value a change of its own
-(ADR-025). Sending no key is also what asks the server for "unless it is already
+(ADR-025). A change that the server refused is judged again when it is sent again (ADR-200), so an
+`apply` after the cause of a refusal is gone lands. Sending no key is also what asks the server for "unless it is already
 running", so an `apply` of unchanged text says so instead of spending a revision
 (`04-command-write-path.md`).
 
