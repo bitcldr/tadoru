@@ -43,7 +43,7 @@ pub use client::{
     WrittenTwice,
 };
 pub use clock::{Clock, ClockGate, ClockReport};
-pub use command::{ChangeOrigin, CommandId, CommandState};
+pub use command::{Again, ChangeOrigin, CommandId, CommandState};
 pub use discovery::{CertificateFit, DiscoveryReport, Upgrade};
 pub use forward::{Dnssec, Forward, Forwards, StubRule, Via};
 pub use forwarder::{
