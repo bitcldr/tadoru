@@ -295,6 +295,7 @@ impl ConfigManager {
                     thaw,
                 },
             },
+            tadoru_core::Again::Never,
             now,
         )?;
         // The generation commits the thaw. Where its append failed, the start finishes it, and

@@ -326,7 +326,7 @@ impl Reconciler {
                     reconciled.applied.push((applied.id, applied.revision));
                 }
                 CommandOutcome::Unchanged(_) => {}
-                CommandOutcome::Refused(id, reason) => {
+                CommandOutcome::Refused(id, reason) | CommandOutcome::RefusedBefore(id, reason) => {
                     tracing::warn!(
                         command = %id,
                         %reason,

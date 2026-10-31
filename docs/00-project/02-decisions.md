@@ -7431,3 +7431,60 @@ the maintainer found that day. Findings AP-01 to AP-05 of the plan pass.
   - The names that the watcher, the command line and an API write with no key derive from a
     change keep their rule. A refusal from the machine sticks there too, and a later task of the
     same feature file decides it.
+
+## ADR-200: A refused change whose name is derived is judged again when its submitter asks, as a new attempt of that name (amends ADR-025 point 6, ADR-087 point 3 and ADR-099 for a request with no key, and the last consequence of ADR-199)
+
+Decided 2026-10-31 by the maintainer, with the tasks of `10-web-console/01-console-listener.md`
+that follow ADR-199. Findings DI-01 to DI-09 of the plan pass.
+
+- **Context:**
+  - The watcher names a command by the change and the running revision, and a request with no key
+    by the change and the running revision or the tags of its `If-Match`. The ledger answers a
+    name that it holds with the first answer.
+  - A refusal can come from outside the change: a port in use, a certificate file not there yet, an
+    address the machine does not hold, an empty trust store, a full disk, a build without the
+    console, a stop of the server between the record and the stage. The same change then answered
+    "already refused" with the old reason until the file or the revision moved.
+  - `tadoru config apply` against a running server sends no key, so it met this too.
+  - A name that moves with the refusals of the whole ledger was rejected: it gave a change that
+    landed a new name after a refusal of another change, so a lost answer of a rollback applied
+    twice, and the dry run and the save could name one change apart.
+- **Decision:**
+  1. Names do not change. A submitter says what a refused newest attempt of its name means: the
+     refusal is the answer (every submitter, as before), a new attempt is judged, or a new attempt
+     is judged while fewer than a number of attempts were refused.
+  2. A row that landed answers with its first answer, and a row that has not settled is joined,
+     whatever the submitter asks. The lookup runs under the lock of the applier, so a request that
+     waited behind an attempt sees how it settled: behind one that landed it gets that answer, and
+     behind one that was refused, a request with no key is judged again as an attempt of its own.
+  3. A new attempt is recorded as `<name>#<revision>`, with the revision that it takes. The lookup
+     of the newest attempt and the write of the new one are one `BEGIN IMMEDIATE` transaction,
+     under the lock of the applier. The newest attempt is the row of the name or of an attempt of
+     it with the highest revision, and every repeat, the dry run included, reads it.
+  4. A request with no key asks for a new attempt. So does the reconcile at a start, while the
+     name was refused fewer than five times, by any pass. The passes of the watcher after it take
+     the refusal as the answer.
+  6. `#` is kept for the names of attempts: the ledger refuses to record a chosen name that holds
+     one. A repeat reads the names and states of the attempts of a name, and only the newest row in
+     full.
+  5. A request with a key keeps exact replay, a refusal included.
+- **Why it is safe:**
+  - A refusal applied nothing, so judging it again cannot apply a change twice, and a success is
+    never judged again.
+  - A retry that waits behind an attempt gets the answer of that attempt once it landed. A retry
+    with no key behind one that was refused is judged again, which is the point.
+  - A retry with no key after its change landed applies twice only where no `If-Match` names the
+    revision it was written against: without one, its name holds the revision that runs, which the
+    change moved. That was so before this decision, and a key is the way to make it exact.
+  - The server never sends a request again by itself. Each new row comes from one send of a client,
+    or one start, and five refusals at most for an edit at the starts.
+  - Each name is unique and fixed once recorded (ADR-005). An attempt is local to its node, as the
+    command it repeats.
+- **Consequences:**
+  - Each resend of a refused change with no key adds one failed row. An edit that stays refused adds
+    one at each start, until it was refused five times. Nothing prunes them.
+  - A machine fixed while the server runs needs a restart, an edit of the file, or
+    `tadoru config apply`, for an edit of the config root.
+  - The history shows each attempt as a row of its own, and its command carries `#<revision>`.
+  - A request with no key whose answer was lost, sent again after its revision moved, has a new
+    name, as before. A key makes that exact, and a later task gives `tadoru config rollback` one.
