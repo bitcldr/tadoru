@@ -1,0 +1,307 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import type { AccountChangeRow, AccountRow } from "../../../lib/api/accounts.ts"
+import type { Problem } from "../../../lib/api/problem.ts"
+import type { TokenRow } from "../../../lib/api/tokens.ts"
+import {
+  accountChange,
+  accountRows,
+  historyRows,
+  newAccountBody,
+  ownPasswordPlace,
+  ownTokens,
+  passwordProblem,
+  roleChoices,
+  rolePhrase,
+  tokenRows,
+} from "../../../features/accounts/view.ts"
+import { withZone } from "../../helpers.ts"
+
+// 2026-10-19 01:40:12 UTC, which is 10-18 21:40:12 in New York.
+const AT = Date.UTC(2026, 9, 19, 1, 40, 12) / 1000
+
+function account(parts: Partial<AccountRow> = {}): AccountRow {
+  return {
+    id: "7de6046c6554b95c",
+    name: "bob",
+    role: "operator",
+    display: "Bob Smith",
+    can_log_in: true,
+    created_at: AT,
+    updated_at: AT,
+    ...parts,
+  }
+}
+
+function change(parts: Partial<AccountChangeRow> = {}): AccountChangeRow {
+  return {
+    seq: 1,
+    at: AT,
+    actor: "b470dfe3a6d01b92",
+    actor_name: "dana",
+    action: "password",
+    account: "7de6046c6554b95c",
+    name: "bob",
+    ...parts,
+  }
+}
+
+function token(parts: Partial<TokenRow> = {}): TokenRow {
+  return { id: "7a9282af6cc6", label: "a dashboard", account: "7de6046c6554b95c", created_at: AT, ...parts }
+}
+
+const DANA = "b470dfe3a6d01b92"
+const BOB = "7de6046c6554b95c"
+
+test("accountRows sorts the rows by name", () => {
+  const rows = accountRows(
+    [account({ id: "3", name: "carol" }), account({ id: "1", name: "alice" }), account({ id: "2", name: "bob" })],
+    DANA,
+  )
+  assert.deepEqual(
+    rows.map((row) => row.name),
+    ["alice", "bob", "carol"],
+  )
+})
+
+test("accountRows marks the row of the user by its id", () => {
+  const rows = accountRows([account({ id: DANA, name: "dana" }), account({ id: BOB, name: "bob" })], DANA)
+  const [bob, dana] = rows
+  assert.ok(bob && dana)
+  assert.equal(dana.mine, true)
+  assert.deepEqual(dana.label, { key: "accounts.you", values: { name: "dana" } })
+  assert.equal(bob.mine, false)
+  assert.equal(bob.label, "bob")
+})
+
+test("accountRows gives the words of the role, the password, the shown name and the time", () => {
+  withZone("America/New_York", () => {
+    const [row] = accountRows([account({ can_log_in: true })], DANA)
+    assert.ok(row)
+    assert.deepEqual(row.role, { key: "role.operator", values: {} })
+    assert.deepEqual(row.password, { key: "accounts.passwordSet", values: {} })
+    assert.equal(row.display, "Bob Smith")
+    assert.equal(row.changed, "10-18 21:40:12")
+  })
+})
+
+test("accountRows says None for an account with no password and no shown name", () => {
+  const [row] = accountRows([account({ can_log_in: false, display: null })], DANA)
+  assert.ok(row)
+  assert.deepEqual(row.password, { key: "accounts.passwordNone", values: {} })
+  assert.equal(row.display, null)
+})
+
+test("accountRows gives the word of the server for an unknown role", () => {
+  const [row] = accountRows([account({ role: "auditor" })], DANA)
+  assert.ok(row)
+  assert.deepEqual(row.role, { key: "accounts.roleOther", values: { role: "auditor" } })
+})
+
+test("rolePhrase names each known role", () => {
+  assert.deepEqual(rolePhrase("admin"), { key: "role.admin", values: {} })
+  assert.deepEqual(rolePhrase("viewer"), { key: "role.viewer", values: {} })
+  assert.deepEqual(rolePhrase(""), { key: "accounts.roleOther", values: { role: "" } })
+})
+
+test("historyRows gives the words of each action", () => {
+  const what = (parts: Partial<AccountChangeRow>) => {
+    const [row] = historyRows([change(parts)])
+    assert.ok(row)
+    return row.what
+  }
+  assert.deepEqual(what({ action: "create", detail: "operator" }), {
+    key: "accounts.action.create",
+    values: { name: "bob" },
+    role: { key: "role.operator", values: {} },
+  })
+  assert.deepEqual(what({ action: "rename", detail: "robert" }), {
+    key: "accounts.action.rename",
+    values: { name: "bob", detail: "robert" },
+  })
+  assert.deepEqual(what({ action: "role", detail: "viewer" }), {
+    key: "accounts.action.role",
+    values: { name: "bob" },
+    role: { key: "role.viewer", values: {} },
+  })
+  assert.deepEqual(what({ action: "display", detail: "Bob S." }), {
+    key: "accounts.action.display",
+    values: { name: "bob" },
+  })
+  assert.deepEqual(what({ action: "password" }), { key: "accounts.action.password", values: { name: "bob" } })
+  assert.deepEqual(what({ action: "delete" }), { key: "accounts.action.delete", values: { name: "bob" } })
+  assert.deepEqual(what({ action: "token", detail: "a dashboard" }), {
+    key: "accounts.action.token",
+    values: { name: "bob", detail: "a dashboard" },
+  })
+  assert.deepEqual(what({ action: "token", detail: null }), {
+    key: "accounts.action.tokenNoLabel",
+    values: { name: "bob" },
+  })
+  assert.deepEqual(what({ action: "revoke-token", detail: "7a9282af6cc6" }), {
+    key: "accounts.action.revokeToken",
+    values: { name: "bob" },
+  })
+})
+
+test("historyRows gives the word of the server for an unknown action and an unknown role", () => {
+  const [other, role] = historyRows([change({ action: "lock" }), change({ action: "role", detail: "auditor" })])
+  assert.ok(other && role)
+  assert.deepEqual(other.what, { key: "accounts.action.other", values: { action: "lock", name: "bob" } })
+  assert.deepEqual(role.what.role, { key: "accounts.roleOther", values: { role: "auditor" } })
+})
+
+test("historyRows says Setup and Command line, and the name of any other actor", () => {
+  const rows = historyRows([
+    change({ actor: "setup", actor_name: "setup" }),
+    change({ actor: "cli", actor_name: "cli" }),
+    change({ actor: DANA, actor_name: "dana" }),
+  ])
+  assert.deepEqual(
+    rows.map((row) => row.who),
+    [{ key: "accounts.actor.setup", values: {} }, { key: "accounts.actor.cli", values: {} }, "dana"],
+  )
+})
+
+test("historyRows keeps the order of the writes, not of the times, and gives each time", () => {
+  withZone("America/New_York", () => {
+    // A clock that stepped back gave the newer change an older time.
+    const rows = historyRows([
+      change({ seq: 2, at: AT - 60, name: "newer" }),
+      change({ seq: 1, at: AT, name: "older" }),
+    ])
+    assert.deepEqual(
+      rows.map((row) => row.what.values.name),
+      ["newer", "older"],
+    )
+    assert.equal(rows[1]?.time, "10-18 21:40:12")
+  })
+})
+
+test("historyRows keeps the order of the server for changes of the same second", () => {
+  const rows = historyRows([change({ name: "first" }), change({ name: "second" }), change({ name: "third" })])
+  assert.deepEqual(
+    rows.map((row) => row.what.values.name),
+    ["first", "second", "third"],
+  )
+})
+
+test("historyRows names no role for a create with no detail", () => {
+  const [row] = historyRows([change({ action: "create", detail: null })])
+  assert.ok(row)
+  assert.deepEqual(row.what, { key: "accounts.action.createNoRole", values: { name: "bob" } })
+})
+
+test("tokenRows names the account of each token, or keeps its id", () => {
+  withZone("America/New_York", () => {
+    const rows = tokenRows(
+      [token({ id: "a1", account: BOB }), token({ id: "b2", account: "0000gone0000", label: null })],
+      [account({ id: BOB, name: "bob" })],
+    )
+    assert.deepEqual(rows, [
+      { id: "a1", label: "a dashboard", account: "bob", made: "10-18 21:40:12" },
+      { id: "b2", label: null, account: "0000gone0000", made: "10-18 21:40:12" },
+    ])
+  })
+})
+
+test("ownTokens keeps only the tokens of the user", () => {
+  const tokens = [
+    token({ id: "a1", account: BOB }),
+    token({ id: "b2", account: DANA }),
+    token({ id: "c3", account: DANA }),
+  ]
+  assert.deepEqual(
+    ownTokens(tokens, DANA).map((row) => row.id),
+    ["b2", "c3"],
+  )
+  assert.deepEqual(ownTokens(tokens, "nobody"), [])
+})
+
+test("passwordProblem asks for at least 12 characters", () => {
+  assert.deepEqual(passwordProblem("short", "short"), {
+    field: "password",
+    phrase: { key: "accounts.tooShort", values: {} },
+  })
+  assert.deepEqual(passwordProblem("", ""), { field: "password", phrase: { key: "accounts.tooShort", values: {} } })
+  // Eleven characters, one of them outside the basic plane, as the server
+  // counts them.
+  assert.deepEqual(passwordProblem("abcdefghij😀", "abcdefghij😀"), {
+    field: "password",
+    phrase: { key: "accounts.tooShort", values: {} },
+  })
+})
+
+test("passwordProblem says that the two passwords do not match", () => {
+  assert.deepEqual(passwordProblem("correct horse battery", "correct horse battery!"), {
+    field: "again",
+    phrase: { key: "accounts.noMatch", values: {} },
+  })
+})
+
+test("passwordProblem names a short password before a mismatch", () => {
+  assert.deepEqual(passwordProblem("short", "other"), {
+    field: "password",
+    phrase: { key: "accounts.tooShort", values: {} },
+  })
+})
+
+test("passwordProblem gives nothing for a good pair", () => {
+  assert.equal(passwordProblem("correct horse battery", "correct horse battery"), null)
+  assert.equal(passwordProblem("abcdefghijk😀", "abcdefghijk😀"), null)
+})
+
+test("roleChoices gives the three roles, and keeps a role of the server that the console does not know", () => {
+  assert.deepEqual(roleChoices(), ["admin", "operator", "viewer"])
+  assert.deepEqual(roleChoices("operator"), ["admin", "operator", "viewer"])
+  assert.deepEqual(roleChoices("auditor"), ["admin", "operator", "viewer", "auditor"])
+})
+
+test("newAccountBody leaves out an empty shown name", () => {
+  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "" }), { name: "bob", role: "viewer" })
+  assert.deepEqual(newAccountBody({ name: "bob", role: "viewer", display: "Bob Smith" }), {
+    name: "bob",
+    role: "viewer",
+    display: "Bob Smith",
+  })
+})
+
+test("accountChange gives only the changed fields", () => {
+  const before = account()
+  assert.deepEqual(accountChange(before, { name: "robert", role: "operator", display: "Bob Smith" }), {
+    name: "robert",
+  })
+  assert.deepEqual(accountChange(before, { name: "bob", role: "viewer", display: "Robert" }), {
+    role: "viewer",
+    display: "Robert",
+  })
+})
+
+test("accountChange sends an empty shown name to clear it", () => {
+  assert.deepEqual(accountChange(account(), { name: "bob", role: "operator", display: "" }), { display: "" })
+})
+
+test("accountChange gives null when nothing changed", () => {
+  assert.equal(accountChange(account(), { name: "bob", role: "operator", display: "Bob Smith" }), null)
+  assert.equal(accountChange(account({ display: undefined }), { name: "bob", role: "operator", display: "" }), null)
+})
+
+function problem(status: number, type: string): Problem {
+  return { type, title: "Refused", status, detail: "The server words." }
+}
+
+test("ownPasswordPlace puts a 401 under the current password", () => {
+  assert.equal(ownPasswordPlace(problem(401, "/problems/unauthenticated")), "current")
+})
+
+test("ownPasswordPlace puts a 422 under the new password", () => {
+  assert.equal(ownPasswordPlace(problem(422, "/problems/weak-password")), "new")
+})
+
+test("ownPasswordPlace gives a toast for every other problem", () => {
+  assert.equal(ownPasswordPlace(problem(429, "/problems/too-many-attempts")), "toast")
+  assert.equal(ownPasswordPlace(problem(503, "/problems/busy")), "toast")
+  assert.equal(ownPasswordPlace(problem(403, "/problems/forgery-token")), "toast")
+  assert.equal(ownPasswordPlace(problem(0, "console/network")), "toast")
+})
