@@ -27,10 +27,13 @@ use super::{CommandError, ConfigManager};
 mod gate;
 mod generation;
 mod serial_move;
+mod thaw;
 
+pub(super) use gate::reason_word;
 use gate::{Wait, WaitKind};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use serial_move::MoveOutcome;
+pub(super) use thaw::{ThawCause, ThawJudged};
 
 /// The reason of a stop for a row past the bound.
 pub const STOP_BOUND: &str = "witness-bound";

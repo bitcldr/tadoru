@@ -436,7 +436,17 @@ ahead already, and a change of no record, keep the serial as written. A `records
 `Document::apply` cannot rewrite, such as one that `$INCLUDE` splits, is refused, and the zone
 stays frozen. The scheme of `[zones]` comes from the live snapshot where it serves the running
 revision, and else from the revision itself, because a live set that has published nothing holds
-the defaults. The thaw binds the text that the bump replaced to its generation:
+the defaults. Where the process holds the serial witness of phase 12, the thaw also judges the
+zone that the edited files make against the row of its apex before its record, and stays one frame
+from the serial of the freeze (`12-zone-replication/01-serial-witness.md`, task 10, ADR-304). A
+serial behind the row, at it with other records, or past the bound needs a move. The bump then
+writes the serial past the row, with no change of a record too, and a plain thaw is refused with
+the bump and the serial that it writes. Where the history of the apex has no serial left inside the
+bound, the thaw is refused with a reset of the witness. Where serials have room and none lies one
+step ahead of the freeze and past the row, the thaw is refused and names no command: a cut or a
+remake does not drop a standing freeze, and a reset keeps the row, so none of them is a way out.
+Task 13 of that file owns its way out. A thaw to an apex that a stop of the witness holds is
+refused with its reason. The thaw binds the text that the bump replaced to its generation:
 `ThawRecord::bumped_from` is the SHA-256 digest of that `records.zone` as the thaw read it from the
 config root, and it commits with the generation in the row of the command. The applier holds it to
 what the thaw read, whoever sends the thaw (`check_thaw`): the `records.zone` of the root has that

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::generation::{manager_rows, records_at, replaced, running};
+use super::thaws::raise_row;
 use super::*;
 
 /// The running revision of `manager`.
@@ -311,19 +312,6 @@ fn lab_off_at(manager: &ConfigManager, serial: u32, now: i64) {
         ]),
         now,
     );
-}
-
-/// Raise the row of `apex` that `manager` holds to `serial`, first serial kept, in memory and in
-/// the store.
-fn raise_row(manager: &ConfigManager, apex: &str, serial: u32) {
-    let mut witness = manager.witness_lock();
-    let held = witness.as_mut().unwrap();
-    let mut row = held.rows.get(&wire(apex)).unwrap().clone();
-    row.serial = serial;
-    held.store
-        .record(&[state::WitnessWrite::Import(row.clone())])
-        .unwrap();
-    held.rows.insert(row.apex.clone(), row);
 }
 
 /// What a dry run of a rollback to `to` would publish of `lab-test`: its stop, through the next

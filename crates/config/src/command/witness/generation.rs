@@ -30,7 +30,10 @@ pub(in crate::command) enum Class {
     /// A rollback or a restore, the way out of a bad revision: a serial never refuses it, and the
     /// zone stops instead.
     PutBack,
-    /// A thaw or a checkpoint, whose file is bound to its journal: a refusal until task 10.
+    /// A thaw or a checkpoint, whose file is bound to its journal, so neither moves a serial in
+    /// the gate. A thaw chooses its serial past the row before its record binds it
+    /// (`witness/thaw.rs`). A checkpoint writes the head of its journal into its file, and a zone
+    /// whose head is behind its row waits for its `SerialMove` (task 10). A move is refused.
     JournalBound,
     /// A zone of a change of the files or of a thaw that does not change its files, such as a
     /// zone that the reconcile of a start meets beside an edit of `server.toml`. Nothing of it is
@@ -427,7 +430,8 @@ impl ConfigManager {
                 Judgment::MovePast { to, reason } => {
                     let witness = row.map_or(zone.soa().serial, |row| row.serial);
                     // A thaw and a checkpoint keep their file bound to their journal, so neither
-                    // moves a serial until task 10.
+                    // moves a serial here. A thaw chooses its serial before its record
+                    // (`witness/thaw.rs`), so a move here is a thaw that another path sent.
                     if class == Class::JournalBound {
                         let problem = match payload {
                             Payload::Checkpoint { .. } => format!(
@@ -439,8 +443,8 @@ impl ConfigManager {
                             ),
                             _ => format!(
                                 "zone {id} would serve serial {}, and {} served serial \
-                                 {witness}: a thaw cannot move its serial past it yet. Write a \
-                                 serial ahead of {witness}, such as {to}, in its records.zone, \
+                                 {witness}: the serial of the thaw does not move past it. Write \
+                                 a serial ahead of {witness}, such as {to}, in its records.zone, \
                                  and thaw it again with `tadoru zone thaw {id}`, or thaw it with \
                                  `tadoru zone thaw {id} --serial-bump`",
                                 zone.soa().serial,
