@@ -145,14 +145,19 @@ runs, so a second click sends no second read.
   not keep rows of hours ago, and does not grow without end. Further down, those rows stay under
   the reader. The range "all" drops no row.
 - `pollPlan(state, filters, now)` gives what the next poll reads: the first page, the newer rows,
-  or nothing while the table is full. `applyPoll(panel, plan, result, atTop)` puts the answer on
-  the panel. A failure keeps the rows.
+  or nothing while the table is full. A failure keeps the rows, and the poll bar names it.
 - `olderQuery(state, filters, now)` gives the read of "Load older queries". If the range now starts
   after the oldest row, it is null. `applyOlder` puts its answer below the rows.
 - Each read keeps the row that it started from. If the rows changed before the answer came, such
   as by "Show the newest", the answer no longer fits, and it is dropped.
 - The reader is at the top while less than half a row is above the view.
 - The count of dropped rows comes from the first page. A poll does not change it.
+
+`features/query-log/reads.ts` runs these reads on the cache of queries (`07-server-state.md`). The
+first page is the query `logQuery(filters)`, under `["queries", filters]`. `pollLog`, `readOlder`
+and `readNewest` read around it and merge their answer into it, so the older rows stay after a
+poll. With no row, `pollLog` reads the first page through its query. A clear resets the query, so
+the page shows its loading rows and reads the first page again.
 
 ### The table
 
@@ -258,7 +263,8 @@ devices". Both are in the color of an action that removes.
   Reload in a minute."
 - The question is `Ask` of `components/feedback/ask.tsx`, with the box as its child.
 - The helpers are `clearWords`, `clearedPhrases`, `isStillClearing` and `readsAgain` in `features/query-log/clear.ts`, and
-  `clearColumn` in `lib/api/queries.ts`.
+  `clearColumn` in `lib/api/queries.ts`. The clear is the mutation `clearChange` of
+  `features/query-log/reads.ts`. A clear that answers after its session ended reads nothing.
 
 ### Deferred
 
@@ -386,7 +392,13 @@ devices". Both are in the color of an action that removes.
   down, and with a full page.
 - `tests/features/query-log/log.test.ts`: the first page, the poll at the top, further down and with a
   full page, the older read inside the range, and an answer that no longer fits. The rows that the
-  range no longer holds, `pollPlan` and `applyPoll`.
+  range no longer holds, and `pollPlan`.
+- `tests/features/query-log/reads.test.ts`: the older rows stay after a poll. A poll with no row
+  joins the read of the first page, a failed poll keeps the rows, and a full table stops the poll.
+  A poll that answers after a reset changes nothing and stops no read. "Load older queries" with
+  no older read marks the log complete. "Show the newest" replaces the rows, and its late answer
+  after a clear keeps the rows of the reset. A clear reads the
+  first page again, and a refusal or a clear of an old session reads nothing.
 - `tests/lib/virtual.test.ts`: the heights of the spacer rows, with and without the header.
 - `tests/features/query-log/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
   a row with `upstream`, the group from the devices, and a relayed query.

@@ -351,9 +351,9 @@ zone can read the zone again with no read of its records.
 Each `lib/api/<domain>.ts` gives the options of its reads, such as `zoneQuery(id)`, which hold the
 key and the query function. It imports the types of TanStack Query with `import type` only. So
 `lib/` keeps no import of React, and a test of `lib/` still runs in Node. Options that need the
-rules of one page live in `features/<page>/reads.ts`, such as `hourlyQuery(range)` of the overview
-and `cacheQuery(name)` of the cache. Options of a key that more than one page reads stay in
-`lib/api/<domain>.ts`.
+rules of one page live in `features/<page>/reads.ts`, such as `hourlyQuery(range)` of the overview,
+`cacheQuery(name)` of the cache and `logQuery(filters)` of the query log. Options of a key that
+more than one page reads stay in `lib/api/<domain>.ts`.
 
 ### Changes
 
@@ -439,14 +439,18 @@ of pages.
   takes a read function or `{ keys }`. A page that has not moved keeps its read function. So the 15 seconds still count from the end of
   the last read, a hidden tab still stops the poll, and the pause still holds. The queries set no
   `refetchInterval`.
-- The query log (ADR-019). Its first page is a query under `["queries", filters]`. The poll never
-  refetches that key, because a refetch gives the first page again and drops the older rows. The
-  read step of the poll of the log is its own plan: `pollPlan` gives the newer read, the route
-  function reads it, and `setQueryData` applies `applyPoll`, built on `takeNewer` and
-  `mergeNewRows`. "Load older queries" does the same with `takeOlder`. Before each merge, the hook awaits `cancelQueries` of that key. So a read of the first page that
-  is still in flight cannot land over the merge. `tests/features/query-log/log.test.ts` checks that the older rows stay after a
-  poll. This is the one place where a read goes around a query function. An infinite query cannot hold
-  the overlap of one millisecond and the `skip` at both ends.
+- The query log (ADR-019). Its first page is a query under `["queries", filters]`. The poll
+  refetches that key only while it holds no row, because then no older row can be lost. That
+  refetch joins a read in flight. Otherwise the read step of the poll of the log is its own plan,
+  `pollLog` of `features/query-log/reads.ts`: `pollPlan` gives the newer read, the route function
+  reads it, and `setQueryData` applies `applyNewer`, built on `takeNewer` and `mergeNewRows`.
+  "Load older queries" does the same with `takeOlder`, and "Show the newest" with a new first
+  page. "Show the newest" replaces only the rows that it started from. Before each merge, the
+  function awaits `cancelQueries` of that key. So a read of the first page that is still in flight
+  cannot land over the merge. An answer that no longer fits the rows, such as after a reset by a
+  clear, merges nothing and stops no read. `tests/features/query-log/reads.test.ts` checks that the
+  older rows stay after a poll. This is the one place where a read goes around a query function.
+  An infinite query cannot hold the overlap of one millisecond and the `skip` at both ends.
 - The blocking switch (ADR-020). Its query polls as above. The change is a mutation whose `onMutate`
   awaits `cancelQueries(["blocking", "state"])`. Its answer sets the key. A read of the poll that
   ran while a change set the key drops its answer, as ADR-020.2 says. "Before the change" there
@@ -492,6 +496,8 @@ Zeus decided these open points of the design, and the maintainer approved the de
 3. The console has its own theme provider. The exception of the storage scan is one exact path and
    the key `theme` only, with a test.
 4. The query log merges its rows outside a query function, with the cancel and the test above.
+   The cancel before a merge runs only while the answer still fits the rows on the screen. So a
+   late read cannot stop the read of a reset.
 5. The generated files do not count against the 400 lines of a pull request. The version is exact,
    and a test compares a new run of the generator with the committed output.
 6. The branch of the PEM record fields waits, and is done again after the task of the path
@@ -531,7 +537,7 @@ gives the new path of each file.
 - [x] Write the reads of the query log in `features/query-log/reads.ts`: its first page, the poll, "Load
       older queries" and "Show the newest", on the generated client, with the test that the older
       rows stay after a poll. (about 370)
-- [ ] Move the query log page and its clear onto those reads, the clear as a mutation, and remove
+- [x] Move the query log page and its clear onto those reads, the clear as a mutation, and remove
       `applyPoll`. (about 260)
 - [ ] Move the filter pages: blocklists, rules and devices, except their settings form, with their
       route functions and their tests. (about 380)
@@ -563,11 +569,13 @@ gives the new path of each file.
 - `tests/lib/api/end-session.test.ts`: no read goes out after the end of a session, with an
   observer mounted.
 - `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
-- `tests/features/query-log/log.test.ts`: the older rows stay after a poll.
+- `tests/features/query-log/reads.test.ts`: the older rows stay after a poll.
 - `tests/lib/drafts/draft.test.ts`: a new read under an edit keeps the edit and swaps the base
   and the tag together.
 - The tests of the rules, such as `save.test.ts`, `key.test.ts`, `check.test.ts`, `paging.test.ts`
-  and `older-pages.test.ts`, stay and pass with no change.
+  and `older-pages.test.ts`, stay and pass with no change. The one exception is `log.test.ts` of
+  the query log: its three tests of `applyPoll` moved to `reads.test.ts`, because the poll merges
+  through the cache of queries now.
 - A source scan finds an import of `lib/api/gen/` outside `lib/api/`.
 - By hand, against a live server: each page shows its loading state on open. It does so again on its next
   open, and it shows a failed read with "Try again". "Read again" and a poll keep the last answer on the screen
