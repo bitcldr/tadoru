@@ -569,6 +569,13 @@ so an edit that a later check refuses, such as the preflight, logs none. A zone 
 a change of `zone.toml` alone, and a zone with an update policy give no warning. A checkpoint, a
 thaw, a rollback and an adoption are no hand edit.
 
+Phase 12 replaces the warning wherever the serial witness judges the zone
+(`12-zone-replication/01-serial-witness.md`, task 9): the generation moves the serial past the
+serial that the apex served, in the text that it stages, and the projection writes the moved text
+back into the configuration root. The warning stays only where no witness is held, as in a
+command of the command line with the server stopped, and the next start then moves the serial. A
+zone that waits for the witness to move its serial gets no warning either (R-W9A-006).
+
 ### What the operator sees
 
 - `tadoru zone list` and `GET /api/zones` show the state of each zone: `dynamic`, `frozen` or

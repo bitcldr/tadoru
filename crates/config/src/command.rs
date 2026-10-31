@@ -2494,8 +2494,14 @@ impl ConfigManager {
             now,
         )?;
         // Each text that it moved goes with the record, so the projection writes over the edit
-        // that the move replaced (`MoveRecord`).
+        // that the move replaced (`MoveRecord`). So does each move of the running generation that
+        // no projection has landed yet, where this one stages the same text for it: a projection
+        // that failed leaves the edit in the root, and an unrelated generation must not drop the
+        // binding of it (R-W9-001).
         marks.moves = gate.moves.clone();
+        marks
+            .moves
+            .extend(self.unprojected_moves(parent.as_ref(), files, &gate.moves));
         // The witness says what a judged zone serves, and moves a zone that waits for it, so the
         // warning of a serial that stays is for a zone that it neither judged nor holds a wait
         // of (R-W9A-006).
@@ -5870,10 +5876,11 @@ impl ConfigManager {
                 tracing::error!(
                     "there is no record this server can use of what it wrote \
                      into the config root, so it is left exactly as it is, but for the edit \
-                     that a bumped thaw took"
+                     that a bumped thaw or a moved serial took"
                 );
-                // The one text that the generation itself names as this server's: the edit that
-                // a bumped thaw took, which its projection writes over. Every other path stays.
+                // The texts that the generation itself names as this server's: the edit that a
+                // bumped thaw or a moved serial took, which its projection writes over. Every
+                // other path stays.
                 if self.generations.verify(&generation).is_ok() {
                     self.project_bound(&generation);
                 }
@@ -6345,59 +6352,126 @@ enum Finished {
     Unservable(String),
 }
 
-/// The text of `records.zone` that each bumped thaw of `generation` replaced, by its path
-/// (`ThawRecord::bumped_from`). That text in the config root is the edit that the thaw took, and
-/// the projection writes the bumped text over it with no copy. The binding is one-shot: it holds
-/// only while `record`, what this server last wrote, does not hold the bumped text of the
-/// generation for that path. Once it does, the old text that comes back is an edit again.
-/// Without a record the binding holds.
-pub(crate) fn bound_by_thaws(
+/// The text of `records.zone` that each bumped thaw of `generation` replaced, and each serial that
+/// its serve gate moved in a text replaced, by its path (`ThawRecord::bumped_from`,
+/// `MoveRecord::replaced`). That text in the config root is the edit that the thaw or the move
+/// took, and the projection writes the generation's text over it with no copy. The binding is
+/// one-shot: it holds only while `record`, what this server last wrote, does not hold the text of
+/// the generation for that path. Once it does, the old text that comes back is an edit again.
+/// Without a record the binding holds. A path can bind more than one text: a zone moved again
+/// while the projection of its earlier move has not landed binds the edit of each (R-W92-002).
+pub(crate) fn bound_by_writes(
     generation: &ConfigGeneration,
     record: Option<&crate::projected::Projection>,
-) -> std::collections::BTreeMap<PathBuf, [u8; 32]> {
-    generation
+) -> BoundWrites {
+    let thaws = generation
         .thaws
         .iter()
-        .filter_map(|thaw| {
-            let replaced = thaw.bumped_from?;
+        .filter_map(|thaw| Some((thaw.zone.as_str(), thaw.bumped_from?)));
+    let moves = generation
+        .moves
+        .iter()
+        .map(|moved| (moved.zone.as_str(), moved.replaced));
+    thaws
+        .chain(moves)
+        .filter_map(|(zone, replaced)| {
             let path = Path::new(crate::zones::DIR)
-                .join(&thaw.zone)
+                .join(zone)
                 .join(crate::zones::RECORDS);
-            let bumped = generation
+            let written = generation
                 .manifest
                 .iter()
                 .find(|entry| entry.path == path)?
                 .digest;
-            if record.is_some_and(|record| record.holds(&path, &bumped)) {
+            if record.is_some_and(|record| record.holds(&path, &written)) {
                 return None;
             }
             Some((path, replaced))
         })
-        .collect()
+        .fold(BoundWrites::default(), |mut bound, (path, replaced)| {
+            bound.0.entry(path).or_default().insert(replaced);
+            bound
+        })
+}
+
+/// The texts of `records.zone` that a generation binds as this server's, by path
+/// ([`bound_by_writes`]).
+#[derive(Debug, Default)]
+pub(crate) struct BoundWrites(std::collections::BTreeMap<PathBuf, BTreeSet<[u8; 32]>>);
+
+impl BoundWrites {
+    /// Whether the text with the SHA-256 digest `digest` at `path` is bound.
+    pub(crate) fn binds(&self, path: &Path, digest: &[u8; 32]) -> bool {
+        self.0
+            .get(path)
+            .is_some_and(|digests| digests.contains(digest))
+    }
 }
 
 impl ConfigManager {
-    /// [`bound_by_thaws`] of the generation of `revision`, for the pass of the watcher: a file
+    /// Each move of `parent`, the running generation, whose moved text the record of what this
+    /// server wrote into the config root does not hold yet, and that `files` stages unchanged or
+    /// that `moved` moves again. The root then still holds the edit that the move replaced, so a
+    /// move again binds it beside its own (R-W92-002). With no record to read, each such move.
+    fn unprojected_moves(
+        &self,
+        parent: Option<&ConfigGeneration>,
+        files: &FileSet,
+        moved: &[crate::generation::MoveRecord],
+    ) -> Vec<crate::generation::MoveRecord> {
+        let Some(parent) = parent else {
+            return Vec::new();
+        };
+        let record = Record::read(&self.roots.state.path).usable();
+        parent
+            .moves
+            .iter()
+            .filter(|ancestor| {
+                let again = moved.iter().any(|move_| move_.zone == ancestor.zone);
+                let path = Path::new(crate::zones::DIR)
+                    .join(&ancestor.zone)
+                    .join(crate::zones::RECORDS);
+                let Some(staged) = parent
+                    .manifest
+                    .iter()
+                    .find(|entry| entry.path == path)
+                    .map(|entry| entry.digest)
+                else {
+                    return false;
+                };
+                let unchanged = files.get(&path).is_some_and(|(bytes, _)| {
+                    <[u8; 32]>::from(sha2::Sha256::digest(bytes)) == staged
+                });
+                (unchanged || again)
+                    && !record
+                        .as_ref()
+                        .is_some_and(|record| record.holds(&path, &staged))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// [`bound_by_writes`] of the generation of `revision`, for the pass of the watcher: a file
     /// whose text is bound is this server's unfinished write, not an edit. Nothing where the
     /// revision has no record.
     pub(crate) fn bound_at(
         &self,
         revision: u64,
         record: &crate::projected::Projection,
-    ) -> Result<std::collections::BTreeMap<PathBuf, [u8; 32]>, CommandError> {
+    ) -> Result<BoundWrites, CommandError> {
         Ok(self
             .recorded_generation(revision)?
-            .map(|generation| bound_by_thaws(&generation, Some(record)))
+            .map(|generation| bound_by_writes(&generation, Some(record)))
             .unwrap_or_default())
     }
 
-    /// Write the bumped text of each thaw of `generation` over the edit that it took, where the
-    /// config root holds that edit, and nothing else: for a start with no record of what this
+    /// Write the text of each bumped thaw and each moved serial of `generation` over the edit that
+    /// it took, where the config root holds that edit, and nothing else: for a start with no record of what this
     /// server wrote, which leaves every other path. A file that does not read or write is logged.
     fn project_bound(&self, generation: &ConfigGeneration) {
         let root = &self.roots.config.path;
         let source = self.generations.directory(generation.revision);
-        for (path, replaced) in bound_by_thaws(generation, None) {
+        for (path, replaced) in bound_by_writes(generation, None).0 {
             // As every write into the root: through held directories, no link at any step and no
             // file that is not regular, read with its bound, so a link cannot take the read and
             // the write out of the root, and a pipe cannot hold the start. Review found the path
@@ -6409,12 +6483,15 @@ impl ConfigManager {
                     tracing::error!(
                         file = %path.display(),
                         %error,
-                        "the edit that a bumped thaw took is not a file this server writes over"
+                        "the edit that a bumped thaw or a moved serial took is not a file this \
+                         server writes over"
                     );
                     continue;
                 }
             };
-            if <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(&bytes)) != replaced {
+            if !replaced.contains(&<[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(
+                &bytes,
+            ))) {
                 continue;
             }
             let Some(entry) = generation.manifest.iter().find(|entry| entry.path == path) else {
@@ -6425,12 +6502,13 @@ impl ConfigManager {
             match written {
                 Ok(()) => tracing::info!(
                     file = %path.display(),
-                    "wrote the bumped serial of a thaw over the edit that it took"
+                    "wrote the serial of a bumped thaw or a moved serial over the edit that it took"
                 ),
                 Err(error) => tracing::error!(
                     file = %path.display(),
                     %error,
-                    "could not write the bumped serial of a thaw over the edit that it took"
+                    "could not write the serial of a bumped thaw or a moved serial over the edit \
+                     that it took"
                 ),
             }
         }
@@ -12706,7 +12784,7 @@ impl ConfigManager {
     ) -> Result<Vec<PathBuf>, ConfigError> {
         let root = &self.roots.config.path;
         let usable = Record::read(&self.roots.state.path).usable();
-        let bumped = bound_by_thaws(generation, usable.as_ref());
+        let bumped = bound_by_writes(generation, usable.as_ref());
         let written = usable.unwrap_or_default();
         let digests: crate::generation::Digests = generation
             .manifest
@@ -12725,7 +12803,7 @@ impl ConfigManager {
             if digest == Some(entry.digest) || waiting.waits(&entry.path).is_some() {
                 continue;
             }
-            let replaced = digest.is_some_and(|digest| bumped.get(&entry.path) == Some(&digest));
+            let replaced = digest.is_some_and(|digest| bumped.binds(&entry.path, &digest));
             if !replaced && !written.matches(&entry.path, existing.as_deref()) {
                 edits.push(entry.path.clone());
             }
@@ -12804,11 +12882,11 @@ impl ConfigManager {
         // projection left the config root equal to the generation.
         let usable = Record::read(state).usable();
         let recording = usable.is_some();
-        // The text of `records.zone` that a bumped thaw of this generation replaced, by its path.
-        // That text in the root is the edit that the thaw took, so it is this server's to write
-        // over, and no copy of it is kept, until the record holds the bumped text
-        // (`bound_by_thaws`).
-        let bumped = bound_by_thaws(generation, usable.as_ref());
+        // The text of `records.zone` that a bumped thaw or a moved serial of this generation
+        // replaced, by its path. That text in the root is the edit that the thaw or the move took,
+        // so it is this server's to write over, and no copy of it is kept, until the record holds
+        // the text of the generation (`bound_by_writes`).
+        let bumped = bound_by_writes(generation, usable.as_ref());
         let mut written = usable.unwrap_or_default();
 
         let mut projected = Projected::default();
@@ -12867,7 +12945,7 @@ impl ConfigManager {
             }
             // About to be overwritten. Whether that loses anything depends on who put it there.
             let replaced = existing.as_deref().is_some_and(|bytes| {
-                bumped.get(&entry.path) == Some(&<[u8; 32]>::from(sha2::Sha256::digest(bytes)))
+                bumped.binds(&entry.path, &<[u8; 32]>::from(sha2::Sha256::digest(bytes)))
             });
             let edited = !replaced && !written.matches(&entry.path, existing.as_deref());
             if edited && overwrite == Overwrite::NotEdits {
