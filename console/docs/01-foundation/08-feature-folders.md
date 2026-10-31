@@ -202,8 +202,13 @@ const layers = layersBlock({ root: import.meta.dirname, features: FEATURES })
 - `typescript-eslint` 8.72.1 runs with no `projectService`, so the resolver reads `tsconfig.json`
   for the `@/` alias itself.
 - The rule skips an import that it cannot resolve. The node resolver of the plugin does not know
-  `@/`, so `eslint-import-resolver-typescript` joins the development dependencies, at an exact
-  version, as the other plugins of the lint. Its lock entries count in the size of commit 1.
+  `@/`, so `eslint-import-resolver-typescript` 4.4.5 joins the development dependencies, at an
+  exact version, as the other plugins of the lint. Its lock entries are about 340 lines, so it
+  landed in a commit of its own, before the rule.
+- The resolver needs `unrs-resolver`, whose install script only checks its native binding. pnpm
+  stops `pnpm install --frozen-lockfile` when a script is neither allowed nor refused. So
+  `pnpm-workspace.yaml` came back with `allowBuilds: unrs-resolver: false`, the setting that the
+  lint had before the move from Next.js.
 - The rule also reads `import type`, so a type of another feature moves to the core too. This is
   stricter than the scan of the pure files, which allows an `import type`.
 
@@ -214,48 +219,56 @@ a tree of its own, `tests/fixtures/layout/`:
 ```text
 tests/fixtures/layout/
   tsconfig.json          the alias @/* for this folder
-  features/a/page.tsx    imports of each kind, good and wrong
+  features/a/page.tsx    the targets of the imports
   features/b/rules.ts
   components/x/part.tsx
   lib/helper.ts
   app/router.tsx
 ```
 
-The test runs `ESLint` with `cwd` at the fixture and no config file of the repository. Its one
-entry is `layersBlock({ root: FIXTURE, features: ["a", "b"] })`, the same function that builds the
-entry of the app. Only the root and the list of the features change. The `paths` of the
+The test runs `ESLint` with `cwd` at the fixture and no config file of the repository. It has
+three entries: the parser of `typescript-eslint`, `layersBlock({ root: FIXTURE, features: ["a",
+"b"] })`, which is the same function that builds the entry of the app, and
+`import/no-unresolved`. Only the root and the list of the features change. The files of the
+fixture are only the targets of the imports. Each case is one import line, which the test lints
+with `lintText` at a path of the fixture, such as `features/a/page.tsx`. The case first makes sure
+that `import/no-unresolved` gives nothing, so the import resolves. The rule puts
+`Unexpected path "..." imported in restricted zone.` before the message of the zone, and the test
+compares the message of the zone alone. The `paths` of the
 `tsconfig.json` of the fixture must be the `paths` of the `tsconfig.json` of the repository, and
 the test makes sure of it. So an aliased `@/` import resolves in the fixture as it does in the app.
 
 The test also checks the real config of the repository:
 
-- `calculateConfigForFile("lib/format.ts")` of the repository holds the rule with
-  `layerZones(FEATURES)`, `basePath` at the root and the resolver on the root `tsconfig.json`.
+- `calculateConfigForFile` of the repository, for a stand-in file in each folder of the core and
+  for `features/x/page.tsx`, holds the rule with `layerZones(FEATURES)`, `basePath` at the root
+  and the resolver on the root `tsconfig.json`.
 - `lintText` with the config of the repository, on a stand-in file at `lib/probe.ts`, gives the
   error of `app/` for `import { router } from "@/app/router"`. `app/router.tsx` exists in commit 1,
   so this proves that the resolver of the app resolves `@/` and that the rule fires.
-- Each folder of `features/` in the repository is in `FEATURES`. In the last commit of the zones,
-  the check becomes equality: the list and the folders are the same.
+- The folders of `features/` in the repository and `FEATURES` are the same. Until the last
+  commit of the zones, the check was that each folder is in `FEATURES`.
 
 ### Scans and configuration
 
-| File                                          | Change                                                                                                                                                                                                  | Commit   |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| `eslint.config.mjs`                           | The rule, `layerZones`, `layersBlock`, `FEATURES` and the resolver, on the `eslint-plugin-import` that it registers                                                                                     | 1        |
-| `package.json`, `pnpm-lock.yaml`              | `eslint-import-resolver-typescript`, exact. `eslint-plugin-import` 2.32.0 stays                                                                                                                         | 1        |
-| `tests/fixtures/layout/`                      | New. The tree that the test of the rule lints                                                                                                                                                           | 1        |
-| `tsconfig.json`, `eslint.config.mjs`          | `tests/fixtures/layout/` joins `exclude` and the ignores, because its imports resolve only in its own tree                                                                                              | 1        |
-| `tests/eslint-layout.test.ts`                 | New. Lints the fixture with `layersBlock`, the builder of the app's entry, and lints a probe of `@/app/` with the config of the repository. Makes sure that each folder of `features/` is in `FEATURES` | 1 and 14 |
-| `docs/00-project/04-doc-style.md`             | The scopes `history` and `query-log` in place of `revisions` and `queries`                                                                                                                              | 1        |
-| `tests/components/pure-files.test.ts`         | New. The scan of "Code that Node runs"                                                                                                                                                                  | 2        |
-| `tests/components/inline-style.test.ts`       | `features` joins `FOLDERS`, or the scan misses it with no error                                                                                                                                         | 2        |
-| `tests/components/virtual-scroll-box.test.ts` | `features` joins `FOLDERS`. The asserted path becomes `features/zones/records-table.tsx`                                                                                                                | 2 and 12 |
-| `tests/lib/revisions/words.test.ts`           | The import of `headerPhrase` from `lib/settings/header.ts`                                                                                                                                              | 2        |
-| `tests/components/record-fields.test.ts`      | The folder becomes `features/zones/fields`                                                                                                                                                              | 12       |
-| `tests/lib/api/gen.test.ts`                   | The two asserted paths become `features/zones/stub.ts` and `tests/features/zones/stub.test.ts`                                                                                                          | 14       |
-| `tests/lib/session/login-address.test.ts`     | It stays, and its import of `next-path.ts` becomes `features/session/next-path.ts`                                                                                                                      | 11       |
-| The words tests                               | The paths of the files that they read: accounts 13, history 4, zones 28, blocklists 1, devices 2                                                                                                        | 5 to 14  |
-| `app/router.tsx`                              | The import of each page and of `BLOCKING_SCOPE`, `logSearch` and `overviewSearch`                                                                                                                       | 2 to 14  |
+| File                                          | Change                                                                                                                                                                                                                                                                       | Commit                            |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `eslint.config.mjs`                           | The rule, `layerZones`, `layersBlock`, `FEATURES` and the resolver, on the `eslint-plugin-import` that it registers                                                                                                                                                          | 1                                 |
+| `package.json`, `pnpm-lock.yaml`              | `eslint-import-resolver-typescript`, exact. `eslint-plugin-import` 2.32.0 stays                                                                                                                                                                                              | 1                                 |
+| `pnpm-workspace.yaml`                         | New. `allowBuilds: unrs-resolver: false`, so `pnpm install --frozen-lockfile` passes with the resolver                                                                                                                                                                       | 1                                 |
+| `tests/fixtures/layout/`                      | New. The tree that the test of the rule lints                                                                                                                                                                                                                                | 1                                 |
+| `tsconfig.json`, `eslint.config.mjs`          | `tests/fixtures/layout/` joins `exclude` and the ignores, because its imports resolve only in its own tree                                                                                                                                                                   | 1                                 |
+| `tests/eslint-layout.test.ts`                 | New. Lints the fixture with `layersBlock`, the builder of the app's entry. Asks the config of the repository for the rule in each folder of the core and in a feature, and lints a probe of `@/app/`. Makes sure that the folders of `features/` and `FEATURES` are the same | 1, 14 and the commit of the scans |
+| `docs/00-project/04-doc-style.md`             | The scopes `history` and `query-log` in place of `revisions` and `queries`                                                                                                                                                                                                   | 1                                 |
+| `tests/components/pure-files.test.ts`         | New. The scan of "Code that Node runs". It reads the code without comments, resolves each relative value import to a pure file or a `.json` file, and skips an `import()` that names a type                                                                                  | 2, and the commit of the scans    |
+| `tests/components/inline-style.test.ts`       | `features` joins `FOLDERS`, or the scan misses it with no error. Until the last commit of the zones, a missing `features/` is left out, and each other folder must be there                                                                                                  | 2, 5 and 14                       |
+| `tests/components/virtual-scroll-box.test.ts` | `features` joins `FOLDERS`, with the same filter. The asserted path becomes `features/zones/records-table.tsx`                                                                                                                                                               | 2, 5, 12 and 14                   |
+| `tests/lib/revisions/words.test.ts`           | The import of `headerPhrase` from `lib/settings/header.ts`                                                                                                                                                                                                                   | 2                                 |
+| `tests/components/record-fields.test.ts`      | The folder becomes `features/zones/fields`                                                                                                                                                                                                                                   | 12                                |
+| `tests/lib/api/gen.test.ts`                   | The two asserted paths become `features/zones/stub.ts` and `tests/features/zones/stub.test.ts`                                                                                                                                                                               | 14                                |
+| `tests/lib/session/login-address.test.ts`     | It stays, and its import of `next-path.ts` becomes `features/session/next-path.ts`                                                                                                                                                                                           | 11                                |
+| The words tests                               | The paths of the files that they read: accounts 13, history 4, zones 28, blocklists 1, devices 2                                                                                                                                                                             | 5 to 14                           |
+| `app/router.tsx`                              | The import of each page and of `BLOCKING_SCOPE`, `logSearch` and `overviewSearch`                                                                                                                                                                                            | 2 to 14                           |
 
 Each commit also rewrites the imports of the tests that stay, where they import a file that moves.
 Each commit changes a path in a comment of each file that it moves or edits, where the comment
@@ -280,8 +293,9 @@ These need no change, and each commit still runs them:
 
 Each commit changes the paths of the files that it moves in every file of `docs/`, except
 `02-decisions.md` and `docs/plans/completed/`. An ADR and a finished plan keep the paths of their
-time, and the map below gives the new path. `AGENTS.md` names `lib/` and `scripts/` in its hard
-rule on the code that a test loads. Zeus changes it to the pure files in commit 2.
+time, and the map below gives the new path. A line that gives the new path for the old one, and
+the column of the old names in `06-typescript-style.md`, keep the old path. `AGENTS.md` names the
+pure files in its hard rule on the code that a test loads.
 
 ### The commits
 
@@ -315,7 +329,34 @@ one line in.
 | 15  | `docs: finish the layout of the feature folders`                    | 0     | 0            | The note of the old paths, and a search for old paths that are left               | 20    |
 
 "Lines" is the estimate of the changed lines as git counts them, with the docs and the lock file.
-The lock entries of the resolver are an estimate. Commit 1 gives the real count.
+
+The move landed as 19 commits, not 15. Commit 1 split in two, because the lock entries of the
+resolver are about 340 lines. Commit 2 split in two too: the two splits came first, and the moves
+and the scan of the pure files came second. Two more commits came from the review of the first
+ones: the scope `lint` in `04-doc-style.md`, and a commit that tightens the scans. The changed lines,
+as git counts them:
+
+| Commit                                                                | Lines |
+| --------------------------------------------------------------------- | ----- |
+| `build(lint): add the resolver of TypeScript for the lint`            | 346   |
+| `chore(lint): refuse imports across the layers of ADR-048`            | 230   |
+| `refactor: split the text field and the header line from their pages` | 272   |
+| `refactor: move the shared parts of the features to the core`         | 303   |
+| `refactor(settings): move the drafts to lib/drafts, first half`       | 333   |
+| `refactor(settings): move the drafts to lib/drafts, second half`      | 243   |
+| `docs: add the scope lint`                                            | 2     |
+| `refactor(cache): move the cache and the devices into features`       | 104   |
+| `refactor(overview): move the overview into features`                 | 154   |
+| `refactor(query-log): move the query log into features`               | 102   |
+| `refactor(blocklists): move the blocklists and rules into features`   | 184   |
+| `refactor(settings): move the settings forms into features`           | 86    |
+| `refactor(history): move the history and accounts into features`      | 298   |
+| `refactor(session): move the login and setup pages into features`     | 42    |
+| `refactor(zones): move the parts of the zones into features`          | 208   |
+| `refactor(zones): move the rules of the records into features`        | 146   |
+| `refactor(zones): move the rest of the zones into features`           | 368   |
+| `test: tighten the scans of the layout`                               | 140   |
+| `docs: finish the layout of the feature folders`                      | this  |
 
 Commits 3 and 4 split the drafts in two, so that no commit goes far over 400 lines. The first half
 is `conflicts`, `draft`, `fields`, `key`, `rules`, `save`, `tables` and `values`. The second half is
@@ -676,7 +717,7 @@ estimated changed lines as git counts them, tests and docs included.
       the three hooks. The test of the rule now makes sure that `FEATURES` and the folders of
       `features/` are the same, and the two scans of `FOLDERS` lose the filter of a missing
       `features/`. (about 330)
-- [ ] Remove the note of the old paths from "Layers of the code" in `01-architecture.md`. Search
+- [x] Remove the note of the old paths from "Layers of the code" in `01-architecture.md`. Search
       the code, the comments and `docs/` for the old paths that are left, and change them. Make
       sure that no file is left in `components/<feature>/`, `lib/<feature>/` or
       `tests/lib/<feature>/` of a feature. (about 20)
@@ -691,7 +732,8 @@ estimated changed lines as git counts them, tests and docs included.
   `./rules.ts` in `features/b/`, and of `@/features/a/page` in `app/router.tsx` give no error. A
   case with an import that does not resolve proves nothing, so each case first makes sure that the
   resolver finds its file. The `paths` of the two `tsconfig.json` files are the same. With the config
-  of the repository, the rule of `lib/format.ts` uses `layerZones(FEATURES)`, and the probe
+  of the repository, the rule of a stand-in file in each folder of the core and in
+  `features/x/` uses `layerZones(FEATURES)`, and the probe
   `lib/probe.ts` with `import { router } from "@/app/router"` gives the error of `app/`. Each folder
   of `features/` of the repository is in `FEATURES`, and from commit 14 the two are the same.
 - `tests/components/pure-files.test.ts`: it finds the pure files of `lib/`, `scripts/` and
@@ -702,8 +744,11 @@ estimated changed lines as git counts them, tests and docs included.
   `import type { Phrase } from "../../lib/phrase.ts"`, `import type { Phrase } from "@/lib/phrase"`
   and `import type { PageProps } from "./page.tsx"`. It fails on `import { type Phrase } from
 "@/lib/phrase"`, because type stripping keeps that line as an import with no names, and Node then
-  looks for `@/lib/phrase`. It fails on a folder
-  that holds `x.ts` and `x.tsx`.
+  looks for `@/lib/phrase`. It fails on a relative import of a file that is not pure, such as
+  `../../components/zones/state-class.ts`. It reads an import whose comment holds an apostrophe,
+  and a quote in a string or a regular expression starts no comment. It skips an import in a
+  comment and an `import()` after a colon, `typeof` or `<`. It fails on a folder that holds `x.ts`
+  and `x.tsx`.
 - Each commit: the five checks of `AGENTS.md`, and `git diff --stat -M` shows each moved file as a
   rename.
 - `pnpm build` before the first commit and after the last: `out/assets/` holds the same chunks by

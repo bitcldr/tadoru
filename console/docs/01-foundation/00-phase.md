@@ -21,7 +21,7 @@ release of the console is a zip file that the server can embed.
 - [ ] The page of a zone is `/zones/<id>/`, and an old address of a zone redirects to it (ADR-047).
 - [ ] Every read and change of the server goes through TanStack Query, on a client that Hey API
       generates (ADR-046).
-- [ ] The code sits in a folder per feature, and the lint refuses an import from one feature into
+- [x] The code sits in a folder per feature, and the lint refuses an import from one feature into
       another, or from the core into a feature (ADR-048).
 
 The release workflow and `pnpm release` exist, and a test makes sure that two runs give the same

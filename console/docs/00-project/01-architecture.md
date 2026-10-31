@@ -89,9 +89,8 @@ server. A value that is not an `http` URL stops the script.
 
 The code has a folder per feature and a small shared core (ADR-048). A feature is the page, or the
 pages, of one item of the page map, with the parts, the hooks and the pure rules that only it
-uses. The core is what several features use. The layout lands with
-`01-foundation/08-feature-folders.md`. Until its last task, some files still sit at their old
-paths, and the map in that file gives the new path of each one.
+uses. The core is what several features use. `01-foundation/08-feature-folders.md` gives the old
+path of each file that moved.
 
 | Layer                 | Holds                                                                                                | Imports from                                           |
 | --------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
@@ -126,9 +125,10 @@ feature: its target is `features/<feature>/`, and it refuses `features/` except 
 zone has the core as its target (`components/`, `contexts/`, `hooks/`, `i18n/`, `lib/` and
 `scripts/`), and it refuses `features/`. One more zone refuses `app/` to the features and the
 core. The rule skips an import that it cannot resolve, so the config uses the resolver of
-TypeScript for the `@/` alias. A test lints a fixture tree of its own with the same zones, and
-expects the error of each kind. It also fails for a folder of `features/` that is not in the list
-of the features.
+TypeScript for the `@/` alias. The resolver needs `unrs-resolver`, and `pnpm-workspace.yaml` tells
+pnpm not to run its install script. A test lints a fixture tree of its own with the same zones,
+and expects the error of each kind. It also fails when the folders of `features/` and the list of
+the features differ.
 
 Only `lib/api/` calls `fetch`. A component never calls the API itself. A test reads the source and
 fails on a call to `fetch` outside `lib/api/`.
