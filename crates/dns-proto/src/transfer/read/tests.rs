@@ -598,3 +598,159 @@ fn copies_keep_the_place_of_the_first_and_the_lowest_ttl() {
         assert_eq!(records, expected, "{first} then {second}");
     }
 }
+
+/// Read `messages` of an IXFR answer from the client serial `serial`, each message given its
+/// question of type IXFR where it holds one. `None` where the reader still waits after the last.
+fn read_ixfr(
+    serial: u32,
+    datagram: bool,
+    mut messages: Vec<Message<'static>>,
+) -> Option<Result<Transferred, TransferError>> {
+    let mode = Mode::Ixfr { serial, datagram };
+    let mut reader = Reader::new(ID, name("example.com."), mode, WIDE);
+    for message in &mut messages {
+        for question in &mut message.questions {
+            question.qtype = RecordType::IXFR;
+        }
+        match reader.read(&wire(message)) {
+            Ok(Step::More(next)) => reader = next,
+            Ok(Step::Done(done)) => return Some(Ok(done)),
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    None
+}
+
+fn lone() -> Vec<Message<'static>> {
+    vec![message(vec![question()], vec![soa()])]
+}
+
+/// A lone SOA at the serial of the client, or behind it, is `Current` over TCP and over UDP. One
+/// ahead of the client, or 2^31 away where neither is ahead, is `OverTcp` over UDP and goes on over
+/// TCP, where the next message holds the whole zone. The serial of the server is 7.
+#[test]
+fn a_lone_soa_takes_its_form_from_the_serials() {
+    let current = Some(Ok(Transferred::Current { soa: soa() }));
+    let over_tcp = Some(Ok(Transferred::OverTcp { soa: soa() }));
+    for (client, case) in [(7, "at"), (8, "behind"), (7 + 1_000, "far behind")] {
+        assert_eq!(read_ixfr(client, false, lone()), current, "{case} over TCP");
+        assert_eq!(read_ixfr(client, true, lone()), current, "{case} over UDP");
+    }
+    let rest = message(Vec::new(), vec![a("www.example.com.", 1), soa()]);
+    let whole = Transferred::Whole {
+        soa: soa(),
+        records: vec![a("www.example.com.", 1)],
+    };
+    for (client, case) in [(6, "ahead"), (7u32.wrapping_add(1 << 31), "2^31")] {
+        assert_eq!(read_ixfr(client, true, lone()), over_tcp, "{case} over UDP");
+        assert_eq!(read_ixfr(client, false, lone()), None, "{case} over TCP");
+        let mut messages = lone();
+        messages.push(rest.clone());
+        assert_eq!(
+            read_ixfr(client, false, messages),
+            Some(Ok(whole.clone())),
+            "{case}"
+        );
+    }
+}
+
+/// The record after the first SOA decides, and the first row that matches wins: the same SOA in
+/// full is a zone of one SOA; any other SOA of the apex, at the serial of the client or not, is
+/// `Sequence`; an SOA below the apex is `SoaMismatch` before any form; any other record begins
+/// the whole zone, even where the server is at the serial of the client.
+#[test]
+fn the_record_after_the_first_soa_decides_the_form() {
+    let first =
+        |second: Record<'static>| vec![message(vec![question()], vec![soa(), second, soa()])];
+    let one_soa = vec![message(vec![question()], vec![soa(), soa()])];
+    let empty = Transferred::Whole {
+        soa: soa(),
+        records: Vec::new(),
+    };
+    assert_eq!(read_ixfr(6, false, one_soa), Some(Ok(empty)));
+    for second in [soa_at("example.com.", 6), soa_at("example.com.", 5)] {
+        assert_eq!(
+            read_ixfr(6, false, first(second)),
+            Some(Err(TransferError::Sequence))
+        );
+    }
+    let below = first(soa_at("sub.example.com.", 6));
+    assert_eq!(
+        read_ixfr(6, false, below),
+        Some(Err(TransferError::SoaMismatch))
+    );
+    for client in [6, 7] {
+        let read = read_ixfr(client, true, first(a("www.example.com.", 1)));
+        let whole = Transferred::Whole {
+            soa: soa(),
+            records: vec![a("www.example.com.", 1)],
+        };
+        assert_eq!(read, Some(Ok(whole)), "client {client}");
+    }
+}
+
+/// Over UDP the one message holds the whole answer: a zone that its message does not end is
+/// `Unfinished` at once. The control over TCP waits for the next message.
+#[test]
+fn over_udp_one_message_holds_the_answer() {
+    let part = || {
+        vec![message(
+            vec![question()],
+            vec![soa(), a("www.example.com.", 1)],
+        )]
+    };
+    assert_eq!(
+        read_ixfr(6, true, part()),
+        Some(Err(TransferError::Unfinished))
+    );
+    assert_eq!(read_ixfr(6, false, part()), None);
+}
+
+/// The question of an IXFR answer has the type IXFR, and the one of an AXFR answer AXFR.
+#[test]
+fn the_question_has_the_type_of_the_mode() {
+    let mut reader = Reader::new(
+        ID,
+        name("example.com."),
+        Mode::Ixfr {
+            serial: 7,
+            datagram: false,
+        },
+        WIDE,
+    );
+    let axfr = wire(&lone()[0]);
+    assert!(matches!(reader.read(&axfr), Err(TransferError::Question)));
+    reader = Reader::new(ID, name("example.com."), Mode::Axfr, WIDE);
+    assert!(matches!(reader.read(&axfr), Ok(Step::More(_))));
+}
+
+/// Over UDP, a message with TC set is `Truncated`, so the caller asks again over TCP. Over TCP the
+/// bit means nothing and the answer reads. The control over UDP is the same message without TC.
+/// Of two faults, a code comes before TC, and TC before the question.
+#[test]
+fn tc_over_udp_is_truncated_and_over_tcp_is_left_alone() {
+    let truncated = || {
+        let mut messages = lone();
+        messages[0].flags = messages[0].flags.with_truncated(true);
+        messages
+    };
+    let current = Some(Ok(Transferred::Current { soa: soa() }));
+    assert_eq!(
+        read_ixfr(7, true, truncated()),
+        Some(Err(TransferError::Truncated))
+    );
+    assert_eq!(read_ixfr(7, false, truncated()), current);
+    assert_eq!(read_ixfr(7, true, lone()), current);
+    let mut refused = truncated();
+    refused[0].set_rcode(Rcode::REFUSED);
+    assert_eq!(
+        read_ixfr(7, true, refused),
+        Some(Err(TransferError::Rcode(Rcode::REFUSED)))
+    );
+    let mut no_question = truncated();
+    no_question[0].questions.clear();
+    assert_eq!(
+        read_ixfr(7, true, no_question),
+        Some(Err(TransferError::Truncated))
+    );
+}

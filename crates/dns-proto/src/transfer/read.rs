@@ -13,20 +13,30 @@
 //! 3. QR 0 or an OPCODE other than 0: `NotAnAnswer`.
 //! 4. Another ID: `WrongId`.
 //! 5. A code other than NOERROR: `Rcode`.
-//! 6. The question. The first message holds one, the apex in any case, class IN, the type of the
+//! 6. In the mode `Ixfr` over UDP, a message with TC set: `Truncated`. The caller asks again
+//!    over TCP. Over TCP the bit means nothing (RFC 5936 section 2.2.1), and is left alone.
+//! 7. The question. The first message holds one, the apex in any case, class IN, the type of the
 //!    mode. A later one holds none or that one: `Question`.
-//! 7. A record in the authority section: `Authority`.
-//! 8. No answer record: `FirstNotSoa` in the first message, `Empty` in a later one.
-//! 9. For each answer record, in order:
-//!    1. The answer ended before it in this message: `AfterEnd`.
-//!    2. The first record of the answer is the SOA of the apex, of class IN: `FirstNotSoa`. Every
-//!       other record has class IN (`Class`), an owner at the apex or below it (`OutOfZone`), a
-//!       type that holds data (`NotData`: not 0, 65535, OPT or 128 to 255, RFC 6895 section 3.1),
-//!       and an SOA there is at the apex (`SoaMismatch`).
-//!    3. The record counts against the limit of records: `TooLarge`.
-//!    4. An SOA of the apex ends the answer where it equals the first in full, owner, class, TTL
-//!       and data, and else is `SoaMismatch`. Any other record is kept, or merged into the copy
-//!       of it that came first.
+//! 8. A record in the authority section: `Authority`.
+//! 9. No answer record: `FirstNotSoa` in the first message, `Empty` in a later one.
+//! 10. For each answer record, in order:
+//!     1. The answer ended before it in this message: `AfterEnd`.
+//!     2. The first record of the answer is the SOA of the apex, of class IN: `FirstNotSoa`. Every
+//!        other record has class IN (`Class`), an owner at the apex or below it (`OutOfZone`), a
+//!        type that holds data (`NotData`: not 0, 65535, OPT or 128 to 255, RFC 6895 section 3.1),
+//!        and an SOA there is at the apex (`SoaMismatch`).
+//!     3. The record counts against the limit of records: `TooLarge`.
+//!     4. In the mode `Ixfr`, the record after the first SOA decides the form, and the first row
+//!        that matches wins: the first SOA again, equal in full, ends a zone of one SOA; any other
+//!        SOA of the apex is `Sequence` (`03-ixfr.md` reads the incremental form there); any other
+//!        record begins the whole zone.
+//!     5. An SOA of the apex ends the answer where it equals the first in full, owner, class, TTL
+//!        and data, and else is `SoaMismatch`. Any other record is kept, or merged into the copy
+//!        of it that came first.
+//! 11. In the mode `Ixfr`, a first message that holds its SOA alone: `Current` where the serial of
+//!     the server is the one of the client or behind it, `OverTcp` over UDP where it is ahead or
+//!     2^31 away, and else the next message decides.
+//! 12. Over UDP, an answer that its one message did not finish: `Unfinished`.
 //!
 //! Two records are one where their owner, type, class and data match in canonical form (RFC 4034
 //! section 6.2), without the TTL, which is no part of what a record is (RFC 2181 section 5). The
@@ -34,15 +44,16 @@
 //! copies of one record alone: the records of one set with other data keep each their own TTL. The
 //! one TTL of a set (RFC 2181 section 5.2) is the work of whoever compiles the records into a zone.
 //!
-//! The TC bit, the AA bit and the additional section are left alone (RFC 5936 sections 2 and
-//! 2.2.1). `finish` ends a stream that stopped before its end, with `Unfinished`.
+//! The AA bit, the TC bit over TCP, and the additional section are left alone (RFC 5936 sections
+//! 2 and 2.2.1). `finish` ends a stream that stopped before its end, with `Unfinished`.
 
 use core::fmt;
 use std::collections::HashMap;
 
 use crate::message::MAX_MESSAGE_LEN;
 use crate::{
-    Class, Message, MessageKind, Name, Opcode, ProtoError, Question, Rcode, Record, RecordType,
+    Class, Message, MessageKind, Name, Opcode, ProtoError, Question, RData, Rcode, Record,
+    RecordType, is_ahead,
 };
 
 /// What the query asked for, which decides the form of the answer.
@@ -50,6 +61,9 @@ use crate::{
 pub enum Mode {
     /// An AXFR: SOA, records, the same SOA.
     Axfr,
+    /// An IXFR from `serial`, the serial of the client. `datagram` is true where the answer came
+    /// over UDP, in one message. The reader finds the form in the answer (RFC 1995 section 4).
+    Ixfr { serial: u32, datagram: bool },
 }
 
 /// The most that a reader takes. Each bound is inclusive, and counts what arrives: every message
@@ -101,6 +115,11 @@ pub enum Transferred {
         soa: Record<'static>,
         records: Vec<Record<'static>>,
     },
+    /// The server holds the serial of the client, or one behind it: its SOA record alone.
+    Current { soa: Record<'static> },
+    /// RFC 1995 section 2: an answer over UDP that did not fit, the SOA of the server alone. Ask
+    /// again over TCP.
+    OverTcp { soa: Record<'static> },
 }
 
 /// Why an answer failed. Each variant is a check of the order in the module documentation.
@@ -114,6 +133,8 @@ pub enum TransferError {
     WrongId { expected: u16, got: u16 },
     #[error("the transfer ended with the code {0}")]
     Rcode(Rcode),
+    #[error("the answer over UDP was truncated; ask again over TCP")]
+    Truncated,
     #[error("a message of the transfer holds a question other than the one of the query")]
     Question,
     #[error("a message of the transfer holds a record in its authority section")]
@@ -128,6 +149,8 @@ pub enum TransferError {
     NotData(RecordType),
     #[error("an SOA record of the transfer is not the SOA record it began with")]
     SoaMismatch,
+    #[error("an IXFR answer takes no form that this reader reads")]
+    Sequence,
     #[error("a message after the first of the transfer holds no record")]
     Empty,
     #[error("a record follows the closing SOA record in its message")]
@@ -154,6 +177,8 @@ pub struct Reader {
 enum State {
     /// No record read yet.
     Start,
+    /// The mode `Ixfr`, after the first SOA: the next record decides the form.
+    Deciding { soa: Record<'static>, serial: u32 },
     /// The form of AXFR: records until the SOA again.
     Whole(Box<Whole>),
 }
@@ -215,6 +240,10 @@ impl Reader {
         if parsed.rcode() != Rcode::NOERROR {
             return Err(TransferError::Rcode(parsed.rcode()));
         }
+        let datagram = matches!(self.mode, Mode::Ixfr { datagram: true, .. });
+        if datagram && parsed.flags.truncated() {
+            return Err(TransferError::Truncated);
+        }
         let first = matches!(self.state, State::Start);
         if !self.holds_question(&parsed.questions, first) {
             return Err(TransferError::Question);
@@ -249,6 +278,20 @@ impl Reader {
                 soa: whole.soa,
                 records: whole.records,
             })),
+            (false, State::Deciding { soa, serial }) if first => {
+                let Mode::Ixfr { serial: client, .. } = self.mode else {
+                    return Err(TransferError::Sequence);
+                };
+                if serial == client || is_ahead(client, serial) {
+                    Ok(Step::Done(Transferred::Current { soa }))
+                } else if datagram {
+                    Ok(Step::Done(Transferred::OverTcp { soa }))
+                } else {
+                    self.state = State::Deciding { soa, serial };
+                    Ok(Step::More(self))
+                }
+            }
+            (_, _) if datagram => Err(TransferError::Unfinished),
             (_, state) => {
                 self.state = state;
                 Ok(Step::More(self))
@@ -266,6 +309,7 @@ impl Reader {
     fn holds_question(&self, questions: &[Question<'_>], first: bool) -> bool {
         let qtype = match self.mode {
             Mode::Axfr => RecordType::AXFR,
+            Mode::Ixfr { .. } => RecordType::IXFR,
         };
         match questions {
             [question] => {
@@ -278,7 +322,7 @@ impl Reader {
         }
     }
 
-    /// Check 9.2 of the order: the first record is the SOA of the apex, and every other record
+    /// Check 10.2 of the order: the first record is the SOA of the apex, and every other record
     /// sits in the zone with class IN and a type that holds data, and an SOA only at the apex.
     fn check_shape(&self, record: &Record<'_>) -> Result<(), TransferError> {
         let soa = record.record_type() == RecordType::SOA;
@@ -303,32 +347,57 @@ impl Reader {
         Ok(())
     }
 
-    /// Check 9.4 of the order: take a record that passed its shape. True where it ends the answer.
+    /// Checks 10.4 and 10.5 of the order: take a record that passed its shape. True where it ends
+    /// the answer. On an error the state does not matter, because the reader is gone.
     fn take(&mut self, record: Record<'_>) -> Result<bool, TransferError> {
-        match &mut self.state {
+        match core::mem::replace(&mut self.state, State::Start) {
             State::Start => {
-                self.state = State::Whole(Box::new(Whole {
-                    soa: record.into_owned(),
-                    records: Vec::new(),
-                    kept: HashMap::new(),
-                }));
+                self.state = match (self.mode, &record.rdata) {
+                    (Mode::Ixfr { .. }, RData::Soa(data)) => State::Deciding {
+                        serial: data.serial,
+                        soa: record.into_owned(),
+                    },
+                    _ => State::Whole(Box::new(Whole::new(record.into_owned()))),
+                };
                 Ok(false)
             }
-            State::Whole(whole) => {
-                if record.record_type() != RecordType::SOA {
-                    whole.keep(record);
-                    Ok(false)
-                } else if record == whole.soa {
-                    Ok(true)
-                } else {
-                    Err(TransferError::SoaMismatch)
+            State::Deciding { soa, .. } => {
+                let ends = record == soa;
+                if !ends && record.record_type() == RecordType::SOA {
+                    return Err(TransferError::Sequence);
                 }
+                let mut whole = Whole::new(soa);
+                if !ends {
+                    whole.keep(record);
+                }
+                self.state = State::Whole(Box::new(whole));
+                Ok(ends)
+            }
+            State::Whole(mut whole) => {
+                let ends = if record.record_type() != RecordType::SOA {
+                    whole.keep(record);
+                    false
+                } else if record == whole.soa {
+                    true
+                } else {
+                    return Err(TransferError::SoaMismatch);
+                };
+                self.state = State::Whole(whole);
+                Ok(ends)
             }
         }
     }
 }
 
 impl Whole {
+    fn new(soa: Record<'static>) -> Self {
+        Self {
+            soa,
+            records: Vec::new(),
+            kept: HashMap::new(),
+        }
+    }
+
     /// Keep `record`, or lower the TTL of its first copy to the lower of the two.
     fn keep(&mut self, record: Record<'_>) {
         let key = identity(&record);
