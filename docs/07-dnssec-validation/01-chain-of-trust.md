@@ -1790,6 +1790,13 @@ The order is the build order. Each line is one commit.
 - [ ] The walk from the root follows an alias into the suffix of a `[[forward]]` through the public
       tree, because a walk serves no `[[forward]]`. It could stop there, as the walk of a stub
       stops at its edge, and the pipeline would chase the rest.
+- [ ] The two lines above are built, and parked. A stack of 13 commits on the local branch
+      `laneb-123` (2026-10-31) reads a kept alias from the cache and stops the walk at a name of
+      another route. Its review ran three rounds, and the third still found a Blocker and six
+      Majors: the proofs of a wildcard alias lost or joined wrong under AD, a denial of a forward
+      read as an exit, and the client subnet scope lost on some paths. The plan, the reports and
+      the ledger were in `/tmp/tadoru-review/chainread/` and `/tmp/tadoru-review/r-cr/`. A new start
+      plans a smaller step: the walk stop alone, with no cached partial chain.
 
 ## Testing
 
