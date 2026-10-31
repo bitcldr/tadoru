@@ -171,8 +171,8 @@ No crate is added, and no dependency rule changes.
 
 | Crate       | Gains                                                                                     |
 | ----------- | ----------------------------------------------------------------------------------------- |
-| `dns-proto` | `transfer`: `Pack`, the writer of the messages of a transfer, and `Reader`, the reader of a stream. `Record::wire_len`, `is_ahead` and `IpNet::covers` |
-| `zone`      | `TransferRules`, `Zone::transfer_order`, `Zone::footprint`, `Zones::at_apex`, `Zones::children_at_cuts`, `Overrides::with_transfer` |
+| `dns-proto` | `transfer`: `Pack`, the writer of the messages of a transfer, and `Reader`, the reader of a stream. `Record::wire_len`, `is_ahead`, and `heap_bound` of `Name`, `RData` and `Record` |
+| `zone`      | `TransferRules`, `Zone::transfer_order`, `Zone::footprint`, `Zones::at_apex`, `Zones::descendants`, `Overrides::with_transfer` |
 | `config`    | `[[transfer.allow]]` in `[zones]` of `server.toml` and in `zone.toml`, with checks and warnings |
 | `pipeline`  | `DnsService::handle_stream`, `Streamed`, `Transfer`, the limits, the metrics               |
 | `server`    | The TCP loop writes the messages of a `Transfer`                                          |
@@ -222,11 +222,15 @@ The rules:
   1. One rule of the zone allows it.
   2. Its address is inside the `query_from` of the zone. A transfer hands over more than any query,
      so a client that `query_from` refuses is refused the transfer too.
-  3. Its address is inside the `query_from` of each child zone at a cut of the zone (decided on
-     2026-10-27). A child zone is an operator's zone of this server, turned on, whose apex is a cut
-     of the zone. The transfer of the parent holds the NS set, the DS set and the glue of the cut.
-     The query path hides those from a client outside the list of the child (`Policy::may_ask`).
-     So the transfer hides them too: it refuses the whole parent.
+  3. Its address is inside the `query_from` of each descendant of the zone (decided on
+     2026-10-27, widened by ADR-303 on 2026-10-30). A descendant is an operator's zone of this
+     server, turned on, whose apex is strictly below the apex of the zone, at a cut or not, at any
+     depth, a stopped one included. The transfer of the parent holds every record of the parent
+     below that apex: the NS set, the DS set and the glue of a cut, and any record below a hosted
+     zone that the parent does not cut. The query path answers those names from the descendant,
+     under its `query_from` (`Policy::may_ask`). So the transfer hides them too: it refuses the
+     whole parent. ADR-190 counted a child only at a cut, which left glue below a cut and records
+     with no cut open (ADR-303).
 - The address is the one that `query_from` judges: `QueryContext::client_ip`, the peer of the
   connection or the client that a trusted PROXY header names, read canonical.
 
@@ -250,13 +254,14 @@ way, as `config` reads a revision.
 | -------------------------------------------------------------------- | --------------------------------------------------------------- |
 | A rule whose `from` reaches a whole family. That is a network of IPv4 shorter than `/8` or of IPv6 shorter than `/16`, or a union that covers the family | zone `<id>` can be transferred by every address of IPv4, or of IPv6 |
 | A network of a rule that the `query_from` of the zone does not cover whole | zone `<id>` transfers to `<range>`, and `query_from` refuses part of it |
-| A network of a rule that the `query_from` of a child zone at a cut does not cover whole | zone `<id>` transfers to `<range>`, and its child zone `<child>` refuses part of it, so the transfer is refused there |
+| A network of a rule that the `query_from` of a descendant does not cover whole | zone `<id>` transfers to `<range>`, and the zone `<child>` below it refuses part of it, so the transfer is refused there |
 | A zone with an ANAME that a rule reaches                             | zone `<id>` holds an ANAME, and no transfer carries it          |
 | A record of a zone that a rule reaches, which fits no message on its own | zone `<id>` holds a `<type>` record at `<owner>` too large for a transfer |
 
 "Covers whole" is a set question over prefixes: the union of the networks of `query_from` holds
-every address of the network of the rule. `dns_proto::IpNet::covers(&[IpNet], &IpNet)` answers it,
-with a property test against a walk over small prefixes.
+every address of the network of the rule. `dns_proto::IpNet::union_covers(outer, inner)` answers
+it, with a property test against a walk over small prefixes. It came with `09-authoritative-zones/
+03-aname.md`, so no method is added for this feature (ADR-303).
 
 The check counts the size of such a record with three more parts: the question at the apex, an OPT
 record, and the room that `Pack` keeps for the additional section. That room grows with
@@ -289,7 +294,7 @@ The order of the checks:
    3. `Zones::covering_in(name, Origin::Operator)`: an operator's zone that covers a name below its
       apex.
 4. The state of the zone, for a client that the zone allows.
-5. The children at the cuts of the zone, for a client that the zone allows.
+5. The descendants of the zone, for a client that the zone allows.
 6. The limits.
 
 The codes:
@@ -305,19 +310,19 @@ The codes:
 | A name below the apex of a zone, from a client that the zone allows         | NOTAUTH  | 20, Not Authoritative       |
 | The apex of a stopped zone, a zone that the witness stops included, from a client that the zone allows | SERVFAIL | none |
 | The apex of a zone that holds an ANAME, from a client that it allows        | REFUSED  | 18, with a text             |
-| The apex of a zone with a child at a cut whose `query_from` refuses the client | REFUSED | 18, with a text          |
+| The apex of a zone with a descendant whose `query_from` refuses the client | REFUSED  | 18, with a text             |
 | Past a limit                                                                | SERVFAIL | none                        |
 | An AXFR query that passes, or an IXFR that needs the whole zone             | NOERROR  | A transfer                  |
 | An IXFR whose serial is equal to the serial of the zone, or ahead of it     | NOERROR  | One message with the SOA    |
 
 An Extended DNS Error goes out only where the query carries an OPT record, as everywhere else. The
 text of the ANAME refusal is "the zone holds an ANAME, which no transfer carries". The text of the
-child refusal is "a child zone of this zone does not answer this client". Each error is one message
-with a copy of the question (RFC 5936 section 2.2). No refusal closes the connection.
+refusal for a descendant is "a zone below this zone does not answer this client". Each error is one
+message with a copy of the question (RFC 5936 section 2.2). No refusal closes the connection.
 
-The refusal of a parent for its child tells a client that a child zone exists. Only a client that a
-rule of the parent allows gets that text. The query path tells it the same, with REFUSED for each
-name of the child.
+The refusal of a parent for a descendant tells a client that a zone below it exists. Only a
+client that a rule of the parent allows gets that text. The query path tells it the same, with
+REFUSED for each name of the descendant.
 
 Notes on the states of a zone:
 
@@ -340,8 +345,13 @@ Notes on the states of a zone:
 
 The client check is `Policy::may_transfer(zone, requester)`, beside `Policy::may_ask`. It reads the
 rules of the zone, its `query_from`, and the `query_from` of each zone that
-`Zones::children_at_cuts` gives for it. `children_at_cuts(zone)` gives each operator's zone that
-answers, whose apex is a cut of `zone`.
+`Zones::descendants` gives for it. `descendants(zone)` gives each operator's zone that answers,
+whose apex is strictly below the apex of `zone`, in the order of the set (ADR-303). It walks the
+zones of the set, at most 200, and not the cuts of `zone`.
+
+The address of the requester is `QueryContext::client_ip`: `Requester::new(context.client_ip())`,
+which reads it canonical. A trusted PROXY header names it, so the peer of the connection is
+never the requester where a relay stands in front.
 
 ### IXFR in this feature (decided on 2026-10-28)
 
@@ -399,10 +409,22 @@ transfer ends. Ten transfers admitted across ten updates can each hold another v
 zone. A zone of 100,000 records can also hold up to 300,000 names with their maps, so a count of
 records alone is too low.
 
-`Zone::footprint(&self) -> usize` estimates the octets of one version: its records, its names, its
-maps and its glue, from costs per record and per name that a benchmark measures. The task records
-the measured costs in `docs/99-reference/benchmarks.md`. The decision then admits a transfer only
-where both hold:
+`Zone::footprint(&self) -> usize` is a conservative charge of the octets of one logical version,
+by its structure. It counts every heap field of the zone at its real capacity: the records, the
+names and their maps, the cuts, the glue, the DNAME copies, the ANAMEs, the records turned off,
+the times, the warnings, the policy, the overrides, the reason of a stop, and the block of the
+`Arc`. A record counts by `Record::heap_bound`, which walks its nested parts, the ids of an SVCB
+record and the items of an APL record included. Each block is rounded the way an allocator rounds
+it (`dns_proto::heap_block`), and each hash table counts its buckets. A measure in a fresh child
+process holds the charge to resident memory: the slope over several versions held at once, less
+1 MiB, never passes `footprint`. `docs/99-reference/benchmarks.md` records the measure and the
+ratio of the charge to it. The charge is no marginal cost. A zone that `Zones::with_frozen` copies
+shares its glue with the one before, and each version is still charged whole.
+
+The decision reads its cheap limits first: the starts, the places, and `Arc::ptr_eq` against the
+live version and the versions held. It calls `footprint` only where a version that no transfer
+holds yet would be retained, once, and keeps the number in the `Transfer`. The decision then
+admits a transfer only where both hold:
 
 - The versions of the zone that running transfers hold, other than the live one, are fewer than 2.
 - The footprints of every version that running transfers hold and the live set does not, summed over
@@ -766,7 +788,7 @@ transfer part of the API criterion of the phase.
 
 | Page                         | Gains                                                                         |
 | ---------------------------- | ----------------------------------------------------------------------------- |
-| `manual/configuration.md`    | `[[transfer.allow]]` in `[zones]` and in `zone.toml`: `from`, the AND and the OR, the default, the bounds, the rules with `query_from` and with child zones, the warnings |
+| `manual/configuration.md`    | `[[transfer.allow]]` in `[zones]` and in `zone.toml`: `from`, the AND and the OR, the default, the bounds, the rules with `query_from` and with the zones below, the warnings |
 | `manual/zones.md`            | A section "Zone transfers": who can transfer, what goes, which zones never go, plain TCP alone, a VPN until TLS, a first test with `dig axfr` |
 | `manual/troubleshooting.md`  | Each refusal of the table and what to change, and a transfer that stops part way |
 | `manual/observability.md`    | The three metrics, and the reason `transfer`                                  |
@@ -786,7 +808,7 @@ rule.
   refuse a wildcard address (ADR-035). The exposure is a new kind of answer on a listener that
   exists, so the rule of a listener applies to the whole of it.
 - **Deny by default.** No rule, no transfer, loopback included. A client must match a rule, sit
-  inside `query_from`, and sit inside the `query_from` of each child zone at a cut.
+  inside `query_from`, and sit inside the `query_from` of each zone below it (ADR-303).
 - **One code for a stranger.** A client that no zone allows gets REFUSED with code 18 for every
   name, whether a zone is there or not. It learns nothing about which zones exist.
 - **A wide rule is a choice in the open.** A rule that reaches a whole family is accepted, because
@@ -799,9 +821,9 @@ rule.
   client that the zone allows costs at most 2 places, 6 starts a minute, 1 GiB an hour, and a share
   of the retained budget.
 - **Check the denial first.** The first tests of the decision and of the stream are a client that no
-  rule allows, a client outside `query_from` and a client outside the `query_from` of a child. Each
-  gets its refusal and no record, and each beside its control, the same client allowed, which gets
-  the zone.
+  rule allows, a client outside `query_from` and a client outside the `query_from` of a
+  descendant. Each gets its refusal and no record, and each beside its control, the same client
+  allowed, which gets the zone.
 - **Inside a cluster.** A transfer serves external secondaries alone. Zone data between the nodes of
   a cluster goes through the cluster log (ADR-007).
 
@@ -868,10 +890,10 @@ Each deviation, plainly:
    twenty years needs it, and no setting turns it on.
 6. **A choice for the reader, where the RFC says nothing.** A record outside the zone fails the
    whole transfer, where BIND drops the record with a warning.
-7. **A choice where the RFC says nothing: a parent and its children.** A parent is refused to a
-   client that a hosted child zone at one of its cuts refuses. RFC 5936 section 3.2 asks for the NS
-   set of a cut that is "registered with" the zone. This server never sends a smaller zone in its
-   place. It refuses the whole transfer, so a secondary never holds a zone with a cut taken out.
+7. **A choice where the RFC says nothing: a parent and the zones below it.** A parent is refused
+   to a client that a hosted zone below it refuses, at a cut or not (ADR-303). RFC 5936 section 3
+   asks for every record of the zone. This server never sends a smaller zone in its place. It
+   refuses the whole transfer, so a secondary never holds a zone with records taken out.
 8. **Not a deviation: the size of a message.** The RFC asks for enough records to make the overhead
    of a message small, up to what fits. A message here aims at 16,000 octets, so that every name of
    a message within the aim stays inside the reach of a pointer. That is some 300 to 600 records a message.
@@ -895,7 +917,8 @@ The maintainer decided three questions on 2026-10-27:
   later feature moved down by one.
 - The access rules are `[[transfer.allow]]` tables: AND inside one table, OR across tables.
 - A transfer of a parent is refused to a client outside the `query_from` of any hosted child zone at
-  a cut of the parent, with a warning at the check of a revision.
+  a cut of the parent, with a warning at the check of a revision. On 2026-10-30 ADR-303 widened it
+  to every hosted zone below the parent, at a cut or not.
 
 On 2026-10-28 the maintainer decided the other questions. Each decision is the design that this file
 describes:
@@ -993,40 +1016,73 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - A second reader of its own, with its own map of copies and its own serial order, reads the
         same frames by the order of the checks and predicts each outcome to the variant and its
         fields, the case of the records included, and the frame at which the answer ended.
+- [x] Documents: ADR-303, which widens the check of a child to every hosted zone below the zone,
+      and names `IpNet::union_covers` as the covers of ADR-190. The task lines of `zone` split into
+      seven, and the tests that need `config` or `pipeline` go into those task lines.
 - [ ] `zone`: `TransferRule`, `TransferRules`, `Requester`, `Overrides::with_transfer` and
-      `Overrides::transfer`, `Zone::transfer_order`, `Zones::at_apex` and `Zones::children_at_cuts`.
-      - The eight callers of `Overrides::new` stay as they are.
-      - Tests: the AND inside a rule and the OR across rules, each with its control.
+      `Overrides::transfer`.
+      - The eight callers of `Overrides::new` stay as they are. A rule holds 1 to 64 networks, and
+        a list at most 16 rules, by construction.
+      - Tests: the condition `from` inside a rule and the OR across rules, each with its control.
+        A rule has one condition until `05-tsig.md` adds `key`, which brings the test of the AND.
+      - Tests: the address read canonical, the bounds, and the rules kept through an update, a
+        replay and a stop.
+- [ ] `zone`: `Zone::transfer_order`.
       - Tests: every record of `holds` once, the SOA first and last and nowhere else, no `;off`
         record, no ANAME, and the NS and DS sets of a cut with their glue. The set equals
         `Zone::transferable`, the transferable part of the digest of `01-serial-witness.md`. The
-        ANAME part of that digest is no part of a transfer, and its own test is in that file.
-      - Tests: `at_apex` finds no zone turned off, no zone this build serves itself, and no name
-        below an apex. `children_at_cuts` finds a hosted child at a cut, and no child turned off.
-- [ ] `zone` and `dns-proto`: `Zone::footprint` and `IpNet::covers`.
-      - A benchmark of zones of 1,000, 10,000 and 100,000 records, and of 300,000 names.
-        `docs/99-reference/benchmarks.md` records the costs per record and per name, with the commit
-        hash.
-      - `IpNet::covers`, with its property test against a walk over small prefixes.
+        ANAME part of that digest is no part of a transfer, and its own test is in that file. A
+        stopped zone gives nothing.
+      - A property test over drawn zones. The same rules run in the fuzz target `zone_read` and in
+        `tests/regressions.rs`, from one file.
+- [ ] `zone`: `Zones::at_apex` and `Zones::descendants` (ADR-303).
+      - Tests: `at_apex` gives the `Arc` the set shares, and finds no zone turned off, no zone this
+        build serves itself, and no name below an apex. `descendants` finds a hosted zone at a cut,
+        one below a cut and one with no cut, a stopped one, and no zone turned off or built in.
+- [ ] `dns-proto`: `heap_bound` of `Name`, `RData` and `Record`, and `heap_block`.
+      - Each owned block at its capacity, rounded as an allocator rounds it, nested parts included.
+      - Tests: one payload of every type, the ids of SVCB and the items of APL, a borrowed name. The
+        fuzz target `rdata_parse` checks that the bound is never below `heap_size`.
+- [ ] `zone`: `Zone::footprint`, by structure.
+      - Every heap field of `Zone`, each map by its buckets.
+      - Tests: each field, with its control.
+- [ ] `zone`: the measure of `Zone::footprint`.
+      - The gate: in a fresh child, the slope of resident memory over several versions held at
+        once, less 1 MiB, never passes `footprint`, for zones of A records, many names, TXT, times,
+        cuts, and worst-shape SVCB and APL. The ratio is recorded and does not gate.
+      - A measure of zones of 1,000, 10,000 and 100,000 records, and of 300,000 names, and a
+        benchmark of the time of `footprint`. `docs/99-reference/benchmarks.md` records both, with
+        the commit hash.
+- [ ] `dns-proto`: the property test of `IpNet::union_covers` against a walk over small
+      prefixes, in both families and at both ends of each.
 - [ ] `config`: `[[transfer.allow]]` in `[zones]` of `server.toml` and in `zone.toml`.
       - `from` in the forms of `query_from`, 16 rules, 64 entries, a rule with no `from`, and the
         refusal on a stub.
       - `manual/configuration.md` gains both entries. `manual/api.md` is generated again.
       - Tests: each refusal with its control, and `allow = []` in `zone.toml` under rules of
         `[zones]`. The API schema holds `zones.transfer.allow`.
+      - Required test, through to the decision of the pipeline (review AZ-005): a zone with no
+        rules of its own takes the rules of `[zones]`, rules of `zone.toml` replace them whole, and
+        `allow = []` closes the zone under open rules of `[zones]`. Each case uses an address that
+        only the rules of `[zones]` allow, and one that only the rules of `zone.toml` allow.
 - [ ] `config`: the five warnings of a revision.
       - The reach of a whole family, the coverage by `query_from`, the coverage by the `query_from`
-        of a child, the ANAME, and the record too large for any message.
+        of a descendant, the ANAME, and the record too large for any message.
       - Tests: each warning with its control. A union of `0.0.0.0/1` and `128.0.0.0/1` warns, and so
         does `10.0.0.0/8` against a `query_from` of `10.0.0.0/16`.
 - [ ] `pipeline`: the decision for AXFR.
       - `DnsService::handle_stream`, `Streamed`, and `Transfer` with the kind `Axfr`. `handle` asks
         for no transfer.
       - `Policy::may_transfer`, the checks of shape with the additional section, the stub check
-        before `covering_in`, the children at the cuts, every row of the table of codes but the
+        before `covering_in`, the descendants (ADR-303), every row of the table of codes but the
         limits, and the row of the query log.
       - Tests, the denial first: a client that no rule allows, one outside `query_from`, and one
-        outside the `query_from` of a child. Each has its control.
+        outside the `query_from` of a descendant, at a cut, below a cut and with no cut. Each has
+        its control.
+      - Required test (review AZ-006): the requester is `Requester::new(context.client_ip())`.
+        Behind a trusted PROXY header, a relay that no rule allows with a claimed client that a rule
+        allows gets the zone, and the inverse is refused. A claimed client in its IPv4-mapped form
+        is read as IPv4.
       - Tests: each row of the table, over TCP and over UDP. A stub at a cut gets REFUSED. A TSIG
         record in the query gets FORMERR. A frozen zone transfers.
 - [ ] `pipeline`: IXFR in this feature.
@@ -1041,6 +1097,13 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - The three metrics, the reason `transfer` of `dns_refused_total`, and the log lines.
       - Tests: every stream reads back through `Reader` to the records of `Zone::transfer_order`. A
         zone that changes after the decision still sends the old serial whole.
+      - Required test (review AZ-007): start a transfer, publish an update that moves the serial,
+        then drain it. Both SOAs and every record come from the old `Arc<Zone>`, and the next
+        transfer sends the new one.
+      - Required order (review AZ-008): the starts, the places and `Arc::ptr_eq` against the live
+        and the held versions run before `Zone::footprint`. `footprint` runs only where a version
+        that no transfer holds would be retained. A test counts its calls: a client past its starts
+        or its places costs none.
       - Tests: the eleventh transfer gets SERVFAIL, and so do the third of one client, the seventh
         start of a minute, a client past its octets, and a third retained version. A dropped
         transfer gives its place back. A revision does not reset a counter.
@@ -1104,8 +1167,9 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
   with code 18, for the apex of a zone, a name below it, and a name outside every zone.
 - **A child keeps its secrets.** `example.com` delegates `lab.example.com`, which this server holds
   with a `query_from` of `10.1.0.0/24`. A client allowed by `example.com` and outside that list gets
-  REFUSED for the transfer of `example.com`, with the text of the child. A client inside the list
-  gets the zone.
+  REFUSED for the transfer of `example.com`, with the text of the descendant. A client inside the
+  list gets the zone. The same holds for a hosted `x.lab.example.com` below the cut, and for a
+  hosted zone that `example.com` does not cut (ADR-303).
 - **The AND and the OR.** Two rules each allow their own client, and a client that neither allows
   gets REFUSED.
 - **The first and last SOA.** Every stream that a test reads begins and ends with the SOA of the
