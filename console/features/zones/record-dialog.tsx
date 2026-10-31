@@ -28,7 +28,7 @@ import {
   formErrors,
   hasForm,
   type RecordForm,
-} from "@/lib/zones/record-forms"
+} from "@/features/zones/record-forms"
 import {
   dataExample,
   holdsName,
@@ -40,7 +40,7 @@ import {
   type RecordFields,
   recordFieldErrors,
   withEdit,
-} from "@/lib/zones/records-draft"
+} from "@/features/zones/records-draft"
 
 // The help of Name for a type whose name has a form of its own.
 const NAME_HELP: Readonly<Record<string, string>> = {

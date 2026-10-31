@@ -296,7 +296,7 @@ It moves from the `onNavigate` of the Next.js `Link` to `useBlocker` of the rout
 
   | Place                                      | Move                                    | After the move                         |
   | ------------------------------------------ | --------------------------------------- | -------------------------------------- |
-  | `hooks/use-records-save.ts:56`             | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
+  | `features/zones/use-records-save.ts:56`    | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
   | `hooks/use-zone-change.ts:110` and `:142`  | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
   | `hooks/use-zone-change.ts:139`             | "Show in History" of a toast            | With a changed draft, the blocker asks |
   | `features/settings/form.tsx:68`            | `leave(() => router.push(historyHref))` | No `leave`: the blocker asks once      |

@@ -9,9 +9,9 @@ import { test } from "node:test"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS } from "../../../lib/hours.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
-import { formErrors } from "../../../lib/zones/record-forms.ts"
-import { nameHint, recordFieldErrors } from "../../../lib/zones/records-draft.ts"
-import { recordsStep } from "../../../lib/zones/records-outcome.ts"
+import { formErrors } from "../../../features/zones/record-forms.ts"
+import { nameHint, recordFieldErrors } from "../../../features/zones/records-draft.ts"
+import { recordsStep } from "../../../features/zones/records-outcome.ts"
 import { zoneRows } from "../../../lib/zones/view.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
@@ -87,8 +87,8 @@ test("the page and the table use the keys of the table", () => {
     ),
     "features/zones/new-records.tsx",
     "features/zones/records-review.tsx",
-    "hooks/use-records-save.ts",
-    "lib/zones/records-review.ts",
+    "features/zones/use-records-save.ts",
+    "features/zones/review-rows.ts",
     "hooks/use-remove-zone.ts",
     "hooks/use-zone-change.ts",
     "lib/zones/change.ts",

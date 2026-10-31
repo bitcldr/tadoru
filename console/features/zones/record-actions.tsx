@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { RecordLine } from "@/lib/api/zones"
-import type { RecordEdit } from "@/lib/zones/records-draft"
+import type { RecordEdit } from "@/features/zones/records-draft"
 import type { RecordMenuItem } from "@/lib/zones/view"
 
 type RecordActionsProps = {

@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import type { SetTtl } from "@/lib/api/zones"
-import { editId, type RecordEdit, setKey, ttlId } from "@/lib/zones/records-draft"
+import { editId, type RecordEdit, setKey, ttlId } from "@/features/zones/records-draft"
 import { relativeOwner } from "@/lib/zones/view"
 
 type NewRecordsProps = {

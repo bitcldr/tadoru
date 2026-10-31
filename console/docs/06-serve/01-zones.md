@@ -421,8 +421,8 @@ draft as one request (ADR-038).
   load, or past 1000 lines. An edit of data takes two lines, a removal and an add.
 - A zone that is off shows its records with no edit control. A line says "Turn the zone on to
   change its records.", with "Turn on" beside it.
-- The code is in `lib/zones/records-draft.ts`, `records-outcome.ts`, `records-review.ts` and
-  `records-save.ts`, `hooks/use-records-save.ts`, and `features/zones/record-actions.tsx`,
+- The code is in `features/zones/records-draft.ts`, `records-outcome.ts`, `records-review.ts` and
+  `records-save.ts`, `features/zones/use-records-save.ts`, and `features/zones/record-actions.tsx`,
   `record-dialog.tsx`, `new-records.tsx` and `records-review.tsx`. `records-save.ts` holds the
   state around a save as pure functions, and the hook runs their effects.
 
@@ -662,7 +662,7 @@ the zone.
 - [x] Write the API types of the record change, `changeRecords`, and the fields of a refusal in
       `Problem`, with their tests.
 - [x] Write the draft, the outcome and the key rule of a change of records in
-      `lib/zones/records-draft.ts` and `records-outcome.ts`, and `canChangeRecords`,
+      `features/zones/records-draft.ts` and `records-outcome.ts`, and `canChangeRecords`,
       `turnOnToEdit` and `recordMenu` in `lib/zones/view.ts`, with their tests.
 - [x] Add the menu of a record, the marks of a change, "New records" and the dialog of "Add
       record" and "Edit" to the page of one zone, with the words test.

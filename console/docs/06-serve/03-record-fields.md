@@ -71,7 +71,7 @@ type. Under the fields, two things follow:
 +---------------------------------------------------+
 ```
 
-The state of the dialog is `Entry` of `lib/zones/record-forms.ts`: the fields,
+The state of the dialog is `Entry` of `features/zones/record-forms.ts`: the fields,
 `{ kind: "fields"; form: RecordForm }`, or the text, `{ kind: "text" }`, and a note. `RecordFields`
 keeps `name`, `type`, `ttl` and `data`, and in the text the Data field edits `data` as today. Three
 pure functions give each change of the entry, so a test reaches every path:
@@ -214,7 +214,7 @@ The rules are those of `crates/dns-proto/src/svcb.rs` of the server:
 
 ### Strings, names and the escapes of the server
 
-`lib/zones/record-text.ts` holds the text form, as the server writes it. Task 1 adds
+`features/zones/record-text.ts` holds the text form, as the server writes it. Task 1 adds
 `dataWords`, and task 2 adds `quoted` and `stringBytes`, with the first type that writes a string:
 
 - `quoted(text)` writes a string in quotes. It takes the UTF-8 bytes of the text. It writes `"` as
@@ -233,7 +233,7 @@ never cuts the bytes of a character in two. A DKIM key, a long value of TXT, nee
 
 ### The line and its read back
 
-`lib/zones/record-forms.ts` holds one form type for each record type, as a union with a tag:
+`features/zones/record-forms.ts` holds one form type for each record type, as a union with a tag:
 
 ```ts
 export type RecordForm =
@@ -506,14 +506,14 @@ Each task is about 400 changed lines, tests included, in one commit or a few. Ea
 dialog that works: a type without its fields yet opens in the text, as today, and has no "Use the
 fields". Each task adds its words to the table above.
 
-- [x] Write `lib/zones/record-text.ts` (`dataWords`) and `lib/zones/record-forms.ts` with the
+- [x] Write `features/zones/record-text.ts` (`dataWords`) and `features/zones/record-forms.ts` with the
       forms of A, AAAA, CNAME, DNAME, PTR, NS and MX, `strictIpv4` and the three entry functions,
       with their tests. Add the fields and the text to the dialog in
       `features/zones/record-dialog.tsx` and `features/zones/record-fields.tsx`: the switch,
       the line of the record, and the read back of an edit. Add the words and extend
       `tests/lib/zones/words.test.ts` to this table. Update the dialog in `01-zones.md` and
       `manual/zones.md`. About 700 lines, in three commits: the design, the lib, the dialog.
-- [x] Add `quoted` and `stringBytes` to `lib/zones/record-text.ts`, and the forms of TXT and
+- [x] Add `quoted` and `stringBytes` to `features/zones/record-text.ts`, and the forms of TXT and
       HINFO, with the rows of strings, the error of a long string and
       "Split into strings of 255 bytes", with their tests. Update `manual/zones.md`. About 350
       lines.
@@ -542,11 +542,11 @@ fields". Each task adds its words to the table above.
 
 ## Testing
 
-- `tests/lib/zones/record-text.test.ts`: `quoted` of a plain word, of a space, of `"` and `\`, of
+- `tests/features/zones/record-text.test.ts`: `quoted` of a plain word, of a space, of `"` and `\`, of
   a tab, and of `café`, which writes `caf\195\169`. `dataWords` reads each of them back.
   `dataWords` of a word with an escape of a byte that is not UTF-8 gives null. `stringBytes` of
   ASCII and of text with two-byte and four-byte characters.
-- `tests/lib/zones/record-forms.test.ts`, for each type:
+- `tests/features/zones/record-forms.test.ts`, for each type:
   - `emptyForm` gives the starting values of the table.
   - `formData` of a filled form gives the line of the table.
   - The round trip: for the example of each type in "The types you can write" of the server

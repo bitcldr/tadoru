@@ -22,7 +22,7 @@ import { ZoneMenu } from "@/features/zones/zone-menu"
 import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
 import { useRead } from "@/hooks/use-read"
-import { useRecordsSave } from "@/hooks/use-records-save"
+import { useRecordsSave } from "@/features/zones/use-records-save"
 import { useZoneChange } from "@/hooks/use-zone-change"
 import { useZoneRecords } from "@/hooks/use-zone-records"
 import { exportZone, type RecordLine, readZone } from "@/lib/api/zones"
@@ -45,8 +45,8 @@ import {
   setTtls,
   withEdit,
   withoutEdit,
-} from "@/lib/zones/records-draft"
-import { reviewRows, shownRecord, shownSet } from "@/lib/zones/records-review"
+} from "@/features/zones/records-draft"
+import { reviewRows, shownRecord, shownSet } from "@/features/zones/review-rows"
 import { anameLines, stubPanel } from "@/lib/zones/stub"
 import {
   canChangeRecords,

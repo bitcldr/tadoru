@@ -4,7 +4,7 @@ import { test } from "node:test"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { RecordsChanged } from "../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
-import { withEdit } from "../../../lib/zones/records-draft.ts"
+import { withEdit } from "../../../features/zones/records-draft.ts"
 import {
   afterSave,
   discard,
@@ -15,7 +15,7 @@ import {
   startSave,
   unknownShown,
   withReview,
-} from "../../../lib/zones/records-save.ts"
+} from "../../../features/zones/records-save.ts"
 
 const TAG = '"0c32f53fd4aed9a5850da91b1694746d"'
 const OLD = "old.home.arpa. 300 IN A 192.168.1.9"

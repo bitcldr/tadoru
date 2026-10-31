@@ -7,7 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type FieldsProps, type FormOf, RecordInput, useFieldError } from "@/features/zones/fields/parts"
-import { CAA_TAGS } from "@/lib/zones/record-forms"
+import { CAA_TAGS } from "@/features/zones/record-forms"
 
 // The name and the help of the value of each tag of CAA.
 const CAA_VALUE = {

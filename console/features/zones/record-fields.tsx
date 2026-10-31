@@ -15,7 +15,7 @@ import { SshfpFields } from "@/features/zones/fields/sshfp"
 import { TlsaFields } from "@/features/zones/fields/tlsa"
 import { TxtFields } from "@/features/zones/fields/txt"
 import { UriFields } from "@/features/zones/fields/uri"
-import type { FormErrors, RecordForm } from "@/lib/zones/record-forms"
+import type { FormErrors, RecordForm } from "@/features/zones/record-forms"
 
 type RecordFormFieldsProps = {
   form: RecordForm

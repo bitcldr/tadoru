@@ -3,7 +3,7 @@
 import { useTranslation } from "react-i18next"
 
 import { type FieldsProps, type FormOf, HexInput, RecordSelect, useFieldError } from "@/features/zones/fields/parts"
-import { FINGERPRINT_TYPES, SSHFP_ALGORITHMS } from "@/lib/zones/record-forms"
+import { FINGERPRINT_TYPES, SSHFP_ALGORITHMS } from "@/features/zones/record-forms"
 
 // The fields of SSHFP: the algorithm, the fingerprint type and the
 // fingerprint in hex.

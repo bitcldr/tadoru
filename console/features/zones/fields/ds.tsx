@@ -10,7 +10,7 @@ import {
   RecordSelect,
   useFieldError,
 } from "@/features/zones/fields/parts"
-import { DIGEST_TYPES, DS_ALGORITHMS } from "@/lib/zones/record-forms"
+import { DIGEST_TYPES, DS_ALGORITHMS } from "@/features/zones/record-forms"
 
 // The fields of DS: the key tag, the algorithm, the digest type and the
 // digest in hex.
