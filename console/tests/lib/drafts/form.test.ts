@@ -10,7 +10,7 @@ import {
   otherSettings,
   savedPhrase,
   stillStoredPhrase,
-} from "../../../lib/settings/form.ts"
+} from "../../../lib/drafts/form.ts"
 import { serverTag } from "../../helpers.ts"
 
 const ANSWER = {

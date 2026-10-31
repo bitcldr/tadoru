@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
 import { aboutDevices, initialSources, joinRows, takenIds } from "../../../lib/blocklists/edits.ts"
-import { keyMaker } from "../../../lib/settings/list-changes.ts"
+import { keyMaker } from "../../../lib/drafts/list-changes.ts"
 import {
   addEntry,
   draftOf,
@@ -11,9 +11,9 @@ import {
   removeEntry,
   rowsOf,
   withListsRead,
-} from "../../../lib/settings/lists-draft.ts"
+} from "../../../lib/drafts/lists-draft.ts"
 
-// The rules of the draft itself are tested in tests/lib/settings/lists-draft.test.ts.
+// The rules of the draft itself are tested in tests/lib/drafts/lists-draft.test.ts.
 
 const TAG = '"41.0123456789abcdef0123456789abcdef"'
 const A = { id: "a", url: "https://a.example/l", path: null }

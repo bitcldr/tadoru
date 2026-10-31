@@ -286,7 +286,7 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 
 - The rows follow the order of `source` in the file, and each row takes its state from the report of
   its id. "The states of the page" above gives the states of a row and of the page.
-- The draft is the draft of lists of `lib/settings/lists-draft.ts`, with the one list `source`
+- The draft is the draft of lists of `lib/drafts/lists-draft.ts`, with the one list `source`
   (ADR-040). The Rules page uses it with three lists. The key rule, the merge after a 409, the save
   bar, the review and the leave guard are those of the settings forms.
 - Each entry of the draft has a key of the console, set at the read or at the add, and never sent
@@ -567,24 +567,24 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
   An entry of the read that the user did not change equals the read. A source added in the draft
   drops `subtree`, `exceptions` and `format` at their defaults on each edit, and a source of the
   read keeps them. `groupsNaming` with a group of `named` sources and one of `all`.
-- `tests/lib/settings/list-changes.test.ts`: an add, a change, a move, a removal, a move and a
+- `tests/lib/drafts/list-changes.test.ts`: an add, a change, a move, a removal, a move and a
   change of one entry at once, and two equal lists. The removal of the first of three entries gives
   one removal and no move. One "Move up" gives one move line, which names the entry that moved. A
   move after a removal counts both places among the entries that stay, and a, b, c with a removed
   and b moved below c gives "Move b from 1 to 2". A source moved from first to last in a list of 300
   gives one move line. A list of 10,000 with `moves: false` gives its removal, its change and its
   add alone. Two entries with the same text stay apart by their keys.
-- `tests/lib/settings/lists-draft.test.ts`: the draft of the sources as a list of its own. Its add,
+- `tests/lib/drafts/lists-draft.test.ts`: the draft of the sources as a list of its own. Its add,
   edit, move, removal and "Undo", the merge after a 409, a conflict and both picks, the keys of
   "Keep your list" by value and by id, the save, the check and their refusals.
 - `tests/lib/blocklists/edits.test.ts`: the list of the sources, `joinRows`, `takenIds` and
   `aboutDevices`.
-- `tests/lib/settings/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
+- `tests/lib/drafts/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
   of `url` and of `source`. `fieldOfProblem` with the scope `source` gives null for `refresh_hours`.
   `entryOfProblem` and `fieldOfProblem` give null for `group.kids.sources` of `clients.toml`.
   `entryOfProblem` gives for `source[1].url` the key of the second sent entry, also when the draft
   holds a removed row before it.
-- `tests/lib/settings/list-changes.test.ts` also holds the keys: a read again with a list that
+- `tests/lib/drafts/list-changes.test.ts` also holds the keys: a read again with a list that
   equals the base by value keeps the keys, and a list that differs takes new keys.
 - By hand: the page at 360 px and wide, in both themes, and with the keyboard only. Check the
   loading, empty and error states, a 503, and the actions as `viewer` and as `operator`. Against a

@@ -9,7 +9,7 @@ import { entryText, type RuleList } from "@/lib/rules/entries"
 import { summaryText } from "@/lib/rules/summary"
 import type { Problem } from "@/lib/api/problem"
 import { problemText } from "@/lib/feedback/problem-message"
-import type { Mark, Row } from "@/lib/settings/lists-draft"
+import type { Mark, Row } from "@/lib/drafts/lists-draft"
 import { spacerHeights } from "@/lib/virtual"
 
 // The height of a row in pixels before the browser measures it. A long name

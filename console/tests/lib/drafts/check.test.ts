@@ -20,9 +20,9 @@ import {
   restartLine,
   shownProblem,
   waitsForRestart,
-} from "../../../lib/settings/check.ts"
+} from "../../../lib/drafts/check.ts"
 import { type Change, type Draft, editDraft, newDraft } from "../../../lib/drafts/draft.ts"
-import { afterSave, saveRequest } from "../../../lib/settings/outcome.ts"
+import { afterSave, saveRequest } from "../../../lib/drafts/outcome.ts"
 import { serverTag } from "../../helpers.ts"
 
 const PASSED: CheckedChange = { revision: 41, unchanged: false, waits_for_restart: [], results_owed: false }

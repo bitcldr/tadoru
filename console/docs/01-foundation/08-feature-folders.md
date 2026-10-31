@@ -659,7 +659,7 @@ estimated changed lines as git counts them, tests and docs included.
       the folders of the two scans. Zeus changes the hard rule of `AGENTS.md` on the code that a
       test loads. (about 380)
 - [x] Move the first half of `lib/settings/` to `lib/drafts/`, with its tests. (about 400)
-- [ ] Move the second half of `lib/settings/` to `lib/drafts/`, with its tests. (about 310)
+- [x] Move the second half of `lib/settings/` to `lib/drafts/`, with its tests. (about 310)
 - [ ] Move the cache and the devices into `features/`, as the first proof of the rules. (about 90)
 - [ ] Move the overview into `features/overview/`. (about 180)
 - [ ] Move the query log into `features/query-log/`. (about 110)

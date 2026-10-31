@@ -281,7 +281,7 @@ read lands, as today. It shows no answer from the cache, and this holds for page
   draft never starts from an old tag.
 - A new answer can still land under a draft with edits while the form is open: a read again, a
   poll, or a change that marks the key stale, such as a rollback. The hook then runs the merge of
-  "Read again" of today, `mergeAfterConflict` of `lib/settings/merge.ts`, or the rule of ADR-038
+  "Read again" of today, `mergeAfterConflict` of `lib/drafts/merge.ts`, or the rule of ADR-038
   for the records. The base and the tag of the draft change together, in one step. So the draft
   never holds the values of one read and the tag of another.
 - `tests/lib/drafts/draft.test.ts` gets a test: a draft with an edit takes a new read, and keeps
@@ -411,7 +411,7 @@ of pages.
   `["zones", "records", id]`, and the draft stays.
 - The dry run (ADR-036). "Review and save" calls `mutate` of the check mutation. A mutation shows
   the state of its last call only, so a late answer of an older check never shows. The token of
-  `lib/settings/check.ts` stays the rule, and its tests stay.
+  `lib/drafts/check.ts` stays the rule, and its tests stay.
 - Pages of the History and of the account history (ADR-034, ADR-037). Each is a
   `useInfiniteQuery`, with `before` as the page parameter. `getNextPageParam` uses the rules of
   `lib/older-pages.ts`, and gives no parameter at the end of the list. "Read again" and each change

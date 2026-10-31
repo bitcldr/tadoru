@@ -22,9 +22,9 @@ import { canWrite } from "@/lib/session/store"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"
 import type { Changes, Draft } from "@/lib/drafts/draft"
 import type { Field as SettingField, SettingsFile } from "@/lib/drafts/fields"
-import { historyHref, type OtherSetting, otherSettings } from "@/lib/settings/form"
-import type { Refusal } from "@/lib/settings/outcome"
-import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
+import { historyHref, type OtherSetting, otherSettings } from "@/lib/drafts/form"
+import type { Refusal } from "@/lib/drafts/outcome"
+import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/drafts/tabs"
 import { type Input, inputOf } from "@/lib/drafts/values"
 
 // The words of the header of each file: settings.dns, settings.node and

@@ -73,7 +73,7 @@ the server by hand.
 
 - Three tabs, one for each list, with the active tab in `?tab=` (ADR-024.7). A tab with a change or
   an error shows the mark of ADR-024.5.
-- The draft is the draft of lists of `lib/settings/lists-draft.ts`, with the lists `block`, `allow`
+- The draft is the draft of lists of `lib/drafts/lists-draft.ts`, with the lists `block`, `allow`
   and `regex` (ADR-040). Each list has its own conflict and its own pick, under one tag (ADR-043). One save
   sends each list that changed, and one review lists every change.
 - A list is virtual (`lib/virtual.ts`), because it can hold 10,000 names. "Find a name" filters the
@@ -230,10 +230,10 @@ task.
 - [x] Write the members of a name and of a pattern with their schema tests, the summary line of a
       pattern and the filter of the rows. Write the rule that takes the mode and the addresses out
       of an allow rule. All go in `lib/rules/`, with their tests. About 350 lines.
-- [x] Move the draft of the Blocklists page into a draft of lists in `lib/settings/lists-draft.ts`,
+- [x] Move the draft of the Blocklists page into a draft of lists in `lib/drafts/lists-draft.ts`,
       with its hook `hooks/use-lists-edit.ts`. Each list has its own base, conflict and pick, under
       one tag, one save and one review (ADR-043). The sources are the case of one list. The tests of the
-      draft move to `tests/lib/settings/lists-draft.test.ts`, with tests of two lists at once.
+      draft move to `tests/lib/drafts/lists-draft.test.ts`, with tests of two lists at once.
 - [x] Build the page with the names, read-only: the route, the row of Rules in the sidebar table
       of `05-page-map.md`, `nav.rules` in `common.json`, and the counts of
       `tests/lib/navigation.test.ts`. Build the three tabs, the virtual list, the filter and the
@@ -250,14 +250,14 @@ task.
   a name in the other list. A pattern with no groups and no types, and a mode that leaves the
   addresses out of the entry. The action allow leaves `mode`, `block_v4` and `block_v6` out of the
   entry. A switch to allow and back gives the read, and so does a group checked off and on.
-- `tests/lib/settings/lists-draft.test.ts`, shared with `02-blocklists.md`: two lists at once. A
+- `tests/lib/drafts/lists-draft.test.ts`, shared with `02-blocklists.md`: two lists at once. A
   save sends only the lists that changed. A refusal at a place in the second list marks its entry.
   A read over the edit of one list is a conflict of that list alone, and the other list takes the
   read. Each list takes its own pick, and the last pick brings the tag of the new read.
-- `tests/lib/settings/list-changes.test.ts`, shared with `02-blocklists.md`: the removal of the
+- `tests/lib/drafts/list-changes.test.ts`, shared with `02-blocklists.md`: the removal of the
   first of three patterns gives exactly one removal. Two patterns with the same text stay apart by
   their keys.
-- `tests/lib/settings/problems.test.ts`, shared with `02-blocklists.md`: `fieldOfProblem` with the
+- `tests/lib/drafts/problems.test.ts`, shared with `02-blocklists.md`: `fieldOfProblem` with the
   scope `regex` gives null for `mode`. `entryOfProblem` of `regex[0].pattern` gives the first
   pattern. A refusal of the check at `regex[1].pattern` gives the key of the second sent pattern,
   for the line of the review.

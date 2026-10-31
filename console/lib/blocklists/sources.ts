@@ -5,7 +5,7 @@
 
 import type { DevicePolicy } from "../api/devices.ts"
 import type { Phrase } from "../phrase.ts"
-import type { Entry } from "../settings/list-changes.ts"
+import type { Entry } from "../drafts/list-changes.ts"
 
 // `whole` is a whole number, such as a gate or refresh_hours.
 export type SourceKind = "text" | "choice" | "switch" | "whole"

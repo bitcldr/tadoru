@@ -3,7 +3,7 @@
 import { RiErrorWarningFill, RiPencilFill, RiQuestionFill, type RemixiconComponentType } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
-import type { TabMark } from "@/lib/settings/tabs"
+import type { TabMark } from "@/lib/drafts/tabs"
 
 const MARKS: Record<TabMark, { icon: RemixiconComponentType; color: string }> = {
   error: { icon: RiErrorWarningFill, color: "text-crimson" },

@@ -315,7 +315,7 @@ at the side.
 - `TABS` in `lib/drafts/fields.ts` holds the tabs of each file: the id, the key of the label and
   the sections. Each section of `SECTIONS` sits in one tab, in the order of the page.
   `02-dns.md` and `03-this-node.md` give the groups.
-- `lib/settings/tabs.ts` holds the rules. `tabsOf` gives the tabs of a file. If the answer has a
+- `lib/drafts/tabs.ts` holds the rules. `tabsOf` gives the tabs of a file. If the answer has a
   setting that the table does not know, "Other settings" is the last tab. `tabOf` gives the tab
   of a setting. `tabMarks` gives the mark of each tab from the draft. `parseTab` reads `?tab=`.
 - The form uses the `tabs` primitive of shadcn. Inside a tab, each section keeps its heading.
@@ -395,7 +395,7 @@ The maintainer decided on 2026-10-25 that "Review and save" sends the dry run of
 it opens (ADR-036). The review shows each refusal before any revision exists. "Save changes"
 stays one click, and no new button comes.
 
-- The steps of the check are pure functions of `lib/settings/check.ts`, and
+- The steps of the check are pure functions of `lib/drafts/check.ts`, and
   `useSettingsForm` only wires them. A run is `{ token, open, check }`. Each step that ends a
   check gives a new token, so a late answer of an older check never shows.
 
@@ -409,7 +409,7 @@ stays one click, and no new button comes.
 
 - `checkStart` takes the key and the body of `saveRequest`, as the save does. It keeps the key
   in `checked` of the draft, never in `pending`. `draftKey(draft, body)` in
-  `lib/settings/outcome.ts` gives the key of a save or a check: the key of `pending` while its
+  `lib/drafts/outcome.ts` gives the key of a save or a check: the key of `pending` while its
   body is the same, then the key of `checked` while its body is the same, else a new key. So
   "Save changes" sends the key of the check, and the server answers the check as it answers that
   save. A save with no answer keeps its key, also after a check of another body (ADR-023). A
@@ -424,7 +424,7 @@ stays one click, and no new button comes.
   field that does not parse or a conflict that waits closes the run. A save that cannot start
   closes the run too. The review closes the run when the form removes it with the dialog open,
   such as after a read that leaves no change or a new role.
-- `checkOutcome(file, result)` in `lib/settings/check.ts` gives the state of the check:
+- `checkOutcome(file, result)` in `lib/drafts/check.ts` gives the state of the check:
 
   | State       | When                                                                                   |
   | ----------- | -------------------------------------------------------------------------------------- |
@@ -543,7 +543,7 @@ What the form shows:
   form opens the tab of that field and focuses it. A problem with no field of this form shows
   above the tabs, with the words of the server. Examples are `already-refused` and a setting of
   the other file.
-- `afterSave` in `lib/settings/outcome.ts` gives the state after each outcome, and its tests hold
+- `afterSave` in `lib/drafts/outcome.ts` gives the state after each outcome, and its tests hold
   it.
 - `unknown`: the `failed` toast with the words of the server, and a line above the form: "The
   server did not say whether it saved your changes. Save them again to ask. The same changes
@@ -553,7 +553,7 @@ What the form shows:
 
 ### The merge after a conflict
 
-`mergeAfterConflict(base, theirs, edits)` in `lib/settings/merge.ts` gives
+`mergeAfterConflict(base, theirs, edits)` in `lib/drafts/merge.ts` gives
 `{ base, edits, conflicts }`. `base` is the copy that the form first read, and `theirs` is the
 new read:
 
@@ -714,7 +714,7 @@ These are the words of the frame of the form. The words of each page, section an
       bar, with the words of the frame (task 12).
 - [x] Write the review dialog and the save, with the outcomes, the key on the draft and the
       toasts. Write the words test of the frame (task 14).
-- [x] Group the sections into tabs, with `TABS`, the rules of `lib/settings/tabs.ts` and their
+- [x] Group the sections into tabs, with `TABS`, the rules of `lib/drafts/tabs.ts` and their
       tests. Write ADR-024 (task 14a).
 - [x] Write the field in conflict, the merge after a 409 and the wait of the save bar (task 15).
 - [x] Put each setting in two columns on a wide screen, also for a viewer. Write ADR-025
@@ -762,7 +762,7 @@ These are the words of the frame of the form. The words of each page, section an
   `revisionOf` of a tag of contract 2, of a bare revision such as `"41"`, and of each tag with one
   character changed. A new digit of the record keeps the revision. A new digit of the revision gives
   the new number. Any other character gives `null` (ADR-029).
-- `tests/lib/settings/merge.test.ts`: each row of the merge table, with a whole number and with a
+- `tests/lib/drafts/merge.test.ts`: each row of the merge table, with a whole number and with a
   list. Two conflicts and one kept edit give the right counts. "Read again" with edits, of the
   same revision and of a newer one.
 - `tests/lib/drafts/conflicts.test.ts`: each conflict of a merge waits for a pick with the input
@@ -773,7 +773,7 @@ These are the words of the frame of the form. The words of each page, section an
   for an empty list. Each outcome, the resends with the same
   key and body, a page abort and a deadline abort, and the three replays. `keyFor` with no
   `pending`, with the same body and with another body. The key across two saves.
-- `tests/lib/settings/check.test.ts`: `checkStart` sends the body and the guard of the save, keeps
+- `tests/lib/drafts/check.test.ts`: `checkStart` sends the body and the guard of the save, keeps
   the key in `checked` and leaves `pending`, and the save then sends that key. An edit gives a new
   key. A save with no answer of B, a check of B', then B again: the save and the check send the
   first key. Each outcome of a save drops `checked`. A form that cannot save sends no check.
@@ -793,10 +793,10 @@ These are the words of the frame of the form. The words of each page, section an
 - `tests/lib/api/settings.test.ts` also holds the checks: each sends `POST` with the forgery
   token, `If-Match`, `Idempotency-Key` and the JSON body, and gives `CheckedChange`. A 422 keeps
   `results_owed`, and a 503 keeps `still-checking`.
-- `tests/lib/settings/outcome.test.ts`: after `saved`, the draft has the new revision and no tag.
+- `tests/lib/drafts/outcome.test.ts`: after `saved`, the draft has the new revision and no tag.
   The form cannot save until the read again gives the tag. That read shows no toast of a merge
   for the revision of the save (ADR-029).
-- `tests/lib/settings/tabs.test.ts`: each section of `SECTIONS` sits in one tab, in the order of
+- `tests/lib/drafts/tabs.test.ts`: each section of `SECTIONS` sits in one tab, in the order of
   the page. Each tab has a label with English text. The groups match the request of the
   maintainer. If the answer has an unknown setting, `tabsOf` adds "Other settings" last, and
   otherwise not. `tabOf` of a setting on each tab, and of a key that no field holds. `tabMarks`
@@ -837,7 +837,7 @@ These are the words of the frame of the form. The words of each page, section an
   `viewer` saw no input and no "Review and save". No CSP violation showed, and the console held
   only the expected 422 and 503 answers.
 - The check of task 24 found that the review list showed an empty old value of `metrics_listen`
-  as an empty cell. It now says "Not set". `tests/lib/settings/form.test.ts` checks
+  as an empty cell. It now says "Not set". `tests/lib/drafts/form.test.ts` checks
   `reviewShape` of no value, an empty list, an empty text, a switch, a list and a text. Note:
   that function is now `valueShape` in `lib/drafts/values.ts`, and
   `tests/lib/drafts/values.test.ts` checks it.

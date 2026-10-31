@@ -23,14 +23,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { problemMessage, problemText } from "@/lib/feedback/problem-message"
-import {
-  type Check,
-  checkLines,
-  type CheckTone,
-  restartLine,
-  shownProblem,
-  waitsForRestart,
-} from "@/lib/settings/check"
+import { type Check, checkLines, type CheckTone, restartLine, shownProblem, waitsForRestart } from "@/lib/drafts/check"
 import type { Change } from "@/lib/drafts/draft"
 import type { SettingsFile } from "@/lib/drafts/fields"
 

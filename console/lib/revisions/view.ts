@@ -13,7 +13,7 @@ import type { Phrase } from "../phrase.ts"
 import { canWrite, type Role } from "../session/store.ts"
 import type { Pending } from "../drafts/draft.ts"
 import { pendingAfter } from "../drafts/key.ts"
-import { restartNotices, type Settled, stillStoredNotices } from "../settings/outcome.ts"
+import { restartNotices, type Settled, stillStoredNotices } from "../drafts/outcome.ts"
 
 export type StateWord = Phrase & { color: "pine" | "crimson" | "ochre" }
 

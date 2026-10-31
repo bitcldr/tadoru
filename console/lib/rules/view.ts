@@ -2,8 +2,8 @@
 // the words of an empty tab. The design is in docs/03-filter/04-rules.md.
 
 import type { Phrase } from "../phrase.ts"
-import type { ListSpec, ListsState } from "../settings/lists-draft.ts"
-import { draftOf } from "../settings/lists-draft.ts"
+import type { ListSpec, ListsState } from "../drafts/lists-draft.ts"
+import { draftOf } from "../drafts/lists-draft.ts"
 import { entryText, type RuleList } from "./entries.ts"
 
 // The three lists of blocking.toml that the page changes. The console never

@@ -13,8 +13,8 @@ import type { Problem } from "../api/problem.ts"
 import type { CheckedChange } from "../api/settings.ts"
 import type { Notice } from "../feedback/toast.ts"
 import { type Check, type CheckedState, checkOutcome } from "./check.ts"
-import { type Pending, revisionOf } from "../drafts/draft.ts"
-import { keyFor, pendingAfter, type Random } from "../drafts/key.ts"
+import { type Pending, revisionOf } from "./draft.ts"
+import { keyFor, pendingAfter, type Random } from "./key.ts"
 import {
   type Entry,
   type Keyed,
@@ -27,8 +27,8 @@ import {
 } from "./list-changes.ts"
 import { mergeNotice } from "./merge.ts"
 import { entryOfProblem } from "./problems.ts"
-import type { SaveOutcome } from "../drafts/save.ts"
-import { sameValue } from "../drafts/values.ts"
+import type { SaveOutcome } from "./save.ts"
+import { sameValue } from "./values.ts"
 
 // One list of the draft. `name` is its key in the file, such as `source`.
 // `nameOf` names an entry in the review. `moves` is false for a list that

@@ -214,7 +214,7 @@ answers 202, so `request` stays the same for every route.
 The DNS page and the This node page are one form, `SettingsForm` in
 `components/settings/form.tsx`, for `server.toml` or `node.toml`. `useSettingsForm(file)` in
 `hooks/use-settings-form.ts` reads the file, holds the draft, and runs the save. The rules are in
-`lib/settings/`, and the hook only wires them.
+`lib/drafts/` and `lib/settings/`, and the hook only wires them.
 
 - The fields come from a table in the console, `FIELDS` in `lib/drafts/fields.ts` (ADR-022).
   Each entry holds the key, the file, the section, the kind and the unit of a setting, and the
@@ -239,11 +239,11 @@ The DNS page and the This node page are one form, `SettingsForm` in
   keeps the pending save after `unknown`, `failed` or `aborted`. So a second save sends the same
   key, and the change never applies twice. A new key comes after `saved`, `refused`, `conflict`
   or an edit that changes the body.
-- `saveRequest` and `afterSave` in `lib/settings/outcome.ts` hold the state of the form before
+- `saveRequest` and `afterSave` in `lib/drafts/outcome.ts` hold the state of the form before
   and after a save (ADR-027): the pending save, the refusal and its field, the line of no answer,
   the read again and the toasts. A refusal names a field only of the file of the form.
 - After a 409 `stale-revision`, the form reads the file again. `mergeAfterConflict` in
-  `lib/settings/merge.ts` keeps each edit of another setting, and shows both values of a setting
+  `lib/drafts/merge.ts` keeps each edit of another setting, and shows both values of a setting
   that the other change also changed (ADR-016).
 - The History page uses `sendGuarded` for a rollback too, with the `tag` of the running row in
   `If-Match` (ADR-026, ADR-029). So a rollback has the same resends. It uses `keyFor` and

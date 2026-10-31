@@ -26,7 +26,7 @@ import {
   type Where,
 } from "@/lib/blocklists/sources"
 import type { Phrase } from "@/lib/phrase"
-import type { Entry } from "@/lib/settings/list-changes"
+import type { Entry } from "@/lib/drafts/list-changes"
 
 type SourceDialogProps = {
   // The source to edit, or none for a new one.

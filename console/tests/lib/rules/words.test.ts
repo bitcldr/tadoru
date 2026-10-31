@@ -9,7 +9,7 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { MODES, nameEntryOf, otherListLine, patternInputs, patternOf } from "../../../lib/rules/entries.ts"
 import { summaryOf } from "../../../lib/rules/summary.ts"
 import { emptyPhrase, RULE_LISTS, RULE_TABS, totalsOf } from "../../../lib/rules/view.ts"
-import { initialLists } from "../../../lib/settings/lists-draft.ts"
+import { initialLists } from "../../../lib/drafts/lists-draft.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/03-filter/04-rules.md"

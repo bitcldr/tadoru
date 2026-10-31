@@ -4,9 +4,9 @@
 // a conflict".
 
 import type { Notice } from "../feedback/toast.ts"
-import { editDraft, newDraft } from "../drafts/draft.ts"
-import { FIELDS } from "../drafts/fields.ts"
-import { type Input, sameValue } from "../drafts/values.ts"
+import { editDraft, newDraft } from "./draft.ts"
+import { FIELDS } from "./fields.ts"
+import { type Input, sameValue } from "./values.ts"
 
 // The new read, theirs, is the new base of the draft.
 export type Merged = {

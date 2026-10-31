@@ -51,9 +51,9 @@ import {
   closeCheck as closeRun,
   dropCheck,
   NO_CHECK,
-} from "@/lib/settings/check"
-import { afterRead, changeCount } from "@/lib/settings/form"
-import { afterSave, type Refusal, saveRequest } from "@/lib/settings/outcome"
+} from "@/lib/drafts/check"
+import { afterRead, changeCount } from "@/lib/drafts/form"
+import { afterSave, type Refusal, saveRequest } from "@/lib/drafts/outcome"
 import { NO_RULES, rulesOf, withRules } from "@/lib/drafts/rules"
 import { sendGuarded } from "@/lib/drafts/save"
 import type { Answer, Input } from "@/lib/drafts/values"
@@ -320,7 +320,7 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   // The save of the form (ADR-023). The key stays on the draft until the
   // outcome is known or the body changes: a save after no answer sends the
   // same key, so the change never applies twice. afterSave of
-  // lib/settings/outcome.ts holds the state after each outcome.
+  // lib/drafts/outcome.ts holds the state after each outcome.
   const save = useCallback(
     async (show: (revision: number) => ToastAction): Promise<void> => {
       const request = saveRequest(latest.current.draft, latest.current.conflicts)

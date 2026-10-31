@@ -5,7 +5,7 @@ import { editInDraft, fieldsInDraft, hiddenKeys, settleDraft, settleRead } from 
 import { conflictsAfterRead, pickValue } from "../../../lib/drafts/conflicts.ts"
 import { newDraft } from "../../../lib/drafts/draft.ts"
 import { fieldsOf } from "../../../lib/drafts/fields.ts"
-import { afterRead } from "../../../lib/settings/form.ts"
+import { afterRead } from "../../../lib/drafts/form.ts"
 import { rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import { readFixture } from "../../helpers.ts"
 
