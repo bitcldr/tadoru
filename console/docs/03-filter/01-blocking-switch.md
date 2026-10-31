@@ -95,24 +95,26 @@ The choices are data, in the order of the page map:
 
 - `BlockingProvider` in `contexts/blocking.tsx` sits in the dashboard layout, around the top bar
   and the page. So every page shares one copy of the state.
-- It reads `GET /api/blocking/state` with `usePolling`, every 15 seconds while the tab is visible
-  (ADR-020). It keeps a `Panel<Switch>`.
+- It watches the query `["blocking", "state"]` of `switchQuery` in `lib/blocking/state.ts`. The
+  query holds the `Switch`, and `usePolling` reads it again every 15 seconds while the tab is
+  visible (ADR-020, ADR-046). A failed read keeps the last `Switch` with its problem.
 - The poll has no pause and no `PollBar`. The top bar has no room for one. A paused switch also
   shows a stale state of a control that changes what the server blocks.
-- `useBlocking()` gives `{ current, problem, at, reading, readNow, change }`. `at` is the time of
-  the last answer of a read or a change. `change(choice)` sends
-  `setBlockingState`. If the change works, the provider takes `switchOf(answer, Date.now())` as the
-  new state, with no second read. `change` gives the `Result`, so the caller shows the toast.
-- A read that started before a change works drops its answer, because that answer is older. A
-  failed change does not count, so a read that runs while a change fails keeps its answer. The
-  rules of each read and each change are `takeRead`, `countChange` and `takeChange` in
-  `lib/blocking/state.ts`.
+- `useBlocking()` gives `{ current, problem, answeredAt, readNow, change }`. `answeredAt` is the
+  time of the last answer of a read or a change. `change(choice)` is the mutation of
+  `switchChange`, which sends `setBlockingState`. It first stops the read in flight. If the change
+  works, the query takes `switchOf(answer, Date.now())` as the new state, with no second read. If
+  it fails, the state stays and the switch reads again at once. `change` gives the `Result`, so the
+  caller shows the toast.
+- A read that ran while a change set the state drops its answer, because that answer can be older.
+  The query function notes the `dataUpdateCount` of the key when it starts, and `takeRead` keeps the
+  state of the change when the count moved. `07-server-state.md` gives the reason.
 - When a timed off ends, the switch calls `readNow`. So the state comes from the server, not from
   the clock of the browser alone.
 - `useNow(active)` in `hooks/use-now.ts` gives the time of the browser. It renders again each
   second while `active` is true. The switch and the health line of the overview use it, and only
   while a timed off runs. While no timed off runs, its time stops and can be old. So each of the
-  two takes the later of `useNow` and `at`, and a new timed off never shows from an old time.
+  two takes the later of `useNow` and `answeredAt`, and a new timed off never shows from an old time.
 
 ### The states of the switch
 
@@ -212,9 +214,11 @@ A text with a count also has a form for one, in the key that ends in `_one`, suc
   `countdownOf` of "4:32", "0:01" and "1:00:00", `endPhrase` inside
   `withZone("America/New_York", ...)`, the choices and their bodies, `changedPhrase` of each
   change, an off with 0 seconds left, and the countdown across a minute and an hour.
-- `tests/lib/blocking/state.test.ts`: a read that works, a failed read with and without a state, a
-  read that started before a change, a read during a failed change, and a change that works or
-  fails.
+- `tests/lib/blocking/state.test.ts`: `takeRead` of a read that works, of a failed read and of a
+  read that a change overtook. On a cache of queries: a change stops the read in flight, a read
+  held over the `PUT` changes nothing after it, a failed change keeps the state and reads again
+  with no poll, a failed read keeps the last `Switch` with its problem, a failed first read gives
+  no `Switch`, and a change that answers after the end of its session changes nothing.
 - `tests/features/overview/health.test.ts`: the problem of blocking with a `Switch` of `on`, with an
   off `Switch`, and without a `Switch`. `lineProblems` with the `Switch` of the provider, with
   none, at the end of a timed off, at the end of a timed off in `blocking_disabled`, and with a

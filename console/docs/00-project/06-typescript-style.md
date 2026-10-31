@@ -167,8 +167,8 @@ do not.
   is the data `navigation` in `lib/navigation.ts`, and `visibleNavigation` and `canOpen` apply the
   roles.
 - A context or a page keeps its rules in a pure file (`lib/` or `features/<feature>/`) too, and
-  only wires them. Examples: `takeRead`
-  and `takeChange` in `lib/blocking/state.ts` for `BlockingProvider`, `lineProblems` in
+  only wires them. Examples: `switchQuery`
+  and `switchChange` in `lib/blocking/state.ts` for `BlockingProvider`, `lineProblems` in
   `features/overview/health.ts` for the health line, and `afterPass` in `features/blocklists/view.ts` for
   the blocklists page.
 - A sequence of requests takes the request function as a parameter, so a test gives a stub.

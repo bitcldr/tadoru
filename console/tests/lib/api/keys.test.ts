@@ -43,6 +43,7 @@ const TABLE: [Change, Action[]][] = [
     { kind: "blocking-switch", state: { enabled: false } },
     [{ do: "set", key: ["blocking", "state"], data: { enabled: false } }],
   ],
+  [{ kind: "blocking-switch-failed" }, [invalidate(["blocking", "state"])]],
   [{ kind: "blocklists" }, [invalidate(["blocking", "sources"]), invalidate(["health"])]],
   [{ kind: "cache-flush" }, [reset(["cache"], false)]],
   [{ kind: "log-clear" }, [reset(["queries"], false), invalidate(["stats"], false)]],

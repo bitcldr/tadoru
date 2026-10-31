@@ -3,7 +3,7 @@ import { afterEach, test } from "node:test"
 
 import { readBlockingState, setBlockingState } from "../../../lib/api/blocking.ts"
 import * as session from "../../../lib/session/store.ts"
-import { type Call, heldFetch, json, stubFetch } from "../../helpers.ts"
+import { type Call, followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
 
@@ -38,11 +38,10 @@ test("readBlockingState gives an off with remaining_seconds", async () => {
 })
 
 test("readBlockingState passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readBlockingState(controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("setBlockingState of a timed off sends PUT { disabled: true, seconds } with the forgery token", async () => {

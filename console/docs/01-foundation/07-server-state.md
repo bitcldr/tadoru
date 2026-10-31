@@ -370,6 +370,7 @@ whether the key matches exactly or as a prefix:
 | Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, reset `["revisions", "list"]`                                                                           |
 | Rollback                                            | reset each infinite family, invalidate every other key except `["openapi"]` and `["session"]`                                                       |
 | Blocking switch                                     | set `["blocking", "state"]` from the answer                                                                                                         |
+| Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight                                                             |
 | Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`                                                                                 |
 | Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                            |
 | Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                           |
@@ -435,12 +436,18 @@ of pages.
   is still in flight cannot land over the merge. `tests/features/query-log/log.test.ts` checks that the older rows stay after a
   poll. This is the one place where a read goes around a query function. An infinite query cannot hold
   the overlap of one millisecond and the `skip` at both ends.
-- The blocking switch (ADR-020). Its query polls as above. The change is a mutation whose
-  `onMutate` awaits `cancelQueries(["blocking", "state"])`. Its answer sets the key. A read of the
-  poll that started before the last change drops its answer, as ADR-020.2 says. The hook keeps the
-  time of the start of the last change, and `takeRead` of `lib/blocking/state.ts` compares the
-  start of the read with it. `tests/lib/blocking/state.test.ts` holds a read over the `PUT`, lets the
-  `PUT` answer first, and checks that the late read changes nothing.
+- The blocking switch (ADR-020). Its query polls as above. The change is a mutation whose `onMutate`
+  awaits `cancelQueries(["blocking", "state"])`. Its answer sets the key. A read of the poll that
+  ran while a change set the key drops its answer, as ADR-020.2 says. "Before the change" there
+  means before the change answers, as `countChange` counted before the move. The plan was a time of
+  the start of the last change in the hook. A read that starts while the `PUT` runs comes after that
+  time, and its old answer can land after the `PUT`. So the query function of
+  `lib/blocking/state.ts` notes the `dataUpdateCount` of the key when it starts. A change that sets
+  the key moves the count, and `takeRead` then keeps the state of the change. A failed change sets
+  nothing, so no read drops its answer. It marks the key stale instead, so the read that `onMutate`
+  stopped is read again at once, and not only at the next poll. The query holds the `Switch`, with
+  the end of a timed off fixed at the time of its read. `tests/lib/blocking/state.test.ts` holds a
+  read over the `PUT`, lets the `PUT` answer first, and checks that the late read changes nothing.
 - The session (ADR-030). The read at start is `queryClient.query` of `["session"]`, with a
   deadline of 10 seconds. Version 5.105 marks `fetchQuery` as deprecated and names `query` in its
   place. Its answer fills the session store, as now. The query keeps only the kind of the state of
@@ -506,7 +513,7 @@ gives the new path of each file.
 - [x] Add the `QueryClient`, its defaults, `Register`, `lib/api/keys.ts` and `afterChange` with its
       test. Add the end of a session with its test, and move the session read, `ApiProvider` and
       the read step of `usePolling` onto queries. (about 400)
-- [ ] Move the blocking switch: its query, its mutation, the cancel and the test of a read held
+- [x] Move the blocking switch: its query, its mutation, the cancel and the test of a read held
       over the `PUT`. (about 200)
 - [ ] Move the overview and the cache, with their route functions and their tests. (about 380)
 - [ ] Move the query log: its first page, its poll plan, "Load older queries", and the test that
