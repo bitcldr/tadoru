@@ -7,6 +7,8 @@
 //! of a transfer belong to `zone`, and the stream over TCP to `pipeline` and `server`. No IO here,
 //! as in the rest of the crate (`docs/12-zone-replication/02-axfr.md`).
 
+#[cfg(any(test, fuzzing))]
+pub(crate) mod fuzzing;
 mod pack;
 mod read;
 
