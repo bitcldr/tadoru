@@ -1744,11 +1744,11 @@ impl ConfigManager {
         }
         *results_owed = self.owes_a_try();
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let next = self.next_set(command, current, now)?;
+        let mut next = self.next_set(command, current, now)?;
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
-        let judged = self.judge(command, revision, current, &next, now, Run::Dry)?;
+        let judged = self.judge(command, revision, current, &mut next, now, Run::Dry)?;
         self.check_judged(&judged)?;
         Ok(CheckedChange::Passed {
             revision: current,
@@ -2045,21 +2045,46 @@ impl ConfigManager {
         now: i64,
     ) -> Result<Flipped, CommandError> {
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let next = self.next_set(command, current, now)?;
-        // Between step 1 and step 2, what the set changes goes into the row of the command, so a
-        // refusal of the checks keeps it (`04-revision-history.md`). A dry run never comes here.
+        let mut next = self.next_set(command, current, now)?;
+        // What the set changes goes into the row of the command once, after the checks: the set
+        // as the serve gate left it, with each serial that it moved, or the set as the command
+        // asked for it where a check refuses it, so a refusal keeps it (`04-revision-history.md`,
+        // W9-001). A dry run never comes here.
         #[cfg(test)]
         crash_point(CrashBefore::Changes);
-        self.write_changes(command, current, &next.files);
+        let requested = self.changes_for(command, current, &next.files, &[]);
         #[cfg(test)]
         crash_point(CrashBefore::Judge);
+        let judged = self.judge(command, revision, current, &mut next, now, Run::Save);
         let Judged {
             snapshot,
             replay,
             marks,
             unmoved,
             gate,
-        } = self.judge(command, revision, current, &next, now, Run::Save)?;
+        } = match judged {
+            Ok(judged) => judged,
+            Err(error) => {
+                self.store_changes(&command.id, requested);
+                return Err(error);
+            }
+        };
+        let changes = match gate.moves.is_empty() {
+            true => requested,
+            false => {
+                let moved: Vec<PathBuf> = gate
+                    .moves
+                    .iter()
+                    .map(|moved| {
+                        Path::new(crate::zones::DIR)
+                            .join(&moved.zone)
+                            .join(crate::zones::RECORDS)
+                    })
+                    .collect();
+                self.changes_for(command, current, &next.files, &moved)
+            }
+        };
+        self.store_changes(&command.id, changes);
         let NextSet {
             files,
             deletions,
@@ -2101,6 +2126,9 @@ impl ConfigManager {
         // the command after a crash past the flip does not make them again. Review found them lost.
         for note in &serial_notes {
             note.log();
+        }
+        for line in &gate.lines {
+            line.log();
         }
         self.generations.activate(staged)?;
         #[cfg(test)]
@@ -2229,7 +2257,7 @@ impl ConfigManager {
         command: &Command,
         revision: u64,
         current: Option<u64>,
-        next: &NextSet,
+        next: &mut NextSet,
         now: i64,
         run: Run,
     ) -> Result<Judged, CommandError> {
@@ -2459,8 +2487,26 @@ impl ConfigManager {
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
         // The serve gate of the generation: each zone that it brings to serving with new content,
         // judged against the row of its apex, before anything is staged (ADR-194).
-        let gate =
-            self.judge_generation(&command.payload, (&mut snapshot, &replay), &unchanged, now)?;
+        let gate = self.judge_generation(
+            &command.payload,
+            (&mut snapshot, &replay),
+            (files, &unchanged),
+            now,
+        )?;
+        // Each text that it moved goes with the record, so the projection writes over the edit
+        // that the move replaced (`MoveRecord`).
+        marks.moves = gate.moves.clone();
+        // The witness says what a judged zone serves, and moves a zone that waits for it, so the
+        // warning of a serial that stays is for a zone that it neither judged nor holds a wait
+        // of (R-W9A-006).
+        let unmoved: Vec<_> = unmoved
+            .into_iter()
+            .filter(|(zone, ..)| {
+                !gate.judged.contains(zone)
+                    && !gate.waits.iter().any(|(waiting, _)| waiting == zone)
+                    && self.witness_wait_of(zone).is_none()
+            })
+            .collect();
         // The room of the set once each zone with updates is checkpointed, on the files and the
         // zones that this generation serves (ADR-096).
         let room = match run {
@@ -6250,6 +6296,7 @@ impl ConfigManager {
             zones: generation.journals.clone(),
             unmarked: generation.unmarked.clone(),
             thaws: generation.thaws.clone(),
+            moves: generation.moves.clone(),
         };
         let (snapshot, replay) =
             self.replay_for_generation(checked, &marks, &changed, Run::Save)?;
@@ -6398,9 +6445,9 @@ impl ConfigManager {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CrashBefore {
     Record,
-    /// Past the set of files, before what it changes is written into the row.
+    /// Past the set of files, before what it changes is read.
     Changes,
-    /// Past that write, before the checks of the set.
+    /// Past that read, before the checks of the set and the write of what it changes.
     Judge,
     /// Past the stage of the directory, before the row says `staged`.
     Mark,
@@ -7035,9 +7082,9 @@ mod tests {
             let _held = manager.hold_applying().unwrap();
             let current = manager.generations.current().unwrap();
             assert_eq!(current, Some(1));
-            let next = manager.next_set(&dry, current, 200).unwrap();
+            let mut next = manager.next_set(&dry, current, 200).unwrap();
             let judged = manager
-                .judge(&dry, 2, current, &next, 200, Run::Dry)
+                .judge(&dry, 2, current, &mut next, 200, Run::Dry)
                 .unwrap();
             manager.check_judged(&judged).unwrap();
             judged

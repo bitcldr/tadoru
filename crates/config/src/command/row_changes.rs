@@ -1,6 +1,7 @@
-//! What a save writes into the row of its command between its first two steps: the files that its
-//! set changes, and the settings of each (`docs/10-web-console/04-revision-history.md`, "What each
-//! revision changed").
+//! What a save writes into the row of its command once, after its checks: the files that its set
+//! changes, and the settings of each (`docs/10-web-console/04-revision-history.md`, "What each
+//! revision changed"). The set is the one that the checks leave, with each serial that the serve
+//! gate moved, or the set that the command asked for where a check refuses it (W9-001).
 //!
 //! A record for a reader, which the configuration does not depend on. So a failure here is logged
 //! and does not fail the command, and a dry run, which never reaches the write, records nothing.
@@ -13,17 +14,25 @@ use crate::changes::{Changes, Side, changes_between};
 use crate::generation::{FileEntry, FileSet, digest_of};
 
 impl ConfigManager {
-    /// Write down what the set `files` of `command`, made from revision `current`, changes, into
-    /// the row of the command. Between step 1 and step 2 of the save, so a refusal keeps it.
+    /// What the set `files` of `command`, made from revision `current`, changes, for the row of
+    /// the command. `moved` names each file that the serve gate rewrote beside the payload, so its
+    /// digest is read from `files` and not from the record of `current`. Nothing is written.
     ///
     /// A text past what the row holds ([`state::MAX_CHANGES_BYTES`]) is written again with the
     /// files alone, so the row still names each file. Names that TOML escapes many times over can
     /// make it so, though each is at most [`Changes::MAX_NAME_BYTES`].
-    pub(super) fn write_changes(&self, command: &Command, current: Option<u64>, files: &FileSet) {
-        let rewritten = rewritten_paths(&command.payload);
-        let Some(changes) = self.changes_of(current, files, rewritten.as_ref()) else {
-            return;
-        };
+    pub(super) fn changes_for(
+        &self,
+        command: &Command,
+        current: Option<u64>,
+        files: &FileSet,
+        moved: &[PathBuf],
+    ) -> Option<Changes> {
+        let mut rewritten = rewritten_paths(&command.payload);
+        if let Some(rewritten) = rewritten.as_mut() {
+            rewritten.extend(moved.iter().cloned());
+        }
+        let changes = self.changes_of(current, files, rewritten.as_ref())?;
         // Every save of the tests holds the digests that it takes from the record to the ones that
         // a hash of the whole set gives.
         #[cfg(test)]
@@ -34,7 +43,15 @@ impl ConfigManager {
                 "the digests of the record give what a hash of the whole set gives"
             );
         }
-        let id = &command.id;
+        Some(changes)
+    }
+
+    /// Write `changes`, what a save changes, into the row of its command `id`, once. A failure is
+    /// logged and does not fail the command: the row is a record for a reader.
+    pub(super) fn store_changes(&self, id: &tadoru_core::CommandId, changes: Option<Changes>) {
+        let Some(changes) = changes else {
+            return;
+        };
         let written = row_text(changes)
             .map_err(CommandError::Invalid)
             .and_then(|text| {
@@ -535,25 +552,23 @@ mod tests {
         manager.control.get(&id("c3")).unwrap().unwrap()
     }
 
-    /// A crash before the write leaves a row that says nothing. A crash after it, before the
-    /// checks or before the flip, leaves the row with what it changed, which the recovery keeps
-    /// whether it fails the row or finishes it.
+    /// The row takes what the set changes once, after its checks (W9-001). A crash before them
+    /// leaves a row that says nothing. A crash after them, before the flip, leaves the row with
+    /// what it changed, which the recovery keeps when it finishes it.
     #[test]
     fn a_crash_keeps_what_was_written_and_no_more() {
-        let before = after_a_crash(CrashBefore::Changes);
-        assert_eq!((before.state, before.changes), (CommandState::Failed, None));
-        for at in [CrashBefore::Judge, CrashBefore::Flip] {
+        for at in [CrashBefore::Changes, CrashBefore::Judge] {
+            let before = after_a_crash(at);
+            assert_eq!((before.state, before.changes), (CommandState::Failed, None));
+        }
+        for at in [CrashBefore::Rows, CrashBefore::Flip] {
             let row = after_a_crash(at);
             let changes = Changes::from_text(row.changes.as_deref().unwrap()).unwrap();
             assert_eq!(
                 file(&changes, "server.toml").settings,
                 settings(&["max_retries"])
             );
-            let finished = match at {
-                CrashBefore::Flip => CommandState::Activated,
-                _ => CommandState::Failed,
-            };
-            assert_eq!(row.state, finished, "{at:?}");
+            assert_eq!(row.state, CommandState::Activated, "{at:?}");
         }
     }
 }
