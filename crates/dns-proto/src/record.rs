@@ -127,6 +127,12 @@ impl<'a> Record<'a> {
         self.rdata.record_type()
     }
 
+    /// The octets that [`Record::write`] appends: the record with every name in full. Compression
+    /// can only make it shorter.
+    pub fn wire_len(&self) -> usize {
+        self.name.wire_len() + Self::FIXED_LEN + self.rdata.wire_len()
+    }
+
     /// Append the record, with every name written out in full.
     ///
     /// RDLENGTH is reserved and then backfilled from what the payload produced.

@@ -171,7 +171,7 @@ No crate is added, and no dependency rule changes.
 
 | Crate       | Gains                                                                                     |
 | ----------- | ----------------------------------------------------------------------------------------- |
-| `dns-proto` | `transfer`: `Pack`, the writer of one message, and `Reader`, the reader of a stream. `IpNet::covers` |
+| `dns-proto` | `transfer`: `Pack`, the writer of the messages of a transfer, and `Reader`, the reader of a stream. `Record::wire_len`, `is_ahead` and `IpNet::covers` |
 | `zone`      | `TransferRules`, `Zone::transfer_order`, `Zone::footprint`, `Zones::at_apex`, `Zones::children_at_cuts`, `Overrides::with_transfer` |
 | `config`    | `[[transfer.allow]]` in `[zones]` of `server.toml` and in `zone.toml`, with checks and warnings |
 | `pipeline`  | `DnsService::handle_stream`, `Streamed`, `Transfer`, the limits, the metrics               |
@@ -885,38 +885,54 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
 `01-serial-witness.md` done.
 
 - [x] Documents: ADR-190, ADR-192 and ADR-193 in the log.
-- [ ] `dns-proto`: `transfer::Pack`, the writer of one message.
+- [x] `dns-proto`: `RData::wire_len` and `Record::wire_len`, the length of a record with every
+      name in full, which bounds a record before a byte of it is copied.
+      - Test: the length of one payload of every type a zone holds, and of the DNSSEC and mail
+        types from their wire forms. The fuzz target `rdata_parse` checks it on every payload.
+- [ ] `dns-proto`: `transfer::Pack`, the writer of the messages of a transfer.
       - The header of the spec. The question and the OPT record go in the first message alone.
       - The aim of 16,000 octets, the room for the additional section, and `Oversized`.
       - Tests on hand-written octets: the bits of the header from every state of the query.
       - Tests: the case kept by compression, with `Www` and `www` in one message. No pointer inside
         the data of an unknown type.
-      - Tests: a record that fits no message, and a record alone in a large message.
-- [ ] `dns-proto`: `transfer::Reader`, `Mode`, `Step`, `Transferred`, `Limits` and `TransferError`
-      (ADR-196).
-      - Each check of the table, in the modes `Axfr` and `Ixfr`, the table of forms with the rules at
-        2^31, and the duplicates dropped by canonical form. `is_ahead` moves to `dns-proto`, and
-        `zone` re-exports it.
-      - The limits count what arrives, duplicates included: records, messages and the octets of
-        each whole message. `Empty`, and `finish` with `Unfinished`.
+      - Tests: a record that fits no message, at RDLENGTH 65,535 and 65,536, and a record alone in
+        a large message.
+- [ ] `dns-proto`: `transfer::Reader` in the mode `Axfr`, with `Step`, `Transferred::Whole`,
+      `Limits` and `TransferError` (ADR-196).
+      - Each check of the table, in its order. The limits count what arrives: records, messages and
+        the octets of each whole message. `Empty`, and `finish` with `Unfinished`.
       - Tests: each error with its control. A stream of three messages with a record set split
         across two. A stream of one record repeated, stopped by the limit. An empty second message.
-        A stream that ends early. A lone SOA at C, behind C and 2^31 from C, over TCP and over UDP.
-- [ ] `dns-proto`: the fuzz targets and the property test.
+        A stream that ends early. TC and AA do not matter.
+- [ ] `dns-proto`: the duplicates of a transfer, dropped by canonical form without the TTL. The
+      first copy stays, with the lowest TTL of its copies.
+      - Tests: a copy in another case, and two TTLs in each order.
+- [ ] `dns-proto`: the mode `Ixfr` of the reader, with `Transferred::Current` and `OverTcp`, and
+      `is_ahead` in `dns-proto` (ADR-196). `zone` re-exports it once `01-serial-witness.md` lands.
+      - The table of forms, with the rules at 2^31.
+      - Tests: a lone SOA at C, behind C, ahead of C and 2^31 from C, over TCP and over UDP. An SOA
+        of the apex as the second record. A whole zone at C.
+- [ ] `dns-proto`: the fuzz target `transfer_pack` and the property test.
       - `transfer_pack`: each message reads as a message, holds the records in their order, and
-        stays inside 65,535 octets. Its seeds are record sets that `cargo test -p dns-proto seeds`
-        writes.
-      - `transfer_read`: its input is a stream of framed messages and a mode. In a `Done`, the
-        target checks each rule of the table on its own. It checks the ID, the type of the question,
-        and the first and the closing SOA. It checks an empty authority section, nothing after the
-        end, no record twice, the form of an IXFR answer, and the limits. It feeds empty messages,
-        and ends streams early through `finish`. `cargo test -p dns-proto seeds` writes its seeds,
-        in each mode and form.
+        stays inside 65,535 octets. Each message is what `Message::write` writes for its parts.
+        Its seeds are record sets that `cargo test -p dns-proto seeds` writes, and `cargo test`
+        replays them through the target.
       - A property test with a seeded generator: random zones go through `Pack` and back through
         `Reader`. Its control is a broken writer that drops the last record, and that run must fail.
-      - A 60-second smoke run of each target. `01-wire-format-and-transports/08-fuzzing.md` lists
-        both targets. Zeus adds them to `AGENTS.md` outside the commit, because that file is not in
-        the tree.
+      - `01-wire-format-and-transports/08-fuzzing.md`, `ci.yml` and `nightly-fuzz.yml` list the
+        target. Zeus adds it to `AGENTS.md` outside the commit, because that file is not in the
+        tree.
+- [ ] `dns-proto`: the fuzz target `transfer_read`.
+      - Its input is a stream of whole frames and a mode. A model of its own predicts the outcome,
+        and in a `Done` the target checks each rule of the table on its own: the ID, the type of
+        the question, the first and the closing SOA, an empty authority section, nothing after the
+        end, no record twice, the form of an IXFR answer, and the limits. It feeds empty messages,
+        and ends streams early through `finish`. After a `Done`, a later frame of the same ID is a
+        trailing frame. `cargo test -p dns-proto seeds` writes its seeds, in each mode and form,
+        and `cargo test` replays them through the target.
+      - `08-fuzzing.md` and the two workflows list the target, and Zeus adds it to `AGENTS.md`.
+      - The 60-second smoke runs of both targets run in CI, because this machine has no
+        `cargo fuzz`.
 - [ ] `zone`: `TransferRule`, `TransferRules`, `Requester`, `Overrides::with_transfer` and
       `Overrides::transfer`, `Zone::transfer_order`, `Zones::at_apex` and `Zones::children_at_cuts`.
       - The eight callers of `Overrides::new` stay as they are.
