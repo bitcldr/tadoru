@@ -400,7 +400,7 @@ fn open_answers_with_the_error_of_the_file() {
     let dir = tempfile::tempdir().unwrap();
     broken(dir.path());
     match TelemetryStore::open(dir.path(), Retention::default()) {
-        Err(StoreError::Unopenable { .. }) => {}
+        Err(StoreError::NotADatabase { .. }) => {}
         Err(other) => panic!("another refusal: {other}"),
         Ok(_) => panic!("a file that is not a database opened"),
     }

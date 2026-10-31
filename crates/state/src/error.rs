@@ -9,6 +9,12 @@ pub enum StoreError {
     #[error("{path}: {problem}")]
     Unopenable { path: PathBuf, problem: String },
 
+    /// The file is not a database, or is damaged: SQLite answered `SQLITE_NOTADB` or
+    /// `SQLITE_CORRUPT`. A retry reads the same file, unlike a full disk or a lock, which is an
+    /// [`StoreError::Unopenable`]. A caller tells the two apart by the variant, not by the text.
+    #[error("{path}: {problem}")]
+    NotADatabase { path: PathBuf, problem: String },
+
     /// Another process holds the state root's lock.
     ///
     /// Its own variant, because a caller's advice depends on it. "Stop the server" is the
@@ -277,7 +283,22 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    pub(crate) fn unopenable(path: &Path, error: &impl std::fmt::Display) -> Self {
+    /// The refusal of an open, from the error that caused it. A SQLite error with the code
+    /// `NOTADB` or `CORRUPT` makes [`StoreError::NotADatabase`]. The error is looked at by its type
+    /// so that the many callers keep their call.
+    pub(crate) fn unopenable(path: &Path, error: &(impl std::fmt::Display + 'static)) -> Self {
+        let sqlite = (error as &dyn std::any::Any).downcast_ref::<rusqlite::Error>();
+        if let Some(rusqlite::Error::SqliteFailure(failure, _)) = sqlite
+            && matches!(
+                failure.code,
+                rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt
+            )
+        {
+            return Self::NotADatabase {
+                path: path.to_path_buf(),
+                problem: error.to_string(),
+            };
+        }
         Self::Unopenable {
             path: path.to_path_buf(),
             problem: error.to_string(),
@@ -322,5 +343,29 @@ fn moved_aside(moved: &[std::path::PathBuf]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failure(code: i32) -> rusqlite::Error {
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None)
+    }
+
+    /// `NOTADB` and `CORRUPT` are a file that cannot be read; a full disk and a lock are not.
+    /// Break: match on every `SqliteFailure`, and the full disk becomes `NotADatabase`.
+    #[test]
+    fn the_code_of_sqlite_tells_a_file_that_cannot_be_read_from_a_cause_that_passes() {
+        let path = Path::new("/state/telemetry.sqlite");
+        for code in [rusqlite::ffi::SQLITE_NOTADB, rusqlite::ffi::SQLITE_CORRUPT] {
+            let found = StoreError::unopenable(path, &failure(code));
+            assert!(matches!(found, StoreError::NotADatabase { .. }), "{code}");
+        }
+        for code in [rusqlite::ffi::SQLITE_FULL, rusqlite::ffi::SQLITE_BUSY] {
+            let found = StoreError::unopenable(path, &failure(code));
+            assert!(matches!(found, StoreError::Unopenable { .. }), "{code}");
+        }
     }
 }

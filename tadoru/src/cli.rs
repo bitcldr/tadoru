@@ -3295,24 +3295,54 @@ fn query_log_warning(state_root: &Path) -> Result<Option<String>, String> {
 
 /// What a restore says of a query log in the archive that did not open.
 ///
-/// A query log of an older build is upgraded at this open, and the upgrade of migration 10 copies
-/// the log once. The open runs on the staged copy, in the temporary directory of the restore, so
-/// the room it measures is the room there. Where there was no room for the copy, the file is at
-/// its old version and whole, and the restored server tries the upgrade again at its start. So
-/// that is not a file this build cannot read, and the note says what it is and where it measured
-/// (`10-web-console/06-query-log.md`).
+/// A query log of an older build is upgraded at this open. The open runs on the staged copy, in a
+/// temporary directory under `TMPDIR` that the restore removes, so the room it measures is the
+/// room there. A step that fails leaves the archive's file whole at the last step that committed
+/// (`10-web-console/06-query-log.md`). Five cases differ in what the operator does next:
+///
+/// - No room for a step that rewrites the log: the restored server needs the room on the state
+///   root at its start.
+/// - A step that did not finish: the restored server tries again at its start.
+/// - A step that found a schema that is not its own: a retry fails again, so the file is replaced.
+/// - A file this build cannot read: a newer schema, not a database, or damaged.
+/// - Any other failure of the open: it is said to be a failure of the open, not a verdict.
 fn query_log_note(error: &state::StoreError) -> String {
+    let staging = |path: &Path| path.parent().unwrap_or(path).display().to_string();
     match error {
-        state::StoreError::NoRoom { path, needed, free } => {
-            let staging = path.parent().unwrap_or(path).display();
-            format!(
-                "this archive's query log comes from an older build, and its upgrade copies it \
-                 once. The upgrade needs {needed} bytes free and had {free} in the staging \
-                 directory {staging}, so it did not run here. The restored server upgrades it at \
-                 its start, and needs that space free on the state root then. Until it does, it \
-                 records no queries"
-            )
-        }
+        state::StoreError::NoRoom { path, needed, free } => format!(
+            "this archive's query log comes from an older build, and its upgrade rewrites it. \
+             The upgrade needs {needed} bytes free and had {free} in the staging directory {}, \
+             a folder under TMPDIR that the restore removes, so it did not run here. The \
+             restored server upgrades it at its start, and needs that space free on the state \
+             root then. Until it does, it records no queries",
+            staging(path)
+        ),
+        state::StoreError::MigrationFailed {
+            path,
+            version,
+            schema: true,
+            ..
+        } => format!(
+            "the upgrade of this archive's query log to version {version} found a schema that is \
+             not the one its version names, in the staging directory {}: {error}. A new try \
+             fails the same way, so the restored server records no queries until you replace \
+             that file",
+            staging(path)
+        ),
+        state::StoreError::MigrationFailed { path, version, .. } => format!(
+            "the upgrade of this archive's query log did not finish in the staging directory {}, \
+             a folder under TMPDIR that the restore removes: {error}. The file is whole at the \
+             last step that committed, version {}. The restored server tries the upgrade again \
+             at its start, and records no queries until an upgrade succeeds",
+            staging(path),
+            version.saturating_sub(1)
+        ),
+        state::StoreError::Unopenable { path, .. } => format!(
+            "the open of this archive's query log failed in the staging directory {}, a folder \
+             under TMPDIR that the restore removes: {error}. The restored server tries to open \
+             it at its start, and records no queries until it does",
+            staging(path)
+        ),
         error => format!(
             "this archive's query log is not one this build can read, so the restored \
              server records no queries until that file is replaced: {error}"
@@ -7371,14 +7401,16 @@ fn open(roots: &Roots) -> Result<ConfigManager, String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    /// A query log that had no room for the copy of its upgrade is not called a file this build
-    /// cannot read: the note gives the room it needs and says the server upgrades it at its start.
-    /// Any other error keeps the note of a file this build cannot read. Break: drop the arm of
-    /// `NoRoom`, and its note says the file cannot be read.
+    /// The note tells three cases apart, and each names what is true. A log with no room for its
+    /// upgrade gives the room and the staging folder, and no "copies it once". A migration that
+    /// failed names the staging folder and the error, and says the restored server tries again.
+    /// A file this build cannot read keeps its note. Break: send `MigrationFailed` to the arm of
+    /// an unreadable file, and its note says the file is not one this build can read.
     #[test]
-    fn a_query_log_with_no_room_for_its_upgrade_is_not_called_unreadable() {
+    fn the_note_of_a_query_log_tells_the_three_failures_apart() {
+        let path = || std::path::PathBuf::from("/state/telemetry.sqlite");
         let short = super::query_log_note(&state::StoreError::NoRoom {
-            path: std::path::PathBuf::from("/state/telemetry.sqlite"),
+            path: path(),
             needed: 2_000,
             free: 1_000,
         });
@@ -7387,14 +7419,62 @@ mod tests {
             "{short}"
         );
         assert!(short.contains("upgrades it at its start"), "{short}");
+        assert!(!short.contains("copies it once"), "{short}");
         assert!(!short.contains("not one this build can read"), "{short}");
 
+        let failed = super::query_log_note(&state::StoreError::MigrationFailed {
+            path: path(),
+            version: 11,
+            problem: String::from("database or disk is full"),
+            schema: false,
+        });
+        assert!(
+            failed.contains("did not finish in the staging directory /state,"),
+            "{failed}"
+        );
+        assert!(
+            failed.contains("migration to version 11 failed"),
+            "{failed}"
+        );
+        assert!(failed.contains("database or disk is full"), "{failed}");
+        assert!(
+            failed.contains("tries the upgrade again at its start"),
+            "{failed}"
+        );
+        assert!(!failed.contains("not one this build can read"), "{failed}");
+
+        let schema = super::query_log_note(&state::StoreError::MigrationFailed {
+            path: path(),
+            version: 11,
+            problem: String::from("duplicate column name: client_group"),
+            schema: true,
+        });
+        assert!(schema.contains("not the one its version names"), "{schema}");
+        assert!(schema.contains("until you replace that file"), "{schema}");
+        assert!(!schema.contains("tries the upgrade again"), "{schema}");
+
+        let full = super::query_log_note(&state::StoreError::Unopenable {
+            path: path(),
+            problem: String::from("database or disk is full"),
+        });
+        assert!(
+            full.contains("the open of this archive's query log failed"),
+            "{full}"
+        );
+        assert!(!full.contains("not one this build can read"), "{full}");
+        let damaged = super::query_log_note(&state::StoreError::NotADatabase {
+            path: path(),
+            problem: String::from("file is not a database"),
+        });
+        assert!(damaged.contains("not one this build can read"), "{damaged}");
+
         let other = super::query_log_note(&state::StoreError::SchemaFromTheFuture {
-            path: std::path::PathBuf::from("/state/telemetry.sqlite"),
-            found: 11,
-            known: 10,
+            path: path(),
+            found: 12,
+            known: 11,
         });
         assert!(other.contains("not one this build can read"), "{other}");
+        assert!(!other.contains("staging directory"), "{other}");
     }
 
     /// The line names the clock only where the grace policy applies, and in the place the manual
