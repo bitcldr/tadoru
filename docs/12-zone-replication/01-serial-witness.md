@@ -1025,59 +1025,14 @@ the health report names with the way out.
 | `witness`, frozen     | A frozen zone behind its row                                | `tadoru zone thaw --serial-bump`                |
 | `witness`, owed       | The zone owes a result of a change of records (ADR-095, ADR-170) | It lifts as the result settles, through the serve gate |
 | `witness`, journal    | The journal does not take the transaction                   | The way out of the journal (ADR-079)             |
-| `witness`, rollback   | A rollback or a restore cannot move a serial. The text passes a bound, or the apex of the running revision differs. Or no served serial is ahead of the others, or the next serial is not ahead of each one (SWA-14) | A restart: the start judges the zone against its row, and moves its serial past it |
+| `witness`, rollback   | A rollback or a restore cannot move a serial. The text passes a bound, or the apex of the running revision differs. Or no served serial is ahead of the others, or the next serial is not ahead of each one (SWA-14) | A hand edit of the serial |
 
 A generation that is not a rollback or a restore is refused where its move cannot be made: a hand
 edit that `$INCLUDE` splits, or whose text with the moved serial passes a bound. The refusal names
 the serial to write. A rollback and a restore are the way out of a bad revision, so a serial never
-refuses them, as today. Their zone stops instead, until the process ends. The stop names a restart
-as its way out, as the maintainer chose on 2026-10-31: the start judges the zone against its row.
-A zone ahead of its row serves as it is. A zone that is not ahead of it moves past it by a
-`SerialMove`, so a static zone then holds a frame of a journal. A hand edit while the process runs
-lands, but the zone stays stopped until the restart. Where `$INCLUDE` splits the text, a rollback
-and a restore write the export with the moved serial, with a warning, as the rollback does today.
-
-### The rollback (decided on 2026-10-31)
-
-Where the process holds the witness, a rollback counts from the row of the apex that it puts back
-(`command/rollback.rs`). The row is read by that apex, never by the apex that the running revision
-serves under the id. Its W joins the served serials of `08-zone-defaults.md`: the live zone, the
-running files and the head of the marked journal. So a zone deleted since, and a zone whose journal
-a cut or a remake replaced, move past the row, and case B closes. The rollback moves the text to
-the serial after the served serial that is ahead of the others, and the serve gate then judges the
-moved zone `Ahead` and writes its row, so a zone moves once. A row can trail the live zone or the
-head, as before task 11 a journal writer writes no row. The serial after the one that is ahead of
-the others is then ahead of the row too. The serial put back stays at the served serial ahead of
-the others only with the records served there: where that serial is W, the digest of the row and
-its version say so. A row of an older version, or with no digest, moves it once. The serial after
-another one is the next of the scheme where it lies inside the bound from the first serial of the
-row, and else that serial plus 1, as a move past a row takes it.
-
-The restart covers a stopped zone only where the row covers every serial that the zone served.
-Before task 11 a journal writer writes no row, so the head of a dynamic zone can lie ahead of its
-row, and the start, which judges the files against the row alone, does not see that head. Task 11
-closes this: once every journal writer writes the row before its append, the row covers the head.
-
-The four cases that kept the serial with a warning stop the zone instead: no served serial ahead of
-the others, a next serial that is not ahead of each one, an apex in the running revision other than
-the apex put back (the maintainer chose the stop on 2026-10-31), and a text that cannot take the
-serial inside the bounds. The gate holds such a zone stopped and does not judge it, so its text
-keeps the serial put back and no row is written. The order of the stops is fixed, and the first
-that applies wins:
-
-1. A stop of the process, such as a stop of the replay of the start.
-2. A stop of the row: past the bound, fenced, or no row in a lost history, or the seed of a first
-   start owed. It keeps its own way out. The text of such a zone still moves past the serials that
-   it served, by the rule of phase 09 with no row, so the way out of the stop never serves the
-   serial put back behind them.
-3. A stop of the rollback. It comes before a wait of the zone, which can end inside the process,
-   and before a zone that keeps its row.
-4. The judgment of the gate.
-
-A stop of one zone refuses nothing: the rollback lands, and every other zone moves or serves. Where
-the process holds no witness, as the command line with the server stopped, the four cases keep the
-serial with the warning of phase 09, and the next start judges each zone against its row before it
-serves.
+refuses them, as today. Their zone stops instead, and the log says how to move the serial by hand.
+Where `$INCLUDE` splits the text, a rollback and a restore write the export with the moved serial,
+with a warning, as the rollback does today.
 
 ### A hand edit that keeps the serial (decided on 2026-10-28)
 
@@ -1972,7 +1927,7 @@ sees. Its line says so with "(ADR-194)".
         (R-W102-003).
       - Tests: the serials by hand, F = 0 with H = W = 2^31 - 1 exhausted, F = H + 100 with
         W = H + 2^31 - 1 out of reach, and a property test over a seeded sample.
-- [ ] 10b. `config`: a rollback counts from the row of the apex that it puts back (ADR-304).
+- [x] 10b. `config`: a rollback counts from the row of the apex that it puts back (ADR-304).
       - With the witness held, the served serials are those of the apex put back, across every zone
         id: each live zone at that apex, the running files of each zone whose running `zone.toml`
         names it, and the marked head of each (W10-001). The row joins them. Where the row is ahead
@@ -1982,6 +1937,21 @@ sees. Its line says so with "(ADR-194)".
         counts from its row, and from a zone of another id that serves it now (zone A moves from X
         to Y, zone B serves X and takes an update, the rollback puts A back at X). With no witness,
         phase 09 as before.
+      - What it built. `ConfigManager::witness_row_serials` gives F and W of the row of an apex, a
+        row past the bound included, or says that the process holds no witness. `rollback.rs`
+        collects what the apex serves (`AtApex`): each zone of the live snapshot at it, a stopped
+        one with the SOA of its files, and the files and the marked head of each zone of the
+        running revision whose `zone.toml` names it (`running_apexes`). `step_with_row` keeps the
+        serial where the row is ahead of each served serial, or equal, and else runs the step of
+        phase 09 over them and the row. Its next serial falls back to the serial after the last one
+        where the scheme passes the bound from F (`next_inside`). With no witness, the rollback is
+        the one of phase 09, the warning of another apex included. An update of a zone deleted
+        since, of any id, stays out until task 11, which writes its row, so case B of
+        `08-zone-defaults.md` closes there (R-W10-001, R-W10A-001). The review added the head of
+        the journal that the zone put back kept after its delete, and the short check took it out
+        again: that journal proves the id of the zone, not which zone of that id wrote it, so its
+        head can belong to another apex (R-W102-001). The test of a kept journal holds that limit:
+        with the row behind the update, the rollback serves the serial that it puts back.
 - [ ] 10c. `config`: a rollback that cannot choose a serial stops its zone.
       - No serial ahead of the others, a next serial not ahead of each, and a text that cannot take
         the serial stop the zone until the process ends, with a reason that names the restart. A
@@ -2014,6 +1984,12 @@ sees. Its line says so with "(ADR-194)".
         through the seam, refuses the change before the append: the update gets SERVFAIL, the change
         gets `503`, and the reason names the witness. An update that sends a serial behind the row
         gets the next serial.
+      - Test (R-W10-001): zone B serves an apex and takes an update, B is deleted, and a rollback
+        puts back zone A at that apex. A serves past the serial of B's update, which the row now
+        holds. The same with one zone: A takes an update, A is deleted, and the rollback puts A
+        back. The test of a kept journal in `witness/tests/rollbacks.rs` then serves 3 with no row
+        written by hand (R-W102-001). Case B of `08-zone-defaults.md` closes with these tests, but
+        for the zones of a restore, which are task 17.
       - After an owed wake, a move that makes a missing journal again (ADR-079) then stops its zone
         with "the journal ... is lost or differs". The owed path leaves the head naming the journal
         that a cut left, and the journal made again has a new id. Where no result is owed, there is
@@ -2049,16 +2025,8 @@ sees. Its line says so with "(ADR-194)".
         taken.
       - Tests: on a frozen zone and on a `freeze-uncertain` zone with head H, a `raise` to H plus
         2^31 and to H plus 2^31 plus 1 are refused and name the thaw, and a `raise` to H plus 2^31 -
-        3 is taken. An `accept` there writes H, and one over a W 2^31 - 2 or more past H is refused.
+        2 is taken. An `accept` there writes H, and one over a W 2^31 - 1 or more past H is refused.
         No refusal of the bound from H names `reset`.
-      - The limit from H leaves room for one fault (R2 of the plan of task 10, decided on 2026-10-31, which changes
-        SWE-003). On a zone that is frozen or `freeze-uncertain` with head H, `raise` and `accept` keep W less than
-        2^31 - 2 ahead of H, and `settle-freeze --frozen-at` and the restore preflight refuse at the same limit. So a
-        bumped thaw to W plus 1 that fails after the commit of its row still leaves a frame for the next bump. A new
-        ADR amends SWE-003.
-      - Tests: a `raise` to H plus 2^31 - 2 is refused and names the thaw, and a `raise` to H plus 2^31 - 3 is taken.
-        A bump of that zone whose write of the row fails after its commit leaves the row at H plus 2^31 - 2, and the
-        next bump thaws in one frame to H plus 2^31 - 1.
       - The whole-zone time (ADR-195): each command writes the quarantine rows and prints `until`,
         and `list` shows `max_expire` and `until`. `accept` and `raise` take
         `--max-expire <seconds>` after a lost witness, with its default and its refusal. The intent
@@ -2149,11 +2117,6 @@ sees. Its line says so with "(ADR-194)".
         `manual/observability.md`, and `manual/api.md` generated again.
       - Tests: each line and each metric for one move and one stop, and the fields of the API. The
         manual tests pass.
-      - Needs task 10. The rollback paragraph and the thaw paragraph of `manual/cli.md` (a rollback that stops a
-        zone with a restart as its way out, and `--serial-bump` past the row), the refusals of a thaw and the stop
-        of a rollback in `manual/troubleshooting.md`, the thaw in `manual/zones.md`, the 422 text of `POST
-        /api/zones/{id}/thaw` and of `ThawAsked` in `crates/api/src/zone_freeze.rs`, the help of `--serial-bump` in
-        `tadoru/src/cli.rs`, and `manual/api.md` generated again.
 - [ ] 20. Benchmarks of the cost.
       - The update path at the 50th and the 99th percentile and its rate, with and without the sync
         of the witness, on an SSD and on an SD card where one is at hand.

@@ -19,23 +19,25 @@
 //! does not read, so a serial never refuses one: what does not read gives no serial, and where
 //! nothing reads, the serial put back stays.
 //!
-//! Where the process holds the serial witness (ADR-194 Decision 7, task 10 of
-//! `12-zone-replication/01-serial-witness.md`), the serial of the row of the apex put back joins the
-//! served serials. So a zone that the running revision does not hold, such as one deleted since,
-//! and a zone whose journal a cut or a remake replaced, count from the row: case B closes. The four
-//! cases that kept a serial with a warning stop the zone instead, until the process ends: no serial
-//! ahead of every served one, a next serial that is not ahead of each, an apex that changed under
-//! the id, and a text that cannot take the serial. The serve gate of the generation judges every
-//! other zone against its row. A zone whose row stops it keeps that stop.
+//! Where the process holds no serial witness, as a command of the command line with the server
+//! stopped, some cases need what nothing here holds, and the serial put back stays: a zone that the
+//! running revision does not hold, such as one deleted since, and a zone whose apex changed under
+//! its id, with a warning. The next start judges each zone against the witness.
 //!
-//! Where the process holds no witness, as the command line with the server stopped, those cases
-//! keep the serial put back, with a warning, and the next start judges each zone against its row.
+//! Where the process holds the witness, the rollback counts from the row of the apex that it puts
+//! back (ADR-194 Decision 7, ADR-304). The served serials are then those of that apex, whatever
+//! the id of the zone that serves it now (W10-001), and the row is one of them. Where the row is
+//! ahead of each, or equal, it speaks for every serial that the apex served: the serial put back
+//! stays, and the serve gate of the generation moves it past the row, once. Where a served serial
+//! is ahead of the row, as the serial of an update before the journal writers count from the row
+//! (task 11), the rollback counts past them all. An update of a zone deleted since served a serial
+//! that nothing here holds until task 11 writes its row: the journal that such a zone kept names
+//! its id alone, not which zone of that id wrote it, so it does not count (R-W102-001).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::ConfigManager;
-use super::witness::{PutBackRow, STOP_WAITS, reason_word, restart_way_out};
 use crate::generation::{ConfigGeneration, FileSet};
 use crate::zones::Rewritten;
 
@@ -63,26 +65,6 @@ pub(super) enum SerialNote {
         serial: u32,
         next: u32,
     },
-    /// The serial moved from `from` to `to` past the serial `witness` of the row of the apex, for
-    /// the reason of the judgment of the zone put back against that row.
-    PastRow {
-        zone: zone::ZoneId,
-        apex: String,
-        from: u32,
-        to: u32,
-        witness: u32,
-        reason: zone::MoveReason,
-    },
-}
-
-/// What a rollback does with the serials of the zones that it puts back.
-#[derive(Debug, Default)]
-pub(super) struct PutBackSerials {
-    /// What to log of the serials, once the generation is active.
-    pub(super) notes: Vec<SerialNote>,
-    /// Each zone that the rollback stops until the process ends, with the reason, where the
-    /// process holds the witness. The serve gate does not judge these.
-    pub(super) stops: Vec<(zone::ZoneId, String)>,
 }
 
 impl SerialNote {
@@ -123,22 +105,6 @@ impl SerialNote {
                  into its records.zone, so a secondary can keep the zone it has. Raise the serial \
                  in the SOA record"
             ),
-            Self::PastRow {
-                zone,
-                apex,
-                from,
-                to,
-                witness,
-                reason,
-            } => tracing::warn!(
-                zone = %zone,
-                apex = %apex,
-                from,
-                to,
-                witness,
-                reason = reason_word(*reason),
-                "moved the serial of a zone past the serial it served"
-            ),
         }
     }
 }
@@ -146,17 +112,17 @@ impl SerialNote {
 impl ConfigManager {
     /// `files`, the file set of the revision that a rollback puts back over the running revision
     /// `current`, with the serial of each zone moved forward from the serials that it serves now,
-    /// by its scheme, at the time `now`, and what to log and to stop of the serials.
+    /// by its scheme, at the time `now`, and what to log of the serials.
     pub(super) fn rollback_serials(
         &self,
         mut files: FileSet,
         current: Option<u64>,
         now: i64,
-    ) -> (FileSet, PutBackSerials) {
+    ) -> (FileSet, Vec<SerialNote>) {
         let root = &self.roots.config.path;
         // A set whose `server.toml` does not read is the check of the set's to refuse.
         let (Some(running), Some(defaults)) = (current, scheme_of(root, &files)) else {
-            return (files, PutBackSerials::default());
+            return (files, Vec::new());
         };
         let record = self.recorded_generation(running).ok().flatten();
         let snapshot = self.live.as_ref().map(|live| live.snapshot());
@@ -172,9 +138,12 @@ impl ConfigManager {
                 _ => None,
             })
             .collect();
-        let mut put_back = PutBackSerials::default();
+        let mut notes = Vec::new();
         let mut moved = Vec::new();
         let mut bounds = Bounds::of(&files);
+        // The apex of each zone of the running revision, read once where the process holds the
+        // witness.
+        let mut running_apexes: Option<Vec<(zone::ZoneId, dns_proto::Name<'static>)>> = None;
         for id in ids {
             // A zone that does not read, and a stub, are the check of the set's to refuse.
             let Ok(parts) = crate::zones::parts_in_set(root, &files, &id) else {
@@ -183,148 +152,101 @@ impl ConfigManager {
             let Ok(target) = crate::zones::one(root, &id, &parts) else {
                 continue;
             };
-            // The row of the apex put back. A zone whose row stops it keeps that stop, which the
-            // gate does not judge past (WR-P08). Its text still moves past the serials that it
-            // served, with the notes of phase 09, so the way out of the stop of its row never
-            // serves the serial put back behind them (WR-A01).
-            let (held, row) = match self.put_back_row(&target) {
-                PutBackRow::Stopped | PutBackRow::Untracked => (false, None),
-                PutBackRow::NoRow => (true, None),
-                PutBackRow::Row(row) => (true, Some(row)),
-            };
-            let witness = row.as_ref().map(|row| row.serial);
-            let mut stop = |case: String| {
-                put_back.stops.push((
-                    id.clone(),
-                    format!(
-                        "{STOP_WAITS}: {case}, so the zone serves nothing until the server \
-                         restarts. {}",
-                        restart_way_out(witness)
-                    ),
-                ));
-            };
-            let apex = record
-                .as_ref()
-                .and_then(|record| self.running_apex(record, &id));
-            // A journal of a zone whose apex does not read is of no known zone.
-            let head = match apex {
-                Some(Apex::Unread) => None,
-                _ => record
-                    .as_ref()
-                    .and_then(|record| self.marked_head(record, &id)),
-            };
-            let served = Served {
-                live: snapshot.as_ref().and_then(|snapshot| {
-                    snapshot
-                        .zones
-                        .iter()
-                        .find(|zone| zone.id() == &id && zone.origin() == zone::Origin::Operator)
-                }),
-                files: record
-                    .as_ref()
-                    .and_then(|record| self.running_zone(record, &id)),
-                apex,
-                head,
-                witness,
-            };
-            let (restored, serials) = (target.soa().serial, served.serials());
-            if let Some(other) = served.other_apex(target.apex()) {
-                match held {
-                    true => stop(format!(
-                        "the rollback puts zone {id} back at {}, and the running revision \
-                         serves it at {other}, so the serials that it served there do not count \
-                         for {}",
-                        target.apex(),
-                        target.apex()
-                    )),
-                    false => put_back.notes.push(SerialNote::OtherApex {
-                        zone: id,
-                        serial: restored,
-                    }),
-                }
-                continue;
-            }
+            let restored = target.soa().serial;
             let scheme = target.overrides().serial().unwrap_or(defaults);
-            // The serial put back stays at the served serial ahead of the others only with the
-            // records served there. Where that serial is the one of the row, the digest of the
-            // row says (R2.2.1 of the plan of task 10).
-            let same = || match &row {
-                Some(row) if row.serial == restored => {
-                    row.digest == Some(target.digest().octets())
-                        && row.digest_version == zone::ContentDigest::VERSION
+            // With the serial witness, the rollback counts from the row of the apex that it puts
+            // back, and from what every zone serves at that apex now, whatever its id (ADR-304,
+            // W10-001). With none, from what this zone serves now (case A of phase 09).
+            let (serials, decided) = match self.witness_row_serials(target.apex()) {
+                Some(row) => {
+                    let running = running_apexes.get_or_insert_with(|| {
+                        record
+                            .as_ref()
+                            .map(|record| self.running_apexes(record))
+                            .unwrap_or_default()
+                    });
+                    let at_apex = AtApex::of(
+                        self,
+                        record.as_ref(),
+                        snapshot.as_ref().map(|snapshot| &snapshot.zones),
+                        running,
+                        target.apex(),
+                    );
+                    let serials = at_apex.serials();
+                    let same = || {
+                        at_apex
+                            .records_at(restored)
+                            .is_some_and(|zone| crate::zones::same_records(&target, zone))
+                    };
+                    let next = |last: u32| next_inside(scheme.next(last, at), last, row);
+                    let decided =
+                        step_with_row(restored, &serials, row.map(|(_, last)| last), same, next);
+                    (serials, decided)
                 }
-                _ => served
-                    .records()
-                    .is_some_and(|zone| crate::zones::same_records(&target, zone)),
-            };
-            // The serial after `last` by the scheme, where it lies inside the bound from the first
-            // serial of the row, and else `last` plus 1, as a move past a row takes it
-            // (`Witnessed::move_past`, WR-A02).
-            let next = |last: u32| {
-                let next = scheme.next(last, at);
-                match &row {
-                    Some(row) if !zone::is_inside_bound(next, row.first) => last.wrapping_add(1),
-                    _ => next,
+                None => {
+                    let apex = record
+                        .as_ref()
+                        .and_then(|record| self.running_apex(record, &id));
+                    // A journal of a zone whose apex does not read is of no known zone.
+                    let head = match apex {
+                        Some(Apex::Unread) => None,
+                        _ => record
+                            .as_ref()
+                            .and_then(|record| self.marked_head(record, &id)),
+                    };
+                    let served = Served {
+                        live: snapshot.as_ref().and_then(|snapshot| {
+                            snapshot.zones.iter().find(|zone| {
+                                zone.id() == &id && zone.origin() == zone::Origin::Operator
+                            })
+                        }),
+                        files: record
+                            .as_ref()
+                            .and_then(|record| self.running_zone(record, &id)),
+                        apex,
+                        head,
+                    };
+                    if !served.at(target.apex()) {
+                        notes.push(SerialNote::OtherApex {
+                            zone: id,
+                            serial: restored,
+                        });
+                        continue;
+                    }
+                    let serials = served.serials();
+                    let same = || {
+                        served
+                            .records()
+                            .is_some_and(|zone| crate::zones::same_records(&target, zone))
+                    };
+                    let decided = step(restored, &serials, same, |last| scheme.next(last, at));
+                    (serials, decided)
                 }
             };
-            match step(restored, &serials, same, next) {
+            match decided {
                 Step::Keep => {}
-                Step::NoOrder => match held {
-                    true => stop(format!(
-                        "the rollback puts zone {id} back at serial {restored}, and no serial is \
-                         ahead of every serial that it served ({}) by RFC 1982",
-                        listed(&serials)
-                    )),
-                    false => put_back.notes.push(SerialNote::NoOrder {
-                        zone: id,
-                        serial: restored,
-                        served: serials,
-                    }),
-                },
+                Step::NoOrder => notes.push(SerialNote::NoOrder {
+                    zone: id,
+                    serial: restored,
+                    served: serials,
+                }),
                 Step::Move(next) => match moved_text(root, &id, &parts, next).filter(|moved| {
                     let (Rewritten::Kept(text) | Rewritten::Whole(text)) = moved;
                     bounds.take(&records_of(&id), text, &files)
                 }) {
-                    Some(text) => {
-                        // The move crosses the row where the serial put back is not ahead of
-                        // it, and the row is a good row of the apex here, so its reason is the
-                        // order of the two serials (WR-C01).
-                        if let Some(row) = &row
-                            && !zone::is_ahead(restored, row.serial)
-                        {
-                            put_back.notes.push(SerialNote::PastRow {
-                                zone: id.clone(),
-                                apex: target.apex().to_string(),
-                                from: restored,
-                                to: next,
-                                witness: row.serial,
-                                reason: reason_past(restored, row),
-                            });
-                        }
-                        let text = match text {
-                            Rewritten::Kept(text) => text,
-                            Rewritten::Whole(text) => {
-                                put_back.notes.push(SerialNote::Whole {
-                                    zone: id.clone(),
-                                    serial: next,
-                                });
-                                text
-                            }
-                        };
+                    Some(Rewritten::Kept(text)) => moved.push((id, text)),
+                    Some(Rewritten::Whole(text)) => {
+                        notes.push(SerialNote::Whole {
+                            zone: id.clone(),
+                            serial: next,
+                        });
                         moved.push((id, text));
                     }
-                    None => match held {
-                        true => stop(format!(
-                            "the rollback cannot write serial {next} into the records.zone of \
-                             zone {id}: neither its text nor the export of the zone takes it \
-                             inside the bounds of one file and of the whole configuration"
-                        )),
-                        false => put_back.notes.push(SerialNote::Unwritten {
-                            zone: id,
-                            serial: restored,
-                            next,
-                        }),
-                    },
+                    None => notes.push(SerialNote::Unwritten {
+                        zone: id,
+                        serial: restored,
+                        next,
+                    }),
                 },
             }
         }
@@ -333,7 +255,7 @@ impl ConfigManager {
             let scope = super::scope_of(&path);
             files.insert(path, (text.into_bytes(), scope));
         }
-        (files, put_back)
+        (files, notes)
     }
 
     /// Zone `id` at the files of the running revision that `record` holds, each file read as the
@@ -362,6 +284,30 @@ impl ConfigManager {
             .and_then(|text| toml::from_str::<crate::raw::Zone>(&text).ok())
             .and_then(|raw| crate::zones::validate_meta(&raw, &meta).ok());
         Some(read.map_or(Apex::Unread, |meta| Apex::Read(meta.apex().clone())))
+    }
+
+    /// The apex of each zone of the running revision that `record` holds, from its `zone.toml`
+    /// alone, read against the record. A zone whose `zone.toml` does not read has no known apex.
+    fn running_apexes(
+        &self,
+        record: &ConfigGeneration,
+    ) -> Vec<(zone::ZoneId, dns_proto::Name<'static>)> {
+        record
+            .manifest
+            .iter()
+            .filter_map(|entry| match crate::zones::placement_of(&entry.path) {
+                Ok(crate::zones::Placement::Part(id, _))
+                    if entry.path.file_name() == Some(std::ffi::OsStr::new(crate::zones::META)) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            })
+            .filter_map(|id| match self.running_apex(record, &id) {
+                Some(Apex::Read(apex)) => Some((id, apex)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The serial after the last whole transaction of the journal of zone `id`, where `record`,
@@ -401,8 +347,6 @@ struct Served<'a> {
     apex: Option<Apex>,
     /// The serial after the last whole transaction of the journal that the running revision marks.
     head: Option<u32>,
-    /// The serial of the row of the apex put back, where the process holds the witness.
-    witness: Option<u32>,
 }
 
 impl Served<'_> {
@@ -413,16 +357,13 @@ impl Served<'_> {
             .chain(self.files.as_ref())
             .map(|zone| zone.soa().serial)
             .chain(self.head)
-            .chain(self.witness)
             .collect()
     }
 
-    /// The first apex of the live zone, the zone at the files and the `zone.toml` of the running
-    /// revision, where they read, that is not `apex`, or `None` where they are all at `apex`. The
-    /// journal that the running revision marks is the journal of its zone, so it has that apex,
-    /// and it counts only where that apex reads. The row of the apex put back is keyed by that
-    /// apex, so it never counts here.
-    fn other_apex(&self, apex: &dns_proto::Name<'_>) -> Option<String> {
+    /// Whether the live zone, the zone at the files and the `zone.toml` of the running revision,
+    /// where they read, are at `apex`. The journal that the running revision marks is the journal
+    /// of its zone, so it has that apex, and it counts only where that apex reads.
+    fn at(&self, apex: &dns_proto::Name<'_>) -> bool {
         let meta = match &self.apex {
             Some(Apex::Read(name)) => Some(name),
             _ => None,
@@ -432,8 +373,7 @@ impl Served<'_> {
             .chain(self.files.as_ref())
             .map(zone::Zone::apex)
             .chain(meta)
-            .find(|one| *one != apex)
-            .map(ToString::to_string)
+            .all(|one| one == apex)
     }
 
     /// The records that the zone serves now: those of the live snapshot where it answers, and else
@@ -450,37 +390,87 @@ impl Served<'_> {
     }
 }
 
+/// What every zone serves now at one apex, whatever its id: each zone of the live snapshot at
+/// the apex, a stopped one with the SOA of its files, and each zone of the running revision whose
+/// `zone.toml` names the apex, at its files, with the serial after the last whole transaction of
+/// its marked journal (W10-001). A rollback that puts an apex back counts past each of them.
+struct AtApex<'a> {
+    live: Vec<&'a zone::Zone>,
+    /// The zone at the files of the running revision, where they read, and the serial of its
+    /// marked journal.
+    running: Vec<(Option<zone::Zone>, Option<u32>)>,
+}
+
+impl<'a> AtApex<'a> {
+    fn of(
+        manager: &ConfigManager,
+        record: Option<&ConfigGeneration>,
+        live: Option<&'a std::sync::Arc<zone::Zones>>,
+        running: &[(zone::ZoneId, dns_proto::Name<'static>)],
+        apex: &dns_proto::Name<'_>,
+    ) -> Self {
+        let live = live
+            .map(|zones| {
+                zones
+                    .iter()
+                    .filter(|zone| zone.origin() == zone::Origin::Operator && zone.apex() == apex)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let running = record
+            .map(|record| {
+                running
+                    .iter()
+                    .filter(|(_, at)| at == apex)
+                    .map(|(id, _)| {
+                        let files = manager
+                            .running_zone(record, id)
+                            .filter(|zone| zone.apex() == apex);
+                        (files, manager.marked_head(record, id))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { live, running }
+    }
+
+    /// Each serial that a secondary of the apex can hold now.
+    fn serials(&self) -> Vec<u32> {
+        self.live
+            .iter()
+            .map(|zone| zone.soa().serial)
+            .chain(self.running.iter().flat_map(|(files, head)| {
+                files
+                    .as_ref()
+                    .map(|zone| zone.soa().serial)
+                    .into_iter()
+                    .chain(*head)
+            }))
+            .collect()
+    }
+
+    /// The records that the apex serves now at `serial`: a live zone that answers at it, and else
+    /// a zone at its files at it, where no transaction of its journal moved past them.
+    fn records_at(&self, serial: u32) -> Option<&zone::Zone> {
+        self.live
+            .iter()
+            .copied()
+            .find(|zone| zone.stopped().is_none() && zone.soa().serial == serial)
+            .or_else(|| {
+                self.running.iter().find_map(|(files, head)| {
+                    files.as_ref().filter(|zone| {
+                        zone.soa().serial == serial && head.is_none_or(|head| head == serial)
+                    })
+                })
+            })
+    }
+}
+
 /// The apex in the `zone.toml` of a zone of the running revision.
 enum Apex {
     Read(dns_proto::Name<'static>),
     /// The file does not read against its record, or holds no apex that reads.
     Unread,
-}
-
-/// Why the serial `restored` moves past the good row `row` of its apex, where it is not ahead of
-/// it: the reasons of `Witnessed::judge`, whatever room the row has left. At the serial of the row
-/// the records differ, or the row holds an older version of the digest, since the same digest
-/// keeps the serial.
-fn reason_past(restored: u32, row: &state::WitnessRow) -> zone::MoveReason {
-    if restored == row.serial {
-        match row.digest.is_some() && row.digest_version != zone::ContentDigest::VERSION {
-            true => zone::MoveReason::DigestVersion,
-            false => zone::MoveReason::SameSerialOtherRecords,
-        }
-    } else if zone::is_ahead(row.serial, restored) {
-        zone::MoveReason::Behind
-    } else {
-        zone::MoveReason::Undefined
-    }
-}
-
-/// The serials `served`, for the text of a stop.
-fn listed(served: &[u32]) -> String {
-    served
-        .iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// The path of the `records.zone` of zone `id` in a file set.
@@ -493,7 +483,7 @@ fn records_of(id: &zone::ZoneId) -> std::path::PathBuf {
 #[cfg(test)]
 thread_local! {
     /// The bounds of one file and of the set on this thread, where a test lowers them.
-    pub(in crate::command) static LOWERED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
+    static LOWERED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 /// The size of a file set as a rollback moves serials in it, held to the bounds that the check of
@@ -578,6 +568,45 @@ fn step(
     }
 }
 
+/// [`step`] where the serial witness holds the row `row`, the last serial of the apex put back,
+/// beside the serials `served` that the apex serves now. Where the row is ahead of each, or equal,
+/// it speaks for every serial that the apex served: the serial put back stays, and the serve gate
+/// of the generation judges it against the row, and moves it once (ADR-304). Else the row is one
+/// more served serial, and the step counts past them all.
+fn step_with_row(
+    restored: u32,
+    served: &[u32],
+    row: Option<u32>,
+    same: impl FnOnce() -> bool,
+    next: impl FnOnce(u32) -> u32,
+) -> Step {
+    if let Some(last) = row
+        && served
+            .iter()
+            .all(|&one| one == last || zone::is_ahead(last, one))
+    {
+        return Step::Keep;
+    }
+    let mut all = served.to_vec();
+    all.extend(row);
+    step(restored, &all, same, next)
+}
+
+/// The serial `next` after `last` by the scheme, held to the bound from the first serial of `row`
+/// as the judgment holds a move: `last` plus 1 where `next` passes the bound and `last` plus 1
+/// does not, as where the clock of `unixtime` or `date` jumps.
+fn next_inside(next: u32, last: u32, row: Option<(u32, u32)>) -> u32 {
+    match row {
+        Some((first, _))
+            if !zone::is_inside_bound(next, first)
+                && zone::is_inside_bound(last.wrapping_add(1), first) =>
+        {
+            last.wrapping_add(1)
+        }
+        _ => next,
+    }
+}
+
 /// The serial scheme of `[zones]` in the `server.toml` of `files`, or `None` where it does not
 /// read. `root` is only what a refusal names.
 fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
@@ -628,7 +657,7 @@ mod tests {
 
     use super::super::tests::{id, manager};
     use super::super::{Command, Payload};
-    use super::{SerialNote, Step, step};
+    use super::{SerialNote, Step, next_inside, step, step_with_row};
     use crate::live::Live;
 
     /// The records of `static-test` at serial `serial`, with `extra` lines after them.
@@ -709,7 +738,7 @@ mod tests {
     fn notes_of(manager: &super::ConfigManager, to: u64, now: i64) -> Vec<SerialNote> {
         let current = manager.generations.current().unwrap();
         let files = manager.files_of(to).unwrap();
-        manager.rollback_serials(files, current, now).1.notes
+        manager.rollback_serials(files, current, now).1
     }
 
     /// A rollback of `manager` to `to` at 300, and the `records.zone` that it writes.
@@ -1276,5 +1305,102 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// The step with the row of the serial witness, written by hand (ADR-304). A row ahead of
+    /// every served serial, or equal, leaves the serial put back to the gate. A served serial ahead
+    /// of the row is counted past, the row too. With no row, the step of phase 09. The fall back of
+    /// a move to the serial after the last one where the scheme passes the bound from F.
+    #[test]
+    fn a_step_with_the_row_counts_from_it() {
+        let increment = |serial: u32| serial.wrapping_add(1);
+        assert_eq!(
+            step_with_row(30, &[40, 41], Some(41), || false, increment),
+            Step::Keep
+        );
+        assert_eq!(
+            step_with_row(30, &[], Some(40), || false, increment),
+            Step::Keep
+        );
+        assert_eq!(
+            step_with_row(30, &[41], Some(40), || false, increment),
+            Step::Move(42)
+        );
+        assert_eq!(
+            step_with_row(30, &[41], None, || false, increment),
+            Step::Move(42)
+        );
+        assert_eq!(
+            step_with_row(30, &[], None, || false, increment),
+            Step::Keep
+        );
+        // A served serial 2^31 from the row: no order.
+        assert_eq!(
+            step_with_row(5, &[1000 + (1 << 31)], Some(1000), || false, increment),
+            Step::NoOrder
+        );
+        // A served serial 2^31 - 1 ahead of the row: its next serial is no order with the row.
+        assert_eq!(
+            step_with_row(5, &[999 + (1 << 31)], Some(1000), || false, increment),
+            Step::NoOrder
+        );
+        assert_eq!(next_inside(4_000_000_000, 1000, Some((990, 1000))), 1001);
+        assert_eq!(next_inside(1500, 1000, Some((990, 1000))), 1500);
+        assert_eq!(next_inside(4_000_000_000, 1000, None), 4_000_000_000);
+    }
+
+    /// Over a seeded sample: a serial that a step with the row moves to is ahead of each served
+    /// serial and of the row, and a row ahead of or equal to each served serial keeps the serial
+    /// put back for the gate.
+    #[test]
+    fn a_step_with_the_row_moves_ahead_of_it_and_of_every_served_serial() {
+        let half = (1u32 << 31) - 1;
+        let mut seed: u64 = 0x7a15_cafe_f00d_5eed;
+        let mut draw = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let edges = [0, 1, half, 1 << 31, (1 << 31) + 1, u32::MAX];
+            let low = u32::try_from(seed >> 32).unwrap();
+            match seed % 4 {
+                0 => edges[usize::try_from(low).unwrap() % edges.len()],
+                1 => 500u32.wrapping_add(low % 64),
+                _ => low,
+            }
+        };
+        let mut moved = 0usize;
+        for round in 0..200_000 {
+            let restored = draw();
+            let served: Vec<u32> = (0..round % 4).map(|_| draw()).collect();
+            let row = draw();
+            let speaks = served
+                .iter()
+                .all(|&one| one == row || zone::is_ahead(row, one));
+            match step_with_row(
+                restored,
+                &served,
+                Some(row),
+                || false,
+                |last| last.wrapping_add(1),
+            ) {
+                Step::Move(serial) => {
+                    assert!(!speaks, "{restored} {served:?} {row}");
+                    assert!(zone::is_ahead(serial, row), "{restored} {served:?} {row}");
+                    assert!(
+                        served.iter().all(|&one| zone::is_ahead(serial, one)),
+                        "{restored} {served:?} {row}"
+                    );
+                    moved += 1;
+                }
+                Step::Keep if speaks => {}
+                Step::Keep => assert!(
+                    zone::is_ahead(restored, row)
+                        && served.iter().all(|&one| zone::is_ahead(restored, one)),
+                    "{restored} {served:?} {row}"
+                ),
+                Step::NoOrder => assert!(!speaks, "{restored} {served:?} {row}"),
+            }
+        }
+        assert!(moved > 1_000, "{moved}");
     }
 }
