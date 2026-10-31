@@ -89,6 +89,14 @@ adopted, and then adopts it.
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs.
 
+A query log from an older build is upgraded on the copy in the staging directory, a temporary
+directory under `TMPDIR` that the restore removes. Where that fails, the restore goes on and prints
+a note. The first two notes name the staging directory: it had too little room, or the upgrade did
+not finish with an error. The others say the open failed, or that this build cannot read the file.
+In the first cases the file is whole at the last step that committed, and the restored server tries
+the upgrade again at its start. Where the restore cannot fold the staged log into one file, it
+stops and replaces nothing. [Troubleshooting](troubleshooting.md) lists the notes.
+
 The cache snapshot, `cache/snapshot.bin`, is never in the archive. It is a copy of answers the
 server fetches again at no cost. A restore does not touch the file. The next start loads it only
 where the part of the configuration that decides an answer did not change after the write. So a

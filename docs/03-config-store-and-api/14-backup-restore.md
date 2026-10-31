@@ -115,7 +115,7 @@ which is stated plainly rather than discovered at restore time.
 
 ### Restore stages, validates, then activates
 
-Unpack into a staging directory under the state root. Check every checksum. Then check that the staged files are ones this
+Unpack into a staging directory, a temporary directory under `TMPDIR` that the restore removes. Check every checksum. Then check that the staged files are ones this
 server can **run** on. The configuration files in the generations it carries go through
 the same reader the write path uses, one file at a time. The files of one generation then go through the
 checks that need two files (`config::check_set`). A group naming a source no `blocking.toml`
