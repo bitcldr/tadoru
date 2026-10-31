@@ -1057,7 +1057,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - A measure of zones of 1,000, 10,000 and 100,000 records, and of 300,000 names, and a
         benchmark of the time of `footprint`. `docs/99-reference/benchmarks.md` records both, with
         the commit hash.
-- [ ] `dns-proto`: the property test of `IpNet::union_covers` against a walk over small
+- [x] `dns-proto`: the property test of `IpNet::union_covers` against a walk over small
       prefixes, in both families and at both ends of each.
 - [ ] `config`: `[[transfer.allow]]` in `[zones]` of `server.toml` and in `zone.toml`.
       - `from` in the forms of `query_from`, 16 rules, 64 entries, a rule with no `from`, and the
