@@ -353,7 +353,8 @@ key and the query function. It imports the types of TanStack Query with `import 
 `lib/` keeps no import of React, and a test of `lib/` still runs in Node. Options that need the
 rules of one page live in `features/<page>/reads.ts`, such as `hourlyQuery(range)` of the overview,
 `cacheQuery(name)` of the cache and `logQuery(filters)` of the query log. Options of a key that
-more than one page reads stay in `lib/api/<domain>.ts`.
+more than one page reads stay in `lib/api/<domain>.ts`, such as `sourcesQuery()` of the overview and
+the blocklists.
 
 ### Changes
 
@@ -463,6 +464,15 @@ of pages.
   stopped is read again at once, and not only at the next poll. The query holds the `Switch`, with
   the end of a timed off fixed at the time of its read. `tests/lib/blocking/state.test.ts` holds a
   read over the `PUT`, lets the `PUT` answer first, and checks that the late read changes nothing.
+- The passes of the blocklists (ADR-044). The list of the sources is the query of `sourcesQuery`.
+  The pass of one source and "Refresh all" are mutations in `features/blocklists/reads.ts`. A done
+  pass replaces its row at once (`afterPass`). Each answer of a pass then marks the list stale, as
+  the table of "Changes" says. Each read of "Refresh all" puts its list into the query, and the end
+  of the run marks the list stale. Before a change puts a list into the query, it awaits
+  `cancelQueries` of the key, so a read that started before cannot land over it. The cancel runs
+  only while the query holds a list that the answer fits, as the merge of the query log does
+  (Decision 4). `tests/features/blocklists/reads.test.ts` holds a read of the page over a read of
+  the run, and checks that the older list does not land.
 - The session (ADR-030). The read at start is `queryClient.query` of `["session"]`, with a
   deadline of 10 seconds. Version 5.105 marks `fetchQuery` as deprecated and names `query` in its
   place. Its answer fills the session store, as now. The query keeps only the kind of the state of
@@ -539,8 +549,11 @@ gives the new path of each file.
       rows stay after a poll. (about 370)
 - [x] Move the query log page and its clear onto those reads, the clear as a mutation, and remove
       `applyPoll`. (about 260)
-- [ ] Move the filter pages: blocklists, rules and devices, except their settings form, with their
-      route functions and their tests. (about 380)
+- [x] Write the changes of the blocklists in `features/blocklists/reads.ts`: the pass of a source
+      and "Refresh all", on the generated client, with the guarded cancel and its test. (about 420)
+- [ ] Move the filter pages onto the server state: the blocklists page and its actions, the devices
+      page under `["settings", "clients"]`, and the reads of the groups in the dialogs of the Rules
+      page and the blocklists. (about 370)
 - [ ] Move the reads of `useSettingsForm` for each file and each scope: the loading state of a page opened again, and the merge of a new answer under a draft, with its
       test. (about 320)
 - [ ] Move the save and the dry run of `useSettingsForm` onto mutations, with their tests. (about 300)

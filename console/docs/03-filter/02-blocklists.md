@@ -59,7 +59,7 @@ declared_expiry?, stored }`. Its `state` is `read`, `unchanged`, `recompiled`, `
   stay.
 - The refresh and the accept share their other answers:
   - 202 of type `/problems/pass-running`: the pass takes longer than 20 seconds, and goes on. The
-    body is a problem document with `status: 202`. `request` gives it as `ok: true`, because 202
+    body is a problem document with `status: 202`. `call` gives it as `ok: true`, because 202
     is a success of HTTP.
   - 400 of type `/problems/checksum-needed`, for an accept with no checksum or a bad one.
   - 403 for a `viewer`. 404 for an id that the configuration does not name.
@@ -554,6 +554,12 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
 - `tests/lib/api/blocklists.test.ts` also holds `refreshAllBlocklists`: the path, the forgery
   token, no body, `done` with the rows, `running` for a 202, a problem of the console for a body
   with no rows, and the problem of a 403, a 409, a 500 and a 503.
+- `tests/features/blocklists/reads.test.ts`: a done pass replaces its row at once and reads the
+  list again. An accept sends the checksum. A 202 and a refusal replace no row and read the list
+  again. A pass that rejects still ends, so the page clears its wait. A pass that answers after the
+  session ended changes nothing and reads nothing. Each read of
+  a run fills the list, and the end reads it again. A run that the page stopped ends as aborted. A
+  read of a run stops a read of the page in flight, so the older list does not land.
 - `tests/features/blocklists/refresh-run.test.ts`: `runProgress` of a newer pass, a source that left
   and a source that lost its pass. A 200, a failed first read, a 202 with reads until each source
   has a newer pass, a 202 that outlasts the reads, a signal that stops during the reads and during

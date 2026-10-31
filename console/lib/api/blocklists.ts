@@ -3,9 +3,10 @@
 // give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
-import { type Result, request, unwrap } from "./client.ts"
-import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
+import { call, type Result, unwrap } from "./client.ts"
+import { acceptBlocklistSource, blockingSources, refreshAll, refreshBlocklistSource } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import { BAD_BODY_PROBLEM_TYPE, consoleProblem } from "./problem.ts"
 import { keys } from "./keys.ts"
 
 export type SourceReport = Gen.SourceReport
@@ -22,7 +23,7 @@ export type PassAnswer = { kind: "done"; source: SourceReport } | { kind: "runni
 export type RunAnswer = { kind: "done"; sources: SourceRun[] } | { kind: "running" }
 
 export function readBlocklists(signal?: AbortSignal, send?: typeof fetch): Promise<Result<SourceReport[]>> {
-  return request<SourceReport[]>("GET", "/api/blocking/sources", { signal }, send)
+  return call(blockingSources({ signal, fetch: send }))
 }
 
 // The query of the sources. A 503 of a server that keeps no lists is its error, as any failure.
@@ -36,21 +37,21 @@ export function sourcesQuery(send?: typeof fetch) {
 }
 
 // The server takes no Idempotency-Key here, because a second refresh reads
-// the list again, which is safe. request sends the forgery token.
+// the list again, which is safe. The client sends the forgery token.
 export async function refreshBlocklist(id: string, send?: typeof fetch): Promise<Result<PassAnswer>> {
-  return passAnswer(await request<unknown>("POST", `${sourcePath(id)}/refresh`, {}, send))
+  return passAnswer(await call(refreshBlocklistSource({ path: { id }, fetch: send })))
 }
 
 // The checksum is the `last_attempt.refused` of the source: the SHA-256 of
 // the body that a gate refused.
 export async function acceptBlocklist(id: string, checksum: string, send?: typeof fetch): Promise<Result<PassAnswer>> {
-  return passAnswer(await request<unknown>("POST", `${sourcePath(id)}/accept`, { body: { checksum } }, send))
+  return passAnswer(await call(acceptBlocklistSource({ path: { id }, body: { checksum }, fetch: send })))
 }
 
 // POST /api/blocking/refresh reads every source, one after the other. It
-// takes no body and no Idempotency-Key. request sends the forgery token.
+// takes no body and no Idempotency-Key. The client sends the forgery token.
 export async function refreshAllBlocklists(send?: typeof fetch): Promise<Result<RunAnswer>> {
-  const result = await request<unknown>("POST", "/api/blocking/refresh", {}, send)
+  const result: Result<unknown> = await call(refreshAll({ fetch: send }))
   if (!result.ok) return result
   const { data, etag } = result
   if (isRunning(data)) return { ok: true, data: { kind: "running" }, etag }
@@ -58,11 +59,7 @@ export async function refreshAllBlocklists(send?: typeof fetch): Promise<Result<
   return { ok: false, problem: consoleProblem(BAD_BODY_PROBLEM_TYPE, "the answer holds no rows of a run") }
 }
 
-function sourcePath(id: string): string {
-  return `/api/blocking/sources/${encodeURIComponent(id)}`
-}
-
-// request gives a 202 as a success, because 202 is a success of HTTP. Its
+// call gives a 202 as a success, because 202 is a success of HTTP. Its
 // body is a problem document, which a string `type` and the `status` 202
 // tell from a SourceReport. A body that is neither, such as an empty one,
 // gives a problem of the console, so no caller gets `done` with no source.

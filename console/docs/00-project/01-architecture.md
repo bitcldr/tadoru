@@ -195,11 +195,11 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
 ## A pass of a blocklist
 
 A refresh or an accept of a blocklist runs a pass on the server. If the pass takes longer than 20
-seconds, the server answers 202 with a problem body, and the pass goes on. `request` gives a 202
+seconds, the server answers 202 with a problem body, and the pass goes on. `call` gives a 202
 as a success, because 202 is a success of HTTP. So `refreshBlocklist` and `acceptBlocklist` in
 `lib/api/blocklists.ts` look at the `type` and the `status` of the body. They give
 `{ kind: "running" }` for a 202, and `{ kind: "done", source }` for a report. No other route
-answers 202, so `request` stays the same for every route.
+answers 202, so `call` stays the same for every route.
 
 - `afterPass` in `features/blocklists/view.ts` gives the list after a pass. A done pass replaces its
   row with the report of the answer. A failure, a 202 or an unknown id gives `null`, and the page
