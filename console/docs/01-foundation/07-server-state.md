@@ -432,7 +432,7 @@ of pages.
   read step of the poll of the log is its own plan: `pollPlan` gives the newer read, the route
   function reads it, and `setQueryData` applies `applyPoll`, built on `takeNewer` and
   `mergeNewRows`. "Load older queries" does the same with `takeOlder`. Before each merge, the hook awaits `cancelQueries` of that key. So a read of the first page that
-  is still in flight cannot land over the merge. `tests/lib/queries/log.test.ts` checks that the older rows stay after a
+  is still in flight cannot land over the merge. `tests/features/query-log/log.test.ts` checks that the older rows stay after a
   poll. This is the one place where a read goes around a query function. An infinite query cannot hold
   the overlap of one millisecond and the `skip` at both ends.
 - The blocking switch (ADR-020). Its query polls as above. The change is a mutation whose
@@ -541,7 +541,7 @@ gives the new path of each file.
 - `tests/lib/api/end-session.test.ts`: no read goes out after the end of a session, with an
   observer mounted.
 - `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
-- `tests/lib/queries/log.test.ts`: the older rows stay after a poll.
+- `tests/features/query-log/log.test.ts`: the older rows stay after a poll.
 - `tests/lib/drafts/draft.test.ts`: a new read under an edit keeps the edit and swaps the base
   and the tag together.
 - The tests of the rules, such as `save.test.ts`, `key.test.ts`, `check.test.ts`, `paging.test.ts`

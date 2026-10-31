@@ -262,7 +262,7 @@ will use, so a wrong guess changes one line.
 ## The query log
 
 `GET /api/queries` has no cursor. The console pages it by time, with one millisecond of overlap
-(ADR-019). The pure functions of `lib/queries/paging.ts` and `lib/queries/log.ts` hold the rule
+(ADR-019). The pure functions of `features/query-log/paging.ts` and `features/query-log/log.ts` hold the rule
 and the merge of new and older rows. The page only sends the reads. The table keeps only the
 visible rows in the DOM, with TanStack Virtual and the spacer sizes of `lib/virtual.ts`.
 

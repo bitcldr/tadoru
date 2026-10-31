@@ -12,8 +12,8 @@ import {
   newestRow,
   olderQuery,
   pollPlan,
-} from "../../../lib/queries/log.ts"
-import { PAGE_SIZE } from "../../../lib/queries/paging.ts"
+} from "../../../features/query-log/log.ts"
+import { PAGE_SIZE } from "../../../features/query-log/paging.ts"
 import { EMPTY_PANEL } from "../../../lib/polling/panel.ts"
 
 const NOW = 1_760_000_000_000

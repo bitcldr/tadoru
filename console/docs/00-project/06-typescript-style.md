@@ -187,7 +187,7 @@ do not.
   the key with no ending, such as `settings.changes_one` and `settings.changes`. Do not use
   `_other`. `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
 - Each feature file has a table of its words on the screen. The words tests of
-  `tests/features/overview/`, `tests/lib/queries/`, `tests/features/cache/`, `tests/lib/blocking/`,
+  `tests/features/overview/`, `tests/features/query-log/`, `tests/features/cache/`, `tests/lib/blocking/`,
   `tests/lib/blocklists/`, `tests/features/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
   and `tests/lib/accounts/` hold `common.json` to those tables. i18next cannot give one key a
   text and keys below it. So in the query log and the cache, such a key fails the test.

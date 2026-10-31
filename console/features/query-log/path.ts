@@ -3,11 +3,11 @@
 // 03-query-log.md. The log does not record the servers that recursion asked,
 // so a recursed row ends at "resolved". The component calls `t`, so this file
 // gives no English, except the names of the IANA registry.
-import type { DevicePolicy } from "../api/devices.ts"
-import type { Query } from "../api/queries.ts"
-import { formatDuration } from "../format.ts"
-import type { Phrase } from "../phrase.ts"
-import { deviceName, HIDDEN_KEY, present, rcodeName } from "../query-rows.ts"
+import type { DevicePolicy } from "../../lib/api/devices.ts"
+import type { Query } from "../../lib/api/queries.ts"
+import { formatDuration } from "../../lib/format.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+import { deviceName, HIDDEN_KEY, present, rcodeName } from "../../lib/query-rows.ts"
 
 export type PathValues = Phrase["values"]
 

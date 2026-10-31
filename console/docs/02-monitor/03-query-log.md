@@ -85,7 +85,7 @@ to the side at 360 px.
 ### The filters
 
 - `?range=` is `1h` (the default), `24h`, `7d` or `all`. Another value gives `1h`.
-- `?device=` is one IP address. `isAddress(text)` in `lib/queries/address.ts` checks IPv4 and
+- `?device=` is one IP address. `isAddress(text)` in `features/query-log/address.ts` checks IPv4 and
   IPv6 before a read. An IPv6 address can end with an IPv4 address, but only at its end, never
   before its `::`. The device field offers the top devices of the range.
 - `logSpan(range, now)` gives the span of the read of the top devices. The server counts whole
@@ -107,7 +107,7 @@ to the side at 360 px.
 
 ### Paging
 
-The rules live in `lib/queries/paging.ts`, and ADR-019 records them.
+The rules live in `features/query-log/paging.ts`, and ADR-019 records them.
 
 - The first page sends `{ from, device, limit: 1000 }`, with no `to`. The server then uses its
   own clock. So a browser clock that is behind the server does not hide the newest rows.
@@ -135,7 +135,7 @@ read the same full page at each interval. At the top, a full page becomes the ne
 `showPending(state)` puts the waiting rows on top. "Show the newest" is disabled while its read
 runs, so a second click sends no second read.
 
-`lib/queries/log.ts` holds the rows of the page and the three reads that change them:
+`features/query-log/log.ts` holds the rows of the page and the three reads that change them:
 
 - `firstLog(answer)` gives the rows of a first page. A page that is not full has every row of the
   range, so "Load older queries" goes away.
@@ -206,7 +206,7 @@ table that matches wins:
 
 ### The path of one answer
 
-`pathOf(row, devices, lang)` in `lib/queries/path.ts` gives four stops: the device, the group
+`pathOf(row, devices, lang)` in `features/query-log/path.ts` gives four stops: the device, the group
 and policy, the decision, and the answer. Each stop is `{ key, values, details }`. The `details`
 are the lines under the stop, and each line is `{ key, values }`. A part that the log does not hold
 gives no line. `devices` is `null` if the read of `GET /api/clients` failed. `lang` gives the form
@@ -224,13 +224,13 @@ of the time taken.
 - A policy or an origin that the console does not know gives its own word in `values`.
 - A dynamic update has no policy. Its group stop gives the group alone.
 
-`components/queries/path-panel.tsx` opens at the side on a click or on Enter. It draws the stops
+`features/query-log/path-panel.tsx` opens at the side on a click or on Enter. It draws the stops
 as a line, with names and addresses in the mono face. Escape closes it. On a phone, it opens as a
 full screen. Under the path, "Show queries of this device" sets the device filter. On a wide screen, the
 line runs from left to right. On a phone, it runs down. The dot of the decision has the color of
 the result. The panel reads `GET /api/clients` at its first open. If that read fails, the next
 open of the panel reads again, until a read works. `markValues` and
-`splitMarks` in `lib/queries/path.ts` find the names and addresses in a text, for the mono face.
+`splitMarks` in `features/query-log/path.ts` find the names and addresses in a text, for the mono face.
 Focus goes back to the row when the panel closes.
 
 ### Clear names or devices
@@ -257,7 +257,7 @@ devices". Both are in the color of an action that removes.
   only newer rows. So the page does not read, and a toast says "The server still clears the rows.
   Reload in a minute."
 - The question is `Ask` of `components/feedback/ask.tsx`, with the box as its child.
-- The helpers are `clearWords`, `clearedPhrases`, `isStillClearing` and `readsAgain` in `lib/queries/clear.ts`, and
+- The helpers are `clearWords`, `clearedPhrases`, `isStillClearing` and `readsAgain` in `features/query-log/clear.ts`, and
   `clearColumn` in `lib/api/queries.ts`.
 
 ### Deferred
@@ -372,23 +372,23 @@ devices". Both are in the color of an action that removes.
 
 - `tests/lib/api/queries.test.ts` and `devices.test.ts`: the parameters sent, and the problem of
   a 400 and of a 503. The body and the forgery token of `clearColumn`.
-- `tests/lib/queries/clear.test.ts`: the words of each column, the toast with and without newer
+- `tests/features/query-log/clear.test.ts`: the words of each column, the toast with and without newer
   rows, and when the page reads the rows again.
 - `tests/lib/polling/log-filters.test.ts`: each probe answers "waiting" for the fixture, and "ready"
   for a copy of the fixture with its parameter added. The filters of the query string, `logSpan`
   and `logHref`.
-- `tests/lib/queries/address.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one
+- `tests/features/query-log/address.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one
   address.
 - `tests/lib/query-rows.test.ts`: each row of the result table, the names of known and unknown
   numbers, and a row that a privacy setting cleared.
-- `tests/lib/queries/paging.test.ts`: the first page and the poll send no `to`. `olderPage` keeps
+- `tests/features/query-log/paging.test.ts`: the first page and the poll send no `to`. `olderPage` keeps
   the oldest millisecond inside and skips the known rows. `mergeNewRows` at the top, further
   down, and with a full page.
-- `tests/lib/queries/log.test.ts`: the first page, the poll at the top, further down and with a
+- `tests/features/query-log/log.test.ts`: the first page, the poll at the top, further down and with a
   full page, the older read inside the range, and an answer that no longer fits. The rows that the
   range no longer holds, `pollPlan` and `applyPoll`.
 - `tests/lib/virtual.test.ts`: the heights of the spacer rows, with and without the header.
-- `tests/lib/queries/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
+- `tests/features/query-log/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
   a row with `upstream`, the group from the devices, and a relayed query.
 - By hand: load 10,000 rows from a stub, and check that the scroll stays smooth. Check the page at
   360 px and wide, in both themes. With the keyboard, Tab reaches the rows, Enter opens the

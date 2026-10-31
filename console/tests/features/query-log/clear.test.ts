@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { consoleProblem, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
-import { clearedPhrases, clearWords, readsAgain, STILL_CLEARING_TYPE } from "../../../lib/queries/clear.ts"
+import { clearedPhrases, clearWords, readsAgain, STILL_CLEARING_TYPE } from "../../../features/query-log/clear.ts"
 
 test("clearWords gives the words of each column", () => {
   assert.deepEqual(clearWords("name"), {

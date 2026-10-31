@@ -5,7 +5,7 @@ import { useVirtualizer } from "@tanstack/react-virtual"
 import { type KeyboardEvent, type MouseEvent, type RefObject, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { PathPanel } from "@/components/queries/path-panel"
+import { PathPanel } from "@/features/query-log/path-panel"
 import { useDomHeight } from "@/hooks/use-dom-height"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { Query } from "@/lib/api/queries"

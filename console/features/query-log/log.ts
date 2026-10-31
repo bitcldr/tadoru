@@ -1,9 +1,9 @@
 // The rows that the query log holds, and the three reads that change them:
 // the first page, the poll for newer rows, and "Load older queries". The
 // paging rule itself is in paging.ts (ADR-019).
-import type { Queries, Query, QueryFilter } from "../api/queries.ts"
-import { nextPanel, type Outcome, type Panel } from "../polling/panel.ts"
-import type { LogFilters } from "../polling/log-filters.ts"
+import type { Queries, Query, QueryFilter } from "../../lib/api/queries.ts"
+import { nextPanel, type Outcome, type Panel } from "../../lib/polling/panel.ts"
+import type { LogFilters } from "../../lib/polling/log-filters.ts"
 import {
   firstPage,
   mergeNewRows,

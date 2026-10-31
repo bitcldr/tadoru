@@ -11,7 +11,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { useSession } from "@/contexts/session"
 import { clearColumn, type ClearColumn } from "@/lib/api/queries"
 import { failed, failedPhrase, info, saved } from "@/lib/feedback/toast"
-import { clearedPhrases, clearWords, isStillClearing, readsAgain } from "@/lib/queries/clear"
+import { clearedPhrases, clearWords, isStillClearing, readsAgain } from "@/features/query-log/clear"
 import { canWrite } from "@/lib/session/store"
 
 const COLUMNS: readonly ClearColumn[] = ["name", "client"]
