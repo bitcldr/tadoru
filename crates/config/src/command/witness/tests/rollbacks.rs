@@ -295,3 +295,311 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
         assert_eq!(manager.run_serial_moves(NOW + 40), []);
     }
 }
+
+/// `lab-test` turned off at serial `serial`: a zone that serves nothing and holds that serial, in
+/// the live snapshot and in the files of the running revision, which a rollback counts.
+fn lab_off_at(manager: &ConfigManager, serial: u32, now: i64) {
+    generation(
+        manager,
+        &format!("off-{serial}"),
+        Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/lab-test/zone.toml"),
+                content: String::from("name = \"lab.test\"\nkind = \"primary\"\nenabled = false\n"),
+            },
+            replaced(records_at("lab.test", serial, 8)),
+        ]),
+        now,
+    );
+}
+
+/// Raise the row of `apex` that `manager` holds to `serial`, first serial kept, in memory and in
+/// the store.
+fn raise_row(manager: &ConfigManager, apex: &str, serial: u32) {
+    let mut witness = manager.witness_lock();
+    let held = witness.as_mut().unwrap();
+    let mut row = held.rows.get(&wire(apex)).unwrap().clone();
+    row.serial = serial;
+    held.store
+        .record(&[state::WitnessWrite::Import(row.clone())])
+        .unwrap();
+    held.rows.insert(row.apex.clone(), row);
+}
+
+/// What a dry run of a rollback to `to` would publish of `lab-test`: its stop, through the next
+/// set, the judgment and the gate of the generation.
+fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
+    let current = manager.generations.current().unwrap();
+    let rollback = crate::command::tests::command("dry-back", Payload::Rollback { to });
+    let mut next = manager.next_set(&rollback, current, now).unwrap();
+    let revision = manager.control.next_revision().unwrap();
+    let judged = manager
+        .judge(
+            &rollback,
+            revision,
+            current,
+            &mut next,
+            now,
+            crate::command::Run::Dry,
+        )
+        .unwrap();
+    judged
+        .snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "lab-test")
+        .and_then(|zone| zone.stopped().map(str::to_owned))
+}
+
+/// A rollback stops its zone where no serial is ahead of every serial that the apex served or
+/// holds now (ADR-194 Decision 7). `lab.test` served 1000, then `lab-test` was turned off at
+/// 1000 + 2^31, which RFC 1982 does not order with the row. The rollback to the revision at 1000
+/// lands, its dry run and its publish stop the zone with the reason, which names the restart, and
+/// no row is written. The control: turned off at 990, behind the row, the rollback serves 1000,
+/// which the row names with the same records.
+#[test]
+fn a_rollback_with_no_serial_ahead_of_the_others_stops_its_zone() {
+    for undefined in [true, false] {
+        let (_dir, manager, live) = running(1000);
+        let at_thousand = current(&manager);
+        let off = if undefined { 1000 + (1 << 31) } else { 990 };
+        lab_off_at(&manager, off, NOW + 10);
+        let dry = dry_stop(&manager, at_thousand, NOW + 20);
+        generation(
+            &manager,
+            "back",
+            Payload::Rollback { to: at_thousand },
+            NOW + 20,
+        );
+        let stop = stop_in(&live, "lab-test").unwrap();
+        assert_eq!(dry, stop, "undefined: {undefined}");
+        assert_eq!(
+            row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
+            Some(1000)
+        );
+        match undefined {
+            true => {
+                let reason = stop.unwrap();
+                assert!(
+                    reason.starts_with(
+                        "witness: the rollback puts zone lab-test back at serial 1000"
+                    ) && reason.contains("no serial is ahead of every serial that lab.test")
+                        && reason.contains("A restart lifts the stop"),
+                    "{reason}"
+                );
+            }
+            false => {
+                assert_eq!(stop, None);
+                assert_eq!(served(&live, "lab-test").0, 1000);
+            }
+        }
+    }
+}
+
+/// A rollback stops its zone where the serial after the highest one that the apex holds is not
+/// ahead of each, and where the text cannot take the serial. `lab.test` served 1000, then
+/// `lab-test` was turned off at 1000 + 2^31 - 1: its next serial is 2^31 from the row. The
+/// control: turned off at 1000 + 2^31 - 3, the rollback moves to 1000 + 2^31 - 2, inside the
+/// bound, and serves. The same control with the bound of the set lowered stops the zone, and the
+/// reason names the bound and the restart.
+#[test]
+fn a_rollback_whose_next_serial_is_not_ahead_of_each_stops_its_zone() {
+    for (off, lowered) in [
+        (1000 + (1 << 31) - 1, false),
+        (1000 + (1 << 31) - 3, false),
+        (1000 + (1 << 31) - 3, true),
+    ] {
+        let (_dir, manager, live) = running(1000);
+        let at_thousand = current(&manager);
+        lab_off_at(&manager, off, NOW + 10);
+        if lowered {
+            crate::command::rollback::LOWERED.with(|bounds| bounds.set(Some((u64::MAX, 1))));
+        }
+        let dry = dry_stop(&manager, at_thousand, NOW + 20);
+        generation(
+            &manager,
+            "back",
+            Payload::Rollback { to: at_thousand },
+            NOW + 20,
+        );
+        crate::command::rollback::LOWERED.with(|bounds| bounds.set(None));
+        let stop = stop_in(&live, "lab-test").unwrap();
+        assert_eq!(dry, stop, "{off} {lowered}");
+        match (off == 1000 + (1 << 31) - 1, lowered) {
+            (true, _) => {
+                let reason = stop.unwrap();
+                assert!(
+                    reason.contains("no serial is ahead of every serial that lab.test"),
+                    "{reason}"
+                );
+            }
+            (false, true) => {
+                let reason = stop.unwrap();
+                assert!(
+                    reason.contains("octets in total")
+                        && reason.contains("serial 2147484646")
+                        && reason.contains("A restart lifts the stop"),
+                    "{reason}"
+                );
+            }
+            (false, false) => {
+                assert_eq!(stop, None);
+                assert_eq!(served(&live, "lab-test").0, 2_147_484_646);
+            }
+        }
+    }
+}
+
+/// A stronger stop wins over the stop of a rollback (W10-003): a fenced row, a move that has no
+/// room inside the bound, and a frozen journal too far behind the row. Each case is a rollback
+/// that would stop for no serial ahead of the others, and each zone shows the stop with the way
+/// out of its own cause.
+#[test]
+fn a_stronger_stop_wins_over_the_stop_of_a_rollback() {
+    // A fenced row.
+    let (_dir, manager, live) = running(1000);
+    let at_thousand = current(&manager);
+    lab_off_at(&manager, 1000 + (1 << 31), NOW + 10);
+    {
+        let mut witness = manager.witness_lock();
+        let held = witness.as_mut().unwrap();
+        let mut row = held.rows.get(&wire("lab.test")).unwrap().clone();
+        row.state = WitnessState::Fenced;
+        held.store
+            .record(&[state::WitnessWrite::Import(row.clone())])
+            .unwrap();
+        held.rows.insert(row.apex.clone(), row);
+    }
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback { to: at_thousand },
+        NOW + 20,
+    );
+    let stop = stop_in(&live, "lab-test").unwrap().unwrap();
+    assert!(stop.starts_with("witness-fenced"), "{stop}");
+
+    // No room inside the bound: the row at the last serial inside it, and the zone turned off at
+    // 2^31 from the row.
+    let (_dir, manager, live) = running(1000);
+    let at_thousand = current(&manager);
+    let last = 1000 + (1 << 31) - 1;
+    raise_row(&manager, "lab.test", last);
+    lab_off_at(&manager, 999, NOW + 10);
+    generation(
+        &manager,
+        "back",
+        Payload::Rollback { to: at_thousand },
+        NOW + 20,
+    );
+    let stop = stop_in(&live, "lab-test").unwrap().unwrap();
+    assert!(stop.starts_with("witness-bound"), "{stop}");
+
+    // A frozen journal: `new-test` is deleted, and its journal ends in a freeze at 5, while
+    // `new.test` served 5 + 2^31 - 1, and `off-test`, turned off, holds 4 at the same apex.
+    let (dir, manager, live) = running(1);
+    generation(
+        &manager,
+        "new",
+        super::generation::zone_files("new-test", "new.test", 5, 9),
+        NOW + 10,
+    );
+    let made = current(&manager);
+    let gone = |name: &str| Payload::DeleteFile {
+        path: std::path::PathBuf::from(format!("zones/new-test/{name}")),
+    };
+    let off = |name: &str, content: String| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/off-test/{name}")),
+        content,
+    };
+    generation(
+        &manager,
+        "swap",
+        Payload::Batch(vec![
+            gone("zone.toml"),
+            gone("records.zone"),
+            off(
+                "zone.toml",
+                String::from("name = \"new.test\"\nkind = \"primary\"\nenabled = false\n"),
+            ),
+            off("records.zone", records_at("new.test", 4, 9)),
+        ]),
+        NOW + 20,
+    );
+    super::generation::kept_frozen_journal(&dir, "new-test", 5);
+    raise_row(&manager, "new.test", 5 + (1 << 31) - 1);
+    generation(&manager, "back", Payload::Rollback { to: made }, NOW + 30);
+    let stop = stop_in(&live, "new-test").unwrap().unwrap();
+    assert!(stop.contains("frozen at serial 5"), "{stop}");
+}
+
+/// A rollback that cannot choose a serial leaves a wait for a thaw as it is: the way out of a
+/// frozen zone behind its row is the thaw, which a restart does not change (R-W10-004).
+/// `new.test` holds a row at 1000 + 2^31, and `new-test`, made and frozen at 1000 by a command with
+/// the server stopped, waits frozen at the start. A rollback that keeps its files has no serial
+/// ahead of the others for it, and the zone keeps the reason of its wait. The control: the same
+/// zone not frozen waits for its move, and the rollback stops it with its own reason. The row lies
+/// where no command of this build puts it, since no other state gives a frozen zone no order.
+#[test]
+fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
+    const FAR: u32 = 1000 + (1 << 31);
+    for frozen in [true, false] {
+        let (dir, manager, _live) = serving();
+        generation(
+            &manager,
+            "new",
+            super::generation::zone_files("new-test", "new.test", 1000, 9),
+            NOW,
+        );
+        let before = current(&manager);
+        add_zone(&manager, "lab", 1, NOW + 5);
+        if frozen {
+            manager
+                .freeze(
+                    &zone::ZoneId::new("new-test").unwrap(),
+                    crate::command::tests::id("freeze-new"),
+                    crate::command::tests::by_hand(),
+                    NOW + 10,
+                )
+                .unwrap();
+        }
+        drop(manager);
+        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        store
+            .record(&[state::WitnessWrite::Serve(WitnessRow {
+                apex: wire("new.test"),
+                first: FAR,
+                serial: FAR,
+                digest: Some([7; 32]),
+                digest_version: zone::ContentDigest::VERSION,
+                state: WitnessState::Served,
+                zone_id: None,
+                served_at: NOW,
+                max_expire: Some(604_800),
+            })])
+            .unwrap();
+        drop(store);
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        let id = zone::ZoneId::new("new-test").unwrap();
+        assert!(manager.witness_wait_of(&id).is_some());
+        generation(
+            &manager,
+            "back",
+            Payload::Rollback { to: before },
+            NOW + 110,
+        );
+        let stop = stop_in(&live, "new-test").unwrap().unwrap();
+        match frozen {
+            true => assert!(
+                stop.contains("tadoru zone thaw new-test --serial-bump")
+                    && !stop.contains("the rollback puts"),
+                "{stop}"
+            ),
+            false => assert!(
+                stop.contains("the rollback puts zone new-test back"),
+                "{stop}"
+            ),
+        }
+    }
+}
