@@ -1,8 +1,11 @@
 // GET /api/health. The route is open, so it needs no session. Tests give
 // their own fetch as the last parameter.
-import { call, type Result } from "./client.ts"
+import type { QueryFunctionContext } from "@tanstack/query-core"
+
+import { call, type Result, unwrap } from "./client.ts"
 import { health } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import { keys } from "./keys.ts"
 
 export type Health = Gen.Health
 
@@ -11,4 +14,13 @@ export type Health = Gen.Health
 // did before the SDK.
 export function readHealth(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Health>> {
   return call(health({ signal, fetch: send })) as Promise<Result<Health>>
+}
+
+export function healthQuery(send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.health,
+    queryFn: async ({ signal }: QueryFunctionContext) => unwrap(await readHealth(signal, send)),
+  }
 }

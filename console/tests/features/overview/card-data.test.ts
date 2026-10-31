@@ -1,7 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import type { Result } from "../../../lib/api/client.ts"
 import type { Hour } from "../../../lib/api/stats.ts"
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
 import { overviewCards, rulesCard, worstHourTime } from "../../../features/overview/card-data.ts"
@@ -29,11 +28,7 @@ function source(id: string, rules: number | null): SourceReport {
   return (rules === null ? report : { ...report, serving: { rules } }) as SourceReport
 }
 
-const SOURCES: Result<SourceReport[]> = {
-  ok: true,
-  data: [source("pro", 120_000), source("ads", 30_500), source("broken", null)],
-  etag: undefined,
-}
+const SOURCES = [source("pro", 120_000), source("ads", 30_500), source("broken", null)]
 
 test("the cards sum the queries, the blocked and the cached of the hours", () => {
   const hours = [
@@ -47,7 +42,7 @@ test("the cards sum the queries, the blocked and the cached of the hours", () =>
 })
 
 test("the rules card sums the rules of each source", () => {
-  assert.deepEqual(rulesCard(SOURCES), { ok: true, data: 150_500 })
+  assert.deepEqual(rulesCard({ data: SOURCES, error: null }), { data: 150_500, problem: null })
 })
 
 test("the cards of the hours hold no rules, which have their own read", () => {
@@ -81,28 +76,26 @@ test("the first of two equal worst hours is the worst hour", () => {
 })
 
 test("a source that serves nothing adds no rules", () => {
-  const sources: Result<SourceReport[]> = { ok: true, data: [source("broken", null)], etag: undefined }
-  assert.deepEqual(rulesCard(sources), { ok: true, data: 0 })
+  assert.deepEqual(rulesCard({ data: [source("broken", null)], error: null }), { data: 0, problem: null })
 })
 
 test("a 503 of the blocklists gives No blocklists", () => {
-  const sources: Result<SourceReport[]> = {
-    ok: false,
-    problem: { type: "/problems/no-blocklists", title: "No lists", status: 503 },
-  }
-  assert.deepEqual(rulesCard(sources), { ok: true, data: "none" })
+  const error = { type: "/problems/no-blocklists", title: "No lists", status: 503 }
+  assert.deepEqual(rulesCard({ data: undefined, error }), { data: "none", problem: null })
 })
 
 // The server says only that a 503 means that nothing keeps the lists. It
 // names no problem type for it, so any 503 gives "No blocklists".
 test("a 503 of another type also gives No blocklists", () => {
   const problem = { type: "about:blank", title: "Service Unavailable", status: 503 }
-  assert.deepEqual(rulesCard({ ok: false, problem }), { ok: true, data: "none" })
+  assert.deepEqual(rulesCard({ data: SOURCES, error: problem }), { data: "none", problem: null })
 })
 
-test("another failure of the blocklists gives its problem", () => {
+// The query keeps its last answer after a failed read, so the card keeps its count.
+test("another failure of the blocklists gives its problem, with the count of the last read", () => {
   const problem = { type: "console/network", title: "No answer", status: 0 }
-  assert.deepEqual(rulesCard({ ok: false, problem }), { ok: false, problem })
+  assert.deepEqual(rulesCard({ data: undefined, error: problem }), { data: null, problem })
+  assert.deepEqual(rulesCard({ data: SOURCES, error: problem }), { data: 150_500, problem })
 })
 
 test("the worst hour of 24 hours is the time of day, and of a longer range has the date", () => {

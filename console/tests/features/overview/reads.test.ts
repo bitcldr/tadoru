@@ -1,0 +1,43 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import { hourlyQuery, topQuery } from "../../../features/overview/reads.ts"
+import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import { rangeOf } from "../../../lib/polling/overview-range.ts"
+import { json, stubFetch } from "../../helpers.ts"
+
+const HOUR = { hour: 0, queries: 12, blocked: 2, cached: 5, failed: 0, p50_us: 800, p95_us: 14200, p99_us: 30000 }
+
+// The key names the range, so each poll reads the same query and the panel keeps its data. The
+// ends of the range come from the clock when the read starts.
+test("the hours of a range read its ends at the time of the read, under a key of the range", async () => {
+  const { calls, send } = stubFetch(() => json([HOUR]))
+  const query = hourlyQuery("7d", send)
+  assert.deepEqual(query.queryKey, ["stats", "hourly", "7d"])
+  const before = Date.now()
+  const read = await makeQueryClient().query(query)
+  const after = Date.now()
+  const sent = new URL(calls[0]?.url ?? "", "http://console.invalid").searchParams
+  const to = Number(sent.get("to"))
+  assert.ok(to >= before && to <= after)
+  assert.equal(Number(sent.get("from")), rangeOf("7d", to).from)
+  assert.deepEqual(read, { from: rangeOf("7d", to).from, to, hours: [HOUR] })
+})
+
+test("a top list reads ten rows of its range, under a key of the list and the range", async () => {
+  const rows = [{ key: "example.com.", queries: 4, blocked: 0 }]
+  const { calls, send } = stubFetch(() => json(rows))
+  const query = topQuery("devices", "30d", send)
+  assert.deepEqual(query.queryKey, ["stats", "top", "devices", "30d"])
+  assert.deepEqual(await makeQueryClient().query(query), rows)
+  const sent = new URL(calls[0]?.url ?? "", "http://console.invalid").searchParams
+  assert.equal(sent.get("kind"), "clients")
+  assert.equal(sent.get("limit"), "10")
+})
+
+test("a failed read of the hours throws its problem", async () => {
+  const { send } = stubFetch(() => json({ type: "about:blank", title: "No log", status: 503 }, 503))
+  await assert.rejects(makeQueryClient().query(hourlyQuery("24h", send)), (error: { status: number }) => {
+    return error.status === 503
+  })
+})

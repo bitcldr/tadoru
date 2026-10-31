@@ -1,0 +1,41 @@
+// The reads of the overview that hang on its range, as queries of the cache (07-server-state.md).
+// The key names the range, not its ends. Each read takes the ends from the clock when it starts,
+// so each poll reads the same query, and a panel keeps its data while it reads. Tests give their
+// own fetch as the last parameter.
+import type { QueryFunctionContext } from "@tanstack/query-core"
+
+import { unwrap } from "../../lib/api/client.ts"
+import { keys } from "../../lib/api/keys.ts"
+import { type Hour, type Range, readHourly, readTop, type TopList } from "../../lib/api/stats.ts"
+import { type OverviewRange, rangeOf } from "../../lib/polling/overview-range.ts"
+
+// The rows that a top list shows. The server sends no more than this.
+const TOP_LIMIT = 10
+
+// The hours of a read, with the ends of the range that the read asked for. The chart needs the
+// ends to fill the hours that have no bucket.
+export type HoursRead = Range & { hours: Hour[] }
+
+export function hourlyQuery(range: OverviewRange, send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.hourly(range),
+    queryFn: async ({ signal }: QueryFunctionContext): Promise<HoursRead> => {
+      const span = rangeOf(range, Date.now())
+      return { ...span, hours: unwrap(await readHourly(span, signal, send)) }
+    },
+  }
+}
+
+export function topQuery(list: TopList, range: OverviewRange, send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.top(list, range),
+    queryFn: async ({ signal }: QueryFunctionContext) => {
+      const span = rangeOf(range, Date.now())
+      return unwrap(await readTop({ list, ...span, limit: TOP_LIMIT }, signal, send))
+    },
+  }
+}
