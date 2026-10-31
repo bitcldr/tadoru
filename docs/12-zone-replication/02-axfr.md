@@ -978,17 +978,21 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - A property test with a seeded generator: random zones of 21 types, the DNSSEC types and
         SVCB and HTTPS among them, go through `Pack` and back through `Reader`. Its control is a broken writer that drops the last record, and that run must fail.
         A second control drops the closing SOA, and copies put in a zone read back without them.
-- [ ] `dns-proto`: the fuzz target `transfer_read`.
-      - Its input is a stream of whole frames and a mode. A model of its own predicts the outcome,
-        and in a `Done` the target checks each rule of the table on its own: the ID, the type of
-        the question, the first and the closing SOA, an empty authority section, nothing after the
-        end, no record twice, the form of an IXFR answer, and the limits. It feeds empty messages,
+- [x] `dns-proto`: the fuzz target `transfer_read`.
+      - Its input is a stream of whole frames and a mode. In a `Done` the target checks each rule
+        of the table on its own: the ID, the type of the question, the first and the closing SOA,
+        an empty authority section, nothing after the end, no record twice, the form of an IXFR
+        answer, and the limits. It feeds empty messages,
         and ends streams early through `finish`. After a `Done`, a later frame of the same ID is a
         trailing frame. `cargo test -p dns-proto seeds` writes its seeds, in each mode and form,
         and `cargo test` replays them through the target.
       - `08-fuzzing.md` and the two workflows list the target, and Zeus adds it to `AGENTS.md`.
       - The 60-second smoke runs of both targets run in CI, because this machine has no
         `cargo fuzz`.
+- [ ] `dns-proto`: a model of the reader in the target `transfer_read`.
+      - A second reader of its own, with its own map of copies and its own serial order, reads the
+        same frames by the order of the checks and predicts each outcome to the variant and its
+        fields, the case of the records included.
 - [ ] `zone`: `TransferRule`, `TransferRules`, `Requester`, `Overrides::with_transfer` and
       `Overrides::transfer`, `Zone::transfer_order`, `Zones::at_apex` and `Zones::children_at_cuts`.
       - The eight callers of `Overrides::new` stay as they are.
