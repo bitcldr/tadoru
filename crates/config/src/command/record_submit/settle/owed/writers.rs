@@ -605,6 +605,7 @@ fn a_try_of_one_manager_runs_no_generation_of_another() {
     let _ = second.apply_locked(
         tried.generation(),
         crate::command::tests::command("note", crate::command::updates::tests::note()),
+        tadoru_core::Again::Never,
         130,
     );
 }

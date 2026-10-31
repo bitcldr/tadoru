@@ -1595,7 +1595,7 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
 - [x] The ledger of `state` records a new attempt of a command whose id is derived as
       `<id>#<revision>`. `record_attempt` looks up the newest attempt and records the new one in one
       transaction, and `Again` says when a refusal is judged again (ADR-200).
-- [ ] The config manager judges a refused command again through the ledger, under the lock of the
+- [x] The config manager judges a refused command again through the ledger, under the lock of the
       applier: a save, a dry run and a repeat all read the newest attempt. A recorded success still
       replays.
 - [ ] The reconcile at a start judges a refused edit of the config root once again, until the edit
