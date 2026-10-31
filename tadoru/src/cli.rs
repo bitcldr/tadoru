@@ -2600,6 +2600,12 @@ fn restore_reporting(
     // written as; these say the server can run on it. A configuration file that will
     // not parse, or a database this build cannot read, is refused here rather than
     // after it has replaced a working installation. Found by review.
+    #[cfg(test)]
+    STAGED_HOOK.with(|hook| {
+        if let Some(run) = hook.borrow_mut().take() {
+            run(&staged.directory.path().join("state"));
+        }
+    });
     usable(&staged)?;
     if !staged.sealed.is_empty() {
         println!(
@@ -2890,6 +2896,10 @@ fn accounts_lock(roots: &Roots) -> Result<state::auth_lock::AuthLock, String> {
 #[cfg(test)]
 type Step = (&'static str, Box<dyn FnMut()>);
 
+/// What a test runs on the staged state root of a restore.
+#[cfg(test)]
+type StagedHook = Box<dyn FnOnce(&Path)>;
+
 thread_local! {
     /// The step of a restore at which a test stops it, as a crash would there.
     #[cfg(test)]
@@ -2899,6 +2909,11 @@ thread_local! {
     /// an account command.
     #[cfg(test)]
     static RESTORE_RUNS_AT: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+    /// Run once by a test on the staged state root of a restore, right before the checks of the
+    /// staged files.
+    #[cfg(test)]
+    static STAGED_HOOK: std::cell::RefCell<Option<StagedHook>> =
         const { std::cell::RefCell::new(None) };
     /// Told once, where a test set it, when a restore finds the lock of the accounts held and is
     /// about to wait for it.
@@ -3248,13 +3263,34 @@ fn usable(staged: &state::backup::Staged) -> Result<(), String> {
     // records nothing (`08-state-stores.md`). So this says so and carries on, rather
     // than refusing a restore over a file the server itself tolerates. Said now,
     // because afterwards the only sign is one line in the server's log.
-    if state_root.join(state::telemetry::FILE).exists()
-        && let Err(error) =
-            state::TelemetryStore::open(&state_root, state::telemetry::Retention::default())
-    {
-        println!("{}", query_log_note(&error));
+    if let Some(note) = query_log_warning(&state_root)? {
+        println!("{note}");
     }
     Ok(())
+}
+
+/// What a restore says of the query log in the staged `state_root`, where it does not open.
+///
+/// `Ok(None)` where there is no query log, or where it opens, which includes an upgrade that ran.
+/// The probe can leave frames in the write-ahead log of the staged file, and the install copies the
+/// main file alone. So the frames are folded in after the probe, whatever its outcome, and where
+/// some remain this refuses: the restore must not install a file that mixes versions.
+fn query_log_warning(state_root: &Path) -> Result<Option<String>, String> {
+    if !state_root.join(state::telemetry::FILE).exists() {
+        return Ok(None);
+    }
+    let note = state::TelemetryStore::open(state_root, state::telemetry::Retention::default())
+        .err()
+        .map(|error| query_log_note(&error));
+    state::telemetry::settle(state_root).map_err(|error| {
+        format!(
+            "the query log of this archive could not be written whole in the staging directory, \
+             a folder under TMPDIR that the restore removes ({error}). Nothing was replaced. Free \
+             space on the disk of TMPDIR, or run the restore with TMPDIR on a larger disk, and run \
+             it again"
+        )
+    })?;
+    Ok(note)
 }
 
 /// What a restore says of a query log in the archive that did not open.
@@ -8455,6 +8491,7 @@ mod tests {
     /// The era of record changes that a restore moves (ADR-095 Decision 10).
     mod restore_era;
     mod restore_ledger;
+    mod restore_query_log;
 
     /// A data directory with one adopted generation, the way a first start
     /// leaves it.
