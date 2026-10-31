@@ -816,6 +816,30 @@ impl fmt::Display for SvcParam<'_> {
     }
 }
 
+impl ServiceBinding<'_> {
+    /// An upper bound on the heap that the data holds: the target, the vector of keys at its
+    /// capacity, and what each key holds, each id of `alpn` its own block.
+    pub(crate) fn heap_bound(&self) -> usize {
+        use crate::heap::{bytes_bound, items_bound, sum, text_bound};
+        let param = |param: &SvcParam<'_>| match param {
+            SvcParam::Alpn(ids) => sum([
+                items_bound::<Cow<'_, [u8]>>(ids.capacity()),
+                sum(ids.iter().map(bytes_bound)),
+            ]),
+            SvcParam::Port(_) => 0,
+            SvcParam::Ipv4Hint(addresses) => items_bound::<Ipv4Addr>(addresses.capacity()),
+            SvcParam::Ipv6Hint(addresses) => items_bound::<Ipv6Addr>(addresses.capacity()),
+            SvcParam::DohPath(path) => text_bound(path),
+            SvcParam::Unknown { value, .. } => bytes_bound(value),
+        };
+        sum([
+            self.target.heap_bound(),
+            items_bound::<SvcParam<'_>>(self.params.capacity()),
+            sum(self.params.iter().map(param)),
+        ])
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

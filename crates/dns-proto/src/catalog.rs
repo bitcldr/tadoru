@@ -956,3 +956,70 @@ impl fmt::Display for Uri<'_> {
         crate::rdata::write_quoted(f, &self.target)
     }
 }
+
+/// An upper bound on the heap that each of these payloads holds ([`crate::RData::heap_bound`]).
+mod heap_bounds {
+    use super::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Sshfp, Tlsa, Uri};
+    use crate::heap::{bytes_bound, heap_block, items_bound, sum};
+
+    impl Dhcid<'_> {
+        pub(crate) fn heap_bound(&self) -> usize {
+            bytes_bound(&self.data)
+        }
+    }
+
+    impl Hinfo<'_> {
+        pub(crate) fn heap_bound(&self) -> usize {
+            sum([bytes_bound(&self.cpu), bytes_bound(&self.os)])
+        }
+    }
+
+    impl Naptr<'_> {
+        pub(crate) fn heap_bound(&self) -> usize {
+            sum([
+                bytes_bound(&self.flags),
+                bytes_bound(&self.services),
+                bytes_bound(&self.regexp),
+                self.replacement.heap_bound(),
+            ])
+        }
+    }
+
+    impl Apl {
+        /// The vector of items at its capacity, and the address of each item.
+        pub(crate) fn heap_bound(&self) -> usize {
+            let addresses = self
+                .items
+                .iter()
+                .map(|item| heap_block(item.address.capacity()));
+            sum([
+                items_bound::<AplItem>(self.items.capacity()),
+                sum(addresses),
+            ])
+        }
+    }
+
+    impl Caa<'_> {
+        pub(crate) fn heap_bound(&self) -> usize {
+            sum([bytes_bound(&self.tag), bytes_bound(&self.value)])
+        }
+    }
+
+    impl Tlsa<'_> {
+        pub(crate) fn heap_bound(&self) -> usize {
+            bytes_bound(&self.data)
+        }
+    }
+
+    impl Sshfp<'_> {
+        pub(crate) fn heap_bound(&self) -> usize {
+            bytes_bound(&self.fingerprint)
+        }
+    }
+
+    impl Uri<'_> {
+        pub(crate) fn heap_bound(&self) -> usize {
+            bytes_bound(&self.target)
+        }
+    }
+}

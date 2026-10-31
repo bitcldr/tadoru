@@ -335,6 +335,12 @@ impl<'a> Name<'a> {
         offsets.write_uncompressed(out, self);
     }
 
+    /// An upper bound on the heap that this name holds: its block, at its capacity, where it owns
+    /// its octets, and 0 where it borrows them ([`crate::heap_block`]).
+    pub fn heap_bound(&self) -> usize {
+        crate::heap::bytes_bound(&self.bytes)
+    }
+
     /// Wire length, counting length bytes and the root byte.
     pub fn wire_len(&self) -> usize {
         self.bytes.len()

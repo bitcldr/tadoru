@@ -133,6 +133,14 @@ impl<'a> Record<'a> {
         self.name.wire_len() + Self::FIXED_LEN + self.rdata.wire_len()
     }
 
+    /// An upper bound on the heap that this record holds: its owner and its payload
+    /// ([`RData::heap_bound`]). The record itself sits where its holder keeps it.
+    pub fn heap_bound(&self) -> usize {
+        self.name
+            .heap_bound()
+            .saturating_add(self.rdata.heap_bound())
+    }
+
     /// Append the record, with every name written out in full.
     ///
     /// RDLENGTH is reserved and then backfilled from what the payload produced.

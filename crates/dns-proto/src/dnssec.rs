@@ -585,6 +585,30 @@ fn write_time(f: &mut fmt::Formatter<'_>, seconds: u32) -> fmt::Result {
     )
 }
 
+impl Dnskey<'_> {
+    /// An upper bound on the heap that this key holds.
+    pub(crate) fn heap_bound(&self) -> usize {
+        crate::heap::bytes_bound(&self.public_key)
+    }
+}
+
+impl Rrsig<'_> {
+    /// An upper bound on the heap that this signature holds.
+    pub(crate) fn heap_bound(&self) -> usize {
+        crate::heap::sum([
+            self.signer_name.heap_bound(),
+            crate::heap::bytes_bound(&self.signature),
+        ])
+    }
+}
+
+impl Ds<'_> {
+    /// An upper bound on the heap that this digest holds.
+    pub(crate) fn heap_bound(&self) -> usize {
+        crate::heap::bytes_bound(&self.digest)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {

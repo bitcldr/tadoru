@@ -825,7 +825,7 @@ pub(crate) fn bytes_of(word: &Word, limit: usize) -> Result<Vec<u8>, TextError> 
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::{Algorithm, Class, Dnskey, DnskeyFlags, Record, Ttl};
+    use crate::{Algorithm, Class, Dhcid, Dnskey, DnskeyFlags, Record, Ttl};
 
     fn origin() -> Name<'static> {
         Name::from_text("home.arpa.").unwrap()
@@ -1300,6 +1300,23 @@ mod tests {
     #[test]
     fn the_length_in_full_is_what_the_writer_writes() {
         let owner = Name::from_text("host.example.test.").unwrap();
+        for (label, rdata, len) in every_payload() {
+            let mut written = Vec::new();
+            rdata.write(&mut written);
+            assert_eq!(written.len(), len, "{label}");
+            assert_eq!(rdata.wire_len(), len, "{label}");
+            let record = Record::new(owner.clone(), Class::IN, Ttl::ZERO, rdata);
+            let mut whole = Vec::new();
+            record.write(&mut whole).unwrap();
+            // The owner is 19 octets, then TYPE, CLASS, TTL and RDLENGTH.
+            assert_eq!(record.wire_len(), 19 + 10 + len, "{label}");
+            assert_eq!(whole.len(), record.wire_len(), "{label}");
+        }
+    }
+
+    /// One owned payload of every type a zone holds, read from its text, and of the DNSSEC and mail
+    /// types, read from hand-written wire forms, each with the length of its wire form.
+    fn every_payload() -> Vec<(&'static str, RData<'static>, usize)> {
         let mut payloads = Vec::new();
         for (rtype, label, text) in SAMPLES {
             let rdata = RData::from_text(rtype, &words(text), &origin())
@@ -1344,20 +1361,61 @@ mod tests {
         for (rtype, label, bytes) in &wire {
             let rdata = RData::parse(bytes, *rtype, 0..bytes.len())
                 .unwrap_or_else(|error| panic!("{label}: {error}"));
-            payloads.push((label, rdata.into_owned(), bytes.len()));
+            payloads.push((*label, rdata.into_owned(), bytes.len()));
         }
-        for (label, rdata, len) in payloads {
-            let mut written = Vec::new();
-            rdata.write(&mut written);
-            assert_eq!(written.len(), len, "{label}");
-            assert_eq!(rdata.wire_len(), len, "{label}");
-            let record = Record::new(owner.clone(), Class::IN, Ttl::ZERO, rdata);
-            let mut whole = Vec::new();
-            record.write(&mut whole).unwrap();
-            // The owner is 19 octets, then TYPE, CLASS, TTL and RDLENGTH.
-            assert_eq!(record.wire_len(), 19 + 10 + len, "{label}");
-            assert_eq!(whole.len(), record.wire_len(), "{label}");
+        payloads
+    }
+
+    /// The heap bound of a payload is never below the octets it points at, and each block that it
+    /// owns adds a header of 8 octets at least, so a payload that owns any octet is bound by 32 or
+    /// more. An address owns nothing.
+    #[test]
+    fn the_heap_bound_of_every_payload_holds_its_octets_and_a_header() {
+        let mut owning = 0;
+        for (label, rdata, _) in every_payload() {
+            let (bound, size) = (rdata.heap_bound(), rdata.heap_size());
+            match size {
+                0 => assert_eq!(bound, 0, "{label}"),
+                size => {
+                    assert!(bound >= (size + 8).max(32), "{label}: {bound} for {size}");
+                    owning += 1;
+                }
+            }
+            let record = Record::new(origin(), Class::IN, Ttl::ZERO, rdata);
+            assert_eq!(
+                record.heap_bound(),
+                origin().heap_bound() + bound,
+                "{label}"
+            );
         }
+        assert_eq!(
+            owning, 28,
+            "every payload but the two addresses owns octets"
+        );
+    }
+
+    /// The nested parts count, each in its own block: 100 ids of the `alpn` of an SVCB record, each
+    /// a slot of 24 octets and a block of 32, and 100 items of an APL record, each a slot of 32 and
+    /// an address in a block of 32. A borrowed name owns nothing, and spare capacity counts.
+    #[test]
+    fn the_heap_bound_counts_the_nested_parts_and_the_capacity() {
+        let ids: Vec<String> = (0..100).map(|id| format!("a{id}")).collect();
+        let svcb = read(RecordType::SVCB, &format!("1 . alpn={}", ids.join(",")));
+        assert!(
+            svcb.heap_bound() >= 100 * (24 + 32),
+            "{}",
+            svcb.heap_bound()
+        );
+        let items: Vec<String> = (0..100).map(|item| format!("1:10.{item}.0.0/16")).collect();
+        let apl = read(RecordType::APL, &items.join(" "));
+        assert!(apl.heap_bound() >= 100 * (32 + 32), "{}", apl.heap_bound());
+        let mut spare = Vec::with_capacity(1000);
+        spare.extend_from_slice(b"12345");
+        let dhcid = RData::Dhcid(Dhcid::new(spare));
+        assert!(dhcid.heap_bound() >= 1008, "{}", dhcid.heap_bound());
+        let (borrowed, _) = Name::parse(b"\x01a\x00", 0).unwrap();
+        assert_eq!(borrowed.heap_bound(), 0);
+        assert!(borrowed.into_owned().heap_bound() >= 32);
     }
 
     /// A URI reads its target quoted or bare, of any length the record holds, and refuses an empty
