@@ -3,7 +3,7 @@
 // paging rule itself is in paging.ts (ADR-019).
 import type { Queries, Query, QueryFilter } from "../api/queries.ts"
 import { nextPanel, type Outcome, type Panel } from "../polling/panel.ts"
-import type { LogFilters } from "./filters.ts"
+import type { LogFilters } from "../polling/log-filters.ts"
 import {
   firstPage,
   mergeNewRows,

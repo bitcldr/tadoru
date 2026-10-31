@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { parseRange, rangeOf } from "../../../lib/overview/range.ts"
+import { parseRange, rangeOf } from "../../../lib/polling/overview-range.ts"
 
 const HOUR_MS = 3_600_000
 // 2026-10-18 21:40:12.345 UTC. The tests run with TZ=UTC.

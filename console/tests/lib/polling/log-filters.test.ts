@@ -11,7 +11,7 @@ import {
   logSpan,
   parseFilters,
   type WaitingFilter,
-} from "../../../lib/queries/filters.ts"
+} from "../../../lib/polling/log-filters.ts"
 import { readFixture, withProbe } from "../../helpers.ts"
 
 const fixture = readFixture()

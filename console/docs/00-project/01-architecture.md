@@ -256,7 +256,7 @@ A panel or a filter that needs a later server shows a waiting line (ADR-013, ADR
 says what it looks for in the OpenAPI document: a route, a field of a schema, or a parameter of
 a route. `probeState` in `lib/api/capabilities.ts` gives `waiting` or `ready`. `hasParameter`
 finds a parameter on the operation or on its path. The probes are data, in
-`lib/overview/waiting.ts` and `lib/queries/filters.ts`. Each probe guesses the name that the server
+`lib/overview/waiting.ts` and `lib/polling/log-filters.ts`. Each probe guesses the name that the server
 will use, so a wrong guess changes one line.
 
 ## The query log

@@ -5,7 +5,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import { formatCount, formatDay, formatHour, formatHourOfDate } from "@/lib/format"
-import type { OverviewRange } from "@/lib/overview/range"
+import type { OverviewRange } from "@/lib/polling/overview-range"
 import { axisTicks, hasQueries, SERIES, type SeriesPoint } from "@/lib/overview/series"
 import type { Panel } from "@/lib/polling/panel"
 

@@ -195,8 +195,8 @@ first task on the router. The default of TanStack Router reads a value as JSON w
 and `stringifySearch` to plain text, so every value is a string, and an old link reads as before.
 
 In the task of the path addresses, each route gets a `validateSearch` function. It gives only the
-keys that the address holds. `overviewSearch` of `lib/overview/range.ts` and `logSearch` of
-`lib/queries/filters.ts` keep a range that the page knows, and leave out another one. `textKeys` of
+keys that the address holds. `overviewSearch` of `lib/polling/overview-range.ts` and `logSearch` of
+`lib/polling/log-filters.ts` keep a range that the page knows, and leave out another one. `textKeys` of
 `lib/nav-target.ts` keeps the other keys as text, such as `tab`, `name`, `revision` and `next`. A
 key that is not in the address stays out of the object, and the page applies the default, such as
 `parseRange` or `parseFilters`. So a link to a page never writes a default into the address, such

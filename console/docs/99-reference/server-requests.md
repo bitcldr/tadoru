@@ -81,16 +81,16 @@ The console finds a later server through probes of the OpenAPI document (ADR-013
 probe guesses a name, because these requests have no design yet. The server can adopt a name as it
 is. If it chooses another name, the maintainer decides, and the probe changes in one line.
 
-| Request                | Probe of the console                    | Where                     |
-| ---------------------- | --------------------------------------- | ------------------------- |
-| D4, filter by name     | Parameter `name` of `GET /api/queries`  | `lib/queries/filters.ts`  |
-| D4, filter by type     | Parameter `qtype` of `GET /api/queries` | `lib/queries/filters.ts`  |
-| D4, filter by response | Parameter `rcode` of `GET /api/queries` | `lib/queries/filters.ts`  |
-| D7                     | Route `GET /api/stats/top-blocked`      | `lib/overview/waiting.ts` |
-| D8                     | Field `devices` of the schema `Hour`    | `lib/overview/waiting.ts` |
-| D9                     | Field `qtypes` of the schema `Hour`     | `lib/overview/waiting.ts` |
-| By transport           | Field `transports` of the schema `Hour` | `lib/overview/waiting.ts` |
-| By source              | Field `forwarded` of the schema `Hour`  | `lib/overview/waiting.ts` |
+| Request                | Probe of the console                    | Where                        |
+| ---------------------- | --------------------------------------- | ---------------------------- |
+| D4, filter by name     | Parameter `name` of `GET /api/queries`  | `lib/polling/log-filters.ts` |
+| D4, filter by type     | Parameter `qtype` of `GET /api/queries` | `lib/polling/log-filters.ts` |
+| D4, filter by response | Parameter `rcode` of `GET /api/queries` | `lib/polling/log-filters.ts` |
+| D7                     | Route `GET /api/stats/top-blocked`      | `lib/overview/waiting.ts`    |
+| D8                     | Field `devices` of the schema `Hour`    | `lib/overview/waiting.ts`    |
+| D9                     | Field `qtypes` of the schema `Hour`     | `lib/overview/waiting.ts`    |
+| By transport           | Field `transports` of the schema `Hour` | `lib/overview/waiting.ts`    |
+| By source              | Field `forwarded` of the schema `Hour`  | `lib/overview/waiting.ts`    |
 
 The filter by group of D4 has no probe yet. The shapes of these answers are not known, so the
 console cannot draw them yet. A panel or a filter with a ready probe still shows its waiting line

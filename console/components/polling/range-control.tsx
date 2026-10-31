@@ -2,8 +2,8 @@
 
 import { NavLink } from "@/components/nav/link"
 import { buttonVariants } from "@/components/ui/button"
-import type { overviewHref } from "@/lib/overview/range"
-import type { logHref } from "@/lib/queries/filters"
+import type { overviewHref } from "@/lib/polling/overview-range"
+import type { logHref } from "@/lib/polling/log-filters"
 
 // The link target of a range: the overview or the query log.
 type RangeTarget = ReturnType<typeof overviewHref> | ReturnType<typeof logHref>

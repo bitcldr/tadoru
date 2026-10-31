@@ -4,7 +4,7 @@
 // keys of common.json and no English.
 import type { DevicePolicy } from "../api/devices.ts"
 import type { Phrase } from "../phrase.ts"
-import { DEFAULT_DEVICE, present } from "../queries/rows.ts"
+import { DEFAULT_DEVICE, present } from "../query-rows.ts"
 
 type Group = DevicePolicy["groups"][number]
 

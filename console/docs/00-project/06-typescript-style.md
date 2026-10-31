@@ -76,7 +76,7 @@ do not.
 - A helper in `lib/` gives no English. It gives a key of `common.json` and its values as
   `{ key, values }`, the type `Phrase` of `lib/phrase.ts`, and the component calls
   `t(key, values)`. A name, an address or a number is data, not words, so the helper gives it as
-  it is. Examples: `resultOf` in `lib/queries/rows.ts` and `entryWhat` in `lib/cache/view.ts`.
+  it is. Examples: `resultOf` in `lib/query-rows.ts` and `entryWhat` in `lib/cache/view.ts`.
 - A value that a newer server can add, such as a new kind of cache entry, gets an `other` key
   with the raw value. The page never hides what it cannot name.
 - Never set a size with a `style` prop. A size that only the browser knows goes through

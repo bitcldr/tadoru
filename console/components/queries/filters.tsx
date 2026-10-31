@@ -13,7 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useApi } from "@/contexts/api"
 import { probeView } from "@/lib/api/capabilities"
 import { readTop } from "@/lib/api/stats"
-import { topRows } from "@/lib/overview/top"
+import { topRows } from "@/lib/top-rows"
 import {
   FILTER_PROBES,
   LOG_RANGES,
@@ -22,7 +22,7 @@ import {
   logHref,
   logSpan,
   type WaitingFilter,
-} from "@/lib/queries/filters"
+} from "@/lib/polling/log-filters"
 
 // The devices that the device field offers: the busiest of the range.
 const OFFERED_DEVICES = 10

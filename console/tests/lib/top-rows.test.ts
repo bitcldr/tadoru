@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import type { Rank } from "../../../lib/api/stats.ts"
-import { stringifySearch } from "../../../lib/nav-target.ts"
-import { deviceHref, topRows } from "../../../lib/overview/top.ts"
+import type { Rank } from "../../lib/api/stats.ts"
+import { stringifySearch } from "../../lib/nav-target.ts"
+import { deviceHref, topRows } from "../../lib/top-rows.ts"
 
 // The address that a link target gives, as the router writes it.
 const address = ({ to, search }: { to: string; search: Record<string, unknown> }) => `${to}${stringifySearch(search)}`

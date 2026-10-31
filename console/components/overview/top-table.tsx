@@ -8,8 +8,8 @@ import { PanelSection, PanelState, type Retry } from "@/components/feedback/stat
 import { NavLink } from "@/components/nav/link"
 import type { TopList } from "@/lib/api/stats"
 import { formatCount, formatShare } from "@/lib/format"
-import type { OverviewRange } from "@/lib/overview/range"
-import { deviceHref, type TopRow } from "@/lib/overview/top"
+import type { OverviewRange } from "@/lib/polling/overview-range"
+import { deviceHref, type TopRow } from "@/lib/top-rows"
 import type { Panel } from "@/lib/polling/panel"
 
 const features = tableFeatures({})

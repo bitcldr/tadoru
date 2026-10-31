@@ -654,7 +654,7 @@ estimated changed lines as git counts them, tests and docs included.
       exact version, `tests/fixtures/layout/` and `tests/eslint-layout.test.ts`. Change the
       scopes `revisions` and `queries` to `history` and `query-log` in `04-doc-style.md`.
       (about 380)
-- [ ] Move the shared parts of the features to the core: split `TextField` and `headerPhrase`,
+- [x] Move the shared parts of the features to the core: split `TextField` and `headerPhrase`,
       move the files of commit 2, and add `tests/components/pure-files.test.ts` and `features` in
       the folders of the two scans. Zeus changes the hard rule of `AGENTS.md` on the code that a
       test loads. (about 380)

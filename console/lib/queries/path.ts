@@ -7,7 +7,7 @@ import type { DevicePolicy } from "../api/devices.ts"
 import type { Query } from "../api/queries.ts"
 import { formatDuration } from "../format.ts"
 import type { Phrase } from "../phrase.ts"
-import { deviceName, HIDDEN_KEY, present, rcodeName } from "./rows.ts"
+import { deviceName, HIDDEN_KEY, present, rcodeName } from "../query-rows.ts"
 
 export type PathValues = Phrase["values"]
 

@@ -6,7 +6,7 @@ import type { Result } from "../api/client.ts"
 import type { Hour } from "../api/stats.ts"
 import { formatHour, formatHourOfDate } from "../format.ts"
 import type { Outcome } from "../polling/panel.ts"
-import type { OverviewRange } from "./range.ts"
+import type { OverviewRange } from "../polling/overview-range.ts"
 
 // Percentiles of hours cannot be added into one percentile of the range. So
 // the card gives the p95 of the newest hour, and the highest p95 of the range

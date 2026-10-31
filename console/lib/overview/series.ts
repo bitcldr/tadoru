@@ -3,7 +3,7 @@
 // The rules are in docs/02-monitor/02-overview.md.
 import type { Hour } from "../api/stats.ts"
 import { HOUR_MS } from "../hours.ts"
-import type { OverviewRange } from "./range.ts"
+import type { OverviewRange } from "../polling/overview-range.ts"
 
 // The four parts of a bar.
 export type SeriesKey = "cached" | "answered" | "blocked" | "failed"

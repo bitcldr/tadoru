@@ -95,8 +95,8 @@ to the side at 360 px.
 - The name, type and result filters wait for the server (D4). Each one keeps its place in the
   bar. It is not a control, and its tooltip says "Arrives with a later Tadoru release"
   (ADR-015). The console does not filter the loaded rows in the browser.
-- `parseFilters(params)`, `logSpan` and `logHref(filters)` live in `lib/queries/filters.ts`.
-- The probes of the waiting filters are data, in `lib/queries/filters.ts`. They use
+- `parseFilters(params)`, `logSpan` and `logHref(filters)` live in `lib/polling/log-filters.ts`.
+- The probes of the waiting filters are data, in `lib/polling/log-filters.ts`. They use
   `hasParameter` of `02-overview.md`.
 
 | Filter        | Probe                                          | Request |
@@ -170,7 +170,7 @@ runs, so a second click sends no second read.
   result on top, and the device, the type and the time below.
 - The sticky header of the wide table is one row high. The virtual table counts it as a margin
   above the first row, so the drawn rows match the view.
-- `timeOf(at, range)` in `lib/queries/rows.ts` gives the time column. The last hour gives
+- `timeOf(at, range)` in `lib/query-rows.ts` gives the time column. The last hour gives
   "21:40:12". A longer range holds rows of more than one day, so it gives "10-18 21:40:12", and
   its column is wider. The full date and time are on hover.
 - "Load older queries" reads the page of `olderPage`.
@@ -180,7 +180,7 @@ runs, so a second click sends no second read.
 
 ### The result of a row
 
-`resultOf(row)` in `lib/queries/rows.ts` gives `{ key, values, color }`. The first row of this
+`resultOf(row)` in `lib/query-rows.ts` gives `{ key, values, color }`. The first row of this
 table that matches wins:
 
 | Row                                   | Word     | Color     |
@@ -374,12 +374,12 @@ devices". Both are in the color of an action that removes.
   a 400 and of a 503. The body and the forgery token of `clearColumn`.
 - `tests/lib/queries/clear.test.ts`: the words of each column, the toast with and without newer
   rows, and when the page reads the rows again.
-- `tests/lib/queries/filters.test.ts`: each probe answers "waiting" for the fixture, and "ready"
+- `tests/lib/polling/log-filters.test.ts`: each probe answers "waiting" for the fixture, and "ready"
   for a copy of the fixture with its parameter added. The filters of the query string, `logSpan`
   and `logHref`.
 - `tests/lib/queries/address.test.ts`: `isAddress` with IPv4, IPv6 and text that is not one
   address.
-- `tests/lib/queries/rows.test.ts`: each row of the result table, the names of known and unknown
+- `tests/lib/query-rows.test.ts`: each row of the result table, the names of known and unknown
   numbers, and a row that a privacy setting cleared.
 - `tests/lib/queries/paging.test.ts`: the first page and the poll send no `to`. `olderPage` keeps
   the oldest millisecond inside and skips the known rows. `mergeNewRows` at the top, further

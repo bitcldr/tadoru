@@ -84,7 +84,7 @@ The range control and the poll bar share one row, the range at the left and the 
 right. The row wraps, so on a narrow screen the poll bar goes under the range. The range control
 goes to the panels as a prop, because the poll bar belongs to the poll of the panels.
 
-`rangeOf(range, now)` in `lib/overview/range.ts` gives `{ from, to }`. `to` is `now`. `from` is
+`rangeOf(range, now)` in `lib/polling/overview-range.ts` gives `{ from, to }`. `to` is `now`. `from` is
 `now` floored to a whole hour in epoch milliseconds, minus 23, 167 or 719 hours. So `from` is a
 UTC hour, as each `hour` of the server is. The local `startOfHour` of `date-fns` is not used. In
 a time zone such as UTC+5:30, it misses every bucket.
@@ -199,11 +199,11 @@ The page map says "resolved" for a part of the bars and of the donut. The consol
 
 ### The top lists and the donut
 
-- `topRows(ranks)` in `lib/overview/top.ts` leaves out the `other` row. The read asks for 10
+- `topRows(ranks)` in `lib/top-rows.ts` leaves out the `other` row. The read asks for 10
   rows, so the server sends no more. Each row has the key, the queries and the blocked queries.
 - The top tables use TanStack Table. Names and addresses use the mono face. A device links to
   the query log of that device, over the range of the overview. The query log has no range of 30
-  days, so 30 days opens all its rows. `deviceHref(address, range)` in `lib/overview/top.ts`
+  days, so 30 days opens all its rows. `deviceHref(address, range)` in `lib/top-rows.ts`
   builds the link, such as `/queries/?range=7d&device=<address>`, and encodes the colons of an
   IPv6 address.
 - Each table has three columns: the name or the device, the queries, and the blocked share. A
