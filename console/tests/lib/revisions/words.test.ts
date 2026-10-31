@@ -17,7 +17,7 @@ import {
   rolledBackPhrase,
   stalePhrase,
 } from "../../../lib/revisions/view.ts"
-import { headerPhrase } from "../../../lib/settings/header.ts"
+import { headerPhrase } from "../../../features/settings/header.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/04-server/04-history.md"
@@ -121,7 +121,7 @@ test("each key that the helpers give has a text", () => {
 })
 
 // The header line of a settings form, in the words of the frame table of
-// docs/04-server/01-forms.md, which tests/lib/settings/words.test.ts holds.
+// docs/04-server/01-forms.md, which tests/features/settings/words.test.ts holds.
 test("each header line of a form has a text", () => {
   const revisions = [
     revision({ revision: 44, origin: "replica" }),

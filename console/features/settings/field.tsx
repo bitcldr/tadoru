@@ -2,9 +2,9 @@
 
 import { useTranslation } from "react-i18next"
 
-import { ConflictChoice, conflictId } from "@/components/settings/conflict"
-import { TableField, tableInput } from "@/components/settings/table-field"
-import { Unit, ValueView } from "@/components/settings/value"
+import { ConflictChoice, conflictId } from "@/features/settings/conflict"
+import { TableField, tableInput } from "@/features/settings/table-field"
+import { Unit, ValueView } from "@/features/settings/value"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input as TextInput } from "@/components/ui/input"

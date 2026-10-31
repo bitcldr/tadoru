@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { editInDraft, fieldsInDraft, hiddenKeys, settleDraft, settleRead } from "../../../lib/settings/blocking.ts"
+import { editInDraft, fieldsInDraft, hiddenKeys, settleDraft, settleRead } from "../../../features/settings/blocking.ts"
 import { conflictsAfterRead, pickValue } from "../../../lib/drafts/conflicts.ts"
 import { newDraft } from "../../../lib/drafts/draft.ts"
 import { fieldsOf } from "../../../lib/drafts/fields.ts"

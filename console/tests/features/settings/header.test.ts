@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Revision } from "../../../lib/api/revisions.ts"
-import { headerPhrase } from "../../../lib/settings/header.ts"
+import { headerPhrase } from "../../../features/settings/header.ts"
 import { serverTag } from "../../helpers.ts"
 
 // A row of the History, made by dana through the API, unless parts say
