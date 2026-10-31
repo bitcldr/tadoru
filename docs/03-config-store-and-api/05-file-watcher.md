@@ -262,6 +262,19 @@ that is running**. Three things follow, and all three are wanted:
   revision that is running, so the identifier does not move either.
 - Fixing the file is different content, so it is a new command.
 
+A refusal can come from outside the file, though: a port in use, a certificate file that is not there
+yet, an address the machine does not hold, an empty trust store, a build without the console, or a
+stop of the last run between the record and the stage. None of those changes the file, so the name
+alone kept the refusal for as long as the file and the revision stayed. So the pass of a start judges
+a refused edit again, as a new attempt of the same name, `<id>#<revision>` (ADR-200). It does so
+until the edit was refused five times (`START_ATTEMPTS`), counting the refusals of a start, of a pass
+of the watcher and of a write-off of the recovery, so an edit that stays refused leaves five failed
+rows at most. After that, the start logs that the edit was refused five times and is no longer
+judged again, with the way out: edit the file, or apply it with `tadoru config apply`. A refused
+deletion is put back at that start too. Every pass of the watcher after the start pass answers with
+the newest refusal, so no pass records a row of its own. A machine that is fixed while the server
+runs needs a restart, an edit of the file, or `tadoru config apply`.
+
 The revision is in it because content alone was wrong. Saving A, then B, then A
 again gave the third save the identifier of the first, so it answered "already
 applied" and never applied: the generation stayed at B while the disk said A,

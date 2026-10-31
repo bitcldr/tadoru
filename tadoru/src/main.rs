@@ -941,7 +941,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // deletion. Found by review.
     let manager = Arc::new(manager);
     let reconciler = config::watcher::Reconciler::new(Arc::clone(&manager));
-    match reconciler.reconcile(unix_time()) {
+    // An edit that a refusal left is judged again here, once for each start, because the refusal
+    // can have come from the machine, the build or a stop of the last run (ADR-200).
+    match reconciler.reconcile_at_start(unix_time()) {
         // The pass judged nothing, so an edit made while the server was stopped
         // is not a revision, and what `load` reads below is whatever the config
         // root holds. The server still starts: refusing to answer over this
