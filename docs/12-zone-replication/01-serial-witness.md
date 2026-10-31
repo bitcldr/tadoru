@@ -1312,6 +1312,10 @@ Task 6 built the merge in `state`, and settled these points:
 | During the append of a `SerialMove`, or after it and before its row | A prefix of its steps, or all of them, and the old row | The gate judges what the disk holds against the old row: `Ahead` writes the row and serves, `MovePast` moves once more (ADR-198) |
 | After the row of a `SerialMove`, before its publish       | The source at N, the row at N               | `Same`, and the zone serves              |
 | During the merge of a restore                             | The restore holds its mark (`restore-unfinished`) | The restore runs again, with the result of "Backup and restore" |
+| During a thaw that moves past its row, after its stage    | The staged thaw, the row before it or at its serial | The start finishes the generation and appends the thaw. Its gate writes the row before it serves |
+| The same, where the start cannot finish the generation    | The old frozen zone, the row at the serial of the thaw | The zone waits frozen, and the next bump writes the serial after it: one extra serial. Where the serial of the thaw was the last one inside the bound, the zone stops with `witness-bound` and the thaw is refused: it fails closed (R-W10A-002). The stop names the reset, which keeps W and so does not free this zone. Task 13 owns its way out (R-W102-003) |
+| After the flip of a thaw, before its frame                | The thaw that the running generation records | The start appends the thaw, and judges `Same` (R-W10-006) |
+| A rollback that stopped its zone, then a restart          | The files that the rollback put back, the row | The start judges the zone against the row alone, and serves or moves it |
 | Before the mark of a first start                          | A file with no mark                         | The start reconciles the file, and writes the mark |
 
 No crash leaves a zone that serves a serial behind its row. A crash can only make one extra serial,
@@ -1823,7 +1827,8 @@ sees. Its line says so with "(ADR-194)".
         and a hand edit of a zone with a wait for a restart gets no warning.
 - [x] 9d. `config`: a generation that cannot move a serial. A change of the files is refused with
       the serial to write, a rollback writes the export or stops the zone, and a thaw or a
-      checkpoint that would need a move is refused until task 10.
+      checkpoint that would need a move is refused until task 10. Task 10 moves a thaw in its one
+      frame, and keeps the refusal of a checkpoint for good.
       - What it built. A text that cannot take the serial in place, or that passes the bound of a
         file with it, refuses a change of the files, and the refusal names the `records.zone` and
         the serial to write. A rollback and a restore write the export of the zone at the moved
@@ -1920,7 +1925,7 @@ sees. Its line says so with "(ADR-194)".
         missing journal reads the same stop as its own and makes the journal again, for a zone
         whose journal a cut left with no frame. A zone whose journal holds a frame past its files
         reads as lost instead, and nothing is made again (R-W92-004).
-- [ ] 10. `config`: the rollback and the thaw (ADR-194). The plan pass of Codex (W10-001 to
+- [x] 10. `config`: the rollback and the thaw (ADR-194). The plan pass of Codex (W10-001 to
       W10-008) split it into 10a to 10f.
       - The rollback counts from the row, and its cases that cannot choose a serial become stops.
         Case B closes in part: an update of a zone deleted since waits for task 11, and the zones
@@ -2022,13 +2027,25 @@ sees. Its line says so with "(ADR-194)".
         the zone. The test of R-W8A-007 is now the pair of a bump with no edit and of a plain
         thaw with an edit ahead of the row. The test of W10-004 sends a thaw by `submit` whose
         record holds and whose files are behind the row: the gate refuses it before the stage.
-- [ ] 10f. `config`: the edges and the crashes of a thaw, and the checkpoint.
+- [x] 10f. `config`: the edges and the crashes of a thaw, and the checkpoint.
       - Tests: a frozen zone raised to H plus 2^31 - 2 thaws in one frame to H plus 2^31 - 1. The
         next start replays it, and the journal holds no frame between the freeze and the thaw. A
         clock of `unixtime` that jumps past one frame takes W plus 1. A thaw under `date` across
         midnight UTC, and one with the clock behind the row (W10-007). The crash points of a bump.
       - The checkpoint keeps its refusal of a move, and the quiet tick passes over a zone that
         waits for its move (W10-005).
+      - What it built. The tick of the checkpoints passes over a zone that waits for the serial
+        witness: its entry goes back one retry wait ahead, no failure is kept, and a line at debug
+        says why. After the move lands, the tick reads the zone again. The refusal of a checkpoint
+        that would need a move is the rule for good (D4). The crash points of a bump use the crash
+        points of a generation and the seam of the append of a thaw. The test of the clock that
+        jumps needs F after H, so it makes the zone over a kept frozen journal.
+      - The review added: the tick passes over a waiting zone to the next due zone, which it
+        checkpoints in the same tick (R-W10-005); a crash after the flip and before the append of
+        the thaw (`CrashBefore::UnmovedWarning`, R-W10-006); and a crash of a bump to the last
+        serial one frame from H, after which the start stops the zone with `witness-bound` and the
+        thaw is refused with that stop (R-W10A-002). The stop names the reset, which keeps W and so
+        does not free that zone: task 13 owns its way out (R-W102-003).
 - [ ] 11. `config`: the journal writers (ADR-194).
       - The update, the change of records, the ACME record and the aging sweep count from the row,
         and write the row before the append. An SOA that an update sends is judged.
@@ -2062,6 +2079,15 @@ sees. Its line says so with "(ADR-194)".
         lift it.
 - [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
       (ADR-194).
+      - The manual text that task 10 owes lands with the call of the binary, as D6 of task 10
+        chose: in `manual/cli.md`, the rollback counts from the serial witness, and a serial never
+        refuses a rollback, but where no serial can be chosen its zone stops until a restart; in
+        `manual/cli.md` and `manual/zones.md`, `--serial-bump` moves past the serial witness with no
+        change of a record, and a plain thaw behind it is refused; in `manual/troubleshooting.md`,
+        the stop `witness` of a rollback, the refused plain thaw, a thaw refused with the reset
+        where the history of the apex is spent, and a thaw refused where no serial lies one step
+        ahead of both the freeze and the row, with the way out that this task chooses for it. No
+        page names a cut or a remake as a way out of a thaw (R-W102-005).
       - The call of the binary that task 7 left lands with this task and with task 17: the start
         opens the witness, and its text goes into `manual/troubleshooting.md` and
         `manual/install.md`.
