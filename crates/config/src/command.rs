@@ -11007,6 +11007,7 @@ mod tests {
 
     /// A row that holds the name of this adoption is no answer that a revision runs: only a hand
     /// can write one, because the name holds a number past every row. Review AP-03.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_row_of_the_name_of_an_adoption_reports_no_success() {
         let (_dir, manager) = manager();

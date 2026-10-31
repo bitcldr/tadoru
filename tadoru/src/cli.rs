@@ -8576,6 +8576,8 @@ mod tests {
     /// The era of record changes that a restore moves (ADR-095 Decision 10).
     mod restore_era;
     mod restore_ledger;
+    /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
+    #[cfg(debug_assertions)]
     mod restore_query_log;
 
     /// A data directory with one adopted generation, the way a first start
