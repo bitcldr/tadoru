@@ -37,10 +37,10 @@ import {
   pickValue,
   waiting,
 } from "@/lib/drafts/conflicts"
-import { editInDraft, hiddenKeys, settleDraft, settleRead } from "@/lib/settings/blocking"
+import { editInDraft, hiddenKeys, settleDraft, settleRead } from "@/features/settings/blocking"
 import { changesOf, type Changes, type Draft } from "@/lib/drafts/draft"
 import { type Field, fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
-import { headerPhrase } from "@/lib/settings/header"
+import { headerPhrase } from "@/features/settings/header"
 import {
   afterCheck,
   afterReadRun,

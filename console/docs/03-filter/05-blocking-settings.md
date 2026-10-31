@@ -102,7 +102,7 @@ The label and the help of each setting are keys of `settingsFields.blocking.<key
       `05-page-map.md`, `nav.blocking` in `common.json`, and the counts of
       `tests/lib/navigation.test.ts`. Add the rule of the addresses and the mode, and the upper
       limit of `min_refresh_minutes`. Add the words, and this file to the list of files of
-      `tests/lib/settings/words.test.ts`, with the count of `blocking` in its `COUNTS`. Fill the
+      `tests/features/settings/words.test.ts`, with the count of `blocking` in its `COUNTS`. Fill the
       `SCHEMAS` and `SECTION_KEYS` of `blocking` in `tests/lib/drafts/fields.test.ts`. Write a
       section "The Blocking page" in `manual/settings.md`. Turn the two tests of `fieldOfProblem` in
       `tests/lib/drafts/problems.test.ts` that wait for this file into real checks, with fields of
@@ -116,10 +116,10 @@ The label and the help of each setting are keys of `settingsFields.blocking.<key
 
 - `tests/lib/drafts/fields.test.ts`: the entries of `blocking` against `BlockingPatch`, and no
   entry for the four lists.
-- `tests/lib/settings/blocking.test.ts`: a change of the mode from `address` with one address and
+- `tests/features/settings/blocking.test.ts`: a change of the mode from `address` with one address and
   with two, and a change to `address`. "Use the default" on the mode `address` with both addresses
   puts `null` in both. The upper limit of `min_refresh_minutes`.
-- `tests/lib/settings/words.test.ts`: holds `common.json` to the table above, with this file in its
+- `tests/features/settings/words.test.ts`: holds `common.json` to the table above, with this file in its
   list of files.
 - By hand, against a scratch server: each tab, a change of the mode with an address, a refusal of
   `min_refresh_minutes`, a 409 after a save of another page, an absent file, a viewer, the keyboard,

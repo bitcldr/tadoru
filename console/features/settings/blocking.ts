@@ -7,11 +7,11 @@
 // the draft times 60. Other files have no such rule. The design is in
 // docs/03-filter/05-blocking-settings.md.
 
-import { type Draft, editDraft } from "../drafts/draft.ts"
-import { fieldsOf, type Field, type SettingsFile } from "../drafts/fields.ts"
-import type { AfterRead } from "../drafts/form.ts"
-import { mergeNotice } from "../drafts/merge.ts"
-import { type Input, valueOf } from "../drafts/values.ts"
+import { type Draft, editDraft } from "../../lib/drafts/draft.ts"
+import { fieldsOf, type Field, type SettingsFile } from "../../lib/drafts/fields.ts"
+import type { AfterRead } from "../../lib/drafts/form.ts"
+import { mergeNotice } from "../../lib/drafts/merge.ts"
+import { type Input, valueOf } from "../../lib/drafts/values.ts"
 
 const ADDRESSES = ["block_v4", "block_v6"] as const
 

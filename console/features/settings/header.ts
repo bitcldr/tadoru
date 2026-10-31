@@ -1,8 +1,8 @@
 // The header line of a settings form, from the rows of the History. The
 // design is in docs/04-server/01-forms.md. The component calls `t`, so this
 // file gives keys of common.json and no English.
-import type { Revision } from "../api/revisions.ts"
-import type { Phrase } from "../phrase.ts"
+import type { Revision } from "../../lib/api/revisions.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 
 // The second line of the header of a settings form: "Running revision 43,
 // by dana: set max_retries to 4 in server.toml". The who and the summary

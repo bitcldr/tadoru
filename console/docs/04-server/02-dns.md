@@ -185,7 +185,7 @@ field and each member has both keys, and that neither is empty.
   the end of an anchor in UTC, and the summary of each kind.
 
 - `tests/lib/drafts/fields.test.ts`: each section of the table above holds its keys.
-- `tests/lib/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
+- `tests/features/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `server.toml` field has a label and a help that are not empty.
 - By hand: a save with its review list and its link to History, a 422 under its field, a turned
   off `store_names` with its `info` toast, and a `viewer` with no inputs. The page at 360 px and

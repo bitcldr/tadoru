@@ -2,7 +2,7 @@
 
 import { useTranslation } from "react-i18next"
 
-import { ValueView } from "@/components/settings/value"
+import { ValueView } from "@/features/settings/value"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import type { Choice, Conflict } from "@/lib/drafts/conflicts"

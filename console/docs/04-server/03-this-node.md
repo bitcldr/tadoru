@@ -117,7 +117,7 @@ that each field has both keys, and that neither is empty.
 - `tests/lib/drafts/fields.test.ts`: each section of the table above holds its keys.
   `readOnly` holds `console_listen` and `api_listen`. `tests/lib/drafts/rules.test.ts`: the
   restart mark is on `metrics_listen`, `udp_workers` and `clock_grace_minutes` only.
-- `tests/lib/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
+- `tests/features/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `node.toml` field has a label and a help that are not empty.
 - By hand: the `ports` field of `exclude_ports`, the restart rows of `metrics_listen` and
   `udp_workers` in the review list, and the read-only `api_listen`. The page at 360 px and wide,

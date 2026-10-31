@@ -212,9 +212,9 @@ answers 202, so `request` stays the same for every route.
 ## The settings forms
 
 The DNS page and the This node page are one form, `SettingsForm` in
-`components/settings/form.tsx`, for `server.toml` or `node.toml`. `useSettingsForm(file)` in
-`hooks/use-settings-form.ts` reads the file, holds the draft, and runs the save. The rules are in
-`lib/drafts/` and `lib/settings/`, and the hook only wires them.
+`features/settings/form.tsx`, for `server.toml` or `node.toml`. `useSettingsForm(file)` in
+`features/settings/use-settings-form.ts` reads the file, holds the draft, and runs the save. The rules are in
+`lib/drafts/` and `features/settings/`, and the hook only wires them.
 
 - The fields come from a table in the console, `FIELDS` in `lib/drafts/fields.ts` (ADR-022).
   Each entry holds the key, the file, the section, the kind and the unit of a setting, and the

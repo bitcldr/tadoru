@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
-import { ValueView } from "@/components/settings/value"
+import { ValueView } from "@/features/settings/value"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,

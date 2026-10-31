@@ -260,7 +260,7 @@ time, and `withRules` puts them on the field (ADR-031):
 
 ### The form
 
-- `hooks/use-settings-form.ts` wires the rules for one file. `components/settings/` draws the
+- `features/settings/use-settings-form.ts` wires the rules for one file. `features/settings/` draws the
   form: the header, the sections, the fields, the save bar, the review list and a field in
   conflict.
 - The header names the file and says whether every node shares it. Its second line gives the
@@ -297,7 +297,7 @@ time, and `withRules` puts them on the field (ADR-031):
   after a conflict. If the revision changed, the toast of the merge shows. With no edits, "Read
   again" only replaces `base`.
 - A `viewer` sees each value as text with its label, its help and its limits, in the same
-  columns as an input. `ValueView` in `components/settings/value.tsx` shows the value by
+  columns as an input. `ValueView` in `features/settings/value.tsx` shows the value by
   `valueShape`, as the review list and a field in conflict do. A switch says "On" or "Off", and
   a value that the file leaves out, an empty list and an empty text say "Not set". A select of
   a setting with no value starts on "Not set", so the first word is a real choice. The form shows no
@@ -802,7 +802,7 @@ These are the words of the frame of the form. The words of each page, section an
   otherwise not. `tabOf` of a setting on each tab, and of a key that no field holds. `tabMarks`
   gives no mark, a change, and an error before a conflict before a change. `parseTab` of a known id, no id, an unknown id and `other`.
 - `tests/lib/feedback/toast.test.ts`: `saved` with an action and with none.
-- `tests/lib/settings/words.test.ts`: holds `common.json` to the table above.
+- `tests/features/settings/words.test.ts`: holds `common.json` to the table above.
   `tests/lib/plurals.test.ts` checks each text with a count for its `_one` form.
 - By hand: two browser tabs. A change of another setting keeps the edits, and a change of the same
   setting shows both values. "Read again" with edits. The leave guard on a link, on "Log out"

@@ -243,7 +243,7 @@ export const FIELDS: readonly Field[] = [
     text("api_client_header"),
   ]),
   // The two addresses show only while the draft holds the mode address
-  // (blocking.ts, ADR-040.7).
+  // (features/settings/blocking.ts, ADR-040.7).
   ...section("blocking", "answer", [
     choice("mode"),
     text("block_v4"),

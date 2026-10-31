@@ -517,9 +517,9 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
       about 1,700 generated lines, against the server release with task 7 of its feature 10.05.
       Write `readBlocking`, `changeBlocking` and `checkBlocking` in `lib/api/settings.ts`, with
       their tests. Add the file `blocking` to `SettingsFile`, and extend each record of it: `TABS`
-      and `SECTIONS` of `lib/drafts/fields.ts`, `PAGE` of `components/settings/form.tsx`, `READS`,
-      `CHANGES` and `CHECKS` of `hooks/use-settings-form.ts`, `SCHEMAS` of `lib/drafts/rules.ts`,
-      `COUNTS` of `tests/lib/settings/words.test.ts`, and `SCHEMAS` and `SECTION_KEYS` of
+      and `SECTIONS` of `lib/drafts/fields.ts`, `PAGE` of `features/settings/form.tsx`, `READS`,
+      `CHANGES` and `CHECKS` of `features/settings/use-settings-form.ts`, `SCHEMAS` of `lib/drafts/rules.ts`,
+      `COUNTS` of `tests/features/settings/words.test.ts`, and `SCHEMAS` and `SECTION_KEYS` of
       `tests/lib/drafts/fields.test.ts`. The tabs, the sections and the test schemas of `blocking`
       stay empty until `05-blocking-settings.md`. Add an optional scope of keys to
       `useSettingsForm`. The DNS page and the This node page use the hook with no scope, and their
