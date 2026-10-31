@@ -256,6 +256,7 @@ impl ConfigManager {
         payload: &Payload,
         (snapshot, replay): (&mut crate::live::Snapshot, &GenerationReplay),
         (files, unchanged): (&mut FileSet, &dyn Fn(&zone::ZoneId) -> bool),
+        put_back: &[(zone::ZoneId, String)],
         now: i64,
     ) -> Result<GenerationGate, CommandError> {
         let class = class_of(payload);
@@ -298,8 +299,25 @@ impl ConfigManager {
             // A zone that waits for its move is judged where the generation serves the text that
             // it stages for it, changed or turned on: where that serves, the wait ends (D3). A
             // wait for a thaw, an owed result or a restart stays.
+            // A zone that the rollback stops is judged whatever its wait for a move, so a stronger
+            // stop of the gate wins over the rollback's (W10-003). A wait for a thaw, an owed
+            // result or a restart keeps its own way out, which a restart does not change
+            // (R-W10-004).
+            let put = put_back
+                .iter()
+                .find(|(stopped, _)| stopped == id)
+                .map(|(_, reason)| reason);
             let waiting = match held.waits.get(id) {
                 None => false,
+                Some(wait)
+                    if put.is_some()
+                        && matches!(
+                            wait.kind,
+                            WaitKind::Move | WaitKind::Refused | WaitKind::Off
+                        ) =>
+                {
+                    true
+                }
                 Some(wait) => {
                     let ends = match wait.kind {
                         WaitKind::Move | WaitKind::Refused => !unchanged(id),
@@ -331,7 +349,7 @@ impl ConfigManager {
                         && apex_of(before) == apex
                 })
             });
-            if !waiting && keeps_its_row(unchanged(id), before, zone) {
+            if !waiting && put.is_none() && keeps_its_row(unchanged(id), before, zone) {
                 continue;
             }
             let class = class_for(payload, class, id);
@@ -386,6 +404,14 @@ impl ConfigManager {
                 scheme,
                 system_time(now),
             );
+            // A rollback that could not choose a serial stops its zone, where the judgment gives
+            // no stop of its own: the bound and the frozen bound have their own ways out.
+            if let Some(reason) = put
+                && !matches!(judged, Judgment::Stop(_))
+            {
+                gate.stops.push((id.clone(), reason.clone()));
+                continue;
+            }
             // The wait of a zone that this judgment serves, moved or not, ends with it.
             let serves = match &judged {
                 Judgment::Same | Judgment::Ahead => true,
@@ -553,13 +579,7 @@ impl ConfigManager {
         let root = &self.roots.config.path;
         let id = zone.id();
         let path = records_path(id);
-        let in_place = || {
-            format!(
-                "its records.zone cannot take a new serial in place, as where an $INCLUDE line \
-                 splits it or where it ends in a backslash that escapes nothing. Write serial {to} \
-                 in its SOA record"
-            )
-        };
+        let in_place = || unmoved_why(Unmovable::InPlace, to);
         let Some((bytes, _)) = files.get(&path) else {
             return Ok(Text::Unmoved(in_place()));
         };
@@ -586,18 +606,12 @@ impl ConfigManager {
         let size = u64::try_from(text.len()).unwrap_or(u64::MAX);
         let bound = bounds::file(&path);
         if size > bound {
-            return Ok(Text::Unmoved(format!(
-                "with serial {to} its records.zone passes the bound of {bound} octets of a file. \
-                 Make the file smaller, then write serial {to} in its SOA record"
-            )));
+            return Ok(Text::Unmoved(unmoved_why(Unmovable::File(bound), to)));
         }
         let after = grown.total.saturating_sub(before).saturating_add(size);
         let total = bounds::total();
         if after > total {
-            return Ok(Text::Unmoved(format!(
-                "with serial {to} the configuration passes the bound of {total} octets in total. \
-                 Make it smaller, then write serial {to} in the SOA record of the zone"
-            )));
+            return Ok(Text::Unmoved(unmoved_why(Unmovable::Set(total), to)));
         }
         let mut moved = parts.clone();
         moved.records = Some(std::borrow::Cow::Owned(text.clone()));
@@ -698,10 +712,12 @@ impl ConfigManager {
                 %reason,
                 "a zone serves nothing: its serial cannot move past the serial it served"
             );
+            // A stop that the process holds already keeps its reason, and its way out (W10-003).
             self.stopped
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(id.clone(), Arc::from(reason.as_str()));
+                .entry(id.clone())
+                .or_insert_with(|| Arc::from(reason.as_str()));
         }
         if let Some(held) = self.witness_lock().as_mut() {
             for id in &gate.ended {
@@ -714,6 +730,37 @@ impl ConfigManager {
                 held.waits.insert(id, wait);
             }
         }
+    }
+}
+
+/// Why the text of a zone cannot take a moved serial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum Unmovable {
+    /// The text cannot take a new serial in place.
+    InPlace,
+    /// The text with the new serial passes the bound of a file, in octets.
+    File(u64),
+    /// The set with the new text passes its bound, in octets.
+    Set(u64),
+}
+
+/// The words of `why` for the serial `to`, with the way out, as the refusal of an edit and the
+/// stop of a rollback name them.
+pub(in crate::command) fn unmoved_why(why: Unmovable, to: u32) -> String {
+    match why {
+        Unmovable::InPlace => format!(
+            "its records.zone cannot take a new serial in place, as where an $INCLUDE line \
+             splits it or where it ends in a backslash that escapes nothing. Write serial {to} \
+             in its SOA record"
+        ),
+        Unmovable::File(bound) => format!(
+            "with serial {to} its records.zone passes the bound of {bound} octets of a file. \
+             Make the file smaller, then write serial {to} in its SOA record"
+        ),
+        Unmovable::Set(total) => format!(
+            "with serial {to} the configuration passes the bound of {total} octets in total. \
+             Make it smaller, then write serial {to} in the SOA record of the zone"
+        ),
     }
 }
 

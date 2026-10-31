@@ -252,8 +252,10 @@ rollback then counts from the row of the apex that it puts back, and from every 
 that apex now, whatever its id. A zone deleted since, a zone whose apex changed, and a journal that
 a cut or a remake replaced all count from that row. Until task 11, an update of a zone deleted
 since, of any id, served a serial that no row holds, and the rollback does not count it. The zones
-of a restore are task 17 of that file. A command of the command line with the server stopped holds no
-witness, and keeps the rule above. The next start judges each zone against the row.
+of a restore are task 17 of that file. Where no serial is ahead of every served serial, or the
+text cannot take the serial, the zone stops until a restart in place of the warning. A command of
+the command line with the server stopped holds no witness, and keeps the rule above. The next
+start judges each zone against the row.
 
 ### `query_from`
 
