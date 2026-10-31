@@ -184,6 +184,8 @@ fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
 /// a start of the binary on that data directory: it starts, at revision 1 after a stop before the
 /// flip, which the recovery finishes, and at revision 2 after a stop before the mark, which the
 /// recovery writes off (ADR-199, review AD-02). The start refused both as a lost pointer.
+// Its hook exists only with debug assertions.
+#[cfg(debug_assertions)]
 #[test]
 fn a_first_adoption_stopped_past_its_stage_starts_again() {
     for (marked, revision) in [(true, 1), (false, 2)] {
@@ -227,6 +229,8 @@ fn a_first_adoption_stopped_past_its_stage_starts_again() {
 /// at revision 2 too. The start refused each as a lost pointer before the recovery could run
 /// (ADR-199, review AD-01). The state of each crash is made from a start that ran: its pointer goes,
 /// and its row goes back to the state that the crash leaves.
+// Its hook exists only with debug assertions.
+#[cfg(debug_assertions)]
 #[test]
 fn a_first_start_that_stopped_before_its_flip_starts_again() {
     for (state, revision) in [("staged", 1), ("received", 2), ("failed", 2)] {
