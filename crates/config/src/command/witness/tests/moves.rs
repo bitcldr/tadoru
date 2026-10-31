@@ -373,8 +373,9 @@ fn a_move_after_a_generation_reads_its_zone_again() {
     }
 }
 
-/// A frozen zone behind its row moves once a thaw lands: the queue takes it at its next run, and
-/// the zone serves past its row (R-W8A-007). The control: before the thaw the queue takes nothing.
+/// A frozen zone behind its row serves past its row once a thaw with `--serial-bump` lands: the
+/// queue lifts its wait at its next run, and the zone serves past its row (R-W8A-007). The control:
+/// before the thaw the queue takes nothing.
 #[test]
 fn a_thawed_zone_moves_past_its_row() {
     let (dir, manager, live) = example_waiting(true);
@@ -394,11 +395,12 @@ fn a_thawed_zone_moves_past_its_row() {
             crate::command::tests::id("thaw-1"),
             crate::command::tests::by_hand(),
             NOW + 120,
-            crate::command::ThawSerial::AsWritten,
+            crate::command::ThawSerial::Bump,
         )
         .unwrap();
     let moved = manager.run_serial_moves(NOW + 150);
-    assert!(matches!(moved[0].1, MoveOutcome::Moved { .. }), "{moved:?}");
+    // The bump wrote the serial past the row in its frame, so the move lifts the wait with none.
+    assert!(matches!(moved[0].1, MoveOutcome::Lifted), "{moved:?}");
     assert_eq!(stop_in(&live, "example-test"), Some(None));
     assert_eq!(served(&live, "example-test").0, ahead + 1);
     drop((manager, dir));

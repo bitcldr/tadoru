@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use tadoru_core::ChangeOrigin;
 
 use super::updates::{Head, ZoneRecord};
+use super::witness::{ThawCause, ThawJudged};
 use super::{Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed};
 use crate::error::ConfigError;
 use crate::generation::ThawRecord;
@@ -236,14 +237,60 @@ impl ConfigManager {
         // backslash right before a CRLF line end as `\013` (ADR-174 point 5). So the files that
         // the operator wrote meet the check of a new text first, as in a thaw without the bump,
         // and the bump never hides a new such backslash (review ECR-007).
+        let serial_mode = serial;
         if serial == ThawSerial::Bump {
             super::escapes::refuse_escapes_of(&changes, &self.roots.config.path)?;
         }
-        let mut bumped_from = None;
-        if serial == ThawSerial::Bump
-            && let Some(bumped) =
+        // The serial witness, before the record of the thaw binds its serial to the mark that the
+        // generation commits: the thaw stays one frame from the head, and moves past the row of
+        // its apex in that frame (ADR-194 Decision 7, ADR-304).
+        let (judged, candidate) =
+            self.thaw_judgment(zone, &edited, (&at_freeze, frozen.serial), (revision, now));
+        let bump = match (&judged, serial) {
+            (ThawJudged::Held { reason }, _) => {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!("the zone is stopped: {reason}"),
+                ));
+            }
+            (
+                &ThawJudged::Stopped {
+                    stop,
+                    first,
+                    witness,
+                },
+                _,
+            ) => {
+                return Err(refused(
+                    self,
+                    zone,
+                    &thaw_stop_problem(candidate.as_ref(), stop, (first, witness, frozen.serial)),
+                ));
+            }
+            (&ThawJudged::Move { to, witness, cause }, ThawSerial::AsWritten)
+                if cause != ThawCause::Head =>
+            {
+                return Err(refused(
+                    self,
+                    zone,
+                    &behind_problem(
+                        zone,
+                        candidate.as_ref(),
+                        (to, witness, cause, frozen.serial),
+                    ),
+                ));
+            }
+            (&ThawJudged::Move { to, .. }, ThawSerial::Bump) => {
+                self.bumped_to(zone, &edited, to)?
+            }
+            (ThawJudged::Unjudged | ThawJudged::AsWritten, ThawSerial::Bump) => {
                 self.bumped_records(zone, &edited, (&at_freeze, frozen.serial), (revision, now))?
-        {
+            }
+            (_, ThawSerial::AsWritten) => None,
+        };
+        let mut bumped_from = None;
+        if let Some(bumped) = bump {
             let path = Path::new(crate::zones::DIR)
                 .join(zone.as_str())
                 .join(crate::zones::RECORDS);
@@ -298,6 +345,28 @@ impl ConfigManager {
             tadoru_core::Again::Never,
             now,
         )?;
+        // The line of a bump past the row, once the generation is active (D8): a crash right
+        // after the flip loses it.
+        if let (
+            &ThawJudged::Move {
+                to,
+                witness: Some(witness),
+                cause: ThawCause::Row(reason),
+            },
+            ThawSerial::Bump,
+            Some(candidate),
+        ) = (&judged, serial_mode, &candidate)
+        {
+            tracing::warn!(
+                zone = %zone,
+                apex = %candidate.apex(),
+                from = candidate.soa().serial,
+                to,
+                witness,
+                reason = super::witness::reason_word(reason),
+                "moved the serial of a zone past the serial it served"
+            );
+        }
         // The generation commits the thaw. Where its append failed, the start finishes it, and
         // the answer says why the append failed.
         let problem = self
@@ -414,17 +483,7 @@ impl ConfigManager {
         {
             return Ok(None);
         }
-        // The snapshot that serves, where it is the one of the running revision. A live set that
-        // has published nothing holds no `[zones]` of it, so the revision is read instead.
-        let scheme = match read.overrides().serial() {
-            Some(scheme) => scheme,
-            None => match &self.live {
-                Some(live) if live.revision() == revision => {
-                    live.snapshot().server.zone_defaults().serial()
-                }
-                _ => self.snapshot_of(revision)?.server.zone_defaults().serial(),
-            },
-        };
+        let scheme = self.thaw_scheme(&read, revision)?;
         let at = std::time::UNIX_EPOCH
             .checked_add(std::time::Duration::from_secs(
                 u64::try_from(now).unwrap_or(0),
@@ -432,6 +491,73 @@ impl ConfigManager {
             .unwrap_or(std::time::UNIX_EPOCH);
         let next = scheme.next(frozen, at);
         self.serial_moved(zone, &read, &document, next)
+    }
+
+    /// The scheme of the serial of `read`, a zone that a thaw of the running revision `revision`
+    /// makes: its `zone.toml`, and else `[zones]` of the snapshot that serves, where it is the one
+    /// of the running revision. A live set that has published nothing holds no `[zones]` of it, so
+    /// the revision is read instead.
+    fn thaw_scheme(
+        &self,
+        read: &zone::Zone,
+        revision: u64,
+    ) -> Result<zone::SerialScheme, CommandError> {
+        Ok(match read.overrides().serial() {
+            Some(scheme) => scheme,
+            None => match &self.live {
+                Some(live) if live.revision() == revision => {
+                    live.snapshot().server.zone_defaults().serial()
+                }
+                _ => self.snapshot_of(revision)?.server.zone_defaults().serial(),
+            },
+        })
+    }
+
+    /// What the serial witness says of a thaw of `zone` whose files are `edited`, from the zone at
+    /// the freeze `at_freeze` at serial `frozen`, under the running revision `revision` at `now`,
+    /// with the zone that the files make. A set that makes no zone is the check of the thaw's to
+    /// refuse, and the witness says nothing of it.
+    fn thaw_judgment(
+        &self,
+        zone: &zone::ZoneId,
+        edited: &crate::generation::FileSet,
+        (at_freeze, frozen): (&zone::Zone, u32),
+        (revision, now): (u64, i64),
+    ) -> (ThawJudged, Option<zone::Zone>) {
+        let root = &self.roots.config.path;
+        let candidate = crate::zones::parts_in_set(root, edited, zone)
+            .ok()
+            .filter(|parts| parts.meta.is_some() && parts.records.is_some())
+            .and_then(|parts| crate::zones::one_quietly(root, zone, &parts).ok());
+        let Some(read) = candidate else {
+            return (ThawJudged::Unjudged, None);
+        };
+        let Ok(scheme) = self.thaw_scheme(&read, revision) else {
+            return (ThawJudged::Unjudged, Some(read));
+        };
+        let same = crate::zones::same_records(&read, at_freeze);
+        (
+            self.judge_thaw(&read, same, frozen, scheme, now),
+            Some(read),
+        )
+    }
+
+    /// The `records.zone` of `zone` in `edited` with its serial moved to `serial`, for
+    /// `--serial-bump` past the row of the serial witness: the text with only the serial changed,
+    /// where the files make a zone.
+    fn bumped_to(
+        &self,
+        zone: &zone::ZoneId,
+        edited: &crate::generation::FileSet,
+        serial: u32,
+    ) -> Result<Option<String>, CommandError> {
+        let root = &self.roots.config.path;
+        let parts = crate::zones::parts_in_set(root, edited, zone)?;
+        if parts.meta.is_none() || parts.records.is_none() {
+            return Ok(None);
+        }
+        let (read, document) = crate::zones::document_of(root, zone, &parts)?;
+        self.serial_moved(zone, &read, &document, serial)
     }
 
     /// [`serial_moved`] for a thaw: a text that ends in a backslash that escapes nothing is refused
@@ -1126,6 +1252,64 @@ pub(super) fn serial_moved(
     change.removed = vec![old];
     change.added = vec![new];
     document.apply(&change).map(Some)
+}
+
+/// The problem of a plain thaw of `zone` whose edited zone `candidate` the row at `witness` of its
+/// apex moves, for `cause`, from the frozen head `head`, with the serial `to` of `--serial-bump`.
+fn behind_problem(
+    zone: &zone::ZoneId,
+    candidate: Option<&zone::Zone>,
+    (to, witness, cause, head): (u32, Option<u32>, ThawCause, u32),
+) -> String {
+    let serial = candidate.map_or(head, |candidate| candidate.soa().serial);
+    let apex = candidate.map_or_else(String::new, |candidate| candidate.apex().to_string());
+    let witness = witness.unwrap_or(serial);
+    let why = match cause {
+        // A candidate past the bound names the first serial and the bound, as the refusal of an
+        // edit does (R-W10A-003).
+        ThawCause::Bound { first } => format!(
+            "the thaw would serve serial {serial}, at or past 2^31 from the first serial {first} \
+             of {apex}, which served serial {witness}, and such a serial cannot serve"
+        ),
+        ThawCause::Row(_) | ThawCause::Head => format!(
+            "{apex} served serial {witness}, and the thaw would serve serial {serial} after the \
+             freeze at serial {head}, which a secondary that holds {witness} does not take"
+        ),
+    };
+    let inside = match cause {
+        ThawCause::Bound { first } => format!(" and less than 2^31 from {first}"),
+        ThawCause::Row(_) | ThawCause::Head => String::new(),
+    };
+    format!(
+        "{why}. Thaw it with `tadoru zone thaw {zone} --serial-bump`, which writes serial {to}, \
+         or write a serial ahead of {witness}{inside}, such as {to}, in its SOA record and thaw it \
+         again"
+    )
+}
+
+/// The problem of a thaw that no serial moves past the row of its apex in one frame from the head
+/// `head`, for `stop`, with the first serial and the serial of the row. `Exhausted` names the
+/// reset, which starts the history again. `OutOfReach` names no command: a cut or a remake of the
+/// journal does not drop a standing freeze, and a reset keeps the serial of the row, so none of
+/// them makes a serial one step ahead of both (R-W102-003). Task 13 owns its way out.
+fn thaw_stop_problem(
+    candidate: Option<&zone::Zone>,
+    stop: zone::ThawStop,
+    (first, witness, head): (u32, u32, u32),
+) -> String {
+    let apex = candidate.map_or_else(String::new, |candidate| candidate.apex().to_string());
+    match stop {
+        zone::ThawStop::Exhausted => format!(
+            "{apex} served serial {witness}, the last serial inside 2^31 from its first serial \
+             {first}, so no thaw can move past it. Stop the server, and run `tadoru zone witness \
+             reset {apex}` to start its history again on purpose"
+        ),
+        zone::ThawStop::OutOfReach => format!(
+            "the zone is frozen at serial {head}, and {apex} served serial {witness}: no serial \
+             lies one step ahead of {head} and ahead of {witness} inside 2^31 from the first \
+             serial {first}, so no thaw can move past it"
+        ),
+    }
 }
 
 /// The refusal of a thaw of `zone`, naming its `zone.toml` in the config root.

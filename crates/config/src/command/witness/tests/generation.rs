@@ -936,9 +936,10 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
     }
 }
 
-/// A thaw whose thawed zone would serve behind the serial that its apex served is refused, and the
-/// zone stays frozen, until task 10 moves a thaw in its one frame. The control: the same thaw with
-/// the row where the freeze left it lands, and writes the row of the thawed serial.
+/// A plain thaw whose thawed zone would serve behind the serial that its apex served is refused,
+/// and the zone stays frozen: the refusal names `--serial-bump` with the serial that it writes, and
+/// a serial to write by hand (task 10d). The control: the same thaw with the row where the freeze
+/// left it lands, and writes the row of the thawed serial.
 #[test]
 fn a_thaw_that_would_need_a_move_is_refused() {
     for raised in [true, false] {
@@ -1411,7 +1412,7 @@ pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32
 }
 
 /// Put the row of `apex` at first and last serial `serial` into the witness that `manager` holds.
-fn seat_row(manager: &ConfigManager, apex: &str, serial: u32) {
+pub(super) fn seat_row(manager: &ConfigManager, apex: &str, serial: u32) {
     let mut witness = manager.witness_lock();
     let held = witness.as_mut().unwrap();
     let row = WitnessRow {

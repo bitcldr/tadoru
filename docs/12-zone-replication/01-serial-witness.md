@@ -884,7 +884,17 @@ So one step from H always reaches past W:
 - The target N is the serial that the judgment gives: the serial of the edited files where it is
   ahead of W inside the bound, and else `scheme.next(W, now)`.
 - Where that N is not ahead of H in one step, N is W plus 1. The bound on `raise` and `accept` keeps
-  W plus 1 ahead of H, and inside the bound from F.
+  W plus 1 ahead of H, and inside the bound from F. Where W lies behind H, N is H plus 1 (ADR-304).
+  Where W plus 1 passes the bound, the thaw is refused with `tadoru zone witness reset`
+  (`Witnessed::thaw_to`, W10-002). Where none of the three lies one step ahead of H, the thaw is
+  refused, and its refusal names no command. A cut or a remake does not drop a standing freeze, and
+  a reset keeps W, so none of them is a way out. Task 13 owns the way out of that case (R-W10-003,
+  R-W102-003).
+- A thaw whose edit turns the zone off is not judged against the row, as the serve gate judges no
+  zone turned off. Phase 09 refuses it, because a freeze takes no zone turned off (R-W102-002).
+- A thaw that moves a frozen zone to an apex that a stop of the witness holds, a fenced row, a row
+  past the bound or a lost history, is refused before its record with the reason of that stop
+  (R-W10-002).
 - The thaw transaction goes from H to N, one frame, as today. Its replay holds `is_ahead(N, H)`.
 - A thaw that changes the records writes the row, as any generation that changes content.
 - `--serial-bump` moves the serial past W, even where no record changed. A frozen zone that the
@@ -1971,13 +1981,34 @@ sees. Its line says so with "(ADR-194)".
         counts as the stopped zone of phase 09 does. So each stop is the stop of fail closed that
         the plan accepted (D9). The restart advice goes into the two new reasons alone: a restart
         does not lift the frozen bound, and the stops of task 9d keep their words.
-- [ ] 10d. `config`: a thaw judges against the row and moves in its one frame.
+- [x] 10d. `config`: a thaw judges against the row and moves in its one frame.
       - The target from `Witnessed::thaw_to` before the record of the thaw. A plain thaw that needs
         a move is refused with the bump and its serial, and `--serial-bump` moves with no record
-        change. `Exhausted` names the reset, and `OutOfReach` the cut or the remake.
+        change. `Exhausted` names the reset, and `OutOfReach` names no command (R-W102-003).
       - Tests: a thaw that changes content writes the row. A plain thaw behind the row is refused.
         A thaw sent by `submit` whose files are behind the row is refused by the gate before the
         stage (W10-004). Each failure of the target names its way out.
+      - What it built. `ConfigManager::judge_thaw` (`witness/thaw.rs`) judges the zone that the
+        edited files make against its row, under the lock of the witness alone, and gives
+        `ThawJudged`: `Unjudged` where no witness is held or a stop of the witness holds the zone,
+        `AsWritten`, `Move` with the serial from `Witnessed::thaw_to`, or `Stopped` with its
+        `ThawStop`. `thaw_locked` takes it before `ThawRecord`, so `check_thaw`, the mark and the
+        gate meet the final serial: a plain thaw that the row needs to move is refused, and
+        `--serial-bump` writes the serial through `serial_moved` with `bumped_from`, with no record
+        changed too. Where only the rule of phase 09 needs the move, a plain thaw keeps the
+        refusal of phase 09, and the bump writes the serial that `thaw_to` gives from the scheme
+        after H. A candidate past the bound takes the serial after the row where one has room
+        (D7). A bump past the row logs "moved the serial of a zone past the serial it served" once
+        its generation is active (D8). The refusal of a thaw in the gate stays as the backstop of
+        a thaw that another path sends. The review changed it: an apex that a stop of the witness
+        holds is `ThawJudged::Held`, refused with the reason of the stop before the record
+        (R-W10-002). `ThawCause` says why a thaw moves: past the row, past the bound, whose plain
+        refusal names the first serial and the bound (R-W10A-003), or the rule of phase 09
+        alone. `OutOfReach` names no command, since neither a cut, a remake nor a reset is a way
+        out of it (R-W10-003, R-W102-003). An edit that turns the zone off is not judged, and
+        meets the refusal of phase 09 (R-W102-002). Until task 10e the gate passes over a zone
+        that waits frozen, so after the bump of such a zone its wait is lifted by the queue, with
+        no frame. The test of W10-004 needs that wait judged, so it lands with 10e.
 - [ ] 10e. `config`: the thaw of a zone that waits frozen ends its wait, and the wake of task 8c
       goes (W10-008).
       - Tests: a bump of a stopped frozen zone with no edit serves again, with no `SerialMove`. A
@@ -2035,6 +2066,13 @@ sees. Its line says so with "(ADR-194)".
         that exists leave F as it was. An `accept` of new content at the serial of its row is
         refused, and names `raise` and `reset`. Its control: the same content at that serial is
         taken.
+      - Test (R-W10-003, R-W102-003): a thaw refused with `Exhausted` where W lies less than
+        2^31 - 1 ahead of H, as F = 0 with H = W = 2^31 - 1, names `tadoru zone witness reset`. Run
+        the advised reset with the server stopped, start, and thaw: the thaw lands. A thaw refused
+        with `OutOfReach` names no command in task 10. A reset keeps W, so where W lies 2^31 - 1
+        or 2^31 ahead of H, no serial is one step ahead of both after it either, and `Exhausted`
+        with W 2^31 - 1 ahead of H is the same case. This task chooses the way out of that case
+        and names it in the refusal, and its test runs that way out and then thaws: the thaw lands.
       - Tests: on a frozen zone and on a `freeze-uncertain` zone with head H, a `raise` to H plus
         2^31 and to H plus 2^31 plus 1 are refused and name the thaw, and a `raise` to H plus 2^31 -
         2 is taken. An `accept` there writes H, and one over a W 2^31 - 1 or more past H is refused.
