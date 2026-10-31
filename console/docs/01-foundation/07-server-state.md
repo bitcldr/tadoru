@@ -528,8 +528,11 @@ gives the new path of each file.
       over the `PUT`. (about 200)
 - [x] Move the overview, with its route functions and its tests. (about 320)
 - [x] Move the cache, with its route functions and its tests. (about 370)
-- [ ] Move the query log: its first page, its poll plan, "Load older queries", and the test that
-      the older rows stay after a poll. (about 320)
+- [x] Write the reads of the query log in `features/query-log/reads.ts`: its first page, the poll, "Load
+      older queries" and "Show the newest", on the generated client, with the test that the older
+      rows stay after a poll. (about 370)
+- [ ] Move the query log page and its clear onto those reads, the clear as a mutation, and remove
+      `applyPoll`. (about 260)
 - [ ] Move the filter pages: blocklists, rules and devices, except their settings form, with their
       route functions and their tests. (about 380)
 - [ ] Move the reads of `useSettingsForm` for each file and each scope: the loading state of a page opened again, and the merge of a new answer under a draft, with its

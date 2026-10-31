@@ -2,8 +2,8 @@
 // `from` after `to` answers 400, and a query log that does not run answers
 // 503. POST /api/queries/redact clears one column in every row. Tests give
 // their own fetch as the last parameter.
-import { type Result, request } from "./client.ts"
-import { withQuery } from "./query-string.ts"
+import { call, type Result } from "./client.ts"
+import { queries, redact } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 
 export type Queries = Gen.Queries
@@ -22,13 +22,12 @@ export function readQueries(
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Queries>> {
-  const path = withQuery("/api/queries", { from, to, client: device, limit })
-  return request<Queries>("GET", path, { signal }, send)
+  return call(queries({ query: { from, to, client: device, limit }, signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second clear of a
-// column leaves what the first left. request sends the forgery token.
+// column leaves what the first left. The client sends the forgery token.
 // `purge` also drops the top lists that the column feeds.
 export function clearColumn(column: ClearColumn, purge: boolean, send?: typeof fetch): Promise<Result<Cleared>> {
-  return request<Cleared>("POST", "/api/queries/redact", { body: { column, purge } }, send)
+  return call(redact({ body: { column, purge }, fetch: send }))
 }
