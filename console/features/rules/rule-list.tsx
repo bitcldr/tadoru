@@ -1,0 +1,190 @@
+"use client"
+
+import { useVirtualizer } from "@tanstack/react-virtual"
+import { type ReactNode, useEffect, useRef } from "react"
+import { useTranslation } from "react-i18next"
+
+import { useDomHeight } from "@/hooks/use-dom-height"
+import { entryText, type RuleList } from "@/features/rules/entries"
+import { summaryText } from "@/features/rules/summary"
+import type { Problem } from "@/lib/api/problem"
+import { problemText } from "@/lib/feedback/problem-message"
+import type { Mark, Row } from "@/lib/drafts/lists-draft"
+import { spacerHeights } from "@/lib/virtual"
+
+// The height of a row in pixels before the browser measures it. A long name
+// or a note wraps, so the list measures each row it draws.
+const ROW_HEIGHT = 40
+
+// The mark at the left edge of a changed row, as on the Blocklists page.
+const MARK_CLASS: Readonly<Record<Mark, string>> = {
+  new: "border-l-primary",
+  changed: "border-l-primary",
+  moved: "border-l-primary",
+  removed: "border-l-muted-foreground",
+}
+
+// The row to show: the list scrolls to it and moves the focus to its menu
+// button, once. `seq` tells two asks for the same row apart.
+export type RowTarget = { key: string; seq: number }
+
+// The frames that the list waits for the row of a target to be drawn.
+const TARGET_FRAMES = 30
+
+// How a target ended: its row took the focus, its row did not come, or the
+// wait stopped with no focus.
+export type TargetOutcome = "focused" | "missing" | "stopped"
+
+// One list of the Rules page. Only the rows near the view are drawn, and a
+// spacer above and one below hold the height of the rest, so a list of
+// 10,000 names scrolls as one of ten. A name shows in the mono face with its
+// note. A pattern shows in the mono face, with the line that says what it
+// does, and its note. A new filter scrolls the list back to its top. A
+// changed row has a mark at its left edge with its word, and a removed row is
+// struck out. The row that `refusal` names shows the words of the server
+// under it (ADR-040.6). `actions` gives the buttons of a row, for an operator
+// and an admin only.
+export function RuleRows({
+  list,
+  rows,
+  label,
+  filter,
+  refusal = null,
+  target = null,
+  onTarget,
+  actions,
+}: {
+  list: RuleList
+  rows: readonly Row[]
+  label: string
+  filter: string
+  refusal?: { problem: Problem; key: string | null } | null
+  target?: RowTarget | null
+  onTarget?: (outcome: TargetOutcome) => void
+  actions?: (row: Row) => ReactNode
+}) {
+  const { t, i18n } = useTranslation()
+  const box = useRef<HTMLDivElement>(null)
+  // TanStack Virtual gives new values at each scroll, so the React Compiler
+  // skips this component, as it should.
+  // eslint-disable-next-line react-hooks/incompatible-library
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => box.current,
+    estimateSize: () => ROW_HEIGHT,
+    // A row keeps its measured height by its key, so a filter does not give
+    // one row the height of another.
+    getItemKey: (index) => rows[index]?.key ?? index,
+    overscan: 12,
+  })
+  useEffect(() => {
+    if (box.current !== null) box.current.scrollTop = 0
+  }, [filter])
+  // A row far down the list is drawn only after the scroll, so the focus
+  // waits for it, for a few frames at most. The target ends in every case:
+  // the row took the focus, the row did not come, or the wait stopped
+  // because the list went or a filter hid the row. A stopped wait moves no
+  // focus.
+  useEffect(() => {
+    if (target === null) return
+    let done = false
+    const finish = (outcome: TargetOutcome) => {
+      done = true
+      onTarget?.(outcome)
+    }
+    const index = rows.findIndex((row) => row.key === target.key)
+    if (index === -1) {
+      finish("missing")
+      return
+    }
+    virtualizer.scrollToIndex(index, { align: "center" })
+    let tries = 0
+    let frame = 0
+    const step = () => {
+      const row = box.current?.querySelector(`[data-row="${target.key}"]`)
+      const control = row?.querySelector<HTMLElement>('[data-focus="menu"], [data-focus="undo"]')
+      if (control) {
+        control.focus()
+        finish("focused")
+      } else if (tries >= TARGET_FRAMES) {
+        finish("missing")
+      } else {
+        tries += 1
+        frame = requestAnimationFrame(step)
+      }
+    }
+    frame = requestAnimationFrame(step)
+    return () => {
+      cancelAnimationFrame(frame)
+      if (!done) finish("stopped")
+    }
+    // Only a new target scrolls, not each new row.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target])
+  const items = virtualizer.getVirtualItems()
+  const { above, below } = spacerHeights(items, virtualizer.getTotalSize())
+  const aboveRef = useDomHeight(above)
+  const belowRef = useDomHeight(below)
+  const text = entryText(list)
+
+  return (
+    // The browser does not move the view when rows come in above it.
+    <div
+      ref={box}
+      role="region"
+      tabIndex={0}
+      aria-label={label}
+      className="focus-visible:ring-ring max-h-[70dvh] overflow-auto rounded-lg border outline-none [overflow-anchor:none] focus-visible:ring-2"
+    >
+      {/* A list with a style can lose its list role in some browsers. */}
+      <ul role="list" className="text-sm">
+        <li aria-hidden="true" ref={aboveRef} />
+        {items.map((item) => {
+          const row = rows[item.index]
+          if (row === undefined) return null
+          const note = typeof row.entry.note === "string" ? row.entry.note : ""
+          const struck = row.mark === "removed" ? "text-muted-foreground line-through" : ""
+          const refused = refusal !== null && refusal.key === row.key ? refusal.problem : null
+          const edge = refused ? "border-l-crimson" : row.mark ? MARK_CLASS[row.mark] : "border-l-transparent"
+          return (
+            <li
+              key={item.key}
+              ref={virtualizer.measureElement}
+              data-index={item.index}
+              data-row={row.key}
+              aria-setsize={rows.length}
+              aria-posinset={item.index + 1}
+              className={`flex min-h-10 items-start gap-3 border-l-2 px-3 py-2 ${edge} ${item.index > 0 ? "border-t" : ""}`}
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div className="flex flex-col gap-0.5 md:flex-row md:items-baseline md:gap-6">
+                  <span className="flex min-w-0 flex-col gap-0.5 md:w-1/2 md:shrink-0">
+                    <span className="flex flex-wrap items-baseline gap-x-2">
+                      <span className={`font-mono font-medium wrap-anywhere ${struck}`}>{text(row.entry)}</span>
+                      {row.mark ? (
+                        <span className="text-muted-foreground text-xs">{t(`rules.mark.${row.mark}`)}</span>
+                      ) : null}
+                    </span>
+                    {list === "regex" ? (
+                      <span className={`text-muted-foreground ${struck}`}>
+                        {summaryText(row.entry, t, i18n.language)}
+                      </span>
+                    ) : null}
+                  </span>
+                  {note === "" ? null : (
+                    <span className={`text-muted-foreground min-w-0 wrap-anywhere ${struck}`}>{note}</span>
+                  )}
+                </div>
+                {refused ? (
+                  <p className="text-crimson text-xs font-medium break-words">{problemText(refused, t)}</p>
+                ) : null}
+              </div>
+              {actions ? <div className="flex shrink-0 items-center">{actions(row)}</div> : null}
+            </li>
+          )
+        })}
+        <li aria-hidden="true" ref={belowRef} />
+      </ul>
+    </div>
+  )
+}
