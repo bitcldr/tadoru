@@ -1,0 +1,99 @@
+// The changes of the blocklists page on the cache of queries (07-server-state.md, "What each rule
+// of today becomes"): the pass of one source, and "Refresh all". The list of the sources is the
+// query of sourcesQuery, which the overview reads too. Tests give their own fetch as the last
+// parameter.
+import type { MutationFunctionContext, QueryClient } from "@tanstack/query-core"
+
+import {
+  acceptBlocklist,
+  type PassAnswer,
+  readBlocklists,
+  refreshAllBlocklists,
+  refreshBlocklist,
+  type SourceReport,
+} from "../../lib/api/blocklists.ts"
+import type { Result } from "../../lib/api/client.ts"
+import { keys, startChange } from "../../lib/api/keys.ts"
+import * as session from "../../lib/session/store.ts"
+import { refreshAll, type RefreshAllOptions, type RunOutcome } from "./refresh-run.ts"
+import { afterPass } from "./view.ts"
+
+// Puts the list that a change gives into the query of the sources. `next` gives null where the
+// answer does not fit the list on the screen, and nothing changes then. With no list, such as
+// before the first read, nothing changes either, and the read in flight goes on. Else a read in
+// flight stops first, so its older answer cannot land over the list of the change.
+async function putSources(client: QueryClient, next: (sources: SourceReport[]) => SourceReport[] | null) {
+  const queryKey = keys.blockingSources
+  const fits = (sources: SourceReport[] | undefined) => sources !== undefined && next(sources) !== null
+  if (!fits(client.getQueryData<SourceReport[]>(queryKey))) return
+  await client.cancelQueries({ queryKey, exact: true })
+  client.setQueryData<SourceReport[]>(queryKey, (sources) =>
+    sources === undefined ? undefined : (next(sources) ?? sources),
+  )
+}
+
+// The pass of one source: a refresh, or an accept of the copy with this checksum.
+export type Pass = { id: string; checksum?: string }
+
+type Started = { apply: ReturnType<typeof startChange>; generation: number }
+
+// The pass of one source. It keeps the session of its start, so an answer after a log out changes
+// nothing (startChange). `answered` gets each answer, for its toast, also after the page closed. A
+// done answer replaces its row at once (afterPass). Then the list is read again, because the
+// state on the server can differ after any answer. `ended` runs when the pass settles, also where
+// it failed, so the page clears its wait.
+export function passChange(answered: (result: Result<PassAnswer>) => void, ended: () => void, send?: typeof fetch) {
+  return {
+    mutationFn: ({ id, checksum }: Pass) =>
+      checksum === undefined ? refreshBlocklist(id, send) : acceptBlocklist(id, checksum, send),
+    onMutate: (_pass: Pass, { client }: MutationFunctionContext): Started => ({
+      apply: startChange(client),
+      generation: session.generation(),
+    }),
+    onSuccess: async (
+      result: Result<PassAnswer>,
+      _pass: Pass,
+      started: Started | undefined,
+      { client }: MutationFunctionContext,
+    ) => {
+      answered(result)
+      if (!started || session.generation() !== started.generation) return
+      await putSources(client, (sources) => afterPass(sources, result))
+      void started.apply({ kind: "blocklists" })
+    },
+    onSettled: () => ended(),
+  }
+}
+
+// "Refresh all", from the sources on the screen. The signal stops the reads of the run, such as
+// when the user leaves the page. A test gives its own wait.
+export type Run = { sources: readonly SourceReport[] } & Pick<
+  RefreshAllOptions,
+  "signal" | "onGoesOn" | "onProgress" | "wait"
+>
+
+// The run of "Refresh all" (refreshAll). Each list that it reads goes into the query of the
+// sources, so the table shows it. It keeps the session of its start (startChange). `ended` gets
+// the outcome, also after the page closed, where it is "aborted". At the end, the list is read
+// again.
+export function runChange(ended: (outcome: RunOutcome) => void, send?: typeof fetch) {
+  return {
+    mutationFn: ({ sources, ...run }: Run, { client }: MutationFunctionContext) =>
+      refreshAll(sources, {
+        ...run,
+        refresh: () => refreshAllBlocklists(send),
+        read: (signal) => readBlocklists(signal, send),
+        onRead: (list) => void putSources(client, () => list),
+      }),
+    onMutate: (_run: Run, { client }: MutationFunctionContext) => startChange(client),
+    onSettled: (
+      outcome: RunOutcome | undefined,
+      _error: unknown,
+      run: Run,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      ended(outcome === undefined || run.signal.aborted ? { kind: "aborted" } : outcome)
+      if (apply) void apply({ kind: "blocklists" })
+    },
+  }
+}

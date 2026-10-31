@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test"
 import { acceptBlocklist, readBlocklists, refreshAllBlocklists, refreshBlocklist } from "../../../lib/api/blocklists.ts"
 import { BAD_BODY_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
-import { heldFetch, json, stubFetch } from "../../helpers.ts"
+import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
 const REPORT = { id: "tiny list", origin: "lists/tiny.txt", state: "ok" }
@@ -31,11 +31,10 @@ test("readBlocklists sends GET /api/blocking/sources and gives the sources", asy
 })
 
 test("readBlocklists passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readBlocklists(controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("readBlocklists gives the problem of a 503", async () => {
