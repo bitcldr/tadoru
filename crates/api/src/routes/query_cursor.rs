@@ -149,4 +149,149 @@ mod tests {
         assert_eq!(problem.status, 400);
         assert!(problem.detail.contains("before or after, not both"));
     }
+
+    /// A small generator of the property tests, seeded so a failure repeats: xorshift64*, as the
+    /// property test of the cursor in `state` uses.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, bound: u64) -> usize {
+            usize::try_from(self.next() % bound).unwrap()
+        }
+
+        /// Any `i64`, with the edges and small numbers more often than chance gives them.
+        fn number(&mut self) -> i64 {
+            match self.below(4) {
+                0 => [i64::MIN, i64::MAX, 0, -1, 1][self.below(5)],
+                1 => i64::try_from(self.below(2000)).unwrap() - 1000,
+                _ => self.next().cast_signed(),
+            }
+        }
+
+        /// A text to read: one in four is near a cursor, and the rest is made of pieces.
+        fn text(&mut self) -> String {
+            match self.below(4) {
+                0 => self.near_cursor(),
+                _ => self.pieces(),
+            }
+        }
+
+        /// A cursor of one or three numbers, as the server writes them, and then one time in two
+        /// a change: a character put in, taken out or swapped, or a piece added at the end.
+        fn near_cursor(&mut self) -> String {
+            let count = if self.below(2) == 0 { 1 } else { 3 };
+            let numbers: Vec<String> = (0..count).map(|_| self.number().to_string()).collect();
+            let mut text = format!("v1.{}", numbers.join("."));
+            if self.below(2) == 0 {
+                let mut chars: Vec<char> = text.chars().collect();
+                let at = self.below(u64::try_from(chars.len()).unwrap() + 1);
+                let put = ['.', '-', '+', '0', '9', 'x', 'é'][self.below(7)];
+                match self.below(4) {
+                    0 => chars.insert(at, put),
+                    1 if at < chars.len() => {
+                        chars.remove(at);
+                    }
+                    2 if at < chars.len() => chars[at] = put,
+                    _ => chars.extend(self.pieces().chars()),
+                }
+                text = chars.into_iter().collect();
+            }
+            text
+        }
+
+        /// Text from pieces that a cursor holds and pieces that it never holds.
+        fn pieces(&mut self) -> String {
+            const PIECES: [&str; 16] = [
+                "v1",
+                "v1.",
+                ".",
+                "..",
+                "-",
+                "+",
+                "0",
+                "7",
+                "42",
+                "9223372036854775807",
+                "9223372036854775808",
+                "-9223372036854775808",
+                "v2",
+                " ",
+                "é",
+                "\u{1f600}",
+            ];
+            // Up to 4096 pieces, so some texts run to many kilobytes.
+            let pieces = if self.below(8) == 0 {
+                self.below(4096)
+            } else {
+                self.below(12)
+            };
+            (0..pieces)
+                .map(|_| match self.below(5) {
+                    0 => char::from_u32(u32::try_from(self.below(0x11_0000)).unwrap())
+                        .unwrap_or('\u{fffd}')
+                        .to_string(),
+                    _ => PIECES[self.below(16)].to_string(),
+                })
+                .collect()
+        }
+    }
+
+    /// Any text in either parameter answers a cursor or a 400, and never panics. A text that
+    /// reads is one that the server writes, so it reads to one cursor only.
+    #[test]
+    fn any_text_answers_a_cursor_or_a_refusal() {
+        let (mut befores, mut afters) = (0, 0);
+        for seed in 1..=4096_u64 {
+            let mut random = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let text = random.text();
+            match cursor_of(Some(&text), None) {
+                Ok(Cursor::Before(position)) => {
+                    befores += 1;
+                    assert_eq!(before_text(position), text);
+                }
+                Ok(other) => panic!("{text:?} read as {other:?}"),
+                Err(problem) => assert_eq!(problem.kind, "/problems/bad-cursor", "{text:?}"),
+            }
+            match cursor_of(None, Some(&text)) {
+                Ok(Cursor::After(id)) => {
+                    afters += 1;
+                    assert_eq!(after_text(id), text);
+                }
+                Ok(other) => panic!("{text:?} read as {other:?}"),
+                Err(problem) => assert_eq!(problem.kind, "/problems/bad-cursor", "{text:?}"),
+            }
+        }
+        // Some texts are cursors of each kind, so the arms that read one run too.
+        assert!(befores > 0, "no text read as a before");
+        assert!(afters > 0, "no text read as an after");
+    }
+
+    /// Every cursor that the server writes reads back to the same value.
+    #[test]
+    fn every_cursor_the_server_writes_reads_back() {
+        for seed in 1..=4096_u64 {
+            let mut random = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let position = Position {
+                at: random.number(),
+                id: random.number(),
+                ceiling: random.number(),
+            };
+            assert_eq!(
+                cursor_of(Some(&before_text(position)), None).unwrap(),
+                Cursor::Before(position)
+            );
+            let id = random.number();
+            assert_eq!(
+                cursor_of(None, Some(&after_text(id))).unwrap(),
+                Cursor::After(id)
+            );
+        }
+    }
 }
