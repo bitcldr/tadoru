@@ -694,8 +694,12 @@ What the reader leaves alone:
 - The TC bit and the AA bit. A client does not read them (RFC 5936 sections 2 and 2.2.1).
 - The additional section: an OPT record, and any record that a later feature reads. `05-tsig.md`
   checks a TSIG record there.
-- A duplicate record, which it drops. Two records are one where their canonical forms match (RFC
-  4034 section 6.2), so a name in another case is the same record.
+- A duplicate record, which it drops. Two records are one where their owner, type, class and data
+  match in canonical form (RFC 4034 section 6.2), so a name in another case is the same record.
+  The TTL is no part of what a record is (RFC 2181 section 5): the first copy stays, in its case
+  and its place, with the lowest TTL of its copies. That holds for copies of one record alone. The
+  records of one set with other data keep each their own TTL, and the one TTL of a set (RFC 2181
+  section 5.2) waits for `09-secondary-zone-types.md`, which compiles the records into a zone.
 - A record set split across messages, which is legal.
 
 A record outside the zone fails the whole transfer. The RFC says nothing about one, and BIND drops
@@ -825,6 +829,9 @@ The last exit criterion of the phase is the witness of ADR-095 Decision 12, and
 - **Secondary zone kinds (`09-secondary-zone-types.md`).** The client exchange, the secondary kind,
   `secondary.zone`, the timers and the atomic load. A secondary can then serve transfers of its own
   zone too, and that file decides whether it does.
+  It also gives each set of the received records one TTL (RFC 2181 section 5.2). The reader of
+  this feature lowers the TTL of copies of one record alone, and leaves the other records of a set
+  with their own. That file does not exist yet, so its task line goes in when it is written.
 
 ## RFC conformance and deviations
 
@@ -940,8 +947,9 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - Two faults at once, for rows of the order next to each other: the earlier row wins.
       - A stream that ends early. Each limit, exactly. A stream of one record repeated, stopped by
         the limit. TC and AA do not matter.
-- [ ] `dns-proto`: the duplicates of a transfer, dropped by canonical form without the TTL. The
-      first copy stays, with the lowest TTL of its copies.
+- [x] `dns-proto`: the duplicates of a transfer, dropped by canonical form without the TTL. The
+      first copy stays, with the lowest TTL of its copies. The TTL of a set waits for
+      `09-secondary-zone-types.md`.
       - Tests: a copy in another case, and two TTLs in each order.
 - [ ] `dns-proto`: the mode `Ixfr` of the reader, with `Transferred::Current` and `OverTcp`, and
       `is_ahead` in `dns-proto` (ADR-196). `zone` re-exports it once `01-serial-witness.md` lands.

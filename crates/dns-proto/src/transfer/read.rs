@@ -25,12 +25,20 @@
 //!       and an SOA there is at the apex (`SoaMismatch`).
 //!    3. The record counts against the limit of records: `TooLarge`.
 //!    4. An SOA of the apex ends the answer where it equals the first in full, owner, class, TTL
-//!       and data, and else is `SoaMismatch`. Any other record is kept.
+//!       and data, and else is `SoaMismatch`. Any other record is kept, or merged into the copy
+//!       of it that came first.
+//!
+//! Two records are one where their owner, type, class and data match in canonical form (RFC 4034
+//! section 6.2), without the TTL, which is no part of what a record is (RFC 2181 section 5). The
+//! first copy stays, in its case and its place, with the lowest TTL of its copies. That rule is for
+//! copies of one record alone: the records of one set with other data keep each their own TTL. The
+//! one TTL of a set (RFC 2181 section 5.2) is the work of whoever compiles the records into a zone.
 //!
 //! The TC bit, the AA bit and the additional section are left alone (RFC 5936 sections 2 and
 //! 2.2.1). `finish` ends a stream that stopped before its end, with `Unfinished`.
 
 use core::fmt;
+use std::collections::HashMap;
 
 use crate::message::MAX_MESSAGE_LEN;
 use crate::{
@@ -87,8 +95,8 @@ pub enum Step {
 /// A whole answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transferred {
-    /// The whole zone: the SOA record, and every other record in the order it came, without the
-    /// closing SOA.
+    /// The whole zone: the SOA record, and every other record once, in the order its first copy
+    /// came, without the closing SOA.
     Whole {
         soa: Record<'static>,
         records: Vec<Record<'static>>,
@@ -154,6 +162,8 @@ enum State {
 struct Whole {
     soa: Record<'static>,
     records: Vec<Record<'static>>,
+    /// The place in `records` of each record, by its [`identity`].
+    kept: HashMap<Box<[u8]>, usize>,
 }
 
 impl Reader {
@@ -300,12 +310,13 @@ impl Reader {
                 self.state = State::Whole(Box::new(Whole {
                     soa: record.into_owned(),
                     records: Vec::new(),
+                    kept: HashMap::new(),
                 }));
                 Ok(false)
             }
             State::Whole(whole) => {
                 if record.record_type() != RecordType::SOA {
-                    whole.records.push(record.into_owned());
+                    whole.keep(record);
                     Ok(false)
                 } else if record == whole.soa {
                     Ok(true)
@@ -315,6 +326,37 @@ impl Reader {
             }
         }
     }
+}
+
+impl Whole {
+    /// Keep `record`, or lower the TTL of its first copy to the lower of the two.
+    fn keep(&mut self, record: Record<'_>) {
+        let key = identity(&record);
+        match self.kept.get(&key).and_then(|&at| self.records.get_mut(at)) {
+            Some(first) => first.ttl = first.ttl.min(record.ttl),
+            None => {
+                self.kept.insert(key, self.records.len());
+                self.records.push(record.into_owned());
+            }
+        }
+    }
+}
+
+/// What makes two records one: the owner in lowercase, the type, the class, and the data in
+/// canonical form, each in full, without the TTL. Data whose canonical form does not write, which a
+/// record that read never holds, keeps its bytes in full: two copies of it are still one, and no
+/// record is lost to the fallback.
+fn identity(record: &Record<'_>) -> Box<[u8]> {
+    let mut key = Vec::with_capacity(record.wire_len());
+    record.name.write_canonical(&mut key);
+    key.extend_from_slice(&record.record_type().value().to_be_bytes());
+    key.extend_from_slice(&record.class.value().to_be_bytes());
+    let at = key.len();
+    if record.rdata.write_canonical(&mut key).is_err() {
+        key.truncate(at);
+        record.rdata.write(&mut key);
+    }
+    key.into_boxed_slice()
 }
 
 /// `received` and `incoming` more, where that stays inside `limit`. `received` never passes
