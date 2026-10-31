@@ -2591,21 +2591,28 @@ curl -s -X DELETE --unix-socket $S -H "$A" \
 
 ### GET /api/queries
 
-What was asked, and answered, between two moments.
+What was asked, and answered, between two moments, a page at a time.
+
+A first read sends no cursor and gets the newest rows. Send the `before` of an answer for the
+next older page, and its `after` to poll for the rows written since. Each row comes once
+across the pages of one walk. A cursor carries no filter: change a filter, and an old cursor
+reads the new filter from its place.
 
 Role: any role.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | query | `from` | integer | no | From this moment, in milliseconds since the Unix epoch. Left out, it means the oldest row the log still holds. |
-| query | `to` | integer | no | To this moment, in milliseconds since the Unix epoch. The default is now. |
+| query | `to` | integer | no | To this moment, in milliseconds since the Unix epoch. Left out, there is no upper end, so a row of the current second, or one with an `at` ahead of the clock of this server, comes too. |
 | query | `client` | string | no | One client's address. Leave it out for every client. |
-| query | `limit` | integer | no | How many rows at most, newest first. A thousand by default, which is also the most one answer carries: read a page at a time by moving `to` back. |
+| query | `limit` | integer | no | How many rows at most, newest first, from 1 to 1000. A thousand by default. 0 reads as 1, and more than 1000 as 1000. The answer says the number it used in `limit`. |
+| query | `before` | string | no | Walk on to older rows: the `before` of the answer before, sent back as it came. It holds the place that the walk reached and the newest row it can give, so a row written since is left to `after`, and each row comes once. Not with `after`. |
+| query | `after` | string | no | Read the rows written since: the `after` of the answer before, sent back as it came. A row that the server wrote late comes here whatever its `at`. Not with `before`. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Queries`](#schema-queries) as `application/json` | The rows, newest first |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range or a client this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range or a client this cannot read, a cursor that is not one of this server (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
@@ -2613,12 +2620,15 @@ Role: any role.
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
-  "http://localhost/api/queries?from=1789134000000&to=1789137600000&client=192.0.2.10&limit=100"
+  "http://localhost/api/queries?from=1789134000000&to=1789137600000&client=192.0.2.10&limit=100&before=v1.1789137500000.120.130"
 ```
 
 ```json
 {
+  "after": "v1.130",
+  "caught_up": true,
   "dropped_in_range": 0,
+  "limit": 100,
   "rows": [
     {
       "answers": 2,
@@ -2626,6 +2636,7 @@ curl -s --unix-socket $S -H "$A" \
       "client": "192.0.2.10",
       "elapsed_us": 14213,
       "extended_errors": [],
+      "id": 99,
       "kind": "query",
       "name": "example.com.",
       "policy": "applied",
@@ -2633,7 +2644,8 @@ curl -s --unix-socket $S -H "$A" \
       "rcode": 0,
       "source": "forwarded"
     }
-  ]
+  ],
+  "unreadable": 0
 }
 ```
 
@@ -4331,8 +4343,13 @@ What a range query answered, and whether it is the whole answer.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `after` | string | yes | Send this as `after` to read the rows written since this answer. On a `before` read, it is the `after` of the first page of the walk, so a client that polls keeps the `after` of its own last poll rather than take this one. |
+| `before` | string | no | Send this as `before` for the next older page. Absent where the walk reached `from`, and in the answer of an `after` read, which keeps the `before` it had. |
+| `caught_up` | boolean | yes | Whether the log held no row past `after` at this read, so a poll with `after` has nothing more to read yet. `false` means more rows wait: ask again with `after` at once. On a `before` read, it says so of the `after` of the first page of the walk. |
 | `dropped_in_range` | integer | yes | How many rows were dropped inside the interval asked for. Not zero means the answer is incomplete, and by how much. A log with gaps and no way to know is worse than one that says how many rows it lost. |
+| `limit` | integer | yes | The most rows that this answer holds, from 1 to 1000: the `limit` asked for, as the server read it. |
 | `rows` | array of [`Query`](#schema-query) | yes | The rows, newest first. |
+| `unreadable` | integer | yes | How many rows this answer passed over because this build cannot read them, such as a row that a newer build wrote. The cursors still move past them. Not zero means the rows are incomplete, and by how much. |
 
 <a id="schema-query"></a>
 
@@ -4354,6 +4371,7 @@ One row of the query log, as the API answers it.
 | `client_name` | string | no | What `clients.toml` calls the client that asked, or `default` when it names none. Absent for a row written with `store_clients` off, and for a row an older build wrote. |
 | `elapsed_us` | integer | yes | How long this server took, in microseconds, from arrival to answer. |
 | `extended_errors` | array of integer | no | The Extended DNS Error codes the client received, as numbers in the order they went out: 6 is DNSSEC Bogus, 15 is Blocked, 20 is Not Authoritative. Empty for an answer that carried none, and for a query with no OPT record. Absent for a row a build before this field wrote, because that build did not record the codes it sent. The text of each code is not kept. Neither privacy setting clears the numbers. |
+| `id` | integer | yes | The identifier of the row. The server gives a larger one to each row it writes, and never gives one twice. |
 | `kind` | string | yes | What kind of request the row records: `query` for a question, `update` for a dynamic update. An update names the zone it changes in `name`, with `qtype` 6, and the code of its answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build before this field wrote is a `query`. Neither privacy setting clears it. |
 | `name` | string | no | The name asked for, or for an update the zone, in lower case: the letters A to Z are folded, and a byte outside ASCII stays as its escape, such as `\195`. A row of this build or of an earlier release holds it so. Absent for a row written with `store_names` off. |
 | `policy` | string | yes | Whether the blocking policy ran for this query. `applied` covers a query it ran for, whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy skipped entirely. `disabled` is the switch that turns blocking off for a while. `group-off` is a group that tests nothing. `block_group`, `block_list` and `block_rule` can be absent under `applied` too, from a query no rule matched, from an operator's own entry, or from a privacy setting. `block_origin` is absent only for a query no rule matched, and for a row a build before this column wrote. |

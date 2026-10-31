@@ -583,7 +583,9 @@ The redaction of `client` clears `client_group`, and the redaction of `name` cle
 | `client_group` | The group of the client. Absent with `store_clients` off, and in old rows |
 | `path`         | `{ steps, left_out }`. Absent where no resolution ran or names are off    |
 
-`Queries` gains `before`, `after`, `caught_up` and `limit`. The text of `upstream` loses the
+`Queries` gains `before`, `after`, `caught_up`, `limit` and `unreadable`. `unreadable` counts the
+rows that this build cannot read and the page passed over. So the answer shows such a gap, as
+`dropped_in_range` shows a drop. The text of `upstream` loses the
 sentence that says it is always absent, and says that it follows `store_names`.
 
 ## Tasks
@@ -622,7 +624,7 @@ what it adds too.
       `manual/query-log.md`. `top` sums the domains by `lower(name)`.
 - [x] The cursor in `state`: `Reader::page` with `before`, `after` and `ceiling`, and its property
       test.
-- [ ] The cursor in `api`: the parameters, `Query::id`, and the four fields of `Queries`.
+- [x] The cursor in `api`: the parameters, `Query::id`, and the five fields of `Queries`.
 - [ ] Migration 11: `client_group`, filled by `row_for`, cleared by `write_batch` and by the
       redaction, and counted by `carrying`. `Query::client_group`. And folds the names that builds
       since migration 10 wrote.

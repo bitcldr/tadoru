@@ -159,6 +159,26 @@ policy that ran, and [Clients](clients.md) has what each group tests against.
 Every role reads the log and the statistics. [API Reference](api.md) has each parameter, its
 range, and what the answer carries.
 
+An answer holds 1000 rows at most, and `limit` in the answer says how many it holds at most. To read
+more, page with the cursors of the answer, not by moving `to`:
+
+```bash
+# The next older page: send back the before of the answer, as it came.
+curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=100&before=$BEFORE"
+
+# The rows written since: send back its after. Ask again at once while caught_up is false.
+curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?after=$AFTER"
+```
+
+Each row comes once across the pages, while the server writes new rows. A row that the server
+wrote late, with an older `at` than rows already read, comes with `after`. An answer without
+`before` is the oldest page. The `after` of a `before` answer is that of the first page, so a
+poll keeps the `after` of its own last answer. A cursor carries no filter, so a change of `client`, `from` or `to`
+reads the new filter from the place of the cursor. Send `before` or `after`, not both: both is a
+`400`, and so is a cursor that this server did not write, with the type `/problems/bad-cursor`.
+After a restore of the query log, start again without a cursor. `unreadable` counts the rows that
+this build cannot read and passed over.
+
 The answer says how many rows were dropped inside the range, so an incomplete answer says
 so rather than looking complete. A log with gaps and no way to know is worse than one that
 reports what it lost.
