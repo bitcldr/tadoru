@@ -7,7 +7,7 @@
 // apart.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { basename, dirname, join, relative, sep } from "node:path"
+import { basename, dirname, join, normalize, relative, sep } from "node:path"
 import { test } from "node:test"
 
 import { ROOT, sourceFiles } from "../helpers.ts"
@@ -28,21 +28,73 @@ const REACT = /^(react|react-dom|react-i18next|@tanstack\/react-[\w-]+)(\/|$)/
 // "type " for a line that type stripping removes, and group 2 is the source.
 // A statement stops at the next line that starts another one.
 const STATEMENT = /^(?:import|export)\s+(type\s+)?(?:(?:(?!^(?:import|export)\b)[^;'"])*?\s+from\s+)?["']([^"']+)["']/gm
-const DYNAMIC = /\bimport\(\s*["']([^"']+)["']\s*\)/g
+// A call of import() that loads code. An import() after a colon, after typeof
+// or after < names a type, and type stripping removes it.
+const DYNAMIC = /(?<![:<]\s*)(?<!\btypeof\s+)\bimport\(\s*["']([^"']+)["']\s*\)/g
 
-// The faults of each value import of a pure source.
-export function importFaults(source: string): string[] {
+// The source with no comments, so the words of a comment neither hide an
+// import nor make one. Strings, templates and regular expressions stay as
+// they are, so a quote or a slash in them starts no comment.
+export function withoutComments(source: string): string {
+  let out = ""
+  let index = 0
+  // Copies a literal that ends at an unescaped end, such as a string. A
+  // regular expression ends only outside its classes, such as [^"'/].
+  const copy = (end: string, regex: boolean) => {
+    let inClass = false
+    out += source[index++] ?? ""
+    while (index < source.length) {
+      const char = source[index] ?? ""
+      out += char
+      index++
+      if (char === "\\") {
+        out += source[index] ?? ""
+        index++
+      } else if (regex && char === "[") inClass = true
+      else if (regex && char === "]") inClass = false
+      else if (char === end && !inClass) return
+      else if (regex && char === "\n") return
+    }
+  }
+  while (index < source.length) {
+    const char = source[index] ?? ""
+    const next = source[index + 1]
+    if (char === "/" && next === "/") {
+      while (index < source.length && source[index] !== "\n") index++
+    } else if (char === "/" && next === "*") {
+      const end = source.indexOf("*/", index + 2)
+      const comment = source.slice(index, end === -1 ? source.length : end + 2)
+      out += comment.replace(/[^\n]/g, " ")
+      index += comment.length
+    } else if (char === '"' || char === "'" || char === "`") {
+      copy(char, false)
+    } else if (char === "/" && /(^|[(,=:[!&|?{};]|\breturn)\s*$/.test(out.slice(-12))) {
+      copy("/", true)
+    } else {
+      out += char
+      index++
+    }
+  }
+  return out
+}
+
+// The faults of each value import of the pure source at path, relative to the
+// repository. A relative import must name a pure file or a .json file.
+export function importFaults(source: string, path: string): string[] {
+  const code = withoutComments(source)
   const sources = [
-    ...[...source.matchAll(STATEMENT)].filter((match) => match[1] === undefined).map((match) => match[2] ?? ""),
-    ...[...source.matchAll(DYNAMIC)].map((match) => match[1] ?? ""),
+    ...[...code.matchAll(STATEMENT)].filter((match) => match[1] === undefined).map((match) => match[2] ?? ""),
+    ...[...code.matchAll(DYNAMIC)].map((match) => match[1] ?? ""),
   ]
   return sources.flatMap((from) => {
     if (from.startsWith("@/")) return [`${from}: Node does not know the alias @/`]
     if (REACT.test(from)) return [`${from}: a React package`]
     if (!from.startsWith(".")) return []
+    if (from.endsWith(".json")) return []
     if (from.endsWith(".tsx")) return [`${from}: a .tsx file`]
-    if (!from.endsWith(".ts") && !from.endsWith(".json")) return [`${from}: a relative import without .ts`]
+    if (!from.endsWith(".ts")) return [`${from}: a relative import without .ts`]
     if (basename(from).startsWith("use-")) return [`${from}: a hook`]
+    if (!isPure(normalize(join(dirname(path), from)))) return [`${from}: not a pure file`]
     return []
   })
 }
@@ -54,6 +106,9 @@ export function twinFaults(paths: readonly string[]): string[] {
     .filter((path) => path.endsWith(".ts") && names.has(`${path}x`))
     .map((path) => join(dirname(path), basename(path, ".ts")))
 }
+
+// The stand-in path of the sources of the tests below.
+const PROBE = join("features", "zones", "probe.ts")
 
 const SOURCES = sourceFiles(ROOT).map((path) => relative(ROOT, path))
 const PURE = SOURCES.filter(isPure)
@@ -72,7 +127,7 @@ test("the scan finds the pure files of lib/, scripts/ and features/, and no comp
 
 test("each value import of a pure file is one that Node can run", () => {
   const faults = PURE.flatMap((path) =>
-    importFaults(readFileSync(join(ROOT, path), "utf8")).map((fault) => `${path}: ${fault}`),
+    importFaults(readFileSync(join(ROOT, path), "utf8"), path).map((fault) => `${path}: ${fault}`),
   )
   assert.deepEqual(faults, [])
 })
@@ -93,23 +148,49 @@ test("the scan refuses a value import that Node cannot run", () => {
     'export { textOf } from "@/lib/phrase"',
     'import "@/lib/phrase"',
     'const page = await import("./page.tsx")',
+    'import { STATE_CLASS } from "../../components/zones/state-class.ts"',
   ]) {
-    assert.equal(importFaults(`${line}\n`).length, 1, line)
+    assert.equal(importFaults(`${line}\n`, PROBE).length, 1, line)
   }
 })
 
 test("the scan refuses an import with type on each name, because Node keeps it", () => {
-  assert.equal(importFaults('import { type Phrase } from "@/lib/phrase"\n').length, 1)
+  assert.equal(importFaults('import { type Phrase } from "@/lib/phrase"\n', PROBE).length, 1)
 })
 
 test("the scan refuses an import over several lines", () => {
   const source = ["import {", "  a,", "  b,", '} from "@/lib/phrase"', ""].join("\n")
-  assert.equal(importFaults(source).length, 1)
+  assert.equal(importFaults(source, PROBE).length, 1)
 })
 
 test("the scan does not take an import for the end of a type above it", () => {
   const source = ["export type Rows = Row[]", 'import { textOf } from "@/lib/phrase"', ""].join("\n")
-  assert.equal(importFaults(source).length, 1)
+  assert.equal(importFaults(source, PROBE).length, 1)
+})
+
+test("the scan reads an import whose comment holds an apostrophe", () => {
+  const source = ["import {", "  // the page's words", "  textOf,", '} from "@/lib/phrase"', ""].join("\n")
+  assert.equal(importFaults(source, PROBE).length, 1)
+})
+
+test("the scan skips an import in a comment and in the place of a type", () => {
+  for (const line of [
+    '// import { textOf } from "@/lib/phrase"',
+    '/* const page = await import("./page.tsx") */',
+    'type Page = typeof import("./page.tsx")',
+    'let props: import("./page.tsx").Props',
+    'const pages: Array<import("./page.tsx").Props> = []',
+  ]) {
+    assert.deepEqual(importFaults(`${line}\n`, PROBE), [], line)
+  }
+})
+
+test("a quote in a regular expression or a string starts no string of the scan", () => {
+  const source = ["const QUOTE = /[\"']/", 'const TEXT = "it\'s"', '// import { textOf } from "@/lib/phrase"', ""].join(
+    "\n",
+  )
+  assert.deepEqual(importFaults(source, PROBE), [])
+  assert.equal(importFaults(`${source}import { textOf } from "@/lib/phrase"\n`, PROBE).length, 1)
 })
 
 test("the scan passes an import type line, whatever it names", () => {
@@ -120,7 +201,7 @@ test("the scan passes an import type line, whatever it names", () => {
     'import type { PageProps } from "./page.tsx"',
     'export type { Phrase } from "@/lib/phrase"',
   ]) {
-    assert.deepEqual(importFaults(`${line}\n`), [], line)
+    assert.deepEqual(importFaults(`${line}\n`, PROBE), [], line)
   }
 })
 
@@ -132,7 +213,7 @@ test("the scan passes a value import that Node can run", () => {
     'import { readFileSync } from "node:fs"',
     'import { type Phrase, textOf } from "../phrase.ts"',
   ]) {
-    assert.deepEqual(importFaults(`${line}\n`), [], line)
+    assert.deepEqual(importFaults(`${line}\n`, PROBE), [], line)
   }
 })
 
