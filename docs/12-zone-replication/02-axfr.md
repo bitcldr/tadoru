@@ -905,9 +905,9 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - Tests on hand-written octets: the bits of the header from every state of the query, the
         question as the query wrote it, the room of the OPT record, and a set split across
         messages.
-- [ ] `dns-proto`: tests of the compression and of the bound of a message of `Pack`.
+- [x] `dns-proto`: tests of the compression and of the bound of a message of `Pack`.
       - The case kept by compression, with `Www` and `www` in one message. No pointer inside the
-        data of SRV, RP and an unknown type.
+        data of SRV, RP and an unknown type. No pointer to a name past offset 16,383.
       - A record alone past the aim. A record of 65,500 octets of data that fills 65,535 octets,
         and `Oversized` at 65,501, at RDLENGTH 65,535 and 65,536, and for 1 MiB. The question and
         the OPT record of the first message count. An empty iterator gives no message.
