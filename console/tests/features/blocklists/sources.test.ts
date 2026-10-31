@@ -6,6 +6,7 @@ import {
   gateHelp,
   GATES,
   groupsNaming,
+  shownGroups,
   SOURCE_MEMBERS,
   type SourceKind,
   sourceInputs,
@@ -199,4 +200,13 @@ test("groupsNaming gives the groups that name the source, and not a group of all
   assert.deepEqual(groupsNaming(POLICY, "ads"), ["kids", "guests"])
   assert.deepEqual(groupsNaming(POLICY, "none"), [])
   assert.deepEqual(groupsNaming(null, "ours"), [])
+})
+
+test("shownGroups names the groups only for an open question whose read worked and does not run", () => {
+  const read = { data: POLICY, isSuccess: true, isFetching: false }
+  assert.deepEqual(shownGroups("ours", read), ["kids"])
+  assert.deepEqual(shownGroups(null, read), [])
+  assert.deepEqual(shownGroups("ours", { ...read, isFetching: true }), [])
+  assert.deepEqual(shownGroups("ours", { ...read, isSuccess: false }), [])
+  assert.deepEqual(shownGroups("ours", { data: undefined, isSuccess: false, isFetching: true }), [])
 })

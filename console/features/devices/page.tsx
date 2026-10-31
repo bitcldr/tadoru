@@ -1,10 +1,10 @@
+import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 
 import { DeviceTable, GroupTable } from "@/features/devices/tables"
 import { Empty, Failure, Loading } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { useRead } from "@/hooks/use-read"
-import { readDevices } from "@/lib/api/devices"
+import { devicesQuery } from "@/lib/api/devices"
 import { deviceRows, groupRows, isUnnamed } from "@/features/devices/view"
 import { problemMessage } from "@/lib/feedback/problem-message"
 
@@ -12,15 +12,17 @@ import { problemMessage } from "@/lib/feedback/problem-message"
 // and the policy of each group. The design is a draft in
 // docs/03-filter/03-devices.md. The page is read-only, because the server
 // cannot write clients.toml yet (ADR-007). It does not poll (ADR-009). It
-// reads on open and on "Read again".
+// reads on open and on "Read again". The read is the query of devicesQuery.
 export function Devices() {
   const { t } = useTranslation()
   // A failed read keeps the policy that the page had, with its problem.
-  const { panel, reading, readAgain } = useRead(readDevices)
+  const query = useQuery(devicesQuery())
+  const reading = query.isFetching
+  const readAgain = () => void query.refetch()
 
-  const { data: policy, problem } = panel
+  const { data: policy, error: problem } = query
   let body: React.ReactNode
-  if (policy === null) {
+  if (policy === undefined) {
     body =
       problem && !reading ? (
         <Failure problem={problem} onRetry={readAgain} />

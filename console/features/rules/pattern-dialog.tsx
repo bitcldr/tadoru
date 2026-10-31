@@ -1,4 +1,5 @@
-import { type FormEvent, useEffect, useId, useRef, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Loading } from "@/components/feedback/states"
@@ -18,13 +19,13 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
-import { readDevices } from "@/lib/api/devices"
-import type { Problem } from "@/lib/api/problem"
+import { devicesQuery } from "@/lib/api/devices"
 import { problemText } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
 import {
   groupChoices,
   MODES,
+  shownGroups,
   type PatternInputs,
   patternInputs,
   patternOf,
@@ -43,16 +44,12 @@ type PatternDialogProps = {
   onDone: (entry: Entry) => void
 }
 
-// The groups of GET /api/clients: loading, their names, or the problem of the
-// read.
-type Groups = { kind: "loading" } | { kind: "read"; names: string[] } | { kind: "failed"; problem: Problem }
-
 // One [[regex]] pattern in a dialog. "Done" puts it in the draft, and "Save
 // changes" sends it. "Allow" hides the answer and the addresses, and a mode
 // other than `address` hides the addresses. The inputs keep them, and
 // patternOf leaves them out of the entry, because the server refuses them
 // there. The groups come from GET /api/clients as the dialog
-// opens. Where that read fails, the dialog shows only the groups that the
+// opens, through the query of devicesQuery. Where that read fails, the dialog shows only the groups that the
 // pattern names, with the words of the server. The server checks the query
 // types.
 export function PatternDialog({ entry, added, onClose, onDone }: PatternDialogProps) {
@@ -60,23 +57,12 @@ export function PatternDialog({ entry, added, onClose, onDone }: PatternDialogPr
   const id = useId()
   const [inputs, setInputs] = useState<PatternInputs>(() => patternInputs(entry))
   const [errors, setErrors] = useState<Record<string, Phrase>>({})
-  const [groups, setGroups] = useState<Groups>({ kind: "loading" })
+  const devices = useQuery(devicesQuery())
+  const groups = shownGroups(devices)
   // The groups that the pattern named as the dialog opened. They stay in
   // the list when the user checks them off, even where the read lacks them.
   const [opened] = useState(() => patternInputs(entry).groups)
   const form = useRef<HTMLFormElement>(null)
-  useEffect(() => {
-    const controller = new AbortController()
-    void readDevices(controller.signal).then((result) => {
-      if (controller.signal.aborted) return
-      setGroups(
-        result.ok
-          ? { kind: "read", names: result.data.groups.map((group) => group.name) }
-          : { kind: "failed", problem: result.problem },
-      )
-    })
-    return () => controller.abort()
-  }, [])
 
   const set = <K extends keyof PatternInputs>(key: K, value: PatternInputs[K]) =>
     setInputs((old) => ({ ...old, [key]: value }))

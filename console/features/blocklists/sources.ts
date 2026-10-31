@@ -142,6 +142,17 @@ export function groupsNaming(policy: DevicePolicy | null, id: string): string[] 
     .map((group) => group.name)
 }
 
+// The state of the read of the devices that the question before a removal watches.
+export type DevicesRead = { data: DevicePolicy | undefined; isSuccess: boolean; isFetching: boolean }
+
+// The groups that the question before the removal of source `id` names. A closed question (`id`
+// null), a read that runs, and a failed read name no group, so the question never names the
+// groups of an earlier open.
+export function shownGroups(id: string | null, read: DevicesRead): string[] {
+  if (id === null || !read.isSuccess || read.isFetching || read.data === undefined) return []
+  return groupsNaming(read.data, id)
+}
+
 function text(value: string | boolean | undefined): string {
   return typeof value === "string" ? value.trim() : ""
 }

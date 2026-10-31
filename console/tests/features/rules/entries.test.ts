@@ -1,10 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import {
   entryText,
   filterRows,
   groupChoices,
+  shownGroups,
   toggleGroup,
   type MemberKind,
   NAME_MEMBERS,
@@ -253,4 +255,14 @@ test("a group checked off and on again goes back to its place, and the entry equ
   assert.deepEqual(on, ["default", "kids"])
   assert.deepEqual(patternOf({ ...patternInputs(read), groups: on }, read), { ok: true, entry: read })
   assert.deepEqual(toggleGroup(choices, ["kids"], "guests", true), ["kids", "guests"])
+})
+
+test("shownGroups gives loading, the names of the read, or the problem of a failed read", () => {
+  const policy = { clients: [], groups: [{ name: "default" }, { name: "kids" }] } as unknown as DevicePolicy
+  const problem = { type: "about:blank", title: "Not ready", status: 503 }
+  assert.deepEqual(shownGroups({ data: undefined, error: null }), { kind: "loading" })
+  assert.deepEqual(shownGroups({ data: policy, error: null }), { kind: "read", names: ["default", "kids"] })
+  assert.deepEqual(shownGroups({ data: undefined, error: problem }), { kind: "failed", problem })
+  // A later read that failed keeps the names of the read before.
+  assert.deepEqual(shownGroups({ data: policy, error: problem }), { kind: "read", names: ["default", "kids"] })
 })

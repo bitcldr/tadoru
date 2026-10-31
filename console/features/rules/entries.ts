@@ -4,6 +4,8 @@
 // schemas BlockingEntry and BlockingRegex of tests/fixtures/openapi.json. The
 // design is in docs/03-filter/04-rules.md (ADR-040).
 
+import type { DevicePolicy } from "../../lib/api/devices.ts"
+import type { Problem } from "../../lib/api/problem.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Entry, Keyed } from "../../lib/drafts/list-changes.ts"
 
@@ -160,6 +162,18 @@ export function patternOf(inputs: PatternInputs, before?: Entry, added = false):
     put(entry, member.key, values[member.key], member.fallback, before?.[member.key], added)
   }
   return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, entry }
+}
+
+// The groups of GET /api/clients in the dialog of a pattern: loading, their names, or the problem
+// of the read.
+export type Groups = { kind: "loading" } | { kind: "read"; names: string[] } | { kind: "failed"; problem: Problem }
+
+// The groups from the state of the read of the devices. A read with data gives the names, also
+// where a later read failed. A failed read with no data gives its problem.
+export function shownGroups(read: { data: DevicePolicy | undefined; error: Problem | null }): Groups {
+  if (read.data !== undefined) return { kind: "read", names: read.data.groups.map((group) => group.name) }
+  if (read.error !== null) return { kind: "failed", problem: read.error }
+  return { kind: "loading" }
 }
 
 // The groups that the dialog of a pattern offers: those of GET /api/clients,

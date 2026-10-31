@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { readDevices } from "../../../lib/api/devices.ts"
-import { heldFetch, json, stubFetch } from "../../helpers.ts"
+import { devicesQuery, readDevices } from "../../../lib/api/devices.ts"
+import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import { followsSignal, heldFetch, json, stubFetch } from "../../helpers.ts"
 
 test("readDevices sends GET /api/clients and gives the clients and the groups", async () => {
   const answer = {
@@ -18,11 +19,10 @@ test("readDevices sends GET /api/clients and gives the clients and the groups", 
 })
 
 test("readDevices passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readDevices(controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("readDevices gives the problem of a 503", async () => {
@@ -30,4 +30,20 @@ test("readDevices gives the problem of a 503", async () => {
   const result = await readDevices(undefined, send)
   assert.ok(!result.ok)
   assert.equal(result.problem.status, 503)
+})
+
+// The devices are the file clients.toml, so the query holds the tag of the read with the policy.
+test("the query of the devices reads under the key of clients.toml, and keeps the tag", async () => {
+  const answer = { clients: [], groups: [] }
+  const { send } = stubFetch(() => json(answer, 200, { etag: '"r7"' }))
+  const query = devicesQuery(send)
+  assert.deepEqual(query.queryKey, ["settings", "clients"])
+  const client = makeQueryClient()
+  assert.deepEqual(await client.query(query), answer)
+  assert.deepEqual(client.getQueryData(query.queryKey), { settings: answer, etag: '"r7"' })
+})
+
+test("a failed read of the devices throws its problem", async () => {
+  const { send } = stubFetch(() => json({ type: "about:blank", title: "Not ready", status: 503 }, 503))
+  await assert.rejects(makeQueryClient().query(devicesQuery(send)), (error: { status: number }) => error.status === 503)
 })
