@@ -1592,9 +1592,19 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
 - [x] A first start that stops between the write of its first revision and the switch to it
       starts again: the start lets recovery finish before it refuses a missing pointer. The
       maintainer chose on 2026-10-31 to fix it with the refusal above.
-- [ ] The watcher of the config root, `tadoru config apply` and an API write with no key name
-      their command after the change too, so a refusal that came from the machine sticks there as
-      well. Look at each path and its own retry rule.
+- [x] The ledger of `state` records a new attempt of a command whose id is derived as
+      `<id>#<revision>`. `record_attempt` looks up the newest attempt and records the new one in one
+      transaction, and `Again` says when a refusal is judged again (ADR-200).
+- [ ] The config manager judges a refused command again through the ledger, under the lock of the
+      applier: a save, a dry run and a repeat all read the newest attempt. A recorded success still
+      replays.
+- [ ] The reconcile at a start judges a refused edit of the config root once again, until the edit
+      was refused five times, a refusal of a pass of the watcher counted too, and every pass of the
+      watcher keeps the refusal. The maintainer chose both on 2026-10-31.
+- [ ] An API write with no key, and so `tadoru config apply` while the server runs, is judged again
+      when it is sent again after a refusal. The maintainer chose it on 2026-10-31.
+- [ ] `tadoru config rollback` sends a key of its own while the server runs, made once for each
+      run, so a retry after a lost answer joins the first rollback and makes no second one.
 
 One task of this file lands last in the phase, after feature 07, so `00-phase.md` lists it as the
 final task of the phase: the second pin. It names the console release that takes the
