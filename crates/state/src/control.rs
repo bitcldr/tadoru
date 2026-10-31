@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use tadoru_core::{ChangeOrigin, CommandId, CommandState};
+use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Migration, open};
@@ -553,14 +553,9 @@ impl ControlStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Record a command and allocate its revision, in one transaction.
-    ///
-    /// These two commit together, and this is the only place in the write path
-    /// where the word belongs: staging a directory and moving a pointer are
-    /// other durability domains and cannot join them.
-    ///
-    /// A repeated identifier returns what was recorded the first time, without
-    /// writing anything. That is what makes a retry after a timeout safe.
+    /// Record a command and allocate its revision, in one transaction, as
+    /// [`ControlStore::record_attempt`] does with [`Again::Never`]: a repeated identifier returns
+    /// what its newest attempt recorded, without writing anything.
     pub fn record(
         &self,
         id: &CommandId,
@@ -568,7 +563,41 @@ impl ControlStore {
         summary: &str,
         now: i64,
     ) -> Result<Outcome, StoreError> {
+        Ok(
+            match self.record_attempt(id, origin, summary, Again::Never, now)? {
+                Outcome::Recorded(attempt) => Outcome::Recorded(attempt.revision),
+                Outcome::AlreadyRecorded(recorded) => Outcome::AlreadyRecorded(recorded),
+            },
+        )
+    }
+
+    /// Record a command and allocate its revision, in one transaction.
+    ///
+    /// These two commit together, and this is the only place in the write path
+    /// where the word belongs: staging a directory and moving a pointer are
+    /// other durability domains and cannot join them.
+    ///
+    /// A repeated identifier returns what was recorded the first time, without
+    /// writing anything. That is what makes a retry after a timeout safe. The row that answers is
+    /// the newest attempt of the identifier, and where it was refused, `again` can ask for a new
+    /// attempt, recorded as `<id>#<revision>` ([`ControlStore::answer_of`], ADR-200). The lookup
+    /// and the write are one transaction, so nothing comes between them, from any process.
+    pub fn record_attempt(
+        &self,
+        id: &CommandId,
+        origin: &ChangeOrigin,
+        summary: &str,
+        again: Again,
+        now: i64,
+    ) -> Result<Outcome<Attempt>, StoreError> {
         not_a_record_change(id)?;
+        // `#` is kept for the names of attempts, so a name that holds one cannot be chosen: it
+        // could read as an attempt of another command (ADR-200, review DI-A06).
+        if id.as_str().contains('#') {
+            return Err(StoreError::refused(&format!(
+                "command {id} holds `#`, which is kept for the names of attempts"
+            )));
+        }
         let mut connection = self.lock();
         // `BEGIN IMMEDIATE`, because this reads the highest revision and then writes a
         // row against it. A deferred transaction takes the write lock at the insert, and
@@ -581,7 +610,7 @@ impl ControlStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
 
-        if let Some(existing) = read_one(&transaction, id)? {
+        if let Some(existing) = answer_of(&transaction, id, again)? {
             return Ok(Outcome::AlreadyRecorded(existing));
         }
 
@@ -589,10 +618,15 @@ impl ControlStore {
         // could disagree with it. A number is skipped when a command is
         // discarded, which costs nothing: revisions are identifiers, not a
         // count of anything.
-        let highest: Option<i64> = transaction
-            .query_row("SELECT MAX(revision) FROM commands", [], |row| row.get(0))
-            .map_err(|error| StoreError::failed("reading the highest revision", &error))?;
-        let revision = highest.unwrap_or(0) + 1;
+        let revision = next_of(&transaction)?;
+        let name = match newest_of(&transaction, id)? {
+            None => id.clone(),
+            Some(_) => id.attempt(revision).ok_or_else(|| {
+                StoreError::refused(&format!(
+                    "command {id} has a name too long to take another attempt"
+                ))
+            })?,
+        };
 
         transaction
             .execute(
@@ -600,7 +634,7 @@ impl ControlStore {
                    (id, revision, origin, actor, summary, state, received_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
-                    id.as_str(),
+                    name.as_str(),
                     revision,
                     origin.label(),
                     origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
@@ -615,23 +649,47 @@ impl ControlStore {
             .commit()
             .map_err(|error| StoreError::failed("committing a command", &error))?;
 
-        #[allow(clippy::cast_sign_loss)]
-        Ok(Outcome::Recorded(revision as u64))
+        Ok(Outcome::Recorded(Attempt { id: name, revision }))
+    }
+
+    /// The newest attempt of `id`: the row of `id`, or of an attempt of it
+    /// ([`CommandId::attempt`]), with the highest revision. `None` where the ledger holds neither.
+    /// A repeat answers with it (ADR-200).
+    pub fn newest_attempt(&self, id: &CommandId) -> Result<Option<Recorded>, StoreError> {
+        self.reading(|connection| newest_of(connection, id))
+    }
+
+    /// The row that answers a repeat of `id` under `again`, as [`ControlStore::record_attempt`]
+    /// decides it and writing nothing: the newest attempt, or `None` where the ledger holds no row
+    /// of `id` or where a new attempt would be judged. For a check that answers as its save would.
+    pub fn answer_of(&self, id: &CommandId, again: Again) -> Result<Option<Recorded>, StoreError> {
+        self.reading(|connection| answer_of(connection, id, again))
+    }
+
+    /// Run `read` in one read transaction, a deferred one. A lookup of attempts reads the names and
+    /// states first and then the newest row in full, two queries, and another connection, such as
+    /// an offline command line or a restore, could add a row between them: the answer would pair a
+    /// row with a ledger that has moved on. One transaction reads one snapshot. Inside
+    /// [`ControlStore::record_attempt`] the same reads run in its `BEGIN IMMEDIATE` (review DI-K01).
+    fn reading<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("beginning a read", &error))?;
+        let found = read(&transaction)?;
+        transaction
+            .commit()
+            .map_err(|error| StoreError::failed("ending a read", &error))?;
+        Ok(found)
     }
 
     /// The revision that the next [`ControlStore::record`] gives, read with the same query and
     /// written nowhere. For a dry run, which judges a change as the number that its save gets.
     pub fn next_revision(&self) -> Result<u64, StoreError> {
-        let highest: Option<i64> = self
-            .lock()
-            .query_row("SELECT MAX(revision) FROM commands", [], |row| row.get(0))
-            .map_err(|error| StoreError::failed("reading the highest revision", &error))?;
-        // No number past the highest is no number that a save gets, so it is a refusal here.
-        let next = highest.unwrap_or(0).checked_add(1).ok_or_else(|| {
-            StoreError::unreadable("commands", "the revisions", "no revision past the highest")
-        })?;
-        u64::try_from(next)
-            .map_err(|_| StoreError::unreadable("commands", "the revisions", "a negative revision"))
+        next_of(&self.lock())
     }
 
     /// Record a command that makes no revision, at `received`: a change of the records of a zone,
@@ -2225,6 +2283,14 @@ pub enum Outcome<T = u64> {
     AlreadyRecorded(Recorded),
 }
 
+/// A command that [`ControlStore::record_attempt`] recorded: the name it took, which is the
+/// identifier or an attempt of it, and its revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    pub id: CommandId,
+    pub revision: u64,
+}
+
 /// The entry of command `id` from the columns of its row of `acme_records`.
 fn acme_entry_of(
     id: &CommandId,
@@ -2297,6 +2363,95 @@ pub struct JournalCommand<'a> {
     pub summary: &'a str,
     /// When it ran, in seconds since 1970. The row is received and finished then.
     pub now: i64,
+}
+
+/// The names and states of the rows of `id` and of its attempts, newest first: `id` itself, and
+/// every id from `id#` up to `id$`, the byte after `#`, as a range of the primary key, each then held
+/// to [`CommandId::is_attempt_of`]. Three narrow columns, so a lookup under the lock of the applier
+/// reads no `changes` and no `generation`, and an old row that does not read in full does not stop
+/// it. Only the newest is read in full ([`newest_of`]). Review DI-A01.
+const ATTEMPTS: &str = "SELECT id, state FROM commands
+     WHERE id = ?1 OR (id >= ?2 AND id < ?3)
+     ORDER BY revision DESC";
+
+/// [`ControlStore::newest_attempt`] on `connection`.
+fn newest_of(connection: &Connection, id: &CommandId) -> Result<Option<Recorded>, StoreError> {
+    match attempts_of(connection, id)?.into_iter().next() {
+        Some((newest, _)) => read_one(connection, &newest),
+        None => Ok(None),
+    }
+}
+
+/// [`ControlStore::answer_of`] on `connection`.
+fn answer_of(
+    connection: &Connection,
+    id: &CommandId,
+    again: Again,
+) -> Result<Option<Recorded>, StoreError> {
+    let Some(newest) = newest_of(connection, id)? else {
+        return Ok(None);
+    };
+    // A row that landed or has not settled is the answer, and so is a row with no revision, which
+    // names another kind of command.
+    if newest.state != CommandState::Failed || newest.revision.is_none() {
+        return Ok(Some(newest));
+    }
+    let judged = match again {
+        Again::Never => false,
+        Again::Always => true,
+        Again::Below(most) => refused_attempts(connection, id)? < u64::from(most),
+    };
+    Ok((!judged).then_some(newest))
+}
+
+/// How many attempts of `id` were refused, from their names and states alone.
+fn refused_attempts(connection: &Connection, id: &CommandId) -> Result<u64, StoreError> {
+    let failed = CommandState::Failed.label();
+    let refused = attempts_of(connection, id)?
+        .into_iter()
+        .filter(|(_, state)| state == failed)
+        .count();
+    Ok(u64::try_from(refused).unwrap_or(u64::MAX))
+}
+
+/// The name and the state, as written, of each row of `id` and of its attempts, newest first.
+fn attempts_of(
+    connection: &Connection,
+    id: &CommandId,
+) -> Result<Vec<(CommandId, String)>, StoreError> {
+    let from = format!("{id}#");
+    let to = format!("{id}$");
+    let mut statement = connection
+        .prepare(ATTEMPTS)
+        .map_err(|error| StoreError::failed("preparing the read of a command", &error))?;
+    let rows = statement
+        .query_map(params![id.as_str(), from, to], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| StoreError::failed("reading a command", &error))?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (name, state) = row.map_err(|error| StoreError::failed("reading a command", &error))?;
+        if let Some(name) = CommandId::new(name)
+            && name.is_attempt_of(id)
+        {
+            found.push((name, state));
+        }
+    }
+    Ok(found)
+}
+
+/// The revision after the highest one in the table. No number past the highest is no number that
+/// a save gets, so it is a refusal.
+fn next_of(connection: &Connection) -> Result<u64, StoreError> {
+    let highest: Option<i64> = connection
+        .query_row("SELECT MAX(revision) FROM commands", [], |row| row.get(0))
+        .map_err(|error| StoreError::failed("reading the highest revision", &error))?;
+    let next = highest.unwrap_or(0).checked_add(1).ok_or_else(|| {
+        StoreError::unreadable("commands", "the revisions", "no revision past the highest")
+    })?;
+    u64::try_from(next)
+        .map_err(|_| StoreError::unreadable("commands", "the revisions", "a negative revision"))
 }
 
 fn read_one(connection: &Connection, id: &CommandId) -> Result<Option<Recorded>, StoreError> {
@@ -2953,6 +3108,212 @@ mod tests {
 
     fn id(text: &str) -> CommandId {
         CommandId::new(text).expect("a test identifier is not empty")
+    }
+
+    /// The newest attempt of an identifier decides what a repeat gets (ADR-200). A refusal is
+    /// the answer unless the caller asks for a new attempt, a row that landed or that has not
+    /// settled is always the answer, and a new attempt takes the revision in its name.
+    #[test]
+    fn the_newest_attempt_decides() {
+        let (_dir, store) = store();
+        let base = id("api:0a1b");
+        let recorded = |outcome: Outcome<Attempt>| match outcome {
+            Outcome::Recorded(attempt) => attempt,
+            Outcome::AlreadyRecorded(row) => panic!("answered with {row:?}"),
+        };
+        let answered = |outcome: Outcome<Attempt>| match outcome {
+            Outcome::AlreadyRecorded(row) => row,
+            Outcome::Recorded(attempt) => panic!("recorded {attempt:?}"),
+        };
+
+        let first = recorded(
+            store
+                .record_attempt(&base, &api(), "x", Again::Always, 100)
+                .unwrap(),
+        );
+        assert_eq!(
+            first,
+            Attempt {
+                id: base.clone(),
+                revision: 1
+            }
+        );
+        // Not settled: joined, whatever is asked.
+        assert_eq!(
+            answered(
+                store
+                    .record_attempt(&base, &api(), "x", Again::Always, 110)
+                    .unwrap()
+            )
+            .id,
+            base
+        );
+        store
+            .set_state(&base, CommandState::Failed, Some("busy"), 120)
+            .unwrap();
+
+        // Refused: the answer, unless a new attempt is asked for.
+        let row = answered(
+            store
+                .record_attempt(&base, &api(), "x", Again::Never, 130)
+                .unwrap(),
+        );
+        assert_eq!(
+            (row.id.clone(), row.state),
+            (base.clone(), CommandState::Failed)
+        );
+        assert!(matches!(
+            store.record(&base, &api(), "x", 135).unwrap(),
+            Outcome::AlreadyRecorded(_)
+        ));
+        // An unrelated command takes a number between.
+        assert_eq!(
+            revision(store.record(&id("other"), &api(), "y", 140).unwrap()),
+            2
+        );
+        let second = recorded(
+            store
+                .record_attempt(&base, &api(), "x", Again::Always, 150)
+                .unwrap(),
+        );
+        assert_eq!(
+            second,
+            Attempt {
+                id: id("api:0a1b#3"),
+                revision: 3
+            }
+        );
+
+        // The newest attempt answers now, and a lookup by the base finds it.
+        assert_eq!(store.newest_attempt(&base).unwrap().unwrap().id, second.id);
+        store
+            .set_state(&second.id, CommandState::Activated, None, 160)
+            .unwrap();
+        for again in [Again::Never, Again::Always, Again::Below(9)] {
+            let row = answered(
+                store
+                    .record_attempt(&base, &api(), "x", again, 170)
+                    .unwrap(),
+            );
+            assert_eq!(
+                (row.id, row.state),
+                (second.id.clone(), CommandState::Activated),
+                "{again:?}"
+            );
+        }
+        // A name that only starts like the base is no attempt of it.
+        assert_eq!(
+            revision(store.record(&id("api:0a1bc"), &api(), "z", 180).unwrap()),
+            4
+        );
+        assert_eq!(store.newest_attempt(&base).unwrap().unwrap().id, second.id);
+    }
+
+    /// [`Again::Below`] judges a refused identifier again while fewer attempts than its number
+    /// were refused, and then answers with the newest refusal.
+    #[test]
+    fn a_bounded_retry_stops_at_its_number() {
+        let (_dir, store) = store();
+        let base = id("fs:77");
+        let mut names = Vec::new();
+        for at in 0..5_i64 {
+            match store
+                .record_attempt(
+                    &base,
+                    &ChangeOrigin::Filesystem,
+                    "x",
+                    Again::Below(3),
+                    at * 10,
+                )
+                .unwrap()
+            {
+                Outcome::Recorded(attempt) => {
+                    store
+                        .set_state(&attempt.id, CommandState::Failed, Some("busy"), at * 10 + 1)
+                        .unwrap();
+                    names.push(attempt.id);
+                }
+                Outcome::AlreadyRecorded(row) => {
+                    assert_eq!(row.id, names[names.len() - 1], "not the newest refusal");
+                }
+            }
+        }
+        assert_eq!(names, [id("fs:77"), id("fs:77#2"), id("fs:77#3")]);
+    }
+
+    /// The lookup of an id with many refused attempts reads their names and states only, and the
+    /// newest in full. An old attempt that does not read in full stops neither the next attempt
+    /// nor the answer of the newest. Review DI-A01 found every attempt read in full, `changes`
+    /// included, inside the transaction of the record.
+    #[test]
+    fn many_attempts_are_read_by_name_and_state() {
+        let (_dir, store) = store();
+        let base = id("api:many");
+        let mut newest = base.clone();
+        for at in 0..50_i64 {
+            let Outcome::Recorded(attempt) = store
+                .record_attempt(&base, &api(), "x", Again::Always, at)
+                .unwrap()
+            else {
+                panic!("answered at {at}");
+            };
+            store
+                .set_state(&attempt.id, CommandState::Failed, Some("busy"), at)
+                .unwrap();
+            newest = attempt.id;
+        }
+        store
+            .lock_for_tests()
+            .execute(
+                "UPDATE commands SET origin = 'martian' WHERE id = ?1",
+                params![base.as_str()],
+            )
+            .unwrap();
+        assert!(store.get(&base).is_err(), "the oldest row reads in full");
+
+        assert_eq!(store.newest_attempt(&base).unwrap().unwrap().id, newest);
+        let Outcome::Recorded(next) = store
+            .record_attempt(&base, &api(), "x", Again::Always, 60)
+            .unwrap()
+        else {
+            panic!("answered");
+        };
+        assert_eq!(next.revision, 51);
+        assert!(matches!(
+            store.record_attempt(&base, &api(), "x", Again::Below(60), 70).unwrap(),
+            Outcome::AlreadyRecorded(row) if row.id == next.id
+        ));
+    }
+
+    /// A chosen identifier cannot hold `#`, which ends the name of an attempt, so it can never read
+    /// as an attempt of another command. Review DI-A06.
+    #[test]
+    fn a_chosen_identifier_holds_no_hash() {
+        let (_dir, store) = store();
+        for chosen in ["api:a#2", "plain#", "#"] {
+            assert!(
+                store.record(&id(chosen), &api(), "x", 100).is_err(),
+                "{chosen} was recorded"
+            );
+        }
+        assert_eq!(store.next_revision().unwrap(), 1, "something was written");
+    }
+
+    /// A name with no room for the number of an attempt is refused, and nothing is written.
+    #[test]
+    fn an_attempt_past_the_limit_of_a_name_is_refused() {
+        let (_dir, store) = store();
+        let base = id(&"x".repeat(CommandId::MAX_LEN - 1));
+        store.record(&base, &api(), "x", 100).unwrap();
+        store
+            .set_state(&base, CommandState::Failed, Some("busy"), 110)
+            .unwrap();
+        assert!(
+            store
+                .record_attempt(&base, &api(), "x", Again::Always, 120)
+                .is_err()
+        );
+        assert_eq!(store.next_revision().unwrap(), 2);
     }
 
     /// A command that makes no revision leaves the numbers of the others alone, answers a repeat

@@ -27,8 +27,11 @@ impl CommandId {
     /// Take an identifier a submitter chose.
     ///
     /// Empty is refused, because an empty identifier makes every command look
-    /// like a retry of every other. The rest is whatever the submitter wants:
-    /// this server compares them and never parses them.
+    /// like a retry of every other. The rest is whatever the submitter wants, with one exception:
+    /// `#` followed by digits ends the name of a later attempt of a command
+    /// ([`CommandId::attempt`], ADR-200). So the ledger refuses to record a chosen identifier that
+    /// holds `#`, and [`CommandId::is_attempt_of`] is the one place that reads that suffix. This
+    /// server compares identifiers and parses nothing else in them.
     pub fn new(text: impl Into<String>) -> Option<Self> {
         let text = text.into();
         if text.is_empty() || text.len() > Self::MAX_LEN {
@@ -40,6 +43,47 @@ impl CommandId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The name of a later attempt of this command, the one that takes `revision` (ADR-200):
+    /// `<id>#<revision>`. A revision is given once, so no two attempts share a name. `None` where
+    /// the name would pass [`CommandId::MAX_LEN`].
+    ///
+    /// Only an identifier that the server derives takes attempts, and it is a hash with no `#` in
+    /// it, so no name that a submitter chose can be an attempt of another.
+    pub fn attempt(&self, revision: u64) -> Option<Self> {
+        Self::new(format!("{}#{revision}", self.0))
+    }
+
+    /// Whether this is `base`, or an attempt of `base` that [`CommandId::attempt`] named.
+    pub fn is_attempt_of(&self, base: &Self) -> bool {
+        match self.0.strip_prefix(base.as_str()) {
+            Some("") => true,
+            Some(rest) => rest.strip_prefix('#').is_some_and(|digits| {
+                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+            }),
+            None => false,
+        }
+    }
+}
+
+/// What a submitter asks for where the newest attempt of its identifier was refused (ADR-200).
+///
+/// A row that landed answers with its first answer, and a row that has not settled is joined,
+/// whatever this says. Only a refusal can be judged again: it applied nothing, so a new judgment
+/// cannot apply a change twice. The lookup runs under the lock of the applier, so a repeat that
+/// waited behind an attempt sees how that attempt settled: it gets the answer of one that landed,
+/// and with [`Again::Always`] it is judged again behind one that was refused, as a new attempt of
+/// its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    /// The refusal is the answer, as a repeat always got it. Every submitter but two.
+    Never,
+    /// A new attempt is recorded and judged: an API write sent with no key.
+    Always,
+    /// A new attempt while fewer than this many attempts of the identifier were refused, and the
+    /// newest refusal after that: the reconcile at a start, so an edit that stays refused leaves
+    /// a bounded number of rows.
+    Below(u32),
 }
 
 impl fmt::Display for CommandId {
@@ -189,6 +233,32 @@ impl fmt::Display for CommandState {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// An attempt is named after its base and its revision, and only such a name is an attempt of
+    /// that base.
+    #[test]
+    fn an_attempt_names_its_base_and_its_revision() {
+        let base = CommandId::new("api:0a1b").unwrap();
+        let attempt = base.attempt(57).unwrap();
+        assert_eq!(attempt.as_str(), "api:0a1b#57");
+        assert!(attempt.is_attempt_of(&base));
+        assert!(base.is_attempt_of(&base));
+        for other in [
+            "api:0a1b#",
+            "api:0a1b#5x",
+            "api:0a1bc",
+            "api:0a1b#57#2",
+            "api:0a",
+        ] {
+            assert!(
+                !CommandId::new(other).unwrap().is_attempt_of(&base),
+                "{other} reads as an attempt"
+            );
+        }
+        let long = CommandId::new("x".repeat(CommandId::MAX_LEN - 2)).unwrap();
+        assert!(long.attempt(7).is_some());
+        assert!(long.attempt(70).is_none(), "a name past the limit");
+    }
 
     #[test]
     fn an_identifier_must_say_something() {
