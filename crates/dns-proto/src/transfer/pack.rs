@@ -190,7 +190,7 @@ impl<'q, 'r, 'd: 'r, I: Iterator<Item = &'r Record<'d>>> Iterator for Pack<'q, I
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::{Class, Message, RData, Ttl};
+    use crate::{Class, Message, RData, Rp, Ttl, UnknownRdata};
     use std::net::Ipv4Addr;
 
     fn name(text: &str) -> Name<'static> {
@@ -211,6 +211,16 @@ mod tests {
 
     fn a(owner: &str, last: u8) -> Record<'static> {
         record(owner, RData::A(Ipv4Addr::new(192, 0, 2, last)))
+    }
+
+    /// A record of type 65280 at `owner`, which this crate does not know, holding `data`.
+    fn opaque(owner: &str, data: &[u8]) -> Record<'static> {
+        let rdata = UnknownRdata::new(RecordType::new(65280), data).unwrap();
+        record(owner, RData::Unknown(rdata).into_owned())
+    }
+
+    fn zeros(len: usize) -> Vec<u8> {
+        vec![0; len]
     }
 
     /// The messages of `records` for `question`, each one whole.
@@ -355,5 +365,242 @@ mod tests {
             }
         }
         assert_eq!(last_octets, [1, 2, 3, 4, 5]);
+    }
+
+    /// Compression keeps the case of each label (RFC 5936 section 3.4). `www.example.com` after
+    /// `Www.example.com` points at `example.com` and not at `Www`. The third owner points at the
+    /// second, at offset 49 (0x31).
+    #[test]
+    fn compression_keeps_the_case_of_each_label() {
+        let records = [
+            a("Www.example.com.", 1),
+            a("www.example.com.", 2),
+            a("www.example.com.", 3),
+        ];
+        let sent = whole(messages(
+            question("example.com."),
+            None,
+            &records,
+            TRANSFER_MESSAGE,
+        ));
+        let fixed = |last: u8| {
+            [
+                &b"\x00\x01\x00\x01\x00\x00\x01\x2c\x00\x04\xc0\x00\x02"[..],
+                &[last],
+            ]
+            .concat()
+        };
+        let expected = [
+            &b"\x12\x34\x85\x00\x00\x01\x00\x03\x00\x00\x00\x00"[..],
+            b"\x07example\x03com\x00\x00\xfc\x00\x01",
+            b"\x03Www\xc0\x0c",
+            &fixed(1),
+            b"\x03www\xc0\x0c",
+            &fixed(2),
+            b"\xc0\x31",
+            &fixed(3),
+        ]
+        .concat();
+        assert_eq!(sent, vec![expected]);
+    }
+
+    /// The names inside SRV, RP and a type this crate does not know stay in full (RFC 3597 section
+    /// 4, RFC 2782). The control is the NS and the MX in the same message, whose names point at the
+    /// question.
+    #[test]
+    fn names_of_types_that_may_not_compress_stay_in_full() {
+        let apex = name("example.com.");
+        let records = [
+            record("example.com.", RData::Ns(apex.clone())),
+            record(
+                "example.com.",
+                RData::Mx {
+                    preference: 10,
+                    exchange: apex.clone(),
+                },
+            ),
+            record(
+                "example.com.",
+                RData::Srv {
+                    priority: 0,
+                    weight: 0,
+                    port: 53,
+                    target: apex.clone(),
+                },
+            ),
+            record(
+                "example.com.",
+                RData::Rp(Rp {
+                    mailbox: apex,
+                    text: Name::root(),
+                }),
+            ),
+            opaque("example.com.", b"\x07example\x03com\x00"),
+        ];
+        let sent = whole(messages(
+            question("example.com."),
+            None,
+            &records,
+            TRANSFER_MESSAGE,
+        ));
+        let head = |rtype: &[u8], rdlength: &[u8]| {
+            [
+                &b"\xc0\x0c"[..],
+                rtype,
+                b"\x00\x01\x00\x00\x01\x2c",
+                rdlength,
+            ]
+            .concat()
+        };
+        let full = b"\x07example\x03com\x00";
+        let expected = [
+            &b"\x12\x34\x85\x00\x00\x01\x00\x05\x00\x00\x00\x00"[..],
+            b"\x07example\x03com\x00\x00\xfc\x00\x01",
+            &head(b"\x00\x02", b"\x00\x02"),
+            b"\xc0\x0c",
+            &head(b"\x00\x0f", b"\x00\x04"),
+            b"\x00\x0a\xc0\x0c",
+            &head(b"\x00\x21", b"\x00\x13"),
+            b"\x00\x00\x00\x00\x00\x35",
+            full,
+            &head(b"\x00\x11", b"\x00\x0e"),
+            full,
+            b"\x00",
+            &head(b"\xff\x00", b"\x00\x0d"),
+            full,
+        ]
+        .concat();
+        assert_eq!(sent, vec![expected]);
+    }
+
+    /// A name past offset 16,383 is no target of a pointer (RFC 1035 section 4.1.4). Behind 16,400
+    /// octets of data, in a message aimed at 65,535, the owner `www` at 16,441 is written with a
+    /// pointer to the question, and so is the next `www`, which cannot point at it. The control
+    /// puts the same records behind 16,000 octets, where the second `www` points at the first, at
+    /// 16,041 (0x3ea9).
+    #[test]
+    fn a_name_past_offset_16383_is_no_target() {
+        let a_at = |last: u8| {
+            [
+                &b"\x00\x01\x00\x01\x00\x00\x01\x2c\x00\x04\xc0\x00\x02"[..],
+                &[last],
+            ]
+            .concat()
+        };
+        for (data, second) in [
+            (16_400, &b"\x03www\xc0\x0c"[..]),
+            (16_000, &b"\xfe\xa9"[..]),
+        ] {
+            let records = [
+                opaque("example.com.", &zeros(data)),
+                a("www.example.com.", 1),
+                a("www.example.com.", 2),
+            ];
+            let sent = whole(messages(question("example.com."), None, &records, 65_535));
+            let tail = [&b"\x03www\xc0\x0c"[..], &a_at(1), second, &a_at(2)].concat();
+            assert_eq!(sent.len(), 1, "{data}");
+            assert!(
+                sent[0].ends_with(&tail),
+                "{data}: {:02x?}",
+                &sent[0][sent[0].len() - 40..]
+            );
+        }
+    }
+
+    /// A record past the aim goes alone in a message of its own, between messages of the aim. In a
+    /// later message its owner is in full: 12 + 13 + 10 + 20,000 octets.
+    #[test]
+    fn a_record_past_the_aim_goes_alone() {
+        let records = [
+            a("example.com.", 1),
+            opaque("example.com.", &zeros(20_000)),
+            a("example.com.", 2),
+        ];
+        let sent = whole(messages(
+            question("example.com."),
+            None,
+            &records,
+            TRANSFER_MESSAGE,
+        ));
+        let lens: Vec<usize> = sent.iter().map(Vec::len).collect();
+        assert_eq!(lens, [12 + 17 + 16, 20_035, 12 + 13 + 10 + 4]);
+    }
+
+    /// The bound of a message, to the octet. In a later message, a record of 65,500 octets of data
+    /// fills 65,535 exactly; one more is `Oversized`, and so are RDLENGTH 65,535 and 65,536 and a
+    /// payload of 1 MiB, which is never copied. After the error the iterator gives nothing.
+    #[test]
+    fn a_record_that_fits_no_message_is_oversized_and_ends_the_transfer() {
+        let lead = a("example.com.", 1);
+        let fits = whole(messages(
+            question("example.com."),
+            None,
+            &[lead.clone(), opaque("example.com.", &zeros(65_500))],
+            TRANSFER_MESSAGE,
+        ));
+        assert_eq!(fits.iter().map(Vec::len).collect::<Vec<_>>(), [45, 65_535]);
+
+        for (data, len) in [
+            (65_501, 65_536),
+            (65_535, 65_570),
+            (65_536, 65_571),
+            (1 << 20, 12 + 23 + (1 << 20)),
+        ] {
+            let records = [
+                lead.clone(),
+                opaque("example.com.", &zeros(data)),
+                a("example.com.", 2),
+            ];
+            let sent = messages(question("example.com."), None, &records, TRANSFER_MESSAGE);
+            assert_eq!(sent.len(), 2, "{data}");
+            assert_eq!(sent[0].as_ref().map(Vec::len), Ok(45), "{data}");
+            assert_eq!(
+                sent[1],
+                Err(Oversized {
+                    owner: name("example.com."),
+                    rtype: RecordType::new(65280),
+                    len,
+                }),
+                "{data}"
+            );
+        }
+    }
+
+    /// In the first message the question and the OPT record count too: 12 + 17 + 13 + 10 + 11
+    /// octets around the data. With 65,472 octets of data the message is 65,535; with 65,473 it is
+    /// `Oversized`, although a pointer to the question would have saved 11 octets.
+    #[test]
+    fn the_first_message_counts_its_question_and_its_opt_record() {
+        let opt = query_opt(false);
+        let fits = whole(messages(
+            question("example.com."),
+            Some(&opt),
+            &[opaque("example.com.", &zeros(65_472))],
+            TRANSFER_MESSAGE,
+        ));
+        // The owner points at the question, so the message is 11 octets shorter than its bound.
+        assert_eq!(fits.iter().map(Vec::len).collect::<Vec<_>>(), [65_524]);
+        let sent = messages(
+            question("example.com."),
+            Some(&opt),
+            &[opaque("example.com.", &zeros(65_473))],
+            TRANSFER_MESSAGE,
+        );
+        assert_eq!(
+            sent,
+            [Err(Oversized {
+                owner: name("example.com."),
+                rtype: RecordType::new(65280),
+                len: 65_536,
+            })]
+        );
+    }
+
+    /// No record, no message: a transfer never holds a message with an empty answer section.
+    #[test]
+    fn an_empty_iterator_gives_no_message() {
+        let mut pack = Pack::new(1, question("example.com."), false, None, 1232, [].iter());
+        assert_eq!(pack.next(), None);
+        assert_eq!(pack.next(), None);
     }
 }
