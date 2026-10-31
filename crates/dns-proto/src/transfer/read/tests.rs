@@ -559,3 +559,42 @@ fn of_two_faults_the_earlier_row_wins() {
         Err(TransferError::TooLarge(Bound::Records))
     );
 }
+
+/// A copy of a record in another case is the same record (RFC 4034 section 6.2): the first copy
+/// stays, in its case. The control is a record with other data, which stays too.
+#[test]
+fn a_copy_in_another_case_is_dropped() {
+    let result = read_base(|m| {
+        m[1].answers.push(a("WWW.Example.com.", 1));
+        m[1].answers.push(a("www.example.com.", 9));
+    });
+    let Ok(Transferred::Whole { records, .. }) = result else {
+        panic!("{result:?}")
+    };
+    let mut expected: Vec<_> = (1..=3).map(|last| a("www.example.com.", last)).collect();
+    expected.push(a("www.example.com.", 9));
+    assert_eq!(records, expected);
+    assert!(records[0].name.eq_exact(&name("www.example.com.")));
+}
+
+/// Copies that differ in their TTL alone are one record, in the place of the first copy, with the
+/// lowest TTL, whichever comes first (RFC 2181 section 5.2).
+#[test]
+fn copies_keep_the_place_of_the_first_and_the_lowest_ttl() {
+    let at = |ttl: u32| Record {
+        ttl: Ttl::new(ttl).unwrap(),
+        ..a("x.example.com.", 1)
+    };
+    for (first, second) in [(300, 60), (60, 300)] {
+        let result = read_base(|m| {
+            m[0].answers.insert(1, at(first));
+            m[1].answers.push(at(second));
+        });
+        let Ok(Transferred::Whole { records, .. }) = result else {
+            panic!("{result:?}")
+        };
+        let mut expected = vec![at(60)];
+        expected.extend((1..=3).map(|last| a("www.example.com.", last)));
+        assert_eq!(records, expected, "{first} then {second}");
+    }
+}
