@@ -1,10 +1,13 @@
-//! Migration 10 of the query log (`10-web-console/06-query-log.md`, "The identifier of a row"):
+//! Migrations 10 and 11 of the query log (`10-web-console/06-query-log.md`, "The identifier of a
+//! row"). Migration 10:
 //! `queries` copied into a table with `id INTEGER PRIMARY KEY AUTOINCREMENT`, with each row under
 //! its old rowid and its name in lower case, the sequence above the watermark, and the repair of a
 //! watermark past every row, and the prepare of the step: the objects that depend on `queries`,
 //! and the free space of the copy. Then the give-back of the free pages after the copy, and a
 //! crash inside the copy. Each test builds a file at version 9 through the migrations of that
-//! version, and writes its rows by SQL, with the rowids it names.
+//! version, and writes its rows by SQL, with the rowids it names. Migration 11: the column
+//! `client_group`, and the fold of the names that builds since migration 10 wrote. Those tests
+//! build a file at version 10 the same way.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -16,6 +19,9 @@ const OUTER: Duration = Duration::from_secs(60);
 
 /// The wait of a stop that gives up, short so a test does not wait the 5 s of a server.
 const SHORT: Duration = Duration::from_millis(300);
+
+/// The version of a log that every migration has upgraded.
+const LATEST: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 
 /// The start of an hour, in milliseconds since the Unix epoch.
 const HOUR: i64 = 400 * 24 * HOUR_MS;
@@ -170,22 +176,31 @@ fn has_table(connection: &Connection, name: &str) -> bool {
 }
 
 /// An upgraded file and a new one have the same table: `id` first as the primary key, with
-/// `AUTOINCREMENT`, then the columns of version 9, and the three indexes on their columns. Break:
-/// leave `queries_by_client` out of the migration, and its columns read empty.
+/// `AUTOINCREMENT`, then the columns of version 9, then `client_group`, and the three indexes on
+/// their columns. A file at 9 and a file at 10 both upgrade to it. Break: leave
+/// `queries_by_client` out of the migration, and its columns read empty. A second: leave the
+/// `ALTER` out of migration 11, and the last column is not there.
 #[test]
 fn an_upgraded_log_has_the_schema_of_a_new_one() {
-    let old = tempfile::tempdir().unwrap();
+    let nine = tempfile::tempdir().unwrap();
     {
-        let connection = at_nine(old.path());
+        let connection = at_nine(nine.path());
         add(&connection, 1, 1000, Some("a.example."));
     }
-    upgrade(old.path());
+    upgrade(nine.path());
+    let ten = tempfile::tempdir().unwrap();
+    {
+        let connection = at_ten(ten.path());
+        add_at_ten(&connection, 1, 1000, Some("a.example."));
+    }
+    upgrade(ten.path());
     let new = tempfile::tempdir().unwrap();
     upgrade(new.path());
 
-    let (old, new) = (raw(old.path()), raw(new.path()));
-    let upgraded = columns(&old, "queries");
+    let (nine, ten, new) = (raw(nine.path()), raw(ten.path()), raw(new.path()));
+    let upgraded = columns(&nine, "queries");
     assert_eq!(upgraded, columns(&new, "queries"));
+    assert_eq!(columns(&ten, "queries"), upgraded);
     assert_eq!(
         upgraded[0],
         (String::from("id"), String::from("INTEGER"), false, None, 1)
@@ -194,8 +209,20 @@ fn an_upgraded_log_has_the_schema_of_a_new_one() {
         .iter()
         .map(|column| column.0.as_str())
         .collect();
-    assert_eq!(names, COLUMNS_AT_9);
-    for connection in [&old, &new] {
+    let mut expected = COLUMNS_AT_9.to_vec();
+    expected.push("client_group");
+    assert_eq!(names, expected);
+    assert_eq!(
+        upgraded[upgraded.len() - 1],
+        (
+            String::from("client_group"),
+            String::from("TEXT"),
+            false,
+            None,
+            0
+        )
+    );
+    for connection in [&nine, &ten, &new] {
         let sql: String = connection
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'queries'",
@@ -287,7 +314,7 @@ fn the_upgrade_keeps_every_column_of_version_9_by_name() {
     let connection = raw(dir.path());
     let after = columns(&connection, "queries");
     assert_eq!(
-        shape(&after[1..]),
+        shape(&after[1..after.len() - 1]),
         shape(&before),
         "each column of version 9 keeps its type, its rule of not null and its default"
     );
@@ -591,8 +618,214 @@ fn a_stop_during_the_copy_leaves_the_old_log() {
         later.store.stage.wait_while_opening(OUTER),
         Lifecycle::Ready
     );
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     assert_eq!(ids(&raw(dir.path())), [1, 2]);
+}
+
+/// A file at version 10 under `state_root`, with no row: the schema that the builds since migration
+/// 10 wrote, before migration 11.
+fn at_ten(state_root: &Path) -> Connection {
+    open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..10],
+    )
+    .unwrap()
+}
+
+/// A row of version 10 at `id`, with `name` as a build of then wrote it, in any case.
+fn add_at_ten(connection: &Connection, id: i64, at: i64, name: Option<&str>) {
+    connection
+        .execute(
+            "INSERT INTO queries (id, at, name, qtype, rcode, answers, elapsed_us, source)
+             VALUES (?1, ?2, ?3, 1, 0, 1, 10, 'forwarded')",
+            params![id, at, name],
+        )
+        .unwrap();
+}
+
+/// A file at version 10 with `count` rows, each with a name in mixed case long enough to fill some
+/// pages, or in lower case where `folded`.
+fn at_ten_with_rows(state_root: &Path, count: i64, folded: bool) {
+    let connection = at_ten(state_root);
+    for id in 1..=count {
+        let name = format!("Host-{id:06}.A-Fairly-Long-Zone-Name.Example.");
+        let name = match folded {
+            true => name.to_ascii_lowercase(),
+            false => name,
+        };
+        add_at_ten(&connection, id, HOUR + id, Some(&name));
+    }
+}
+
+/// The names of `queries`, by `id`.
+fn names(connection: &Connection) -> Vec<Option<String>> {
+    let mut statement = connection
+        .prepare("SELECT name FROM queries ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn has_column(connection: &Connection, table: &str, column: &str) -> bool {
+    columns(connection, table)
+        .iter()
+        .any(|found| found.0 == column)
+}
+
+/// A file at version 10 gains `client_group`, empty in every row, and its names go to lower case
+/// in place: a missing name stays missing, a name that is not ASCII folds its ASCII alone, and
+/// `block_name` keeps its case. Each row keeps its `id`, the sequence and the watermark stay, the
+/// index finds the folded name, and the file is whole. Breaks: no `UPDATE`, and the first row
+/// keeps its case. Fold `block_name` too, and it reads in lower case. Write every row with a
+/// `COALESCE`, and the missing name reads empty.
+#[test]
+fn a_log_at_version_10_gains_the_group_and_folds_its_names() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = at_ten(dir.path());
+        for (id, name) in [
+            (1, Some("WWW.Example.COM.")),
+            (2, Some("www.example.com.")),
+            (3, None),
+            (4, Some("A\\.B.\\195X.")),
+            (5, Some("Ünï.Example.")),
+            (6, Some("b.example.")),
+        ] {
+            add_at_ten(&connection, id, HOUR + id, name);
+        }
+        connection
+            .execute(
+                "UPDATE queries SET block_name = 'Ads.Example.' WHERE id = 1",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute("DELETE FROM queries WHERE id = 6", [])
+            .unwrap();
+        set_watermark(&connection, 3);
+    }
+    upgrade(dir.path());
+
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    let connection = raw(dir.path());
+    assert_eq!(
+        names(&connection),
+        [
+            Some(String::from("www.example.com.")),
+            Some(String::from("www.example.com.")),
+            None,
+            Some(String::from("a\\.b.\\195x.")),
+            Some(String::from("Ünï.example.")),
+        ]
+    );
+    let block_name: String = connection
+        .query_row("SELECT block_name FROM queries WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(block_name, "Ads.Example.");
+    let groups: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM queries WHERE client_group IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(groups, 0);
+    assert_eq!(ids(&connection), [1, 2, 3, 4, 5]);
+    assert_eq!(watermark(&connection), Some(3));
+    let sequence: i64 = connection
+        .query_row(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'queries'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(sequence, 6);
+    let mut statement = connection
+        .prepare("SELECT id FROM queries INDEXED BY queries_by_name WHERE name = ?1 ORDER BY id")
+        .unwrap();
+    let found: Vec<i64> = statement
+        .query_map(["www.example.com."], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(found, [1, 2]);
+    let check: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+}
+
+/// The fold writes no row whose name is in lower case already: the step of a log that holds none
+/// changes the schema alone, a few pages. Break: drop the `WHERE`, and the step writes the pages
+/// of the table and of `queries_by_name` again.
+#[test]
+fn the_fold_writes_no_row_that_is_already_folded() {
+    let dir = tempfile::tempdir().unwrap();
+    at_ten_with_rows(dir.path(), 5000, true);
+    let path = dir.path().join(FILE);
+    let pages: u64 = {
+        let connection = raw(dir.path());
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        pragma_number(&connection, "page_count")
+    };
+    assert!(pages > 100, "{pages}");
+    assert_eq!(wal_bytes(&path), 0);
+
+    // The open of `open.rs` alone, so no checkpoint and no give-back runs after the step.
+    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    assert!(has_column(&connection, "queries", "client_group"));
+    let frames = wal_bytes(&path) / (4096 + 24);
+    assert!(frames < 16, "{frames} frames for a step of {pages} pages");
+}
+
+/// A stop that gives up while the fold waits for its commit leaves the file at version 10, with
+/// its names in their case and no `client_group`, and a later start upgrades it. Break: commit the
+/// step without `commit_unless_given_up`, and the version reads 11 after the stop.
+#[test]
+fn a_stop_during_the_fold_leaves_version_10() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let connection = at_ten(dir.path());
+        add_at_ten(&connection, 1, 1000, Some("WWW.Example.COM."));
+    }
+    let gate = Gate::hold(dir.path(), Point::InStep).unwrap();
+    let Telemetry {
+        store, mut writer, ..
+    } = TelemetryStore::start(dir.path(), Retention::default());
+    assert!(gate.reached(OUTER));
+    writer.stop_within(SHORT);
+    gate.release();
+    assert_eq!(store.stage.wait_while_opening(OUTER), Lifecycle::Failed);
+    drop(writer);
+    let began = Instant::now();
+    while Arc::strong_count(&store.stage) > 1 && began.elapsed() < OUTER {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    let connection = raw(dir.path());
+    assert!(!has_column(&connection, "queries", "client_group"));
+    assert_eq!(names(&connection), [Some(String::from("WWW.Example.COM."))]);
+    drop(connection);
+
+    let later = TelemetryStore::start(dir.path(), Retention::default());
+    assert_eq!(
+        later.store.stage.wait_while_opening(OUTER),
+        Lifecycle::Ready
+    );
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    assert_eq!(
+        names(&raw(dir.path())),
+        [Some(String::from("www.example.com."))]
+    );
 }
 
 /// A file at version 9 with `count` rows, each with a name long enough to fill some pages.
@@ -712,7 +945,7 @@ fn an_object_that_depends_on_the_log_stops_the_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     at_nine_with_rows(dir.path(), 3);
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
 
 /// Too little free space stops the copy before it begins: the log is off for the run, the file is
@@ -751,7 +984,7 @@ fn short_room_leaves_the_log_at_its_old_version() {
 
     let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
 
 /// The room that a refusal names is enough, and one byte less is not. Break: `>=` for `>` in the
@@ -772,7 +1005,7 @@ fn the_room_needed_is_enough_and_one_byte_less_is_not() {
     }
     let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
 
 /// Statistics much larger than the log do not refuse a copy that fits: past the bound of the whole
@@ -805,7 +1038,7 @@ fn large_statistics_do_not_refuse_a_copy_that_fits() {
 
     let _room = Room::report(dir.path(), Reported::Free(free)).unwrap();
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
 
 /// A log with no row copies in no time, so it is not measured, and no free space refuses it.
@@ -816,12 +1049,12 @@ fn a_log_with_no_row_is_not_measured() {
     drop(at_nine(dir.path()));
     let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 
     let new = tempfile::tempdir().unwrap();
     let _room = Room::report(new.path(), Reported::Free(0)).unwrap();
     upgrade(new.path());
-    assert_eq!(gate::version(new.path()).unwrap(), 10);
+    assert_eq!(gate::version(new.path()).unwrap(), LATEST);
 }
 
 /// A reader that holds the write-ahead log keeps the checkpoint from cutting it. The checkpoint
@@ -889,7 +1122,7 @@ fn free_space_that_cannot_be_read_does_not_stop_the_copy() {
     at_nine_with_rows(dir.path(), 50);
     let _room = Room::report(dir.path(), Reported::Failed).unwrap();
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
 
 /// A prune by size that removes the row with the largest identifier, because its time is the
@@ -958,7 +1191,7 @@ fn a_prepare_that_finds_the_copy_done_does_not_refuse() {
     assert!(stopped.is_ok(), "{stopped:?}");
     drop(connection);
     upgrade(upgraded.path());
-    assert_eq!(gate::version(upgraded.path()).unwrap(), 10);
+    assert_eq!(gate::version(upgraded.path()).unwrap(), LATEST);
 }
 
 /// A stop that gave up before the copy refuses the copy at once: the refusal says so, the file
@@ -1059,7 +1292,7 @@ fn a_stop_during_the_give_back_leaves_version_10_and_the_rest_for_the_next_start
     }
 
     assert_eq!(log.dropped(), 2);
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     assert_eq!(
         free_pages(dir.path()),
         after_one_chunk,
@@ -1210,7 +1443,7 @@ fn a_file_without_incremental_vacuum_gets_no_give_back() {
     at_nine_with_mebibytes(dir.path());
     assert_eq!(pragma_number(&raw(dir.path()), "auto_vacuum"), 0);
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     let connection = raw(dir.path());
     let free = pragma_number(&connection, "freelist_count");
     assert_eq!(
@@ -1446,7 +1679,7 @@ fn a_crash_inside_the_copy_leaves_version_9_and_a_retry_upgrades() {
     drop(connection);
 
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     let connection = raw(dir.path());
     assert_eq!(ids(&connection), (1..=500).collect::<Vec<i64>>());
     assert_eq!(watermark(&connection), Some(300));
@@ -1500,5 +1733,5 @@ fn a_full_disk_rolls_the_copy_back() {
 
     std::fs::remove_file(&filler).unwrap();
     upgrade(dir.path());
-    assert_eq!(gate::version(dir.path()).unwrap(), 10);
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
