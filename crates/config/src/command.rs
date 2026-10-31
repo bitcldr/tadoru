@@ -2190,20 +2190,16 @@ impl ConfigManager {
         //    Without this, `ReplaceFile` with a broken `server.toml` activated
         //    and the next start refused to come up. Found by review.
         // A checkpoint builds its file from the journal of its zone, which no payload carries.
-        let (files, checkpoint, serials) = match &command.payload {
+        let (files, checkpoint, serial_notes) = match &command.payload {
             Payload::Checkpoint { zone, head } => {
                 let built = self.checkpointed(zone, *head, current)?;
-                (
-                    built.files,
-                    Some((built.zone, built.head)),
-                    rollback::PutBackSerials::default(),
-                )
+                (built.files, Some((built.zone, built.head)), Vec::new())
             }
             // A change of a frozen zone meets the freeze first, even where its files do not build,
             // such as a `Set` of a key that the file cannot hold (`06-freeze-thaw.md`). Review found
             // such a change answered as a configuration that does not validate.
             _ => match self.next_files(command, current, now) {
-                Ok((files, serials)) => (files, None, serials),
+                Ok((files, notes)) => (files, None, notes),
                 Err(error) => {
                     self.check_frozen_touched(&command.payload, current)?;
                     return Err(error);
@@ -2242,8 +2238,7 @@ impl ConfigManager {
             files,
             deletions,
             checkpoint,
-            serial_notes: serials.notes,
-            serial_stops: serials.stops,
+            serial_notes,
         })
     }
 
@@ -2267,10 +2262,7 @@ impl ConfigManager {
         run: Run,
     ) -> Result<Judged, CommandError> {
         let NextSet {
-            files,
-            checkpoint,
-            serial_stops,
-            ..
+            files, checkpoint, ..
         } = next;
         // Validating **is** building what the server will run. A generation that
         // validated can therefore always be published, because the value was
@@ -2499,7 +2491,6 @@ impl ConfigManager {
             &command.payload,
             (&mut snapshot, &replay),
             (files, &unchanged),
-            serial_stops,
             now,
         )?;
         // Each text that it moved goes with the record, so the projection writes over the edit
@@ -2736,13 +2727,13 @@ impl ConfigManager {
     }
 
     /// The file set this command produces, and what a rollback logs of the serials that it moved
-    /// or kept, once its generation is active, and the zones that it stops.
+    /// or kept, once its generation is active.
     fn next_files(
         &self,
         command: &Command,
         current: Option<u64>,
         now: i64,
-    ) -> Result<(FileSet, rollback::PutBackSerials), CommandError> {
+    ) -> Result<(FileSet, Vec<rollback::SerialNote>), CommandError> {
         if let Payload::Rollback { to } = command.payload {
             // The content of an older revision, as a **new** one. The history
             // stays append-only, so the audit log can say "revision 9 restored
@@ -2799,7 +2790,7 @@ impl ConfigManager {
 
         let mut files = self.current_files(current)?;
         apply_payload(&command.payload, &mut files, &self.roots)?;
-        Ok((files, rollback::PutBackSerials::default()))
+        Ok((files, Vec::new()))
     }
 
     /// Refuse a generation that is not what was recorded for it.
@@ -3355,8 +3346,6 @@ struct NextSet {
     checkpoint: Option<(zone::ZoneId, crate::generation::JournalMark)>,
     /// What a rollback logs of the serials that it moved or kept, once its generation is active.
     serial_notes: Vec<rollback::SerialNote>,
-    /// Each zone that a rollback stops, with the reason, which the serve gate does not judge.
-    serial_stops: Vec<(zone::ZoneId, String)>,
 }
 
 /// Whether [`ConfigManager::judge`] judges for a save or for a dry run, which keeps nothing in

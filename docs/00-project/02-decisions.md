@@ -7590,6 +7590,71 @@ tasks.
   - `03-ixfr.md` reads the descendants where it read the children, and its tests of a refused client
     cover a descendant at a cut, below a cut and with no cut. The reason `child` stays in its list,
     marked as one that no client reaches while point 1 stands.
+
+## ADR-304: A rollback counts from the row of the apex that it puts back, and a thaw whose row lies behind its head takes the serial after the head (amends ADR-194 Decision 7)
+
+Decided 2026-10-31 with task 10 of `12-zone-replication/01-serial-witness.md`: the maintainer takes
+the recommended option of each decision of the plan, and the plan pass of Codex (W10-001,
+W10-002), the review of Codex and Athena (R-W10-001, R-W10-003, R-W10A-001) and the short check
+of Codex (R-W102-001, R-W102-003) shaped it.
+
+- **Context:**
+  - ADR-194 Decision 7 says that a rollback counts from the row, and that its four cases that kept
+    a serial become stops. One of the four is a zone whose apex changed under its id since the
+    revision put back.
+  - Since task 9, the serve gate of a generation judges each zone that a rollback brings back
+    against the row of its apex. The row of the apex put back records every serial that this apex
+    served, under any id. The serials that the running revision serves under the other apex
+    belong to that apex, and its secondaries no longer get an answer from this zone.
+  - The serials that phase 09 counts for a rollback are those of one zone id. Another zone id can
+    serve the apex put back now, with an update ahead of the row before the journal writers count
+    from the row (task 11). Codex found that case (W10-001).
+  - Decision 7 also says that a thaw that cannot reach past W in one step from the head H takes W
+    plus 1. Where W lies behind H, W plus 1 can lie behind H too, and no serial of that rule is one
+    step ahead of H (W10-002).
+- **Decision:**
+  1. A rollback, with the witness held, counts from the row of the apex X that it puts back and
+     from every serial that X serves now: each zone of the live snapshot at X, the files of each
+     zone of the running revision whose `zone.toml` names X, and the marked journal head of each,
+     whatever their ids. A zone whose apex changed is no stop: the serials of the other apex do
+     not count, and the rollback counts from the row of X. The other cases that kept a serial
+     stop the zone, as Decision 7 says: no served serial ahead of the others, a next serial not
+     ahead of each, and a text that cannot take the serial.
+  2. Where the row of X is ahead of every such serial, or equal, the rollback keeps the serial
+     that it puts back, and the serve gate of the generation moves it past the row, once. The
+     gate knows whether the zone serves its files, its journal or a freeze.
+  3. A thaw takes the first of the serial that the judgment gives, W plus 1, and H plus 1 that
+     lies ahead of H, ahead of W and inside the bound from F (`Witnessed::thaw_to`). H plus 1
+     serves a row behind H. Where W plus 1 passes the bound, no serial has room, and the thaw is
+     refused with `tadoru zone witness reset`. Where serials have room and none lies one step
+     ahead of H, the thaw is refused, and its refusal names no command. A cut or a remake does not
+     drop a standing freeze, and a reset keeps W, so none of them is a way out. Task 13 of
+     `01-serial-witness.md` owns the way out of that case (R-W10-003, R-W102-003).
+- **Why it is safe:** the row of X holds every serial that X served since its first serial, once
+  every writer of a journal writes the row before its append (task 11). A serial that X serves now
+  under another id joins it, so such a serial counts before task 11 too. One serial stays out until
+  task 11: an update of a zone that was deleted since, of any id, which no row and no zone holds
+  (R-W10-001, R-W10A-001). No running server meets it before then, because the binary opens the
+  witness with task 13, after task 11. A thaw writes only a serial that is one step ahead of its
+  head and ahead of its row inside the bound, so its frame replays and the witness holds both
+  rules.
+- **Rejected:**
+  - A stop for a zone whose apex changed. A restart lifts it, and the start then judges the zone
+    against the row of X alone, the same result later and with a time of SERVFAIL.
+  - The serials of one zone id alone (W10-001). Another id at the same apex can hold a serial
+    ahead of the row.
+  - W plus 1 alone for a thaw. It leaves a row behind the head with no serial.
+  - The head of the journal that the zone put back kept after its delete (R-W102-001). The journal
+    proves the id of the zone and not which zone of that id wrote it. Where that id served another
+    apex since, its head belongs to that apex, and a rollback could reuse a serial or move too far.
+    The row of task 11 holds that serial by apex instead.
+- **Consequences:**
+  - The case B of `08-zone-defaults.md` closes with task 11, where the witness is held. A command
+    of the command line with the server stopped holds none, and keeps the rule of phase 09; the
+    next start judges each zone against the row.
+  - The table "Where a move cannot be made" of `01-serial-witness.md` names three cases of a
+    rollback, not four.
+
 ## ADR-305: A TLS session of DoT and DoH ends 12 hours after the full handshake that began its chain, a flood of full handshakes cannot push out a resumed one, and a ticket key of DoQ and DoH3 opens for 12 hours (amends ADR-175 points 3, 4, 5 and 7)
 
 Decided 2026-10-30, with the tasks of `08-encrypted-transports/01-dot.md` that bound a chain of
