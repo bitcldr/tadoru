@@ -43,14 +43,16 @@ use dns_proto::{
 /// else would sit there untested, so `every_regression_directory_is_replayed`
 /// fails on one.
 ///
-/// `name_offsets` is replayed in `src/compress/fuzzing.rs`, because its driver is private to the
-/// crate outside fuzz builds.
+/// `name_offsets` is replayed in `src/compress/fuzzing.rs`, and `transfer_pack` in
+/// `src/transfer/fuzzing/pack.rs`, because their drivers are private to the crate outside fuzz
+/// builds.
 const REPLAYED: &[&str] = &[
     "name_parse",
     "rdata_parse",
     "message_parse",
     "write_within",
     "name_offsets",
+    "transfer_pack",
 ];
 
 fn regressions_root() -> PathBuf {

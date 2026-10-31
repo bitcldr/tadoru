@@ -113,3 +113,10 @@ path = "fuzz_targets/name_offsets.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "transfer_pack"
+path = "fuzz_targets/transfer_pack.rs"
+test = false
+doc = false
+bench = false

@@ -67,5 +67,7 @@ pub use record::Record;
 pub use record_type::RecordType;
 pub use serial::is_ahead;
 pub use svcb::{ServiceBinding, SvcParam, SvcbError};
+#[cfg(fuzzing)]
+pub use transfer::fuzzing::transfer_pack_for_fuzzing;
 pub use ttl::Ttl;
 pub use update::{Prerequisite, Update, UpdateRecord};
