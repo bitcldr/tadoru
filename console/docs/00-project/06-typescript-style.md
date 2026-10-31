@@ -22,9 +22,31 @@ do not.
 ## Names
 
 - A file name is kebab-case. A component is PascalCase.
-- A file does not repeat the name of its folder: `components/devices/table.tsx`, not
-  `components/devices/devices-table.tsx`.
-- A folder of one domain has a plural name: `devices/`, `blocklists/`, `accounts/`.
+- A file does not repeat the name of its folder: `features/devices/tables.tsx`, not
+  `features/devices/devices-tables.tsx`.
+- A feature folder takes the name of its item of the page map, in kebab-case: `zones/`,
+  `query-log/`, `history/`. A new folder of the core for one kind of thing has a plural name:
+  `drafts/`, `forms/`.
+- In a feature folder, a `.tsx` file is a component, a `use-*.ts` file is a hook, and every other
+  `.ts` file is a pure file ("Code that Node runs"). A feature folder has a subfolder only for a
+  group of parts of one kind, such as `features/zones/fields/`.
+- A pure file and a component of one folder never have one name, such as `cards.ts` and
+  `cards.tsx`. An import without an extension cannot tell them apart. The component keeps the
+  name, and the pure file takes the name of what it gives. The move of ADR-048 met five such
+  pairs:
+
+  | Feature   | Component            | Pure file before               | Pure file after                           |
+  | --------- | -------------------- | ------------------------------ | ----------------------------------------- |
+  | accounts  | `own-password.tsx`   | `lib/accounts/own-password.ts` | `features/accounts/password-change.ts`    |
+  | overview  | `cards.tsx`          | `lib/overview/cards.ts`        | `features/overview/card-data.ts`          |
+  | query-log | `filters.tsx`        | `lib/queries/filters.ts`       | `lib/polling/log-filters.ts`, in the core |
+  | settings  | `form.tsx`           | `lib/settings/form.ts`         | `lib/drafts/form.ts`, in the core         |
+  | zones     | `records-review.tsx` | `lib/zones/records-review.ts`  | `features/zones/review-rows.ts`           |
+
+  The filters of the query log and the form helpers of the drafts go to the core, because other
+  features use them. So those two pairs end up in two folders. `form.ts` keeps its name, and
+  `filters.ts` becomes `log-filters.ts` in `lib/polling/`.
+
 - Forms follow one pattern per domain: `new-form.tsx`, `edit-form.tsx`, and `form.tsx` for the
   shared fields.
 - Use the word of the interface in code too. If the screen says "device", the code says `device`,
@@ -132,7 +154,9 @@ do not.
 
 ## Tests
 
-- Tests live in `tests/`, in the shape of the source, and end in `.test.ts`.
+- Tests live in `tests/`, in the shape of the source, and end in `.test.ts`. The test of
+  `features/zones/add.ts` is `tests/features/zones/add.test.ts`, and the test of
+  `lib/drafts/save.ts` is `tests/lib/drafts/save.test.ts`.
 - They use `node:test` and `node:assert/strict`. There is no test framework.
 - Test behavior, not implementation. Mock the network at the API client.
 - A test must be able to fail. Run it once against code that is wrong, and see it fail.
@@ -181,13 +205,29 @@ do not.
 
 ## Code that Node runs
 
-`node --test` loads `lib/` and `scripts/` with the type stripping of Node, with no build step.
-Two rules follow:
+`node --test` loads the pure files with the type stripping of Node, with no build step. A pure file
+is one of these:
 
-- Code in `lib/` and `scripts/` imports other code with a relative path that ends in `.ts`, such
-  as `../session/store.ts`. Node does not know the `@/` alias. Tests import the same way.
-- Code in `lib/` and `scripts/` uses no `enum` and no parameter property. Type stripping removes
-  types only, and these two make code.
+- A `.ts` file of `lib/` or `scripts/`.
+- A `.ts` file of `features/` whose name does not start with `use-`.
+
+A `.tsx` file and a hook (`use-*.ts`) are not pure files. Node never loads them, so no test imports
+them. Three rules hold for each value import of a pure file. An `import type` is not a value import:
+type stripping removes the whole line before Node runs, so an `import type` line passes the scan
+whatever it names: `@/`, a `.tsx` file, a hook or a React package. An import with
+`{ type X }` for each name is a value import, because type stripping keeps it as an import with no
+names, and Node then loads its file.
+
+- It imports other code with a relative path that ends in `.ts`, such as
+  `../../lib/drafts/key.ts`. Node does not know the `@/` alias. Tests import the same way.
+- It imports no `react`, `react-dom`, `react-i18next` or `@tanstack/react-*` package, no `.tsx`
+  file and no hook. `@tanstack/query-core`, `date-fns` and `sonner` are allowed. An `import type`
+  of `@tanstack/react-query`, such as its `QueryKey`, is allowed.
+- It uses no `enum` and no parameter property. Type stripping removes types only, and these two
+  make code.
+
+A source scan in `tests/components/pure-files.test.ts` finds each pure file and fails on each value
+import that these rules refuse. It also fails on a folder that holds `x.ts` and `x.tsx` ("Names").
 
 ## Dependencies
 

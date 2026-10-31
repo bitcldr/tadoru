@@ -486,6 +486,11 @@ Each group of pages moves in one task. Until its task, a group keeps `request` a
 state. The numbers in parentheses are the estimated changed lines, tests included. They do not
 count the generated files.
 
+The move of `08-feature-folders.md` runs after task 4 and before task 5. So tasks 5 to 14, and the
+tests of "Testing", use the paths of the new layout, such as `features/query-log/log.ts` for
+`lib/queries/log.ts` and `lib/drafts/draft.ts` for `lib/settings/draft.ts`. The map of that file
+gives the new path of each file.
+
 - [x] Generate the client with Hey API, at an exact version: `openapi-ts.config.ts`,
       `pnpm api:types`, and `lib/api/gen/` from the fixture. Move the type names of
       `lib/api/<domain>.ts` and the four files of "Files that use the generated types" to

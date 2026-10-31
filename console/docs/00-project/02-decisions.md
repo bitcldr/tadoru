@@ -1202,7 +1202,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - The branch of the PEM record fields waits, and is done again after the path addresses.
   - `docs/01-foundation/06-single-page-app.md` holds the design and the tasks.
 
-## ADR-046: TanStack Query holds the answers, and Hey API generates the client (extends ADR-003, ADR-009, ADR-020, ADR-023 and ADR-029)
+## ADR-046: TanStack Query holds the answers, and Hey API generates the client (extends ADR-003, ADR-009, ADR-020, ADR-023 and ADR-029, point 9 changed by ADR-048)
 
 - **Context:** Each page holds its reads in its own state, with its own abort and its own rule for
   the data after a failed read. A change on one page does not tell another page that its answer is
@@ -1283,3 +1283,71 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - A page of the future about one object, such as a device or an account, uses the path where its
     id cannot hold a `.`. Else it uses the query string.
   - `05-page-map.md` loses its rule that an object goes in the query string.
+
+## ADR-048: A folder per feature, with a small shared core (changes "Layers of the code" and the place of the rules in point 9 of ADR-046)
+
+- **Context:** The code of one page sits in four or five folders: `components/<feature>/`,
+  `lib/<feature>/`, `hooks/`, `tests/lib/<feature>/` and the route table. Of the 117 components of
+  the console outside `components/ui/`, 16 are the top component of a page, and about 75 are parts
+  that one page uses. Of the 103 files of `lib/` outside `lib/api/`, 74 sit in a folder of one
+  feature. On 2026-10-30, after a study of the layout, the maintainer decided to group the code by
+  feature.
+- **Decision:**
+  1. `features/<feature>/` holds the page of one feature, its parts, its hooks and its pure rules.
+     The features are `accounts`, `blocklists`, `cache`, `devices`, `history`, `overview`,
+     `query-log`, `rules`, `session`, `settings` and `zones`. Two names change in the move:
+     `revisions` becomes `history`, and `queries` becomes `query-log`. They are the words of the
+     screen, and `query-log` does not clash with the queries of TanStack Query.
+  2. A small shared core stays outside `features/`: `lib/api/` as one folder, `components/ui/`,
+     `lib/utils.ts` and `hooks/use-mobile.ts` (the aliases of shadcn), the shell, the feedback,
+     the navigation, the polling, the providers, the contexts, and the shared hooks and helpers.
+     The draft and the save of a configuration file leave `lib/settings/` for a shared folder of
+     their own, `lib/drafts/`. The parts of a form that several pages use go to
+     `components/forms/`.
+  3. `app/` imports everything, and only `app/` imports `app/`. A feature imports the core and its
+     own folder. A feature never imports another feature, and the core never imports a feature.
+     `i18n/` is part of the core. A part that two features need moves to the core first.
+  4. ESLint enforces point 3 with `import/no-restricted-paths` of `eslint-plugin-import` 2.32.0,
+     which the lint registers already. The rule skips an import that it cannot resolve, so the lint
+     gets the resolver of TypeScript for the `@/` alias. A test lints a fixture tree of its own
+     with the same zones, and expects the error of each kind.
+  5. The route table stays whole in `app/router.tsx`, as `06-single-page-app.md` says.
+  6. Tests stay in `tests/`, in the shape of the source: `tests/features/<feature>/`,
+     `tests/lib/`.
+  7. The rule of the code that Node runs names files, not folders. A pure file is a `.ts` file of
+     `lib/` or `scripts/`, or a `.ts` file of `features/` whose name does not start with `use-`. A
+     source scan holds the rule. It refuses value imports only: type stripping removes an
+     `import type`, so that can name any file.
+  8. A pure file and a component of one feature never have one name. The component keeps the
+     name, and the pure file takes the name of what it gives.
+  9. The move is one series of commits after PRs #82 to #89 and task 4 of `07-server-state.md`
+     merge, and before task 5. `01-foundation/08-feature-folders.md` holds the map of every file
+     and the commits. Tasks 5 to 14 of `07-server-state.md` then use the new paths.
+- **Options rejected:**
+  - File-based routes of TanStack Router. The folder tree becomes the tree of the addresses, so
+    History and Accounts sit under `settings/`, though they are other features. A change of the
+    page map moves files. It needs the router plugin of Vite and a generated route tree, and it
+    reverses the route table in one file of `06-single-page-app.md`, which ADR-045 and ADR-047 use.
+    It solves the same problem as a folder per feature, and it only adds the tie to the addresses.
+  - A folder of pages only. The top components go to `pages/`, and the rules go beside the parts
+    in `components/<feature>/`. The page still sits apart from its parts, and `components/` stops
+    meaning the interface.
+  - A move of one feature before each task of `07-server-state.md`. One move gives the remaining
+    tasks one layout, and no task mixes a rename with a rewrite.
+  - Tests beside the code. They need a new glob for the test runner and a skip of `*.test.ts` in
+    every source scan, and half of each folder would be tests. The tests reach only the pure files,
+    not the components, so the gain is small.
+- **Consequences:**
+  - "Layers of the code" in `01-architecture.md` names `features/` and the core.
+  - The lint has one zone per feature, one zone for the core and one zone for `app/`. A new feature
+    adds its name to the list of the features, and a test fails for a folder of `features/` that
+    is not in it. `eslint-import-resolver-typescript` joins the development dependencies at an
+    exact version.
+  - `lib/drafts/` takes 16 of the 17 files of `lib/settings/`. The table of the fields, its limits,
+    the merge after a conflict and the problems of a list go too, because the draft and the dry run
+    read them. Only `lib/settings/blocking.ts` goes to `features/settings/`.
+  - Point 9 of ADR-046 said that the rules of today stay in `lib/`. They stay pure functions with
+    their tests, but the rules of one feature now sit in its folder.
+  - `components.json`, `tsconfig.json` and the alias of Vite stay the same. Each alias names a
+    folder of the core, and `@/` still names the root.
+  - The commit scopes `revisions` and `queries` become `history` and `query-log`.

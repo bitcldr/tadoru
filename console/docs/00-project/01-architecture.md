@@ -87,14 +87,48 @@ server. A value that is not an `http` URL stops the script.
 
 ## Layers of the code
 
-| Layer         | Holds                                                                                     | Imports from                  |
-| ------------- | ----------------------------------------------------------------------------------------- | ----------------------------- |
-| `app/`        | Routes and layouts. A page composes components and hooks                                  | Every layer below             |
-| `components/` | UI. `components/ui/` holds the shadcn primitives                                          | `hooks/`, `contexts/`, `lib/` |
-| `hooks/`      | Hooks of the browser: polling, the size of a node, a phone screen, the end of a component | `contexts/`, `lib/`           |
-| `contexts/`   | The session, the selected node, the state of the blocking switch, the leave guard         | `lib/`                        |
-| `lib/api/`    | The API client and the types generated from the OpenAPI document                          | Nothing of the console        |
-| `lib/`        | Pure helpers: formats, feedback, polling, the rules of each page                          | `lib/` only                   |
+The code has a folder per feature and a small shared core (ADR-048). A feature is the page, or the
+pages, of one item of the page map, with the parts, the hooks and the pure rules that only it
+uses. The core is what several features use. The layout lands with
+`01-foundation/08-feature-folders.md`. Until its last task, some files still sit at their old
+paths, and the map in that file gives the new path of each one.
+
+| Layer                 | Holds                                                                                                | Imports from                                           |
+| --------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `app/`                | `main.tsx`, `root.tsx` and the route table `router.tsx`                                              | Every layer below                                      |
+| `features/<feature>/` | The page of one feature, its parts, its hooks and its pure rules                                     | Its own folder and the core. Never another feature     |
+| `components/`         | Shared parts: `ui/` (shadcn), `shell/`, `feedback/`, `nav/`, `polling/`, `forms/`, `providers.tsx`   | `components/`, `hooks/`, `contexts/`, `lib/`           |
+| `hooks/`              | Shared hooks: polling, a read, the size of a node, a phone screen, the end of a component, the lists | `hooks/`, `contexts/`, `lib/`                          |
+| `contexts/`           | The session, the API document, the blocking switch, the leave guard, the theme                       | `components/`, `hooks/`, `lib/`                        |
+| `i18n/`               | i18next and `common.json`                                                                            | Packages only                                          |
+| `lib/api/`            | The API client and the code generated from the OpenAPI document                                      | `lib/api/`, `lib/session/store.ts` and `lib/latest.ts` |
+| `lib/`                | Shared pure helpers: formats, words, feedback, polling, the session store, drafts and saves          | `lib/` only                                            |
+
+The features are `accounts`, `blocklists`, `cache`, `devices`, `history`, `overview`,
+`query-log`, `rules`, `session`, `settings` and `zones`. Every folder outside `app/` and
+`features/` is the core. These rules hold the layers:
+
+- A feature never imports another feature. A part that two features need moves to the core first.
+  Example: the draft and the save of a configuration file, in `lib/drafts/`, which the settings
+  forms, blocklists, rules, History and zones use.
+- The core never imports a feature. Only `app/router.tsx` imports the pages, and the search rules
+  of a route, such as `BLOCKING_SCOPE` of `features/settings/blocking.ts`.
+- `lib/` imports no React, no router and no file outside `lib/`. Node loads each pure file in the
+  tests (`06-typescript-style.md`, "Code that Node runs"). An `import type` is the exception: type
+  stripping removes it, so it can name any file. An import with `{ type X }` is not the exception.
+- Only `app/` imports `app/`.
+- `components/ui/`, `lib/utils.ts` and `hooks/use-mobile.ts` stay where the aliases of
+  `components.json` put them, because the shadcn CLI writes there.
+
+ESLint holds the rules of the features, of the core and of `app/` with `import/no-restricted-paths`
+of `eslint-plugin-import` 2.32.0, which the config registers already. The config has one zone per
+feature: its target is `features/<feature>/`, and it refuses `features/` except that folder. One
+zone has the core as its target (`components/`, `contexts/`, `hooks/`, `i18n/`, `lib/` and
+`scripts/`), and it refuses `features/`. One more zone refuses `app/` to the features and the
+core. The rule skips an import that it cannot resolve, so the config uses the resolver of
+TypeScript for the `@/` alias. A test lints a fixture tree of its own with the same zones, and
+expects the error of each kind. It also fails for a folder of `features/` that is not in the list
+of the features.
 
 Only `lib/api/` calls `fetch`. A component never calls the API itself. A test reads the source and
 fails on a call to `fetch` outside `lib/api/`.

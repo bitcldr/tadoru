@@ -21,6 +21,8 @@ release of the console is a zip file that the server can embed.
 - [ ] The page of a zone is `/zones/<id>/`, and an old address of a zone redirects to it (ADR-047).
 - [ ] Every read and change of the server goes through TanStack Query, on a client that Hey API
       generates (ADR-046).
+- [ ] The code sits in a folder per feature, and the lint refuses an import from one feature into
+      another, or from the core into a feature (ADR-048).
 
 The release workflow and `pnpm release` exist, and a test makes sure that two runs give the same
 zip file. The workflow did not run yet, because this repository has no git remote. So the last
@@ -37,7 +39,12 @@ criterion stays open until the first tag runs it.
    address of a zone.
 7. `07-server-state.md` - TanStack Query for the answers of the server, and the client that Hey
    API generates.
+8. `08-feature-folders.md` - a folder per feature, the shared core, and the lint rule of the
+   layers.
 
 On 2026-10-30, the maintainer decided to move the console off Next.js before more pages. So
 features 6 and 7 come back into this phase after it was almost done. They come before the next
 task of every other phase, and feature 6 comes before feature 7.
+
+On the same day, the maintainer decided to move the code into a folder per feature (ADR-048).
+Feature 8 runs after task 4 of feature 7, and before its task 5.
