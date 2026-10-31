@@ -7387,3 +7387,42 @@ Findings R-W8-001 and R-W8A-001 of the review of that task.
     states this order.
   - A move whose append fails leaves the row as it was. A move whose row fails after its append
     leaves a source ahead of its row, which the next start covers before it serves.
+
+## ADR-199: An adoption is named by the revision it takes, so the next start judges a refused one again (amends the derived names of `03-config-store-and-api/04-command-write-path.md` for `Adopt`)
+
+Decided 2026-10-31 by the maintainer, with the task of `10-web-console/01-console-listener.md` that
+the maintainer found that day. Findings AP-01 to AP-05 of the plan pass.
+
+- **Context:**
+  - A start with no running revision adopts the files of the config root. The command was named by
+    a hash of the files alone, and the ledger replays the answer of a name it holds.
+  - Many refusals of an adoption come from outside the files: a build without the console, a port
+    in use, a certificate file that is not there yet, an address the machine does not hold, an
+    empty trust store, a full disk. A start that stops part way leaves a row that the recovery
+    writes off too.
+  - So a start of a build without the console refused `console_listen`, and every later start of
+    a build with it answered "already refused" with the old reason. Only an edit of a byte of a
+    file got out of it.
+- **Decision:**
+  1. `adopt` takes the lock of the applier, then tests the pointer, reads the next revision, and
+     names the command by a hash of that number and the files. A refused or interrupted attempt
+     spends its number, so the next start gets a name of its own and judges the files again.
+  2. No repeat is a success. A row that holds the name of an adoption can only be one that somebody
+     wrote by hand, and its answer is returned as an error.
+  3. Every refused start stays in the history as a failed revision with its reason. Nothing prunes
+     these rows now. A prune follows if the list grows.
+- **Why it is safe:**
+  - The replay of a name protects a caller that retries a change: the change does not land twice,
+    and a refusal is not reported as a success. An adoption has no such caller. It runs once at a
+    start, after the recovery, and only while no revision runs.
+  - It is once-only because of the test of the pointer, which runs under the lock with the read of
+    the number. The start owns the state root before it adopts, so no other process records a
+    revision between the read and the record.
+  - Adoptions are local to a node, and a refused one has no generation to replicate (ADR-005).
+- **Consequences:**
+  - The first revision that runs can be 2 or later. Nothing in the server takes revision 1 as the
+    first one.
+  - A server that a supervisor restarts in a loop adds one failed row per start.
+  - The names that the watcher, the command line and an API write with no key derive from a
+    change keep their rule. A refusal from the machine sticks there too, and a later task of the
+    same feature file decides it.

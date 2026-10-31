@@ -1451,8 +1451,20 @@ impl ConfigManager {
     /// Returns the revision it made, or `None` when something was already
     /// running. Called once at startup, before the watcher: a generation is
     /// built by changing the one before it, so the first one has to come from
-    /// somewhere else.
+    /// somewhere else. The caller owns the state root (`config::Owner`), as the start does, so
+    /// no other process records a revision between the read of the next number and its record.
+    ///
+    /// Each call judges the files again, and a refusal is never replayed (ADR-199). The command
+    /// is named by the revision it takes as well as by the files, and a refused or interrupted
+    /// attempt spends its number, so the next start has a name of its own. A name of the files
+    /// alone replayed a refusal that came from the build, the machine or a stop of the last start
+    /// for ever: a build without the console refused `console_listen`, and a build with it then
+    /// got the same answer. The maintainer found it on 2026-10-31.
+    ///
+    /// What keeps the adoption once-only is the test of the pointer, under the lock of the
+    /// applier with the read of the number, and not the name.
     pub fn adopt(&self, now: i64) -> Result<Option<u64>, CommandError> {
+        let mut tried = self.hold_applying_tried()?;
         if self
             .generations
             .current()
@@ -1461,50 +1473,27 @@ impl ConfigManager {
         {
             return Ok(None);
         }
-        // The identifier follows what is being adopted. A fixed one meant a
-        // config root that failed to validate was refused, and then refused
-        // again for ever: correcting the file changed nothing, because the
-        // identifier was the same and the answer was the recorded refusal.
-        // Found by review.
-        //
+        let next = self.control.next_revision()?;
         // The set goes before the command reads its own, so an adoption holds one set of up to
         // `MAX_TOTAL_BYTES` and not two.
-        let digest: [u8; 32] = {
-            let files = self.current_files(None)?;
-            let mut hasher = sha2::Sha256::new();
-            for (path, (contents, _)) in &files {
-                // Bytes and lengths, not `to_string_lossy` and a separator. Two
-                // config roots that differ only outside UTF-8, or whose names and
-                // contents happen to line up across the separator, would otherwise
-                // share an identifier. Found by review.
-                field(path.as_os_str().as_encoded_bytes(), &mut hasher);
-                field(contents, &mut hasher);
-            }
-            hasher.finalize().into()
-        };
-        let hex: String = digest[..12]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-
+        let id = adopt_id(&self.current_files(None)?, next).ok_or_else(|| {
+            CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path,
+                "command",
+                "could not name the command that adopts the configuration",
+            ))
+        })?;
         let command = Command {
-            id: CommandId::new(format!("adopt:{hex}")).ok_or_else(|| {
-                CommandError::Invalid(ConfigError::invalid(
-                    &self.roots.config.path,
-                    "command",
-                    "could not name the command that adopts the configuration",
-                ))
-            })?,
+            id,
             origin: ChangeOrigin::Filesystem,
             revision: None,
             payload: Payload::Adopt,
         };
-        match self.submit(command, now) {
-            Ok(applied) => Ok(Some(applied.revision)),
-            // Somebody adopted already, on a run that then went no further.
-            Err(CommandError::AlreadyApplied(applied)) => Ok(Some(applied.revision)),
-            Err(error) => Err(error),
-        }
+        // No repeat is an answer here. The name holds a number past every row, so a row of that
+        // name is one that somebody wrote by hand, and its answer would say that a revision runs
+        // where none does, or replay a refusal (review AP-03).
+        self.apply_locked(tried.generation(), command, now)
+            .map(|applied| Some(applied.revision))
     }
 
     /// Apply one command, or say why not.
@@ -4777,6 +4766,30 @@ fn hash_update(update: &dns_proto::Update<'_>, hasher: &mut sha2::Sha256) {
             }
         }
     }
+}
+
+/// The name of the adoption of `files` as revision `next`.
+///
+/// Bytes and lengths, not `to_string_lossy` and a separator. Two config roots that differ only
+/// outside UTF-8, or whose names and contents happen to line up across the separator, would
+/// otherwise share a name. Found by review. The number is in it so that a refused attempt does not
+/// name the next one (ADR-199).
+fn adopt_id(files: &FileSet, next: u64) -> Option<CommandId> {
+    use sha2::Digest as _;
+
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"tadoru/adopt/2");
+    hasher.update(next.to_le_bytes());
+    for (path, (contents, _)) in files {
+        field(path.as_os_str().as_encoded_bytes(), &mut hasher);
+        field(contents, &mut hasher);
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    let hex: String = digest[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    CommandId::new(format!("adopt:{hex}"))
 }
 
 /// One field into a hash, with its length in front.
@@ -10516,6 +10529,218 @@ mod tests {
         let error = manager.adopt(100).expect_err("it does not parse");
         assert!(error.to_string().contains("server.toml"), "{error}");
         assert_eq!(manager.generations.current().unwrap(), None);
+
+        // Put right, the same root is adopted, as the revision after the refused one.
+        std::fs::write(dir.path().join("config/server.toml"), "max_retries = 3\n").unwrap();
+        assert_eq!(manager.adopt(200).unwrap(), Some(2));
+        assert_eq!(manager.generations.current().unwrap(), Some(2));
+    }
+
+    /// Each row of the history as (revision, state), newest first, and the names of the rows.
+    fn adoption_rows(manager: &ConfigManager) -> (Vec<(Option<u64>, CommandState)>, Vec<String>) {
+        let rows = manager.control.revisions(None, 10).unwrap();
+        let states = rows.iter().map(|row| (row.revision, row.state)).collect();
+        let ids = rows.iter().map(|row| row.id.as_str().to_string()).collect();
+        (states, ids)
+    }
+
+    /// An adoption that a fact outside the files refused, such as a build without the console, is
+    /// judged again by the next adopt, which the same files then pass (ADR-199). The name of the
+    /// files alone replayed the refusal for ever.
+    #[test]
+    fn a_refused_adoption_is_judged_again_at_the_next_adopt() {
+        let (_dir, manager) = manager();
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let refuses = Arc::clone(&refusing);
+        let manager = manager.with_preflight(Box::new(move |_snapshot| {
+            match refuses.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Err("this build holds no console".to_string()),
+                false => Ok(()),
+            }
+        }));
+
+        let refused = manager.adopt(100).expect_err("the preflight refuses");
+        assert!(
+            refused.to_string().contains("holds no console"),
+            "{refused}"
+        );
+        assert!(
+            !refused.to_string().contains("already refused"),
+            "{refused}"
+        );
+        assert_eq!(manager.generations.current().unwrap(), None);
+
+        // The same files, and a build or a machine that takes them.
+        refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(manager.adopt(200).unwrap(), Some(2));
+        assert_eq!(manager.generations.current().unwrap(), Some(2));
+        assert_eq!(manager.generations.revisions(), vec![2]);
+        let (states, ids) = adoption_rows(&manager);
+        assert_eq!(
+            states,
+            vec![
+                (Some(2), CommandState::Activated),
+                (Some(1), CommandState::Failed)
+            ]
+        );
+        assert_ne!(ids[0], ids[1], "two attempts share a name");
+        assert!(ids.iter().all(|id| id.starts_with("adopt:")), "{ids:?}");
+        let rows = manager.control.revisions(None, 10).unwrap();
+        assert!(
+            rows[1]
+                .problem
+                .as_deref()
+                .is_some_and(|problem| problem.contains("holds no console")),
+            "{:?}",
+            rows[1].problem
+        );
+        assert_eq!(manager.adopt(300).unwrap(), None);
+    }
+
+    /// An adoption that the last run left part way is written off by the recovery, and the next
+    /// adopt takes the files as a revision of its own. Before, it answered "already refused: the
+    /// server stopped before this was staged" at every start.
+    #[test]
+    fn an_adoption_the_last_run_did_not_finish_is_tried_again() {
+        let (dir, manager) = manager();
+        CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Judge)));
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| manager.adopt(100)));
+        CRASH_BEFORE.with(|crash| crash.set(None));
+        assert!(crashed.is_err(), "the crash came");
+        drop(manager);
+
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        let recovered = manager.recover(200).unwrap();
+        assert_eq!(recovered.discarded.len(), 1, "{recovered:?}");
+        assert_eq!(manager.generations.current().unwrap(), None);
+
+        assert_eq!(manager.adopt(300).unwrap(), Some(2));
+        assert_eq!(manager.generations.current().unwrap(), Some(2));
+        let (states, ids) = adoption_rows(&manager);
+        assert_eq!(
+            states,
+            vec![
+                (Some(2), CommandState::Activated),
+                (Some(1), CommandState::Failed)
+            ]
+        );
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    /// A ledger that an older build left with its adoption refused, under the name of the files
+    /// alone, as the maintainer's data directory holds one: the next adopt passes it by.
+    #[test]
+    fn a_ledger_with_a_refusal_of_an_older_build_adopts() {
+        let (_dir, manager) = manager();
+        // The name the older build gave: the files alone.
+        let old = {
+            let mut hasher = sha2::Sha256::new();
+            for (path, (contents, _)) in &manager.current_files(None).unwrap() {
+                field(path.as_os_str().as_encoded_bytes(), &mut hasher);
+                field(contents, &mut hasher);
+            }
+            let digest: [u8; 32] = hasher.finalize().into();
+            let hex: String = digest[..12]
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            CommandId::new(format!("adopt:{hex}")).unwrap()
+        };
+        let problem = "console_listen names 127.0.0.1:5343, and this build holds no console";
+        manager
+            .control
+            .record(&old, &ChangeOrigin::Filesystem, "adopt", 100)
+            .unwrap();
+        manager
+            .control
+            .set_state(&old, CommandState::Failed, Some(problem), 100)
+            .unwrap();
+
+        assert_eq!(manager.adopt(200).unwrap(), Some(2));
+        assert_eq!(manager.generations.current().unwrap(), Some(2));
+        let (states, ids) = adoption_rows(&manager);
+        assert_eq!(
+            states,
+            vec![
+                (Some(2), CommandState::Activated),
+                (Some(1), CommandState::Failed)
+            ]
+        );
+        assert_eq!(ids[1], old.as_str());
+    }
+
+    /// A row that holds the name of this adoption is no answer that a revision runs: only a hand
+    /// can write one, because the name holds a number past every row. Review AP-03.
+    #[test]
+    fn a_row_of_the_name_of_an_adoption_reports_no_success() {
+        let (_dir, manager) = manager();
+        let id = adopt_id(&manager.current_files(None).unwrap(), 1).unwrap();
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "INSERT INTO commands (id, revision, origin, summary, state, received_at)
+                 VALUES (?1, NULL, ?2, 'adopt', 'activated', 100)",
+                rusqlite::params![id.as_str(), ChangeOrigin::Filesystem.label()],
+            )
+            .unwrap();
+
+        let refused = manager.adopt(200).expect_err("no revision runs");
+        assert!(refused.to_string().contains(id.as_str()), "{refused}");
+        assert_eq!(manager.generations.current().unwrap(), None);
+        assert!(manager.generations.revisions().is_empty());
+    }
+
+    /// Two adopts at once make one generation: the second waits for the lock of the applier, and
+    /// then finds the pointer of the first. The test of the pointer and the read of the number are
+    /// under that lock, so a second adoption cannot take the next number.
+    ///
+    /// The first adoption holds the lock, inside its preflight, until the second thread has called
+    /// `adopt`, and then a little longer, so a read of the pointer outside the lock runs while the
+    /// first holds it, and takes the preflight a second time. A test cannot see a thread wait on
+    /// a lock, so that last wait is time, bounded and short.
+    #[test]
+    fn two_adopts_at_once_make_one_generation() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let (_dir, manager) = manager();
+        let entered = Arc::new(AtomicUsize::new(0));
+        let called = Arc::new(AtomicBool::new(false));
+        let (counting, waiting) = (Arc::clone(&entered), Arc::clone(&called));
+        let manager = Arc::new(manager.with_preflight(Box::new(move |_snapshot| {
+            if counting.fetch_add(1, Ordering::SeqCst) == 0 {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !waiting.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(())
+        })));
+
+        let second = {
+            let manager = Arc::clone(&manager);
+            let called = Arc::clone(&called);
+            let entered = Arc::clone(&entered);
+            std::thread::spawn(move || {
+                // Only once the first is inside its preflight, with the lock held.
+                while entered.load(Ordering::SeqCst) == 0 {
+                    std::thread::yield_now();
+                }
+                called.store(true, Ordering::SeqCst);
+                manager.adopt(200)
+            })
+        };
+        let first = manager.adopt(100).unwrap();
+        let second = second.join().unwrap().unwrap();
+
+        assert!(called.load(Ordering::SeqCst), "the second never called");
+        assert_eq!((first, second), (Some(1), None));
+        assert_eq!(entered.load(Ordering::SeqCst), 1, "a second adoption ran");
+        assert_eq!(manager.generations.current().unwrap(), Some(1));
+        assert_eq!(manager.generations.revisions(), vec![1]);
+        let (states, _) = adoption_rows(&manager);
+        assert_eq!(states, vec![(Some(1), CommandState::Activated)]);
     }
 
     /// A rollback is a new revision with an older one's content, so the history

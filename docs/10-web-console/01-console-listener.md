@@ -1584,6 +1584,17 @@ a field regenerates `manual/api.md` in the same commit, with `TADORU_WRITE_API_R
 - [x] `console_listen` takes port 5343 by default, not 8443 (ADR-169). The tests, the
       `node.toml` template, `manual/configuration.md`, `manual/console.md` and
       `manual/troubleshooting.md` change, and `manual/api.md` is generated again.
+- [x] A refusal of the adoption of the config root that comes from the build or the machine, not
+      from the files, does not stick. Today the command that adopts the files is named after their
+      hash, so a start of a build without the console refuses `console_listen`, the log records the
+      refusal, and a later start of a build with the console finds the same name and repeats the
+      refusal for ever. The maintainer found it on 2026-10-31 and asked for the fix.
+- [ ] A first start that stops between the write of its first revision and the switch to it
+      starts again: the start lets recovery finish before it refuses a missing pointer. The
+      maintainer chose on 2026-10-31 to fix it with the refusal above.
+- [ ] The watcher of the config root, `tadoru config apply` and an API write with no key name
+      their command after the change too, so a refusal that came from the machine sticks there as
+      well. Look at each path and its own retry rule.
 
 One task of this file lands last in the phase, after feature 07, so `00-phase.md` lists it as the
 final task of the phase: the second pin. It names the console release that takes the

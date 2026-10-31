@@ -8409,6 +8409,46 @@ mod tests {
         );
     }
 
+    /// A first adoption that the build refused, and the next one that it took, are both in the
+    /// history: the refused one with its reason, and the one that runs as revision 2, with names
+    /// of their own (ADR-199, review AP-04).
+    #[tokio::test]
+    async fn the_history_holds_a_refused_adoption_and_the_one_after_it() {
+        let hold = std::sync::Arc::new(crate::testing::Hold::default());
+        hold.refuse_adoption
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (_dir, state, manager, _, _writer) =
+            crate::testing::served_holding(tadoru_core::Role::Admin, hold);
+        assert_eq!(manager.generations().current().unwrap(), Some(2));
+        let router = crate::testing::router(state, crate::Door::Socket);
+
+        let (status, body) = call(&router, get("/api/revisions")).await;
+        assert_eq!(status, StatusCode::OK);
+        let history: Vec<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        let rows: Vec<(u64, &str, &str)> = history
+            .iter()
+            .map(|row| {
+                (
+                    row["revision"].as_u64().unwrap(),
+                    row["state"].as_str().unwrap(),
+                    row["origin"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![(2, "activated", "filesystem"), (1, "failed", "filesystem")],
+            "{body}"
+        );
+        assert!(
+            history[1]["problem"]
+                .as_str()
+                .is_some_and(|problem| problem.contains("holds no console")),
+            "{body}"
+        );
+        assert_ne!(history[0]["command"], history[1]["command"], "{body}");
+    }
+
     /// The history lists the revisions however many changes of records came after them, because
     /// it takes the rows with a revision before its limit. Review found the route filtering after
     /// the limit, which a page of changes of records through the API would have emptied.
