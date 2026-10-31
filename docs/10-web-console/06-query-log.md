@@ -374,6 +374,25 @@ D10 that this closes: the console sees every row, at the cost of one poll of del
 The rows of a newer read are answered newest first by `at` too, like every answer. The order of the
 walk is in the cursor, not in the list.
 
+In `state`, `Reader::page` takes the range, the client, a `Cursor` and `limit`. `Cursor` is
+`Newest`, `Before(Position)` or `After(id)`, so a read with both cursors cannot be asked of it, and
+`Position` holds `at`, `id` and `ceiling`. The older walk names its index, `queries_by_time` or
+`queries_by_client`, and binds one upper end on `at`, the smaller of `to` and the position. With two
+upper ends, SQLite started the range at `to`, and a deep page read every row above it. The newer
+read names no index, so it walks the primary key: with a range of `at`, SQLite took
+`queries_by_time` and sorted the rows by `id`. A cursor past the largest `id` that the log ever gave,
+from `sqlite_sequence`, comes from another log: the log made again from nothing, or an older backup
+restored. No row of this log had that `id`, so the read starts again, as a first read. A newer read
+that gives every row past `after` answers that largest `id` as its `after`. A position whose row
+pruning removed still bounds the walk. `limit` reads as 1 to 1000, 0 included, and the page answers
+the number it used. Each read takes one row past `limit`, so a walk whose last page is full leaves
+`before` out on that page. A row that this build cannot read, such as one of a kind that a newer
+build wrote, is passed over and counted in `unreadable`, and the cursors move past it, so one such
+row does not stop a walk. The promise that each row comes once ends at a restore of the query
+log: a backup can hold a lower sequence, so a held cursor reads as from another log, and it can see
+rows of the restored log again. That fails safe, as a repeat and never a loss, and a restore runs
+with the server stopped, so the console starts a fresh read.
+
 A cursor is text that the server writes and reads back: `v1.` and then decimal numbers with dots
 between them. It is opaque to a caller. Text that does not read is 400 `bad-cursor`. Both `before`
 and `after` in one request is 400. A cursor carries no filter, so a caller that changes a filter and
@@ -601,7 +620,7 @@ what it adds too.
       that holds the write-ahead log, and a stop, leave the rest to the next start.
 - [x] `write_batch` folds `name` for every row, and the note of the upgrade in
       `manual/query-log.md`. `top` sums the domains by `lower(name)`.
-- [ ] The cursor in `state`: `Reader::page` with `before`, `after` and `ceiling`, and its property
+- [x] The cursor in `state`: `Reader::page` with `before`, `after` and `ceiling`, and its property
       test.
 - [ ] The cursor in `api`: the parameters, `Query::id`, and the four fields of `Queries`.
 - [ ] Migration 11: `client_group`, filled by `row_for`, cleared by `write_batch` and by the
