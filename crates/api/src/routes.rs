@@ -4284,6 +4284,12 @@ pub struct Query {
     /// Absent for a row written with `store_clients` off, and for a row an older build wrote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_name: Option<String>,
+    /// The group whose policy the client ran under, and `default` where no group claims the
+    /// client. Present on every query and update, blocked or not. Absent for a row written with
+    /// `store_clients` off, and for a row an older build wrote. A group of one machine is that
+    /// machine's name, so `redact` of `client` clears it too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_group: Option<String>,
     /// The machine that relayed the query, where a load balancer or a proxy named the client in
     /// `client`. Absent for a query that came from its client, for a row written with
     /// `store_clients` off, and for a row an older build wrote.
@@ -4318,7 +4324,7 @@ pub struct Query {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
     /// Which group's policy applied to a blocked query, and `default` where no group claims
-    /// the client. Absent where the operator asked not to store which machine asked, because a
+    /// the client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a
     /// group of one machine is that machine's name (`06-client-groups.md`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_group: Option<String>,
@@ -4490,6 +4496,7 @@ async fn queries(
                     at: row.at,
                     client: row.client.map(|address| address.to_string()),
                     client_name: row.client_name,
+                    client_group: row.client_group,
                     via: row.via.map(|address| address.to_string()),
                     name: row.name,
                     qtype: row.qtype,
@@ -12591,6 +12598,9 @@ mod tests {
         assert_eq!(rows[1]["source"], "blocked");
         assert_eq!(rows[1]["block_origin"], "group");
         assert_eq!(rows[1]["block_group"], "kids");
+        // The group of the client is on every row, the unblocked one too.
+        assert_eq!(rows[0]["client_group"], "kids", "{body}");
+        assert_eq!(rows[1]["client_group"], "kids", "{body}");
         assert!(rows[0]["block_origin"].is_null(), "{body}");
 
         // The two columns of a cloaked block. `chain` answers as a list of names rather than the
@@ -13247,6 +13257,10 @@ mod tests {
         assert!(rows.iter().all(|row| row.get("via").is_none()), "{body}");
         assert!(
             rows.iter().all(|row| row.get("client_name").is_none()),
+            "{body}"
+        );
+        assert!(
+            rows.iter().all(|row| row.get("client_group").is_none()),
             "{body}"
         );
         // The name is a separate decision and it is still there.

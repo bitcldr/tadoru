@@ -10616,6 +10616,12 @@ fn row_for(
                 .name(asker.client)
                 .map_or_else(|| String::from(ClientName::FALLBACK), ToString::to_string)
         }),
+        // The group that client runs under, for every query and not only a blocked one, so the
+        // log answers which policy applied. It follows `store_clients` like `block_group`
+        // below: a group of one machine is that machine's name (`06-client-groups.md`).
+        client_group: settings
+            .store_clients
+            .then(|| asker.group.name.as_str().to_owned()),
         name: settings
             .store_names
             .then(|| question.map(|question| question.name.to_string()))
@@ -20011,6 +20017,46 @@ mod tests {
             rows.iter().filter(|row| row.block_group.is_some()).count(),
             1,
             "the group names the machine the operator asked not to store"
+        );
+    }
+
+    /// Every row names the group of its client, blocked or not, and `default` for a client no
+    /// entry claims. With `store_clients` off, the row names none.
+    #[tokio::test]
+    async fn every_row_names_the_group_until_clients_go_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let service = grouped(&[], &[], |_| {
+            vec![Group {
+                name: group("kids"),
+                ..Group::default()
+            }]
+        })
+        .with_query_log(telemetry.log.clone());
+        let query = query_for(b"\x07example\x04test\x00", RecordType::A);
+
+        answer_as(&service, &query, "192.0.2.10").await;
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].client_group.as_deref(), Some("kids"));
+        assert_eq!(rows[0].block_group, None, "nothing blocked this query");
+
+        answer_as(&service, &query, "192.0.2.99").await;
+        let rows = wait_for_rows(&telemetry.store, 2);
+        assert_eq!(rows[0].client_group.as_deref(), Some("default"));
+
+        service.reload(
+            2,
+            Settings {
+                store_clients: false,
+                ..settings_of(&service)
+            },
+        );
+        answer_as(&service, &query, "192.0.2.10").await;
+        let rows = wait_for_rows(&telemetry.store, 3);
+        assert_eq!(rows[0].client_group, None, "the group names the machine");
+        assert_eq!(
+            rows.iter().filter(|row| row.client_group.is_some()).count(),
+            2
         );
     }
 
