@@ -53,7 +53,8 @@ pub use error::StoreError;
 pub use open::DATABASE_MODE;
 pub use owner::Owner;
 pub use telemetry::{
-    Answered, Folded, Hourly, QueryLog, QueryRow, Ranked, Retention, Source, TelemetryStore, Top,
+    Answered, Cursor, Folded, Hourly, Logged, Page, Position, QueryLog, QueryRow, Ranked,
+    Retention, Source, TelemetryStore, Top,
 };
 pub use witness::{
     APPLIED_KEEP_SECONDS, AppliedCommand, AppliedEntry, AppliedState, AuditState, FreezeHead,

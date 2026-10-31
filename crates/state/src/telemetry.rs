@@ -34,6 +34,7 @@ pub mod gate;
 
 #[cfg(test)]
 mod migration_tests;
+mod page;
 mod room;
 #[cfg(test)]
 mod start_tests;
@@ -62,6 +63,8 @@ pub(crate) mod gate {
         None
     }
 }
+
+pub use page::{Cursor, Logged, MAX_PAGE, Page, Position};
 
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";
@@ -1752,24 +1755,14 @@ impl Reader {
             }
         }
 
-        let dropped_in_range: i64 = self
-            .connection
-            .query_row(
-                // Any gap that overlaps the interval asked about, because a gap
-                // spans time and a row is a moment.
-                "SELECT COALESCE(SUM(lost), 0) FROM drops
-                 WHERE last_at >= ?1 AND first_at <= ?2",
-                params![from, to],
-                |row| row.get(0),
-            )
-            .map_err(|error| StoreError::failed("reading the dropped rows", &error))?;
+        let dropped_in_range = dropped_in(&self.connection, from, to)?;
 
         // A read changed nothing, so ending it either way is the same thing.
         drop(snapshot);
 
         Ok(Answered {
             rows,
-            dropped_in_range: u64::try_from(dropped_in_range).unwrap_or(0),
+            dropped_in_range,
         })
     }
 
@@ -1781,6 +1774,19 @@ impl Reader {
             .map_err(|error| StoreError::failed("counting the query log", &error))?;
         Ok(u64::try_from(count).unwrap_or(0))
     }
+}
+
+/// How many rows were dropped inside `from..=to`: every gap that overlaps it, because a gap spans
+/// time and a row is a moment.
+fn dropped_in(connection: &Connection, from: i64, to: i64) -> Result<u64, StoreError> {
+    let lost: i64 = connection
+        .query_row(
+            "SELECT COALESCE(SUM(lost), 0) FROM drops WHERE last_at >= ?1 AND first_at <= ?2",
+            params![from, to],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the dropped rows", &error))?;
+    Ok(u64::try_from(lost).unwrap_or(0))
 }
 
 /// The writer thread: batch, write, prune, repeat.
