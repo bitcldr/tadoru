@@ -13,8 +13,6 @@ yarn.lock
 
 # Build output
 /out/
-# A leftover of the Next.js build, in a checkout that once ran it
-/.next/
 *.tsbuildinfo
 
 # Release output
