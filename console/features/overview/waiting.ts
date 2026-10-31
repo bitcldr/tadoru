@@ -2,7 +2,7 @@
 // ADR-015). Each probe guesses the name that the server will use. A wrong
 // guess keeps a panel waiting, and a change of one line here fixes it.
 // probeView in ../api/capabilities.ts gives what a panel shows.
-import type { Probe } from "../api/capabilities.ts"
+import type { Probe } from "../../lib/api/capabilities.ts"
 
 export type PanelName = "topBlocked" | "devicesPerHour" | "recordTypes" | "transports" | "answerParts"
 

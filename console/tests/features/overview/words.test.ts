@@ -5,8 +5,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
-import { healthProblems, lineProblems } from "../../../lib/overview/health.ts"
-import { SERIES } from "../../../lib/overview/series.ts"
+import { healthProblems, lineProblems } from "../../../features/overview/health.ts"
+import { SERIES } from "../../../features/overview/series.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/02-monitor/02-overview.md"

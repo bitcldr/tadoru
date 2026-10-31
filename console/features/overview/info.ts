@@ -2,9 +2,9 @@
 // build and the start of the server. The design is in
 // docs/02-monitor/02-overview.md, under "What runs".
 
-import type { Info } from "../api/info.ts"
-import { formatHourOfDate } from "../format.ts"
-import type { Phrase } from "../phrase.ts"
+import type { Info } from "../../lib/api/info.ts"
+import { formatHourOfDate } from "../../lib/format.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 import type { HealthProblem } from "./health.ts"
 
 // The short form of a commit, as git prints it.

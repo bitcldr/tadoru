@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
 import type { Switch } from "../../../lib/blocking/switch.ts"
-import { healthLevel, healthProblems, lineProblems, needsClock } from "../../../lib/overview/health.ts"
+import { healthLevel, healthProblems, lineProblems, needsClock } from "../../../features/overview/health.ts"
 import { withZone } from "../../helpers.ts"
 
 // 2026-10-18 21:00:00 UTC. The tests run with TZ=UTC.

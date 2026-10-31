@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { probeView } from "../../../lib/api/capabilities.ts"
-import { PANEL_PROBES, type PanelName } from "../../../lib/overview/waiting.ts"
+import { PANEL_PROBES, type PanelName } from "../../../features/overview/waiting.ts"
 import { readFixture, withProbe } from "../../helpers.ts"
 
 const fixture = readFixture()

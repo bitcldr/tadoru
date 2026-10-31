@@ -5,8 +5,8 @@ import { Pie, PieChart } from "recharts"
 
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import { formatCount, formatShare } from "@/lib/format"
-import type { DonutPart } from "@/lib/overview/donuts"
-import { SERIES, type SeriesKey } from "@/lib/overview/series"
+import type { DonutPart } from "@/features/overview/donuts"
+import { SERIES, type SeriesKey } from "@/features/overview/series"
 import type { Panel } from "@/lib/polling/panel"
 
 type DonutProps = {

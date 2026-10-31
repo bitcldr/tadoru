@@ -1,6 +1,6 @@
 // The parts of a donut and of its legend. The rules are in
 // docs/02-monitor/02-overview.md.
-import type { Hour } from "../api/stats.ts"
+import type { Hour } from "../../lib/api/stats.ts"
 import { partsOf, SERIES, type SeriesKey } from "./series.ts"
 
 export type DonutInput<Key extends string = string> = { key: Key; count: number }

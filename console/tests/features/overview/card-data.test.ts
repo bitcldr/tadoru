@@ -4,7 +4,7 @@ import { test } from "node:test"
 import type { Result } from "../../../lib/api/client.ts"
 import type { Hour } from "../../../lib/api/stats.ts"
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
-import { overviewCards, rulesCard, worstHourTime } from "../../../lib/overview/cards.ts"
+import { overviewCards, rulesCard, worstHourTime } from "../../../features/overview/card-data.ts"
 import { withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000

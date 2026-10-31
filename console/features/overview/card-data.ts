@@ -1,12 +1,12 @@
 // The five cards of the overview. This file gives numbers and keys of
 // common.json, and the component formats them with lib/format.ts. The rules
 // are in docs/02-monitor/02-overview.md.
-import type { SourceReport } from "../api/blocklists.ts"
-import type { Result } from "../api/client.ts"
-import type { Hour } from "../api/stats.ts"
-import { formatHour, formatHourOfDate } from "../format.ts"
-import type { Outcome } from "../polling/panel.ts"
-import type { OverviewRange } from "../polling/overview-range.ts"
+import type { SourceReport } from "../../lib/api/blocklists.ts"
+import type { Result } from "../../lib/api/client.ts"
+import type { Hour } from "../../lib/api/stats.ts"
+import { formatHour, formatHourOfDate } from "../../lib/format.ts"
+import type { Outcome } from "../../lib/polling/panel.ts"
+import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 
 // Percentiles of hours cannot be added into one percentile of the range. So
 // the card gives the p95 of the newest hour, and the highest p95 of the range

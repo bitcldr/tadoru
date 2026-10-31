@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import type { Hour } from "@/lib/api/stats"
 import { formatCount, formatDuration, formatShare } from "@/lib/format"
-import { overviewCards, worstHourTime } from "@/lib/overview/cards"
+import { overviewCards, worstHourTime } from "@/features/overview/card-data"
 import type { OverviewRange } from "@/lib/polling/overview-range"
 import type { Panel } from "@/lib/polling/panel"
 

@@ -69,7 +69,7 @@ const overview = createRoute({
   ...inFrame,
   path: "/",
   validateSearch: overviewSearch,
-  component: lazyRouteComponent(() => import("@/components/overview/page"), "Overview"),
+  component: lazyRouteComponent(() => import("@/features/overview/page"), "Overview"),
 })
 const queries = createRoute({ ...inFrame, path: "queries", validateSearch: logSearch, component: QueryLog })
 const cache = createRoute({
