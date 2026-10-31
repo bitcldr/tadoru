@@ -1216,3 +1216,176 @@ fn a_zone_that_serves_its_journal_waits_for_a_serial_move() {
         }
     }
 }
+
+/// Write `text` into the `records.zone` of `lab-test` in the configuration root of `dir`, as a
+/// person saves a file there, and give the command that the watcher makes of it.
+fn saved(dir: &tempfile::TempDir, text: &str) -> Payload {
+    std::fs::write(dir.path().join("config/zones/lab-test/records.zone"), text).unwrap();
+    replaced(text.to_owned())
+}
+
+/// The `records.zone` of `lab-test` in the configuration root of `dir`.
+fn root_text(dir: &tempfile::TempDir) -> String {
+    std::fs::read_to_string(dir.path().join("config/zones/lab-test/records.zone")).unwrap()
+}
+
+/// The files kept aside by a projection that wrote over an edit, under the runtime root of `dir`.
+fn rescued(dir: &tempfile::TempDir) -> usize {
+    std::fs::read_dir(dir.path().join("run").join("overwritten")).map_or(0, |read| read.count())
+}
+
+/// A crash after the flip of a moved edit and before its projection leaves the edit at its old
+/// serial in the configuration root. The start writes the moved text over it, with no copy kept
+/// aside, as the record of the generation binds it, and the reconcile of the start finds no edit:
+/// no second revision and no second move. With no record of what this server wrote, the start
+/// writes that one file all the same.
+#[test]
+fn the_start_finishes_the_projection_of_a_moved_text() {
+    for record in [true, false] {
+        let (dir, manager, live) = running(1);
+        drop(live);
+        let edit = saved(&dir, &records_at("lab.test", 1, 9));
+        crashed_at(
+            manager,
+            crate::command::CrashBefore::Projection,
+            "edit",
+            edit,
+        );
+        assert_eq!(
+            root_text(&dir),
+            records_at("lab.test", 1, 9),
+            "record {record}"
+        );
+        if !record {
+            std::fs::remove_file(state_root(&dir).join(crate::projected::FILE)).unwrap();
+        }
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        assert_eq!(
+            root_text(&dir),
+            records_at("lab.test", 2, 9),
+            "record {record}"
+        );
+        assert_eq!(rescued(&dir), 0, "record {record}");
+        let revision = manager.generations.current().unwrap();
+        let manager = Arc::new(manager);
+        let reconciled = crate::watcher::Reconciler::new(Arc::clone(&manager))
+            .reconcile(NOW + 110)
+            .unwrap();
+        assert!(
+            reconciled.applied.is_empty(),
+            "record {record}: {reconciled:?}"
+        );
+        assert_eq!(manager.generations.current().unwrap(), revision);
+        assert_eq!(served(&live, "lab-test").0, 2, "record {record}");
+    }
+}
+
+/// A projection of a moved edit that fails leaves the edit at its old serial in the root. The
+/// reconcile that runs once the command lets go of the lock reads it as the server's unfinished
+/// write, which the record of the generation binds, and makes no revision of it (W9-007). The
+/// control: an edit that the gate did not move is an edit of its own, which a reconcile takes.
+#[test]
+fn a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers() {
+    let (dir, manager, live) = running(1);
+    let edit = saved(&dir, &records_at("lab.test", 1, 9));
+    crate::command::FAIL_NEXT_PROJECTION.with(|fail| fail.set(true));
+    generation(&manager, "edit", edit, NOW + 10);
+    assert_eq!(root_text(&dir), records_at("lab.test", 1, 9));
+    let revision = manager.generations.current().unwrap();
+    let manager = Arc::new(manager);
+    let reconciler = crate::watcher::Reconciler::new(Arc::clone(&manager));
+    let reconciled = reconciler.reconcile(NOW + 20).unwrap();
+    assert!(reconciled.applied.is_empty(), "{reconciled:?}");
+    assert_eq!(manager.generations.current().unwrap(), revision);
+    assert_eq!(served(&live, "lab-test").0, 2);
+    std::fs::write(
+        dir.path().join("config/zones/lab-test/records.zone"),
+        records_at("lab.test", 7, 8),
+    )
+    .unwrap();
+    let reconciled = reconciler.reconcile(NOW + 30).unwrap();
+    assert_eq!(reconciled.applied.len(), 1, "{reconciled:?}");
+    assert_eq!(served(&live, "lab-test").0, 7);
+}
+
+/// A moved edit whose projection failed keeps its binding through an unrelated generation whose
+/// projection fails too: the record of the later generation carries the move, so the reconcile
+/// after them takes the edit in the root as the server's, and makes no revision, no serial and no
+/// frame of it (R-W9-001). The control is `a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers`,
+/// with no generation between.
+#[test]
+fn an_unrelated_generation_keeps_the_binding_of_a_moved_edit() {
+    let (dir, manager, live) = running(1);
+    let edit = saved(&dir, &records_at("lab.test", 1, 9));
+    crate::command::FAIL_NEXT_PROJECTION.with(|fail| fail.set(true));
+    generation(&manager, "edit", edit, NOW + 10);
+    crate::command::FAIL_NEXT_PROJECTION.with(|fail| fail.set(true));
+    generation(
+        &manager,
+        "note",
+        Payload::CreateFile {
+            path: std::path::PathBuf::from("notes/a.md"),
+            content: String::from("a note\n"),
+        },
+        NOW + 20,
+    );
+    assert_eq!(root_text(&dir), records_at("lab.test", 1, 9));
+    let revision = manager.generations.current().unwrap();
+    let carried = manager
+        .recorded_generation(revision.unwrap())
+        .unwrap()
+        .unwrap()
+        .moves;
+    assert_eq!(carried.len(), 1, "{carried:?}");
+    let manager = Arc::new(manager);
+    let reconciled = crate::watcher::Reconciler::new(Arc::clone(&manager))
+        .reconcile(NOW + 30)
+        .unwrap();
+    assert!(reconciled.applied.is_empty(), "{reconciled:?}");
+    assert_eq!(manager.generations.current().unwrap(), revision);
+    assert_eq!(served(&live, "lab-test").0, 2);
+    assert_eq!(super::waits::lab_transactions(&dir), []);
+}
+
+/// A zone moved twice in a row, with both projections failing, keeps the binding of the first
+/// edit: the edit in the root at its old serial is still the server's, so the reconcile after
+/// them makes no revision, no serial and no frame of it (R-W92-002). The record of the second
+/// generation binds the first edit beside its own. The control is
+/// `an_unrelated_generation_keeps_the_binding_of_a_moved_edit`, where the second generation does
+/// not move the zone.
+#[test]
+fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
+    let (dir, manager, live) = running(1);
+    let edit = saved(&dir, &records_at("lab.test", 1, 9));
+    crate::command::FAIL_NEXT_PROJECTION.with(|fail| fail.set(true));
+    generation(&manager, "edit", edit, NOW + 10);
+    assert_eq!(served(&live, "lab-test").0, 2);
+    crate::command::FAIL_NEXT_PROJECTION.with(|fail| fail.set(true));
+    generation(
+        &manager,
+        "again",
+        replaced(records_at("lab.test", 2, 8)),
+        NOW + 20,
+    );
+    assert_eq!(served(&live, "lab-test").0, 3);
+    assert_eq!(root_text(&dir), records_at("lab.test", 1, 9));
+    let revision = manager.generations.current().unwrap();
+    let carried: Vec<(u32, u32)> = manager
+        .recorded_generation(revision.unwrap())
+        .unwrap()
+        .unwrap()
+        .moves
+        .iter()
+        .map(|moved| (moved.serial_before, moved.serial_after))
+        .collect();
+    assert_eq!(carried, [(2, 3), (1, 2)]);
+    let manager = Arc::new(manager);
+    let reconciled = crate::watcher::Reconciler::new(Arc::clone(&manager))
+        .reconcile(NOW + 30)
+        .unwrap();
+    assert!(reconciled.applied.is_empty(), "{reconciled:?}");
+    assert_eq!(manager.generations.current().unwrap(), revision);
+    assert_eq!(served(&live, "lab-test").0, 3);
+    assert_eq!(super::waits::lab_transactions(&dir), []);
+}

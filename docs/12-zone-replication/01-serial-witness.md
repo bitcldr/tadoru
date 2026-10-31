@@ -1844,8 +1844,25 @@ sees. Its line says so with "(ADR-194)".
         static zone holds the end of its wait. Tests: a dynamic zone turned on past its row waits
         and moves by a `SerialMove`, a hand edit of a waiting zone moves in its text with no frame,
         and a wait `Failed` stays, each with its control.
-- [ ] 9f. `config`: the start finishes the projection of a moved text. Tests: a crash between the
+- [x] 9f. `config`: the start finishes the projection of a moved text. Tests: a crash between the
       flip and the projection, and a projection that fails and a reconcile after it.
+      - What it built. `bound_by_thaws` is `bound_by_writes`: the text that a bumped thaw replaced
+        and the text that each `MoveRecord` replaced, with the same one-shot rule. The projection
+        after a command, the projection of the start, the write of the start with no record of
+        what this server wrote (`project_bound`), the check of the command line for edits in the
+        root and the pass of the watcher all take it. The watcher cannot meet a moved edit between
+        the flip and the projection of its command in one process, because the command holds the
+        lock across both (W9-007), so the tests take the two real paths: a crash with a restart, and
+        a projection that fails before a reconcile. `06-freeze-thaw.md` says that the warning of a
+        serial that stays gives way to the move.
+      - The review changed it. A generation carries each move of the running generation whose
+        moved text the record of the projection does not hold yet, where it stages that text
+        unchanged, so an unrelated generation keeps the binding of an edit whose projection failed
+        (`unprojected_moves`, R-W9-001). It carries it too where it moves the same zone again, and
+        the path then binds the edit of each move (`BoundWrites`, R-W92-002). Tests: a moved edit
+        whose projection fails, then an unrelated generation, or a second move of the same zone,
+        whose projection fails too, and a reconcile that makes no revision, no serial and no frame
+        of it.
 - [ ] 9g. `config`: a generation over a kept frozen journal checks the bound from H. Test: an import
       over a kept frozen journal past the bound is refused, with its control.
 - [ ] 9h. `config`: the owed wake (ADR-300).
