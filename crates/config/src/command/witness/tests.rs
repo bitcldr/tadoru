@@ -41,6 +41,15 @@ fn started(dir: &tempfile::TempDir, now: i64, before: impl FnOnce(&ConfigManager
     (manager, live, witness, replayed)
 }
 
+/// A generation that a process with no witness writes over `dir` at `now`, as a command of the
+/// command line with the server stopped. The generation path judges nothing there, so the next
+/// start meets what `write` left, and its serve gate judges it (task 9).
+fn offline(dir: &tempfile::TempDir, now: i64, write: impl FnOnce(&ConfigManager)) {
+    let manager = ConfigManager::open(&roots_of(dir)).unwrap();
+    manager.recover(now).unwrap();
+    write(&manager);
+}
+
 /// The replay of the start on the running revision, with a publish into `live` that lands where
 /// `lands`, and fails as a crash before the publish where it does not.
 fn replay(

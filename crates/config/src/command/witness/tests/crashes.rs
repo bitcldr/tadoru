@@ -260,8 +260,10 @@ fn a_stop_of_every_zone_holds_the_move() {
         replayed.unwrap();
         drop(manager);
         let before = rows_of(&dir);
+        offline(&dir, NOW + 100, |manager| {
+            edit_lab(manager, 1, 9, NOW + 100)
+        });
         let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
-            edit_lab(manager, 1, 9, NOW + 100);
             if every {
                 manager.stop_every_zone_at_start("a test stops every zone");
             }
