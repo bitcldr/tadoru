@@ -3,13 +3,13 @@
 // no answer. The hook calls them and only runs their effects: the toast, the
 // read again and the way back to the list. The design is in
 // docs/06-serve/01-zones.md, under "Change the records" (ADR-038).
-import type { Problem } from "../api/problem.ts"
-import type { RecordLine, RecordsChanged } from "../api/zones.ts"
-import type { Notice } from "../feedback/toast.ts"
-import type { Phrase } from "../phrase.ts"
-import type { Random } from "../drafts/key.ts"
-import type { SentOutcome } from "../drafts/save.ts"
-import { sameValue } from "../drafts/values.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { RecordLine, RecordsChanged } from "../../lib/api/zones.ts"
+import type { Notice } from "../../lib/feedback/toast.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+import type { Random } from "../../lib/drafts/key.ts"
+import type { SentOutcome } from "../../lib/drafts/save.ts"
+import { sameValue } from "../../lib/drafts/values.ts"
 import {
   changeBody,
   currentRow,

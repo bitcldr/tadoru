@@ -34,7 +34,7 @@ import {
   withRowDialog,
   withSetTtl,
   ttlId,
-} from "../../../lib/zones/records-draft.ts"
+} from "../../../features/zones/records-draft.ts"
 
 const APEX = "home.arpa."
 const WWW = "www.home.arpa. 300 IN A 192.168.1.10"

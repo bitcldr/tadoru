@@ -3,7 +3,7 @@
 // design is in docs/06-serve/01-zones.md, under "Change the records". The
 // component calls `t` with the verb, so this file gives no English.
 import { editedData, editId, type RecordsDraft, setKey, ttlId } from "./records-draft.ts"
-import { relativeOwner } from "./view.ts"
+import { relativeOwner } from "../../lib/zones/view.ts"
 
 export type ReviewRow = {
   id: string

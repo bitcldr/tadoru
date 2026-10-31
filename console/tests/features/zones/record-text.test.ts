@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { dataWords, quoted, splitString, stringBytes } from "../../../lib/zones/record-text.ts"
+import { dataWords, quoted, splitString, stringBytes } from "../../../features/zones/record-text.ts"
 
 test("dataWords splits data into words and keeps the raw text of each", () => {
   const words = dataWords('10  mail.home.arpa. "v=spf1 -all" first\\.last.home.arpa.')

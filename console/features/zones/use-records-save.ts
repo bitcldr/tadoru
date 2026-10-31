@@ -8,7 +8,7 @@ import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { changeRecords, type RecordLine } from "@/lib/api/zones"
 import { info, notify, saved } from "@/lib/feedback/toast"
 import { sendKeyed } from "@/lib/drafts/save"
-import { emptySets, type RecordsDraft, type RecordsRead, saveBlock } from "@/lib/zones/records-draft"
+import { emptySets, type RecordsDraft, type RecordsRead, saveBlock } from "@/features/zones/records-draft"
 import {
   afterSave,
   discard as discardState,
@@ -19,7 +19,7 @@ import {
   startSave,
   unknownShown,
   withReview,
-} from "@/lib/zones/records-save"
+} from "@/features/zones/records-save"
 
 type Options = {
   id: string
@@ -33,7 +33,7 @@ type Options = {
 
 // The records draft of the page of a zone and its save: one request with the
 // key of the draft and the version of the records in If-Match (ADR-038). The
-// rules are the pure functions of lib/zones/records-save.ts. This hook keeps
+// rules are the pure functions of features/zones/records-save.ts. This hook keeps
 // their state and runs their effects.
 export function useRecordsSave({ id, name, etag, reload }: Options) {
   const { t } = useTranslation()

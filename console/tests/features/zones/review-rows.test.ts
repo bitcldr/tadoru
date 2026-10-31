@@ -9,8 +9,8 @@ import {
   withEdit,
   withRowDialog,
   withSetTtl,
-} from "../../../lib/zones/records-draft.ts"
-import { reviewRows, shownRecord } from "../../../lib/zones/records-review.ts"
+} from "../../../features/zones/records-draft.ts"
+import { reviewRows, shownRecord } from "../../../features/zones/review-rows.ts"
 
 const APEX = "home.arpa."
 const WWW = "www.home.arpa. 300 IN A 192.168.1.10"

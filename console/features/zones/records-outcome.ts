@@ -3,12 +3,12 @@
 // stays only where the server kept nothing (ADR-038). The design is in
 // docs/06-serve/01-zones.md, under "Change the records". The component calls
 // `t`, so this file gives keys of common.json and the problem of the server.
-import type { Problem } from "../api/problem.ts"
-import type { RecordChange, RecordsChanged } from "../api/zones.ts"
-import type { Notice } from "../feedback/toast.ts"
-import type { Phrase } from "../phrase.ts"
-import type { Pending } from "../drafts/draft.ts"
-import type { SentOutcome } from "../drafts/save.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { RecordChange, RecordsChanged } from "../../lib/api/zones.ts"
+import type { Notice } from "../../lib/feedback/toast.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+import type { Pending } from "../../lib/drafts/draft.ts"
+import type { SentOutcome } from "../../lib/drafts/save.ts"
 import { editOfProblem, type Origin } from "./records-draft.ts"
 
 export type RecordsStep =

@@ -14,9 +14,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { problemMessage } from "@/lib/feedback/problem-message"
-import type { saveBlock } from "@/lib/zones/records-draft"
-import type { ReviewRow } from "@/lib/zones/records-review"
-import type { ReviewShown } from "@/lib/zones/records-save"
+import type { saveBlock } from "@/features/zones/records-draft"
+import type { ReviewRow } from "@/features/zones/review-rows"
+import type { ReviewShown } from "@/features/zones/records-save"
 
 const PROBLEM_ID = "records-review-problem"
 

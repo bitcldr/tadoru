@@ -3,15 +3,15 @@
 // one request. From the draft come the body of POST /api/zones/{id}/records,
 // the change that a refusal names, and the key. The design is in
 // docs/06-serve/01-zones.md, under "Change the records" (ADR-038).
-import type { Problem } from "../api/problem.ts"
-import type { RecordChange, RecordLine, SetTtl } from "../api/zones.ts"
-import type { Phrase } from "../phrase.ts"
-import type { Pending } from "../drafts/draft.ts"
-import { keyFor, type Random } from "../drafts/key.ts"
-import { sameValue } from "../drafts/values.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { RecordChange, RecordLine, SetTtl } from "../../lib/api/zones.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+import type { Pending } from "../../lib/drafts/draft.ts"
+import { keyFor, type Random } from "../../lib/drafts/key.ts"
+import { sameValue } from "../../lib/drafts/values.ts"
 import { aplItemsOf } from "./record-forms.ts"
 import { dataWords } from "./record-text.ts"
-import { relativeOwner } from "./view.ts"
+import { relativeOwner } from "../../lib/zones/view.ts"
 
 // One thing that the user did to one record. `line` of a row is the record
 // as the server gave it, with every name absolute, so the server finds the

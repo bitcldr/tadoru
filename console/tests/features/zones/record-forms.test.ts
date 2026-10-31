@@ -14,8 +14,8 @@ import {
   type RecordForm,
   strictIpv4,
   withSplit,
-} from "../../../lib/zones/record-forms.ts"
-import { editOfRow, sameData } from "../../../lib/zones/records-draft.ts"
+} from "../../../features/zones/record-forms.ts"
+import { editOfRow, sameData } from "../../../features/zones/records-draft.ts"
 
 const APEX = "home.arpa."
 

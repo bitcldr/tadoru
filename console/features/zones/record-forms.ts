@@ -2,10 +2,10 @@
 // and "Edit". A form builds the data of the line that the dialog sends, in
 // the form that the server writes back, and reads that data back into its
 // fields. The design is in docs/06-serve/03-record-fields.md.
-import type { Phrase } from "../phrase.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"
 import { absoluteName, ipv6 } from "./records-draft.ts"
-import { relativeOwner } from "./view.ts"
+import { relativeOwner } from "../../lib/zones/view.ts"
 
 // The fields of one record type, as the user typed them.
 export type RecordForm =

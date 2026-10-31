@@ -9,7 +9,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Textarea } from "@/components/ui/textarea"
 import { type FieldsProps, useRowFocus } from "@/features/zones/fields/parts"
 import { textOf } from "@/lib/phrase"
-import { type TxtForm, withSplit } from "@/lib/zones/record-forms"
+import { type TxtForm, withSplit } from "@/features/zones/record-forms"
 
 // The strings of a TXT record, one text box for each row. A row with more
 // than 255 bytes offers "Split into strings of 255 bytes". After an add, a

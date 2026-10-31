@@ -10,7 +10,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { type FieldsProps, useRowFocus } from "@/features/zones/fields/parts"
 import { textOf } from "@/lib/phrase"
-import type { AplForm } from "@/lib/zones/record-forms"
+import type { AplForm } from "@/features/zones/record-forms"
 
 // The networks of an APL record, one row each, with the check box "Leave
 // this network out". After an add or a remove, the focus goes to the network
