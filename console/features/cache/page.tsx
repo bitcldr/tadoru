@@ -4,9 +4,9 @@ import { useNavigate, useSearch } from "@tanstack/react-router"
 import { type FormEvent, useCallback, useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { Below } from "@/components/cache/below"
-import { Entries } from "@/components/cache/entries"
-import { Flush } from "@/components/cache/flush"
+import { Below } from "@/features/cache/below"
+import { Entries } from "@/features/cache/entries"
+import { Flush } from "@/features/cache/flush"
 import { Failure, Loading } from "@/components/feedback/states"
 import { NavLink } from "@/components/nav/link"
 import {
@@ -22,7 +22,16 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { browseCache, type CacheView } from "@/lib/api/cache"
 import type { Problem } from "@/lib/api/problem"
-import { appendBelow, busyRetryMs, cacheHref, crumbsOf, isBusy, ROOT, serverName, toAsciiName } from "@/lib/cache/view"
+import {
+  appendBelow,
+  busyRetryMs,
+  cacheHref,
+  crumbsOf,
+  isBusy,
+  ROOT,
+  serverName,
+  toAsciiName,
+} from "@/features/cache/view"
 import { problemMessage, type Translate } from "@/lib/feedback/problem-message"
 import { failed } from "@/lib/feedback/toast"
 import { formatBytes } from "@/lib/format"

@@ -19,7 +19,7 @@ import {
   serverName,
   toAsciiName,
   validationOf,
-} from "../../../lib/cache/view.ts"
+} from "../../../features/cache/view.ts"
 import { stringifySearch } from "../../../lib/nav-target.ts"
 
 const INVALID = { ok: false, error: { key: "cache.nameInvalid", values: {} } }

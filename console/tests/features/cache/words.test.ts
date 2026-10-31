@@ -1,12 +1,12 @@
 // Holds the words of the cache page to the table "Words on the screen" of
 // docs/02-monitor/04-cache.md. Each key of the table has its text in
-// common.json, and each key that the helpers of lib/cache/view.ts can give
+// common.json, and each key that the helpers of features/cache/view.ts can give
 // has a text.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { CacheView } from "../../../lib/api/cache.ts"
-import { entryWhat, flushQuestion, flushSummary, toAsciiName, validationOf } from "../../../lib/cache/view.ts"
+import { entryWhat, flushQuestion, flushSummary, toAsciiName, validationOf } from "../../../features/cache/view.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/02-monitor/04-cache.md"

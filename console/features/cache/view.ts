@@ -2,10 +2,10 @@
 // breadcrumb, the keys of an entry, and the question and the toast of a
 // flush. The design is in docs/02-monitor/04-cache.md. The component calls
 // `t`, so this file gives keys of common.json and no English.
-import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } from "../api/cache.ts"
-import type { Problem } from "../api/problem.ts"
-import type { Translate } from "../feedback/problem-message.ts"
-import type { Phrase } from "../phrase.ts"
+import type { CacheView, EntryKind, FlushCounts, FlushTarget, ValidationState } from "../../lib/api/cache.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { Translate } from "../../lib/feedback/problem-message.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 
 export type AsciiName = { ok: true; name: string } | { ok: false; error: Phrase }
 
