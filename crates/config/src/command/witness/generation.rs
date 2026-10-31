@@ -301,7 +301,9 @@ impl ConfigManager {
             }
             // A zone that waits for its move is judged where the generation serves the text that
             // it stages for it, changed or turned on: where that serves, the wait ends (D3). A
-            // wait for a thaw, an owed result or a restart stays.
+            // zone that waits frozen is judged by its own thaw, which chose its serial past the
+            // row, so the wait ends with it (task 10e). A wait for an owed result or a restart
+            // stays.
             // A zone that the rollback stops is judged whatever its wait for a move, so a stronger
             // stop of the gate wins over the rollback's (W10-003). A wait for a thaw, an owed
             // result or a restart keeps its own way out, which a restart does not change
@@ -325,7 +327,10 @@ impl ConfigManager {
                     let ends = match wait.kind {
                         WaitKind::Move | WaitKind::Refused => !unchanged(id),
                         WaitKind::Off => true,
-                        WaitKind::Frozen | WaitKind::Owed { .. } | WaitKind::Failed => false,
+                        WaitKind::Frozen => {
+                            matches!(payload, Payload::Thaw { zone, .. } if zone == id)
+                        }
+                        WaitKind::Owed { .. } | WaitKind::Failed => false,
                     };
                     if !ends || !replay.serves_files_of(id) {
                         continue;

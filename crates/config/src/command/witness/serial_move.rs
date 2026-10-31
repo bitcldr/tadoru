@@ -343,25 +343,6 @@ impl ConfigManager {
         tracing::info!(zone = %id, %command, revision, "the head of a zone whose move waited for a settled result comes back from the replay of the generation that runs");
     }
 
-    /// Wake the move of zone `id` that waits for a thaw, once the thaw of the zone landed in its
-    /// journal (R-W8A-007). The publish of the thaw keeps the zone stopped, and the queue moves it
-    /// at its next turn, from the zone as the thaw left it.
-    pub(in crate::command) fn wake_thawed_move(&self, id: &zone::ZoneId) {
-        if let Some(wait) = self
-            .witness_lock()
-            .as_mut()
-            .and_then(|held| held.waits.get_mut(id))
-            .filter(|wait| wait.kind == WaitKind::Frozen)
-        {
-            wait.kind = WaitKind::Move;
-            wait.reason = Arc::from(format!(
-                "{STOP_WAITS}: zone {id} is thawed, and its serial moves past the serial that it \
-                 served before the zone serves"
-            ));
-            tracing::info!(zone = %id, "the move of the serial of a zone wakes: the zone is thawed");
-        }
-    }
-
     /// Whether the result that zone `id` owes is one that a try of this process can settle, as
     /// a change of records of this process is. A row that a start left, a command that the start
     /// could not tell and a row that does not read wait for a start.
