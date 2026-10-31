@@ -4,11 +4,11 @@
 // file gives keys of common.json and no English, except the words of the
 // server. The server gives `frozen_since` in seconds since the Unix epoch, and
 // `now` is in milliseconds.
-import type { Problem } from "../api/problem.ts"
-import type { RecordLine, ZoneRow } from "../api/zones.ts"
-import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../hours.ts"
-import type { Phrase } from "../phrase.ts"
-import { canWrite, type Role } from "../session/store.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { RecordLine, ZoneRow } from "../../lib/api/zones.ts"
+import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from "../../lib/hours.ts"
+import type { Phrase } from "../../lib/phrase.ts"
+import { canWrite, type Role } from "../../lib/session/store.ts"
 
 // The word of a state. A state that the console does not know gets the key
 // `zones.stateWord.other`, with the word of the server. A `null` color is

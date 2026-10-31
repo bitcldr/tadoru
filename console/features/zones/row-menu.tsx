@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import type { RowMenu } from "@/lib/zones/view"
+import type { RowMenu } from "@/features/zones/view"
 
 type RowMenuProps = {
   menu: Exclude<RowMenu, "none">

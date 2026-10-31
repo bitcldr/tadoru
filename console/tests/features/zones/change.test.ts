@@ -4,7 +4,7 @@ import { test } from "node:test"
 import type { Problem } from "../../../lib/api/problem.ts"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
-import { pageStep, questionKeys, replaceDialogCloses, stampZone } from "../../../lib/zones/change.ts"
+import { pageStep, questionKeys, replaceDialogCloses, stampZone } from "../../../features/zones/change.ts"
 
 const NAME = "home.arpa"
 

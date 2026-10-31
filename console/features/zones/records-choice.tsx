@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 import { FieldLegend, FieldSet } from "@/components/ui/field"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import type { RecordsSource } from "@/lib/zones/add"
+import type { RecordsSource } from "@/features/zones/add"
 
 const CHOICES: { value: RecordsSource; label: string }[] = [
   { value: "defaults", label: "zones.fromDefaults" },

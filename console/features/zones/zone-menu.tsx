@@ -5,8 +5,8 @@ import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import type { Question } from "@/lib/zones/change"
-import type { ZoneMenuItem } from "@/lib/zones/view"
+import type { Question } from "@/features/zones/change"
+import type { ZoneMenuItem } from "@/features/zones/view"
 
 type ZoneMenuProps = {
   items: ZoneMenuItem[]

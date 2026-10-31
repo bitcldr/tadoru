@@ -12,7 +12,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { textOf } from "@/lib/phrase"
 import type { Choice, FormErrors, RecordForm } from "@/features/zones/record-forms"
 import { nameHint } from "@/features/zones/records-draft"
-import { withoutFinalDot } from "@/lib/zones/view"
+import { withoutFinalDot } from "@/features/zones/view"
 
 // The form of one record type, such as `FormOf<"A" | "AAAA">`.
 export type FormOf<T extends RecordForm["type"]> = Extract<RecordForm, { type: T }>

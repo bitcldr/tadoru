@@ -2,11 +2,11 @@
 // the step after an outcome, and the read that keeps the tag. The design is in
 // docs/06-serve/01-zones.md, under "Turn off, freeze, thaw". The component
 // calls `t`, so this file gives keys of common.json.
-import type { Result } from "../api/client.ts"
-import type { Problem } from "../api/problem.ts"
-import type { ZoneRow } from "../api/zones.ts"
-import type { Notice } from "../feedback/toast.ts"
-import type { SentOutcome } from "../drafts/save.ts"
+import type { Result } from "../../lib/api/client.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { ZoneRow } from "../../lib/api/zones.ts"
+import type { Notice } from "../../lib/feedback/toast.ts"
+import type { SentOutcome } from "../../lib/drafts/save.ts"
 import { type ZoneAction, zoneOutcome } from "./outcome.ts"
 
 // The zone with the time of its read and the tag of its revision. A change

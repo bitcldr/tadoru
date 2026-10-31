@@ -313,7 +313,7 @@ goes under the zone instead, with the note of `nameHint`.
 
 Certificate data takes hex, or a certificate in PEM form, or a public key in PEM form. The PEM text
 never leaves the browser. Only the data that the console makes from it goes in the line.
-`lib/zones/certificate.ts` makes the data:
+`features/zones/certificate.ts` makes the data:
 
 1. `pemBlocks(text)` finds each block between `-----BEGIN` and `-----END`, and reads its base64
    into DER bytes.
@@ -511,7 +511,7 @@ fields". Each task adds its words to the table above.
       with their tests. Add the fields and the text to the dialog in
       `features/zones/record-dialog.tsx` and `features/zones/record-fields.tsx`: the switch,
       the line of the record, and the read back of an edit. Add the words and extend
-      `tests/lib/zones/words.test.ts` to this table. Update the dialog in `01-zones.md` and
+      `tests/features/zones/words.test.ts` to this table. Update the dialog in `01-zones.md` and
       `manual/zones.md`. About 700 lines, in three commits: the design, the lib, the dialog.
 - [x] Add `quoted` and `stringBytes` to `features/zones/record-text.ts`, and the forms of TXT and
       HINFO, with the rows of strings, the error of a long string and
@@ -527,7 +527,7 @@ fields". Each task adds its words to the table above.
       tests. Update `manual/zones.md`. About 350 lines.
 - [x] Add the form of TLSA with data in hex, and its length checks, with their tests. Update
       `manual/zones.md`. About 250 lines.
-- [ ] Write `lib/zones/certificate.ts` (`pemBlocks`, `spkiOf`, `associationData`) with a test
+- [ ] Write `features/zones/certificate.ts` (`pemBlocks`, `spkiOf`, `associationData`) with a test
       certificate and the hashes that `openssl` gives for it, and a test with no Web Crypto. Add
       the PEM path to the TLSA field. Update `manual/zones.md`. About 350 lines.
 - [ ] Add the forms of SVCB and HTTPS: Priority, Target, and Parameters with `mandatory`, `alpn`,
@@ -569,13 +569,13 @@ fields". Each task adds its words to the table above.
   - SVCB and HTTPS: the parameters write in the order of their keys, a key twice has an error, a
     service needs the keys that `mandatory` names, `no-default-alpn` needs `alpn`, and an alias
     with a parameter has the note and no error. Each `dohpath` rule.
-- `tests/lib/zones/certificate.test.ts`: a test certificate in PEM form gives the hex of Full, and
+- `tests/features/zones/certificate.test.ts`: a test certificate in PEM form gives the hex of Full, and
   the SHA-256 and the SHA-512 of the certificate and of its SPKI, each equal to the value that
   `openssl` gives. A certificate with no version field gives its SPKI. A public key in PEM form
   with the selector 1 works, and with 0 gives `pemKey`. Two certificates give `pemMany`, a private
   key gives `pemPrivate`, and broken base64 or DER gives `pemBad`. With no `digest`, Full works and
   a hash gives `noHash`.
-- `tests/lib/zones/words.test.ts`: holds `common.json` to the table of this file, and finds no key
+- `tests/features/zones/words.test.ts`: holds `common.json` to the table of this file, and finds no key
   in two tables.
 - By hand, against a scratch Tadoru: add a record of each type through the fields, and save. Edit
   each one, and see that an edit with no change adds nothing to the draft. Edit a record that the

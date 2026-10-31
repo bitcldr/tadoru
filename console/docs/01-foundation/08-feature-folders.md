@@ -672,7 +672,7 @@ estimated changed lines as git counts them, tests and docs included.
 - [x] Move the parts of the zones into `features/zones/`. (about 180)
 - [x] Move the rules of the records of a zone and `use-records-save` into `features/zones/`.
       (about 190)
-- [ ] Move the rest of the zones into `features/zones/`: the rules of the list and of a zone, and
+- [x] Move the rest of the zones into `features/zones/`: the rules of the list and of a zone, and
       the three hooks. The test of the rule now makes sure that `FEATURES` and the folders of
       `features/` are the same, and the two scans of `FOLDERS` lose the filter of a missing
       `features/`. (about 330)

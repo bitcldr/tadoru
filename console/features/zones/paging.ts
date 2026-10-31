@@ -1,9 +1,9 @@
 // The rule of the pages of the records of a zone, as pure functions. The
 // design is in docs/06-serve/01-zones.md.
-import type { Result } from "../api/client.ts"
-import type { Problem } from "../api/problem.ts"
-import type { RecordLine, RecordsCursor, RecordsPage } from "../api/zones.ts"
-import type { Phrase } from "../phrase.ts"
+import type { Result } from "../../lib/api/client.ts"
+import type { Problem } from "../../lib/api/problem.ts"
+import type { RecordLine, RecordsCursor, RecordsPage } from "../../lib/api/zones.ts"
+import type { Phrase } from "../../lib/phrase.ts"
 
 export type PageStep =
   | { kind: "loaded"; records: RecordLine[]; next: RecordsCursor | null }

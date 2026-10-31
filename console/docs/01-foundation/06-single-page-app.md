@@ -294,21 +294,21 @@ It moves from the `onNavigate` of the Next.js `Link` to `useBlocker` of the rout
 - A move that code starts after an action, with nothing left to save, passes
   `ignoreBlocker: true`. The audit of the moves of today:
 
-  | Place                                      | Move                                    | After the move                         |
-  | ------------------------------------------ | --------------------------------------- | -------------------------------------- |
-  | `features/zones/use-records-save.ts:56`    | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
-  | `hooks/use-zone-change.ts:110` and `:142`  | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
-  | `hooks/use-zone-change.ts:139`             | "Show in History" of a toast            | With a changed draft, the blocker asks |
-  | `features/settings/form.tsx:68`            | `leave(() => router.push(historyHref))` | No `leave`: the blocker asks once      |
-  | `features/blocklists/page.tsx:261`         | The same                                | No `leave`: the blocker asks once      |
-  | `features/rules/page.tsx:197`              | The same                                | No `leave`: the blocker asks once      |
-  | `hooks/use-remove-zone.ts:26`              | "Show in History" of a toast            | Blocker asks, no draft on the list     |
-  | `features/cache/page.tsx:75` and `:79`     | A name to look up                       | Blocker asks, no draft on the page     |
-  | `features/query-log/filters.tsx:91`        | A device filter                         | Blocker asks, no draft on the page     |
-  | `useOpenTab` of `hooks/use-address-tab.ts` | Another tab, a view key                 | Does not ask: a view key               |
-  | `features/session/setup-page.tsx:65`       | To the login page                       | No blocker: no dashboard frame         |
-  | The frame, after a 401 or a log out        | To the login page                       | `ignoreBlocker: true`                  |
-  | The login page, after a login              | To `next`                               | `ignoreBlocker: true`                  |
+  | Place                                              | Move                                    | After the move                         |
+  | -------------------------------------------------- | --------------------------------------- | -------------------------------------- |
+  | `features/zones/use-records-save.ts:56`            | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
+  | `features/zones/use-zone-change.ts:110` and `:142` | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
+  | `features/zones/use-zone-change.ts:139`            | "Show in History" of a toast            | With a changed draft, the blocker asks |
+  | `features/settings/form.tsx:68`                    | `leave(() => router.push(historyHref))` | No `leave`: the blocker asks once      |
+  | `features/blocklists/page.tsx:261`                 | The same                                | No `leave`: the blocker asks once      |
+  | `features/rules/page.tsx:197`                      | The same                                | No `leave`: the blocker asks once      |
+  | `features/zones/use-remove-zone.ts:26`             | "Show in History" of a toast            | Blocker asks, no draft on the list     |
+  | `features/cache/page.tsx:75` and `:79`             | A name to look up                       | Blocker asks, no draft on the page     |
+  | `features/query-log/filters.tsx:91`                | A device filter                         | Blocker asks, no draft on the page     |
+  | `useOpenTab` of `hooks/use-address-tab.ts`         | Another tab, a view key                 | Does not ask: a view key               |
+  | `features/session/setup-page.tsx:65`               | To the login page                       | No blocker: no dashboard frame         |
+  | The frame, after a 401 or a log out                | To the login page                       | `ignoreBlocker: true`                  |
+  | The login page, after a login                      | To `next`                               | `ignoreBlocker: true`                  |
 
   With the blocker, `leave` and a push of the router ask twice. So the three toasts of "Show in
   History" drop `leave`, and the blocker asks once. `guardLink` goes, because every link now goes

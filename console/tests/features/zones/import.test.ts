@@ -11,7 +11,7 @@ import {
   withFile,
   withId,
   withName,
-} from "../../../lib/zones/add.ts"
+} from "../../../features/zones/add.ts"
 import {
   fileSize,
   fileTooLarge,
@@ -20,7 +20,7 @@ import {
   importProblem,
   nameFromFile,
   zoneText,
-} from "../../../lib/zones/import.ts"
+} from "../../../features/zones/import.ts"
 
 test("fileTooLarge stops at 16 MiB and one byte over it", () => {
   assert.equal(IMPORT_LIMIT, 16_777_216)

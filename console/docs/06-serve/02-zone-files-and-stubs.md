@@ -171,7 +171,7 @@ the body holds only the fields that show.
 - The default is Primary with "Start with an SOA and an NS record". So the dialog opens as it does
   today.
 
-`AddDraft` of `lib/zones/add.ts` gets `kind`, `records`, `source`, `primaries` and `servers`. The
+`AddDraft` of `features/zones/add.ts` gets `kind`, `records`, `source`, `primaries` and `servers`. The
 component keeps the chosen `File` apart from the draft, because a `File` is not text that a test can
 compare. `addBody(draft)` gives the body of `POST /api/zones` for a primary with defaults and for a
 stub. The body of a primary stays as it is today, with no `kind`, so the request of today does not
@@ -181,7 +181,7 @@ id, name, text }`, which is the body that the key compares.
 ### A stub that learns its servers
 
 - Primaries: a text area, one address on each line. Help text: "One address on each line, such as
-  192.168.1.2 or 192.168.1.2:5353. One to eight." `lines` of `lib/zones/add.ts` gives the list.
+  192.168.1.2 or 192.168.1.2:5353. One to eight." `lines` of `features/zones/add.ts` gives the list.
 - The body is `{ id, name, kind: "stub", primaries }`. The server tests each address and the count.
 
 ### A stub with servers that you list
@@ -201,7 +201,7 @@ id, name, text }`, which is the body that the key compares.
   addresses are a text area, one address on each line. The row starts with one server.
 - "Add a server" adds a row. At eight rows, the button goes. Each row has a remove button with the
   label "Remove server 2". With one row left, the button goes.
-- `insideZone(name, apex)` in `lib/zones/view.ts` gives true for the apex and for a name below it.
+- `insideZone(name, apex)` in `features/zones/view.ts` gives true for the apex and for a name below it.
   The final dot of each name goes first. `needsAddresses` keeps its own rule of an empty name
   server, and calls `insideZone` for the rest.
 - `serversBody(rows, apex)` drops each row with an empty name, and the addresses of a server outside
@@ -247,7 +247,7 @@ id, name, text }`, which is the body that the key compares.
 - The dialog has no text area to paste into. A text area of a large zone is slow in the browser. It
   can also change the tabs and the line ends of the file.
 - Before it reads the file, the dialog tests its size with `File.size`. `fileTooLarge(size)` in
-  `lib/zones/import.ts` gives true over `IMPORT_LIMIT` (16 MiB, 16,777,216 bytes). Then the field
+  `features/zones/import.ts` gives true over `IMPORT_LIMIT` (16 MiB, 16,777,216 bytes). Then the field
   says "home.arpa.zone is 20.3 MiB. The server takes a zone file of 16 MiB at most." The dialog
   sends nothing.
 - The dialog reads the file with `File.arrayBuffer()` at the click of "Add zone". `zoneText(file)`
@@ -293,7 +293,7 @@ the whole body, so a change of kind, of a field or of the file gives a new key.
 | `unknown`                            | The line `zones.addUnknown`. The same click sends the same key |
 | `saved`                              | The toast "Zone home.arpa added", and the list reads again     |
 
-- `importProblem(problem, fileName)` in `lib/zones/import.ts` gives the line of a refusal of an
+- `importProblem(problem, fileName)` in `features/zones/import.ts` gives the line of a refusal of an
   import. For `invalid-import`, it is the name of the file, a colon, and the `detail` of the server.
   Every other problem keeps its own words. The console does not parse the line number out of
   `detail`. The file name in front is data that the console joins to the line of the server. It is
@@ -349,12 +349,12 @@ the whole body, so a change of kind, of a field or of the file gives a new key.
   five minutes after that change, the server refuses the replace with a 422, and its words say to
   wait. The dialog shows those words.
 
-`ZoneAction` gets `replace`, and `hooks/use-zone-change.ts` keeps one pending key for the replace of
-each zone. In `lib/zones/outcome.ts`, `refused()` gives `form` for `replace`, as it does for an add
+`ZoneAction` gets `replace`, and `features/zones/use-zone-change.ts` keeps one pending key for the replace of
+each zone. In `features/zones/outcome.ts`, `refused()` gives `form` for `replace`, as it does for an add
 and a thaw. `failed()` gives "Thaw the zone first." for a 409 `zone-frozen` of a `replace`, as it
 does for a turn and a removal.
 
-The `dialog` step of `PageStep` in `lib/zones/change.ts` becomes this:
+The `dialog` step of `PageStep` in `features/zones/change.ts` becomes this:
 
 ```ts
 // The words of the server in the Thaw or the Replace dialog, or a line of the
@@ -389,7 +389,7 @@ and the user decides whether to send the file again. The lines `zones.replaceSta
 `zones.replaceUnknown` take the focus, as the words of the server do.
 
 The import changes the records, and so the records table starts again from its first page. The
-paging of `lib/zones/paging.ts` already does that after the read again.
+paging of `features/zones/paging.ts` already does that after the read again.
 
 ### Words on the screen
 
@@ -436,7 +436,7 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 
 - [x] Add the Kind bar and a stub that learns its servers to the Add dialog: Source and Primaries.
       Extend `AddDraft` and `addBody`, and add the aliases `NewStubServer` and `NewZoneKind`, with
-      their tests. Add the words, and extend `tests/lib/zones/words.test.ts` to this table. Update
+      their tests. Add the words, and extend `tests/features/zones/words.test.ts` to this table. Update
       `manual/zones.md`.
 - [x] Turn Source into the choice of two sources: task 1 shows it as text, with one source.
       Add the rows of the servers of a static stub. Write `insideZone`, `oneLabel`, `serversBody`
@@ -444,14 +444,14 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 - [x] Write the `text` option of `request`, and `importZone` and `replaceRecords` in
       `lib/api/zones.ts`, with their tests.
 - [x] Add "From a zone file" to the Add dialog, with the shared field
-      `features/zones/zone-file-field.tsx` and `lib/zones/import.ts` (`fileTooLarge`, `zoneText`,
+      `features/zones/zone-file-field.tsx` and `features/zones/import.ts` (`fileTooLarge`, `zoneText`,
       `nameFromFile`, `fileSize`, `importProblem`), with their tests. Update `manual/zones.md`.
 - [x] Prepare the page of one zone for the replace: the new `dialog` step of `PageStep`, `replace`
       in `outcome.ts` and in `pageStep`, and `replace` and `updatesOnServer` in `zoneMenu`. Adjust
-      `features/zones/thaw-dialog.tsx` and `hooks/use-zone-change.ts` to the new step, with their
+      `features/zones/thaw-dialog.tsx` and `features/zones/use-zone-change.ts` to the new step, with their
       tests.
 - [x] Add "Replace records from a file" to the page of one zone:
-      `features/zones/replace-dialog.tsx` and the replace path of `hooks/use-zone-change.ts`.
+      `features/zones/replace-dialog.tsx` and the replace path of `features/zones/use-zone-change.ts`.
       Update `manual/zones.md`.
 - [x] Check the three forms of an add and the replace in Chrome against a scratch Tadoru. Read
       `manual/zones.md` whole against the screens, and write what the check found under Testing.
@@ -464,29 +464,29 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
   in the query. It sends a key and no `If-Match`. `replaceRecords` sends no query, and the tag in
   `If-Match`. Both send the forgery token and the text. A 409, a 413 and a 422 give the problem of
   the server.
-- `tests/lib/zones/view.test.ts`: `insideZone` of the apex, of `dc1.corp.example`, of
+- `tests/features/zones/view.test.ts`: `insideZone` of the apex, of `dc1.corp.example`, of
   `mycorp.example` and of names with and without a final dot. `needsAddresses` keeps its tests.
   `oneLabel` of `dc1` gives `dc1.corp.example`. `oneLabel` of `dc1.`, of `dc1.corp.example` and of
   `dc1` with an empty Name gives `null`. `zoneMenu` gives `replace` for a static primary, also one
   that is off, and for each writing role. It gives `updatesOnServer` for a dynamic zone. It gives
   neither for a frozen zone, a stub and a `viewer`.
-- `tests/lib/zones/add.test.ts`: the body of each kind. A stub has `kind`, and no `name_server` and
+- `tests/features/zones/add.test.ts`: the body of each kind. A stub has `kind`, and no `name_server` and
   no `addresses`. A learned stub has `primaries` alone, and a static stub has `servers` alone. A
   primary has no `kind`, as today. The fields that a choice hides stay out of the body.
   `serversBody` drops an empty row, and the addresses of a server outside the zone. It keeps the
   addresses of a server inside the zone. `missingAddress` gives the row of a server inside the zone
   with no address, also beside a reachable server. It gives `null` where each such server has one,
   for a blank row and for a row of spaces. A change of kind gives a new key.
-- `tests/lib/zones/import.test.ts`: `fileTooLarge` at 16 MiB and one byte over it. `zoneText` of
+- `tests/features/zones/import.test.ts`: `fileTooLarge` at 16 MiB and one byte over it. `zoneText` of
   UTF-8 text, of text with a byte order mark, and of bytes that are not UTF-8. `nameFromFile` of
   `home.arpa.zone`, of `db.home` and of `.zone`. `fileSize` in KiB, in MiB and rounded up over the
   limit.
   `importProblem` of an `invalid-import`, and of a 408 that keeps its words.
-- `tests/lib/zones/change.test.ts`: `pageStep("replace")` of each row of the table of a replace.
+- `tests/features/zones/change.test.ts`: `pageStep("replace")` of each row of the table of a replace.
   `pageStep("thaw")` keeps its results, with `line` in place of `unknown`.
-- `tests/lib/zones/outcome.test.ts`: a 422 of a `replace` gives `form`, and a 409 `zone-frozen` of a
+- `tests/features/zones/outcome.test.ts`: a 422 of a `replace` gives `form`, and a 409 `zone-frozen` of a
   `replace` gives "Thaw the zone first.".
-- `tests/lib/zones/words.test.ts`: holds `common.json` to the tables of `01-zones.md` and of this
+- `tests/features/zones/words.test.ts`: holds `common.json` to the tables of `01-zones.md` and of this
   file. No key is in both tables.
 - By hand, against a scratch Tadoru of contract 2:
   - Add a learned stub with two primaries. Add a static stub with one server inside the zone and one

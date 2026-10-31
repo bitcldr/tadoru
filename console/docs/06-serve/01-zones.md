@@ -100,7 +100,7 @@ routes now. `02-zone-files-and-stubs.md` designs them.
 
 ### The list
 
-- `zoneRows(zones, now, lang)` in `lib/zones/view.ts` gives the rows, sorted by name whatever its
+- `zoneRows(zones, now, lang)` in `features/zones/view.ts` gives the rows, sorted by name whatever its
   case. The server sorts by id, and the user looks for a name. `lang` is the language of i18next,
   for the time of a freeze. Each text is a `Phrase`.
 - The name is a link to the page of the zone, in the mono font, without its final dot. The menu
@@ -139,7 +139,7 @@ the rollback wraps it, and keeps its behavior and its tests.
 
 `settled` gives `failed` for a 409 or a 404 that it does not know. `zoneOutcome(action, outcome,
 name)`
-in `lib/zones/outcome.ts` then gives what the page shows. `name` is the name of the zone, for the
+in `features/zones/outcome.ts` then gives what the page shows. `name` is the name of the zone, for the
 toasts:
 
 | Action                     | Answer                                 | What the page shows                                                                               |
@@ -171,7 +171,7 @@ same action of the same zone sends the same key, and the server answers with the
 
 ### Add a zone
 
-The code is in `lib/zones/add.ts`: `withName` and `withId` keep Id in step with Name, `addBody`
+The code is in `features/zones/add.ts`: `withName` and `withId` keep Id in step with Name, `addBody`
 builds the body, and `sentFor`, `startPending` and `keepPending` keep the key. `startPending` sets
 the pending change before the send, so a second click during the first try sends the same key. The
 dialog shows no toast of its own: a failure of the server, `zone-exists` excepted, shows above the
@@ -200,8 +200,8 @@ fields, and a refusal moves the focus to Id or to those lines.
 
 ### Remove a zone
 
-The code is in `lib/zones/remove.ts` (`afterZoneRead`), `hooks/use-remove-zone.ts` and, for who sees
-the menu, `rowMenu` of `lib/zones/view.ts`, which builds on `canChangeZone`. A frozen primary row
+The code is in `features/zones/remove.ts` (`afterZoneRead`), `features/zones/use-remove-zone.ts` and, for who sees
+the menu, `rowMenu` of `features/zones/view.ts`, which builds on `canChangeZone`. A frozen primary row
 shows "Thaw the zone first." as a disabled menu item.
 
 - "Remove zone" is in the menu of a primary row, and in the menu of the page of the zone. A stub
@@ -241,7 +241,7 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 
 - The header line: the kind, the state of the list, the serial, and the count of records. A stub
   has its own header, such as "Stub, learned from its primaries.", with no state and no serial.
-- `splitRecord(line, apex)` in `lib/zones/view.ts` gives `{ owner, ttl, type, data }`. The first
+- `splitRecord(line, apex)` in `features/zones/view.ts` gives `{ owner, ttl, type, data }`. The first
   four fields are the owner, the TTL, the class and the type. The data is the rest of the line
   after the type, as the server wrote it, with its quotes and its spaces. A line with fewer than
   five fields shows whole in the Data column.
@@ -257,7 +257,7 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 
 ### The pages of the records
 
-`lib/zones/paging.ts` holds the rule of the pages, as pure functions:
+`features/zones/paging.ts` holds the rule of the pages, as pure functions:
 
 - `firstPage()` asks with no `from` and no `version`.
 - `nextPage(page)` asks with `from` of `page.next` and `version` of `page.version`. Where `next`
@@ -289,8 +289,8 @@ The menu of the page holds "Turn off" or "Turn on", "Freeze" or "Thaw", and "Rem
   you changed the records and not the serial, turn this on." It sends `thawZone`. The toast says
   "Zone home.arpa thawed as revision 44".
 
-The code is `zoneMenu(zone, role)` in `lib/zones/view.ts`, `lib/zones/change.ts` (`stampZone`,
-`questionKeys`, `pageStep`), `hooks/use-zone-change.ts`, `features/zones/zone-menu.tsx` and
+The code is `zoneMenu(zone, role)` in `features/zones/view.ts`, `features/zones/change.ts` (`stampZone`,
+`questionKeys`, `pageStep`), `features/zones/use-zone-change.ts`, `features/zones/zone-menu.tsx` and
 `features/zones/thaw-dialog.tsx`.
 
 - The read of the page keeps `etag`, with `stampZone`. "Turn off", "Turn on" and "Remove zone" send
@@ -644,9 +644,9 @@ the zone.
       with its tests. Add `sendKeyed` under `sendGuarded`, with its tests, and keep the tests of the
       forms and the rollback. Name it in `04-server/01-forms.md` and in a note under ADR-023.
 - [x] Write `zoneRows`, `zoneState`, `idFromName`, `needsAddresses`, `splitRecord` and
-      `canChangeZone(row, role)` in `lib/zones/view.ts`, with their tests.
-- [x] Write `zoneOutcome` and `fieldOfZoneProblem` in `lib/zones/outcome.ts`, and
-      `lib/zones/paging.ts`, with their tests.
+      `canChangeZone(row, role)` in `features/zones/view.ts`, with their tests.
+- [x] Write `zoneOutcome` and `fieldOfZoneProblem` in `features/zones/outcome.ts`, and
+      `features/zones/paging.ts`, with their tests.
 - [x] Add the Serve group, Zones and the parent page rule to `lib/navigation.ts`, and Zones to the
       table of the page map. Build the Zones page with the list and the loading, empty and error
       states. Write the words test and `manual/zones.md`, and add the page to `manual/README.md`.
@@ -663,7 +663,7 @@ the zone.
       `Problem`, with their tests.
 - [x] Write the draft, the outcome and the key rule of a change of records in
       `features/zones/records-draft.ts` and `records-outcome.ts`, and `canChangeRecords`,
-      `turnOnToEdit` and `recordMenu` in `lib/zones/view.ts`, with their tests.
+      `turnOnToEdit` and `recordMenu` in `features/zones/view.ts`, with their tests.
 - [x] Add the menu of a record, the marks of a change, "New records" and the dialog of "Add
       record" and "Edit" to the page of one zone, with the words test.
 - [x] Add the save bar, the leave guard and the review, and show each answer of the route.
@@ -681,7 +681,7 @@ the zone.
   give the problem of the server.
 - `tests/lib/drafts/save.test.ts`: the `saved` outcome of `sendKeyed` carries the answer, and a
   change with no `etag` sends no `If-Match`. The tests of the forms and the rollback still pass.
-- `tests/lib/zones/view.test.ts`: `zoneState` of a stub, of each `serving`, of each `state`, of an
+- `tests/features/zones/view.test.ts`: `zoneState` of a stub, of each `serving`, of each `state`, of an
   unknown word, and of a zone that is off and frozen. A freeze of 23 hours has no line, and one of
   25 hours has the line of a forgotten freeze. The sort by name. `idFromName` of `home.arpa`, of
   `home.arpa.` and of a name with capitals. `idFromName` of a name with characters that an id
@@ -691,23 +691,23 @@ the zone.
   `splitRecord` of an SOA line, of a TXT line with quotes and spaces, and of a generic line of RFC
   3597 (`\# 4 0a000001`). `splitRecord` of a line of the class `CH`, and of a line with fewer than
   five fields. `canChangeZone` of each role, of a stub and of a frozen zone.
-- `tests/lib/zones/outcome.test.ts`: each row of the table of outcomes, and `fieldOfZoneProblem`
+- `tests/features/zones/outcome.test.ts`: each row of the table of outcomes, and `fieldOfZoneProblem`
   of `zone-exists`, and of an `invalid-zone` and a `new-zone`, which show above the fields.
-- `tests/lib/zones/add.test.ts`: Id follows the name until the user edits it. An empty name server
+- `tests/features/zones/add.test.ts`: Id follows the name until the user edits it. An empty name server
   and
   an empty list are left out of the body. A name server outside the zone drops the addresses. The
   same body of the same zone and action keeps its key, and a different one does not.
   A second `sentFor` during flight gives the same key. A known outcome drops the key.
-- `tests/lib/zones/remove.test.ts`: `afterZoneRead` with a tag, with a 404, with another failure and
+- `tests/features/zones/remove.test.ts`: `afterZoneRead` with a tag, with a 404, with another failure and
   with no tag. `rowMenu` is in `view.test.ts`: each role, a stub and a frozen zone.
-- `tests/lib/zones/change.test.ts`: `stampZone` keeps the tag. `questionKeys` of each question.
+- `tests/features/zones/change.test.ts`: `stampZone` keeps the tag. `questionKeys` of each question.
   `pageStep` of `gone` (back to the list), of the 409 of another change, of a stale tag and of a
   frozen zone, which reads again. `pageStep` of a 422 and of an unknown outcome, in a thaw and in
   the other actions. `zoneMenu` is in
   `view.test.ts`: each role, a stub, a frozen zone and `enabled`.
-- `tests/lib/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
+- `tests/features/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
-- `tests/lib/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no
+- `tests/features/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no
   count. The file name of the download. The link target of `zoneHref`.
   `zoneGone` of a 404, a 400 and another status. `loadMoreCount` is in `paging.test.ts`.
 - `tests/features/session/next-path.test.ts`: the login returns to a child page such as
@@ -715,7 +715,7 @@ the zone.
 - `tests/lib/navigation.test.ts`: `findPage("/zones/home-arpa/")` gives Serve and Zones.
   `oldZoneAddress` gives the id of an old address, and `null` for `/zones/zone/` with no `?id=`.
   `findPage("/account/")` stays `null`, and `/` matches itself alone.
-- `tests/lib/zones/words.test.ts`: holds `common.json` to the table above.
+- `tests/features/zones/words.test.ts`: holds `common.json` to the table above.
 - By hand: add a zone with and without a name server, add one with an id in use, remove one, and
   remove a frozen one. Turn a zone off and on, freeze it, edit its file on the server, and thaw it
   with and without "Move the serial forward". Load a zone of more than 1000 records, and change it

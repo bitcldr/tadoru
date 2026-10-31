@@ -125,7 +125,7 @@ build:
 
 Task 1 moves every import of `lib/api/schema.d.ts` to `lib/api/gen/types.gen.ts`. Outside
 `lib/api/`, these files import it now: `features/history/preview.ts`, `features/history/changes.ts`,
-`lib/zones/stub.ts` and `tests/lib/zones/stub.test.ts`. They import it through `lib/api/` after the
+`features/zones/stub.ts` and `tests/features/zones/stub.test.ts`. They import it through `lib/api/` after the
 task, so the scan of imports of `lib/api/gen/` passes. That scan came in task 1, in
 `tests/lib/api/gen.test.ts`, and not in task 14 as planned. `tests/features/blocklists/sources.test.ts` and
 `tests/lib/drafts/rules.test.ts` read the schemas of the fixture, not `schema.d.ts`, so they need

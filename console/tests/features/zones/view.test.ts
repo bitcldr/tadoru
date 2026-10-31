@@ -19,7 +19,7 @@ import {
   splitRecord,
   zoneRows,
   zoneState,
-} from "../../../lib/zones/view.ts"
+} from "../../../features/zones/view.ts"
 
 const NOW = Date.UTC(2026, 9, 21, 12, 0, 0)
 const NOW_S = NOW / 1000

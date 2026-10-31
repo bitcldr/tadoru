@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { StubRow } from "../../../lib/api/zones.ts"
-import { anameLines, stubPanel, timerSpan } from "../../../lib/zones/stub.ts"
+import { anameLines, stubPanel, timerSpan } from "../../../features/zones/stub.ts"
 import { english, withZone } from "../../helpers.ts"
 
 function stub(parts: Record<string, unknown>): StubRow {
