@@ -323,6 +323,18 @@ thread_local! {
     pub(crate) static VANISH_STORE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
+/// A hook that a test runs with the revision that a pointer is about to name.
+#[cfg(test)]
+pub(crate) type PointerHook = Box<dyn FnMut(u64)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Run by an activate of this thread right before the rename of the pointer, with the revision
+    /// that it points at, so a test reads what is on the disk before the flip.
+    pub(crate) static BEFORE_POINTER: std::cell::RefCell<Option<PointerHook>> =
+        std::cell::RefCell::new(None);
+}
+
 /// A listing hook of this thread, set while this lives and cleared when it drops, a panic included,
 /// so a test that fails cannot leave the hook to the next test of the thread.
 #[cfg(test)]
@@ -740,6 +752,12 @@ impl Generations {
         self.check(&staged.generation)?;
 
         let revision = staged.generation.revision;
+        #[cfg(test)]
+        BEFORE_POINTER.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(revision);
+            }
+        });
         atomic::write(
             &self.root.join(POINTER),
             &format!("{revision}\n"),

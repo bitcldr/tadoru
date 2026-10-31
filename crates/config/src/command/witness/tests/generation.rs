@@ -1,4 +1,5 @@
 //! The serve gate of a generation (task 9 of `01-serial-witness.md`).
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
 
@@ -184,5 +185,367 @@ fn an_edit_past_the_bound_is_refused_with_a_serial_to_write() {
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
         Some((1, 1 << 31))
+    );
+}
+
+/// The revision that the pointer of `dir` names, as its file holds it.
+fn pointer_of(dir: &tempfile::TempDir) -> String {
+    std::fs::read_to_string(
+        state_root(dir)
+            .join(crate::generation::DIRECTORY)
+            .join("current"),
+    )
+    .unwrap()
+}
+
+/// Submit `payload` as command `name` at `now`, with the process crashing at `at`, and drop the
+/// manager as a crash leaves it.
+fn crashed_at(
+    manager: ConfigManager,
+    at: crate::command::CrashBefore,
+    name: &str,
+    payload: Payload,
+) {
+    crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(at)));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        manager.submit(crate::command::tests::command(name, payload), NOW + 10)
+    }));
+    crate::command::CRASH_BEFORE.with(|crash| crash.set(None));
+    assert!(crashed.is_err(), "the crash came at {at:?}");
+    drop(manager);
+}
+
+/// The row of a generation is on the disk before its pointer moves: a hook right before the
+/// rename of the pointer reads the new row and the old pointer (W9-006).
+#[test]
+fn the_row_of_a_generation_is_on_the_disk_before_its_pointer_moves() {
+    let (dir, manager, _live) = running(1);
+    let before = pointer_of(&dir);
+    let state = state_root(&dir);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let hold = std::rc::Rc::clone(&seen);
+    crate::generation::BEFORE_POINTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            let (store, _) = SerialWitness::open(&state).unwrap();
+            let serial = row(&store.read_all().unwrap(), "lab.test").map(|row| row.serial);
+            let pointer =
+                std::fs::read_to_string(state.join(crate::generation::DIRECTORY).join("current"))
+                    .unwrap();
+            *hold.borrow_mut() = Some((serial, pointer));
+        }));
+    });
+    generation(
+        &manager,
+        "edit",
+        replaced(records_at("lab.test", 5, 9)),
+        NOW + 10,
+    );
+    crate::generation::BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    assert_eq!(seen.borrow().clone(), Some((Some(5), before.clone())));
+    assert_ne!(pointer_of(&dir), before, "the pointer moved after the hook");
+}
+
+/// A write of the rows that fails before its commit refuses the generation: the command fails,
+/// the pointer stays, the zone serves what it served and its row stays. The control: the same
+/// change with no failure lands.
+#[cfg(debug_assertions)]
+#[test]
+fn a_failed_write_of_the_rows_refuses_the_generation() {
+    let (dir, manager, live) = running(1);
+    let before = (pointer_of(&dir), manager_rows(&manager));
+    manager
+        .witness_lock()
+        .as_ref()
+        .unwrap()
+        .store
+        .fail_next_write();
+    let refused = manager.submit(
+        crate::command::tests::command("edit", replaced(records_at("lab.test", 5, 9))),
+        NOW + 10,
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    let recorded = manager
+        .control
+        .get(&crate::command::tests::id("edit"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded.state, tadoru_core::CommandState::Failed);
+    assert_eq!((pointer_of(&dir), manager_rows(&manager)), before);
+    assert_eq!(served(&live, "lab-test").0, 1);
+    generation(
+        &manager,
+        "again",
+        replaced(records_at("lab.test", 5, 9)),
+        NOW + 20,
+    );
+    assert_eq!(served(&live, "lab-test").0, 5);
+}
+
+/// A write of the rows that fails after its commit leaves its rows on the disk, and the manager
+/// reads them back, so the next judgment counts from them (W9-004). The next change of the zone
+/// at the same serial with other records then waits to move past the row that the failed write
+/// left, rather than meet a store that refuses one serial with two contents. The control is the
+/// refusal itself: the generation of the failed write did not land.
+#[cfg(debug_assertions)]
+#[test]
+fn a_write_that_fails_after_its_commit_reads_its_rows_back() {
+    let (_dir, manager, live) = running(1);
+    manager
+        .witness_lock()
+        .as_ref()
+        .unwrap()
+        .store
+        .fail_next_write_after_commit();
+    let refused = manager.submit(
+        crate::command::tests::command("edit", replaced(records_at("lab.test", 5, 9))),
+        NOW + 10,
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(
+        served(&live, "lab-test").0,
+        1,
+        "the generation did not land"
+    );
+    assert_eq!(
+        row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
+        Some(5),
+        "the rows of the failed write are on the disk"
+    );
+    generation(
+        &manager,
+        "other",
+        replaced(records_at("lab.test", 5, 8)),
+        NOW + 20,
+    );
+    let waiting = stop_in(&live, "lab-test").unwrap();
+    assert!(
+        waiting
+            .as_deref()
+            .is_some_and(|reason| reason.contains("past the serial 5")),
+        "{waiting:?}"
+    );
+}
+
+/// A crash after the stage of a generation, before its rows or after them and before its flip,
+/// ends with one move: the start finishes the staged generation, writes its row where the crash
+/// came first, and serves the new serial, with no frame in the journal.
+#[test]
+fn a_crash_after_the_stage_ends_with_one_move() {
+    use crate::command::CrashBefore;
+    for at in [CrashBefore::Rows, CrashBefore::Flip] {
+        let (dir, manager, live) = running(1);
+        drop(live);
+        crashed_at(manager, at, "edit", replaced(records_at("lab.test", 5, 9)));
+        let wrote = row(&rows_of(&dir), "lab.test").map(|row| row.serial);
+        assert_eq!(
+            wrote,
+            Some(if at == CrashBefore::Rows { 1 } else { 5 }),
+            "{at:?}"
+        );
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        assert_eq!(stop_in(&live, "lab-test"), Some(None), "{at:?}");
+        let (serial, digest) = served(&live, "lab-test");
+        drop(manager);
+        let rows = rows_of(&dir);
+        let now = row(&rows, "lab.test").unwrap();
+        assert_eq!(
+            (serial, now.first, now.serial, now.digest),
+            (5, 1, 5, Some(digest)),
+            "{at:?}"
+        );
+        assert_eq!(super::waits::lab_transactions(&dir), [], "{at:?}");
+    }
+}
+
+/// A crash after the rows and before the flip, where the start cannot finish the staged
+/// generation, leaves the zone of the old generation behind its row: the start holds it, and its
+/// move serves one serial past the row. One extra serial, never one behind.
+#[test]
+fn a_crash_before_the_flip_that_the_start_cannot_finish_moves_once_more() {
+    let (dir, manager, live) = running(1);
+    drop(live);
+    let revision = manager.generations.current().unwrap().unwrap() + 1;
+    crashed_at(
+        manager,
+        crate::command::CrashBefore::Flip,
+        "edit",
+        replaced(records_at("lab.test", 5, 9)),
+    );
+    std::fs::remove_file(
+        state_root(&dir)
+            .join(crate::generation::DIRECTORY)
+            .join(revision.to_string())
+            .join("zones/lab-test/records.zone"),
+    )
+    .unwrap();
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    assert!(stop_in(&live, "lab-test").unwrap().is_some());
+    manager.run_serial_moves(NOW + 150);
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    assert_eq!(served(&live, "lab-test").0, 6);
+    drop(manager);
+    assert_eq!(
+        row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
+        Some((1, 6))
+    );
+}
+
+/// A zone keeps the row it has, with no judgment, only where the generation leaves its files as
+/// they were and builds it with the serial and the digest that the live snapshot served
+/// (R-W9A-001, R-W92-001). Every other case is judged: other records at the same serial, as a
+/// zone that served from a head of its journal and now serves at its files has, another serial,
+/// no zone served, and changed files. The table is written by hand.
+#[test]
+fn a_zone_keeps_its_row_only_where_nothing_of_it_moved() {
+    use super::super::generation::keeps_its_row;
+    let zone = |serial: u32, host: u8| {
+        zone::Zone::read(
+            zone::ZoneId::new("lab-test").unwrap(),
+            dns_proto::Name::from_text("lab.test").unwrap(),
+            &records_at("lab.test", serial, host),
+        )
+        .unwrap()
+    };
+    let built = zone(4, 7);
+    // (files unchanged, the zone that live served, keeps)
+    let cases = [
+        (true, Some(zone(4, 7)), true),
+        (true, Some(zone(4, 8)), false),
+        (true, Some(zone(5, 7)), false),
+        (true, None, false),
+        (false, Some(zone(4, 7)), false),
+    ];
+    for (unchanged, before, keeps) in cases {
+        let served = before.as_ref().map(|before| before.soa().serial);
+        assert_eq!(
+            keeps_its_row(unchanged, before.as_ref(), &built),
+            keeps,
+            "{unchanged} {served:?} {:?}",
+            before.as_ref().map(zone::Zone::digest)
+        );
+    }
+}
+
+/// A zone that live serves with other records at the serial that a generation builds it at,
+/// with its files unchanged, is judged: it waits for a `SerialMove` and serves nothing unjudged,
+/// and the edit of another file lands (R-W92-001). That is not the case of a head of a journal
+/// that a generation serves at its files: the live snapshot is set by hand, as a source of content
+/// that the files do not name would set it. The control: the same generation with the live zone as
+/// its files read keeps the row and serves.
+#[test]
+fn a_zone_with_other_records_at_the_same_serial_is_judged() {
+    for other in [false, true] {
+        let (_dir, manager, live) = running(4);
+        if other {
+            let lab = zone::Zone::read(
+                super::waits::lab(),
+                dns_proto::Name::from_text("lab.test").unwrap(),
+                &records_at("lab.test", 4, 9),
+            )
+            .unwrap();
+            let zones = live.snapshot().zones.with_zones(vec![lab]).unwrap();
+            live.publish_zones(Arc::new(zones), |_| {});
+            assert_eq!(served(&live, "lab-test").0, 4);
+            let mut witness = manager.witness_lock();
+            let held = witness.as_mut().unwrap();
+            let row = held.rows.get_mut(&wire("lab.test")).unwrap();
+            row.digest = Some(served(&live, "lab-test").1);
+        }
+        generation(
+            &manager,
+            "note",
+            Payload::CreateFile {
+                path: std::path::PathBuf::from("notes/a.md"),
+                content: String::from("a note\n"),
+            },
+            NOW + 10,
+        );
+        let stop = stop_in(&live, "lab-test").unwrap();
+        match other {
+            false => assert_eq!(stop, None),
+            true => assert!(
+                stop.as_deref()
+                    .is_some_and(|reason| reason.starts_with("witness")),
+                "{stop:?}"
+            ),
+        }
+        assert!(
+            manager.witness_wait_of(&super::waits::lab()).is_some() == other,
+            "other records {other}"
+        );
+    }
+}
+
+/// A change that does not name the files of a zone refuses nothing for that zone: a candidate at
+/// the bound, which the reconcile of a start meets beside an edit of another file, stops the
+/// zone, and the change lands (R-W9A-005). The control: the same candidate in an edit of its own
+/// files is refused.
+#[test]
+fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
+    let (dir, manager, live) = running(1);
+    drop((manager, live));
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let mut half = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
+    half.serial = 1 << 30;
+    store.record(&[state::WitnessWrite::Import(half)]).unwrap();
+    drop(store);
+    offline(&dir, NOW + 5, |manager| {
+        generation(
+            manager,
+            "far",
+            replaced(records_at("lab.test", (1 << 31) + 1, 9)),
+            NOW + 5,
+        );
+    });
+    let mut landed = None;
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 10, |manager| {
+        landed = Some(manager.submit(
+            crate::command::tests::command(
+                "note",
+                Payload::CreateFile {
+                    path: std::path::PathBuf::from("notes/a.md"),
+                    content: String::from("a note\n"),
+                },
+            ),
+            NOW + 10,
+        ));
+    });
+    replayed.unwrap();
+    assert!(landed.unwrap().is_ok());
+    let stop = stop_in(&live, "lab-test").unwrap();
+    assert!(
+        stop.as_deref()
+            .is_some_and(|reason| reason.starts_with("witness-bound")),
+        "{stop:?}"
+    );
+    let refused = manager.submit(
+        crate::command::tests::command("edit", replaced(records_at("lab.test", (1 << 31) + 2, 9))),
+        NOW + 20,
+    );
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+/// A rollback is the way out of a bad revision, so a serial at the bound never refuses it: the
+/// rollback lands and its zone stops with `witness-bound` (R-W9A-007). Its row lies at the last
+/// serial inside the bound, so the serial that the rollback moves to passes it.
+#[test]
+fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
+    let (_dir, manager, live) = running(1);
+    let before = manager.generations.current().unwrap().unwrap();
+    generation(
+        &manager,
+        "last",
+        replaced(records_at("lab.test", 1 << 31, 9)),
+        NOW + 10,
+    );
+    assert_eq!(served(&live, "lab-test").0, 1 << 31);
+    generation(&manager, "back", Payload::Rollback { to: before }, NOW + 20);
+    let stop = stop_in(&live, "lab-test").unwrap();
+    assert!(
+        stop.as_deref()
+            .is_some_and(|reason| reason.starts_with("witness-bound")),
+        "{stop:?}"
     );
 }

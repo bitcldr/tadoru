@@ -1762,10 +1762,21 @@ sees. Its line says so with "(ADR-194)".
         or a checkpoint does not name is a bystander of it: nothing of it is refused and no text of
         it is written, so it waits for its move or stops, as at a start (R-W9A-005). Task 9b holds
         both.
-- [ ] 9b. `config`: tests of the order and the failures of the rows of a generation.
+- [x] 9b. `config`: tests of the order and the failures of the rows of a generation.
       - A hook right before the rename of the pointer reads the new row and the old pointer
         (W9-006). A failed write, before and after its commit, refuses the generation. A crash
         after the stage, before or after the rows, ends with one move.
+      - What it built. `SerialWitness::fail_next_write_after_commit` is a seam of `state`, built as
+        `fail_next_write` is: the next write commits and then gives an error. A test hook of
+        `Generations::activate` runs right before the rename of `generations/current`. A crash
+        after the rows where the start cannot finish the staged generation, because its directory
+        lost a file, serves the old zone held by its wait, and its move serves one serial past the
+        row.
+      - The review added the tests of what 9a keeps unjudged and of its bystanders: the table of
+        `keeps_its_row` (R-W9A-001), a zone that live serves with other records at the serial of
+        its unchanged files, which waits for its move (R-W92-001), a candidate at the bound beside
+        an edit of another file stops its zone while the edit lands (R-W9A-005), and a rollback
+        past the bound lands with its zone stopped (R-W9A-007).
 - [ ] 9c. `config`: a generation moves a serial in its staged text, and records the text that the
       move replaced.
       - Only a zone that the replay of the generation serves at its files moves in its text
