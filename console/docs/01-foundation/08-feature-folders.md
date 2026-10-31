@@ -665,7 +665,7 @@ estimated changed lines as git counts them, tests and docs included.
       there. (about 90)
 - [x] Move the overview into `features/overview/`. (about 180)
 - [x] Move the query log into `features/query-log/`. (about 110)
-- [ ] Move the blocklists and the rules into `features/`. (about 220)
+- [x] Move the blocklists and the rules into `features/`. (about 220)
 - [ ] Move the settings forms and `use-settings-form` into `features/settings/`. (about 90)
 - [ ] Move the History page and the accounts into `features/`. (about 350)
 - [ ] Move the login and setup pages into `features/session/`. (about 45)

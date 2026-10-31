@@ -201,11 +201,11 @@ as a success, because 202 is a success of HTTP. So `refreshBlocklist` and `accep
 `{ kind: "running" }` for a 202, and `{ kind: "done", source }` for a report. No other route
 answers 202, so `request` stays the same for every route.
 
-- `afterPass` in `lib/blocklists/view.ts` gives the list after a pass. A done pass replaces its
+- `afterPass` in `features/blocklists/view.ts` gives the list after a pass. A done pass replaces its
   row with the report of the answer. A failure, a 202 or an unknown id gives `null`, and the page
   reads the whole list again.
 - "Refresh all" is one `POST /api/blocking/refresh` (ADR-044). `refreshAll` in
-  `lib/blocklists/refresh-run.ts` sends it. After a 202, it reads the list again until each source
+  `features/blocklists/refresh-run.ts` sends it. After a 202, it reads the list again until each source
   shows a newer pass. The page gives it the refresh, the read, an abort signal and callbacks.
   `refreshAllSummary` gives the toast at the end.
 

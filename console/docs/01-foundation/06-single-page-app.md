@@ -300,8 +300,8 @@ It moves from the `onNavigate` of the Next.js `Link` to `useBlocker` of the rout
   | `hooks/use-zone-change.ts:110` and `:142`  | To the zones list, the zone is gone     | `ignoreBlocker: true`                  |
   | `hooks/use-zone-change.ts:139`             | "Show in History" of a toast            | With a changed draft, the blocker asks |
   | `components/settings/form.tsx:68`          | `leave(() => router.push(historyHref))` | No `leave`: the blocker asks once      |
-  | `components/blocklists/page.tsx:261`       | The same                                | No `leave`: the blocker asks once      |
-  | `components/rules/page.tsx:197`            | The same                                | No `leave`: the blocker asks once      |
+  | `features/blocklists/page.tsx:261`         | The same                                | No `leave`: the blocker asks once      |
+  | `features/rules/page.tsx:197`              | The same                                | No `leave`: the blocker asks once      |
   | `hooks/use-remove-zone.ts:26`              | "Show in History" of a toast            | Blocker asks, no draft on the list     |
   | `features/cache/page.tsx:75` and `:79`     | A name to look up                       | Blocker asks, no draft on the page     |
   | `features/query-log/filters.tsx:91`        | A device filter                         | Blocker asks, no draft on the page     |

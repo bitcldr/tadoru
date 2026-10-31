@@ -166,10 +166,10 @@ do not.
   roles.
 - A context or a page keeps its rules in `lib/` too, and only wires them. Examples: `takeRead`
   and `takeChange` in `lib/blocking/state.ts` for `BlockingProvider`, `lineProblems` in
-  `features/overview/health.ts` for the health line, and `afterPass` in `lib/blocklists/view.ts` for
+  `features/overview/health.ts` for the health line, and `afterPass` in `features/blocklists/view.ts` for
   the blocklists page.
 - A sequence of requests takes the request function as a parameter, so a test gives a stub.
-  Example: `refreshAll(page, { refresh, read, signal, ... })` in `lib/blocklists/refresh-run.ts`.
+  Example: `refreshAll(page, { refresh, read, signal, ... })` in `features/blocklists/refresh-run.ts`.
   A sequence that waits or has a deadline takes those as options too, so a test runs with no
   timer. Example: `sendGuarded(change, etag, key, { signal, wait, deadline })` in
   `lib/drafts/save.ts`.
@@ -188,7 +188,7 @@ do not.
   `_other`. `tests/lib/plurals.test.ts` checks each text with a count in `common.json`.
 - Each feature file has a table of its words on the screen. The words tests of
   `tests/features/overview/`, `tests/features/query-log/`, `tests/features/cache/`, `tests/lib/blocking/`,
-  `tests/lib/blocklists/`, `tests/features/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
+  `tests/features/blocklists/`, `tests/features/devices/`, `tests/lib/settings/`, `tests/lib/revisions/`
   and `tests/lib/accounts/` hold `common.json` to those tables. i18next cannot give one key a
   text and keys below it. So in the query log and the cache, such a key fails the test.
 - A test can scan the source for a hard rule. Five tests do now. The first finds `fetch(`,

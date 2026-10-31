@@ -143,7 +143,7 @@ The design stays small, so a change after the review is cheap.
 
 ### The header and the rows
 
-The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `Phrase`.
+The helpers are in `features/blocklists/view.ts`. Each one that gives text gives a `Phrase`.
 
 - The header line sums the lists, the rules of `serving.rules`, and the bytes of `serving.bytes`.
   A rule in two lists counts twice, as on the overview card.
@@ -234,7 +234,7 @@ The helpers are in `lib/blocklists/view.ts`. Each one that gives text gives a `P
 - `refreshAllBlocklists(send?)` in `lib/api/blocklists.ts` gives `Result<RunAnswer>`:
   `{ kind: "done"; sources }` for a 200, and `{ kind: "running" }` for a 202. A body that is
   neither gives a problem of the console of type `console/bad-body`.
-- `refreshAll(page, options)` in `lib/blocklists/refresh-run.ts` runs "Refresh all". The page
+- `refreshAll(page, options)` in `features/blocklists/refresh-run.ts` runs "Refresh all". The page
   gives the refresh, the read, a signal and callbacks, so a test gives stubs and no timer:
   1. It reads the list, so it has the time of the last pass of each source. If the read fails, it
      takes the list of the page.
@@ -506,7 +506,7 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
 ## Tasks
 
 - [x] Write `refreshBlocklist`, `acceptBlocklist` and `PassAnswer`, with their tests.
-- [x] Write the helpers of `lib/blocklists/view.ts`, with their tests.
+- [x] Write the helpers of `features/blocklists/view.ts`, with their tests.
 - [x] Write `refreshAll` and its summary, with their tests. Write ADR-021.
 - [x] Build the page with the header line, the table, the lines under each row and "Details".
       Write `manual/blocklists.md`.
@@ -547,20 +547,20 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
   problem body gives `running`. An empty 202, a 202 that is not a problem document, and an empty
   200 each give a problem of the console. A 400, a 403, a 404, a 409 of each type, a 500 and a
   503 each give their problem.
-- `tests/lib/blocklists/view.test.ts`: `stateOf` and `attemptOf` of each state, the totals, the
+- `tests/features/blocklists/view.test.ts`: `stateOf` and `attemptOf` of each state, the totals, the
   lines under a row, the interval in hours or minutes, `unreadParts`, `acceptOf` of a serving and
   an unreachable source, `acceptQuestion`, `passPhrase` and `isNotRunning`. The tests of a time
   run inside `withZone("America/New_York", ...)`.
 - `tests/lib/api/blocklists.test.ts` also holds `refreshAllBlocklists`: the path, the forgery
   token, no body, `done` with the rows, `running` for a 202, a problem of the console for a body
   with no rows, and the problem of a 403, a 409, a 500 and a 503.
-- `tests/lib/blocklists/refresh-run.test.ts`: `runProgress` of a newer pass, a source that left
+- `tests/features/blocklists/refresh-run.test.ts`: `runProgress` of a newer pass, a source that left
   and a source that lost its pass. A 200, a failed first read, a 202 with reads until each source
   has a newer pass, a 202 that outlasts the reads, a signal that stops during the reads and during
   the refresh, a 500 with and without its read, and a 409, a 503 and a network failure. The
   summary of each outcome.
-- `tests/lib/blocklists/words.test.ts`: holds `common.json` to the table above.
-- `tests/lib/blocklists/sources.test.ts`: the members against `BlockingSource` of the fixture, the
+- `tests/features/blocklists/words.test.ts`: holds `common.json` to the table above.
+- `tests/features/blocklists/sources.test.ts`: the members against `BlockingSource` of the fixture, the
   inputs and the entry of a source with a `url` and with a `path`. A member that the console does
   not know, an empty gate left out, and an id that the draft holds. The help of "Fewest rules" for a
   `path`. A new entry with `subtree`, `exceptions` and `format` at their defaults leaves them out.
@@ -577,7 +577,7 @@ group. The lines of the review are keys of `settings.list`, in `05-blocking-sett
 - `tests/lib/drafts/lists-draft.test.ts`: the draft of the sources as a list of its own. Its add,
   edit, move, removal and "Undo", the merge after a 409, a conflict and both picks, the keys of
   "Keep your list" by value and by id, the save, the check and their refusals.
-- `tests/lib/blocklists/edits.test.ts`: the list of the sources, `joinRows`, `takenIds` and
+- `tests/features/blocklists/edits.test.ts`: the list of the sources, `joinRows`, `takenIds` and
   `aboutDevices`.
 - `tests/lib/drafts/problems.test.ts`: `entryOfProblem` of `source[2].url`, of `regex[0].pattern`,
   of `url` and of `source`. `fieldOfProblem` with the scope `source` gives null for `refresh_hours`.

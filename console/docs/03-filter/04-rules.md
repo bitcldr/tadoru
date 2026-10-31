@@ -229,7 +229,7 @@ task.
 
 - [x] Write the members of a name and of a pattern with their schema tests, the summary line of a
       pattern and the filter of the rows. Write the rule that takes the mode and the addresses out
-      of an allow rule. All go in `lib/rules/`, with their tests. About 350 lines.
+      of an allow rule. All go in `features/rules/`, with their tests. About 350 lines.
 - [x] Move the draft of the Blocklists page into a draft of lists in `lib/drafts/lists-draft.ts`,
       with its hook `hooks/use-lists-edit.ts`. Each list has its own base, conflict and pick, under
       one tag, one save and one review (ADR-043). The sources are the case of one list. The tests of the
@@ -246,7 +246,7 @@ task.
 
 ## Testing
 
-- `tests/lib/rules/entries.test.ts`: the members against the fixture, a name taken in its list, and
+- `tests/features/rules/entries.test.ts`: the members against the fixture, a name taken in its list, and
   a name in the other list. A pattern with no groups and no types, and a mode that leaves the
   addresses out of the entry. The action allow leaves `mode`, `block_v4` and `block_v6` out of the
   entry. A switch to allow and back gives the read, and so does a group checked off and on.
@@ -261,9 +261,9 @@ task.
   scope `regex` gives null for `mode`. `entryOfProblem` of `regex[0].pattern` gives the first
   pattern. A refusal of the check at `regex[1].pattern` gives the key of the second sent pattern,
   for the line of the review.
-- `tests/lib/rules/summary.test.ts`: the line of a block, an allow, an inverted rule, a rule with
+- `tests/features/rules/summary.test.ts`: the line of a block, an allow, an inverted rule, a rule with
   types and groups, and a rule with an address.
-- `tests/lib/rules/words.test.ts`: holds `common.json` to the table above.
+- `tests/features/rules/words.test.ts`: holds `common.json` to the table above.
 - By hand, against a scratch server: an add, an edit and a removal in each tab, and the filter with
   10,000 names. A refused pattern, a 409, and a 413 from long names and long notes. A viewer, the
   keyboard, both themes and 360 px.

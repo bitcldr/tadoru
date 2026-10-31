@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { OpenApiDocument } from "../../../lib/api/openapi.ts"
-import { GATES } from "../../../lib/blocklists/sources.ts"
+import { GATES } from "../../../features/blocklists/sources.ts"
 import { FIELDS, type Field } from "../../../lib/drafts/fields.ts"
 import { NO_RULES, rulesOf, withRules } from "../../../lib/drafts/rules.ts"
 import { readFixture } from "../../helpers.ts"
