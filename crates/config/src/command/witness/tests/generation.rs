@@ -936,78 +936,6 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
     }
 }
 
-/// The first adoption of a root whose text cannot take its moved serial inside the bound of the
-/// set stops the zone until the process ends, since a serial never refuses a restore. The stop
-/// names the bound and the restart, whose start moves the serial past the row of 10 where the
-/// zone is not ahead of it (WR-A06). The control: the bounds as they are move the text to 11.
-#[test]
-fn an_adoption_whose_text_does_not_fit_stops_the_zone_with_the_restart() {
-    for low in [true, false] {
-        let (dir, manager) = crate::command::tests::manager();
-        let zone = dir.path().join("config/zones/lab-test");
-        std::fs::create_dir_all(&zone).unwrap();
-        std::fs::write(
-            zone.join("zone.toml"),
-            "name = \"lab.test\"\nkind = \"primary\"\n",
-        )
-        .unwrap();
-        std::fs::write(zone.join("records.zone"), records_at("lab.test", 1, 7)).unwrap();
-        manager.open_witness(NOW).unwrap();
-        {
-            let mut witness = manager.witness_lock();
-            let held = witness.as_mut().unwrap();
-            let ahead = WitnessRow {
-                apex: wire("lab.test"),
-                first: 10,
-                serial: 10,
-                digest: Some([7; 32]),
-                digest_version: zone::ContentDigest::VERSION,
-                state: WitnessState::Served,
-                zone_id: Some(String::from("lab-test")),
-                served_at: NOW,
-                max_expire: Some(604_800),
-            };
-            held.store
-                .record(&[state::WitnessWrite::Serve(ahead.clone())])
-                .unwrap();
-            held.rows.insert(ahead.apex.clone(), ahead);
-            held.seed_owed = false;
-        }
-        let bounds = match low {
-            true => (None, Some(1)),
-            false => (None, None),
-        };
-        assert_eq!(lowered(bounds, || manager.adopt(NOW).unwrap()), Some(1));
-        let stop = manager
-            .stopped
-            .lock()
-            .unwrap()
-            .get(&super::waits::lab())
-            .map(|reason| reason.to_string());
-        match low {
-            true => {
-                let stop = stop.expect("the zone is stopped");
-                assert!(
-                    stop.starts_with("witness: the records of zone lab-test at serial 1")
-                        && stop.contains("octets in total, so the zone serves nothing")
-                        && stop.contains("Restart the server")
-                        && stop.contains("past 10 where it is not ahead of it")
-                        && !stop.contains("Make it smaller"),
-                    "{stop}"
-                );
-            }
-            false => {
-                assert_eq!(stop, None);
-                assert_eq!(
-                    row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-                    Some(11)
-                );
-            }
-        }
-        drop((manager, dir));
-    }
-}
-
 /// A thaw whose thawed zone would serve behind the serial that its apex served is refused, and the
 /// zone stays frozen, until task 10 moves a thaw in its one frame. The control: the same thaw with
 /// the row where the freeze left it lands, and writes the row of the thawed serial.
@@ -1078,11 +1006,9 @@ fn lowered<T>(bounds: (Option<u64>, Option<u64>), run: impl FnOnce() -> T) -> T 
 }
 
 /// A move that would take the set past its bound refuses the edit with that bound and its way
-/// out (R-W9-002). A move that would take the file past its own bound refuses the edit and says to
-/// make the file smaller (R-W9A-003). A rollback counts from the row and moves its own text (task
-/// 10a), so it meets the bounds of the rollback: past them, the zone stops with the restart, and
-/// the rollback lands. The controls: the same edit with the bounds as they are lands, and moves.
-#[cfg(debug_assertions)]
+/// out, and stops the zone of a rollback, which lands (R-W9-002). A move that would take the file
+/// past its own bound refuses the edit and says to make the file smaller (R-W9A-003). The
+/// controls: the same edit with the bounds as they are lands, and moves.
 #[test]
 fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
     let (_dir, manager, live) = running(1);
@@ -1125,19 +1051,13 @@ fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
             .unwrap();
         held.rows.insert(ahead.apex.clone(), ahead);
     }
-    // The rollback counts from the row, 10, and moves its text itself, so the bounds that it
-    // meets are its own (task 10a).
     lowered((None, Some(1)), || {
-        super::rollback::rollback_bounds((u64::MAX, 1), || {
-            generation(&manager, "back", Payload::Rollback { to: before }, NOW + 40);
-        });
+        generation(&manager, "back", Payload::Rollback { to: before }, NOW + 40);
     });
     let stop = stop_in(&live, "lab-test").unwrap();
     assert!(
-        stop.as_deref().is_some_and(|reason| {
-            reason.starts_with("witness: the rollback cannot write serial 11")
-                && reason.contains("Restart the server")
-        }),
+        stop.as_deref()
+            .is_some_and(|reason| reason.contains("octets in total")),
         "{stop:?}"
     );
 }

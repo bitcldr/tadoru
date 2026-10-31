@@ -28,7 +28,6 @@ mod gate;
 mod generation;
 mod serial_move;
 
-pub(in crate::command) use gate::reason_word;
 use gate::{Wait, WaitKind};
 pub(super) use generation::GenerationGate;
 pub use serial_move::MoveOutcome;
@@ -182,40 +181,6 @@ impl Held {
     }
 }
 
-/// What the witness holds for the apex of a zone that a rollback puts back (task 10).
-#[derive(Debug, Clone)]
-pub(in crate::command) enum PutBackRow {
-    /// The process holds no witness, as the command line with the server stopped, or the witness
-    /// does not cover the zone: phase 09 holds, and the next start judges the zone.
-    Untracked,
-    /// The row stops the zone, or the seed of a first start owes its row. That stop holds the zone
-    /// with its own way out, and the rollback adds none (WR-P08). The rollback still moves the
-    /// text past the serials that the zone served, as with no witness, so the way out of the stop
-    /// never serves a serial behind them (WR-A01).
-    Stopped,
-    /// The apex has no row, and the history is not lost: it never served.
-    NoRow,
-    /// The row of the apex.
-    Row(WitnessRow),
-}
-
-/// The way out of a zone that a generation stops until the process ends because its serial cannot
-/// move: a restart, whose serve gate judges the zone against the row of its apex and moves its
-/// serial past `witness`, the serial of that row where one stands, where the zone is not ahead of
-/// it. A zone ahead of its row serves as it is (WR-A03).
-pub(in crate::command) fn restart_way_out(witness: Option<u32>) -> String {
-    match witness {
-        Some(witness) => format!(
-            "Restart the server: the start judges the zone against the serial witness, and moves \
-             its serial past {witness} where it is not ahead of it"
-        ),
-        None => String::from(
-            "Restart the server: the start judges the zone against the serial witness before it \
-             serves",
-        ),
-    }
-}
-
 impl ConfigManager {
     /// Open the serial witness for the start of the server, at `now`, before the recovery: make
     /// it at the first start of this build, or again with the mark of a lost history where it was
@@ -328,23 +293,6 @@ impl ConfigManager {
         };
         *self.witness_lock() = Some(held);
         Ok(started)
-    }
-
-    /// What the witness holds for the apex of `zone`, a zone that a rollback puts back: the row is
-    /// read by the apex of `zone` itself, never by an apex that the running revision serves under
-    /// its id (WR-P01).
-    pub(in crate::command) fn put_back_row(&self, zone: &zone::Zone) -> PutBackRow {
-        let held = self.witness_lock();
-        let Some(held) = held.as_ref().filter(|_| witnessed(zone)) else {
-            return PutBackRow::Untracked;
-        };
-        if held.stop_of(zone).is_some() {
-            return PutBackRow::Stopped;
-        }
-        match held.rows.get(&apex_of(zone)) {
-            Some(row) => PutBackRow::Row(row.clone()),
-            None => PutBackRow::NoRow,
-        }
     }
 
     /// The stop of each zone of `zones` that the witness covers and that its row stops, with the
@@ -495,6 +443,25 @@ impl ConfigManager {
         held.seed_owed = false;
         held.waits_published = false;
         Ok(())
+    }
+
+    /// The first and the last serial of the row of the apex `apex`, for a rollback that counts
+    /// from it: `None` where this process holds no witness, as a command of the command line with
+    /// the server stopped, and `Some(None)` where the apex has no row. A row past the bound gives
+    /// its serials too: a stop of the witness holds its zone, whatever the rollback writes.
+    pub(super) fn witness_row_serials(
+        &self,
+        apex: &dns_proto::Name<'_>,
+    ) -> Option<Option<(u32, u32)>> {
+        let key = apex.wire().to_ascii_lowercase();
+        let witness = self.witness_lock();
+        let held = witness.as_ref()?;
+        Some(
+            held.rows
+                .get(&key)
+                .map(|row| (row.first, row.serial))
+                .or_else(|| held.past_bound.get(&key).map(|row| (row.first, row.serial))),
+        )
     }
 
     fn witness_lock(&self) -> std::sync::MutexGuard<'_, Option<Held>> {

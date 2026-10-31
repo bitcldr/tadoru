@@ -1,13 +1,133 @@
-//! The crashes and the failed writes of a rollback that counts from the row (task 10b of
-//! `01-serial-witness.md`, the crash table of the rollback in the plan of task 10). Each test
-//! asserts the text that the running revision holds, the row, the journal, what serves and the
-//! queue of moves.
+//! The edges and the crashes of a rollback that counts from the row (tasks 10b and 10c of
+//! `01-serial-witness.md`): a rollback with no witness held, a row near its bound, and the crashes
+//! and the failed writes of the rows. Each crash test asserts the text that the running revision
+//! holds, the row, the journal, what serves and the queue of moves.
 
 use super::generation::{manager_rows, records_at, replaced, running};
-use super::rollback::{lab_stop, path_of, rollback_bounds, running_revision};
 use super::waits::lab_transactions;
 use super::*;
 use crate::command::CrashBefore;
+
+/// The path of file `name` of zone `id`.
+fn path_of(id: &str, name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("zones/{id}/{name}"))
+}
+
+/// The revision that runs in `manager`.
+fn running_revision(manager: &ConfigManager) -> u64 {
+    manager.generations.current().unwrap().unwrap()
+}
+
+/// Set the row of `apex`, in the store and in the memory of `manager`, to `change` of it, as the
+/// store holds it with no rule of the table of transitions.
+fn set_row(manager: &ConfigManager, apex: &str, change: impl FnOnce(&mut WitnessRow)) {
+    let mut witness = manager.witness_lock();
+    let held = witness.as_mut().unwrap();
+    let mut row = held.rows.get(&wire(apex)).unwrap().clone();
+    change(&mut row);
+    held.store.write_row_as_is(&row).unwrap();
+    held.rows.insert(row.apex.clone(), row);
+}
+
+/// The `records.zone` of `lab-test` in the configuration root of `dir`.
+fn root_records(dir: &tempfile::TempDir) -> String {
+    std::fs::read_to_string(dir.path().join("config/zones/lab-test/records.zone")).unwrap()
+}
+
+/// The stop of `lab-test` as `live` serves it, which the test expects to be there.
+fn lab_stop(live: &Live) -> String {
+    stop_in(live, "lab-test")
+        .flatten()
+        .expect("the zone is stopped")
+}
+
+/// With no witness held, as the command line with the server stopped, a rollback of a deleted zone
+/// keeps the serial put back, as phase 09 does, and the next start judges it before it serves: it
+/// waits for its move, and its move serves past the row. The control is
+/// `a_rollback_after_a_delete_moves_past_the_row` of `rollbacks.rs`, where the process holds the
+/// witness and the rollback moves the text.
+#[test]
+fn a_rollback_with_no_witness_held_leaves_the_judgment_to_the_next_start() {
+    let (dir, manager, live) = running(1);
+    drop(live);
+    let at_one = running_revision(&manager);
+    generation(
+        &manager,
+        "three",
+        replaced(records_at("lab.test", 3, 9)),
+        NOW + 10,
+    );
+    let gone = |name: &str| Payload::DeleteFile {
+        path: path_of("lab-test", name),
+    };
+    generation(
+        &manager,
+        "delete",
+        Payload::Batch(vec![gone("zone.toml"), gone("records.zone")]),
+        NOW + 20,
+    );
+    drop(manager);
+    offline(&dir, NOW + 30, |manager| {
+        generation(manager, "back", Payload::Rollback { to: at_one }, NOW + 30);
+    });
+    assert!(root_records(&dir).contains("(1 3600"));
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    assert!(lab_stop(&live).starts_with("witness: "));
+    manager.run_serial_moves(NOW + 150);
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    assert_eq!(served(&live, "lab-test").0, 4);
+    drop(manager);
+}
+
+/// A rollback past a row near the bound from its first serial moves to the row plus 1 where the
+/// scheme gives a serial past that bound, as a move past a row does. Under `date`, a row
+/// with F = 0xF4000000 and W = 1,000,000,000 has its next date past the bound, so a rollback of the
+/// deleted zone serves 1,000,000,001, with no stop. The control: a row whose next date lies inside
+/// the bound moves to that date.
+#[test]
+fn a_rollback_past_a_row_near_its_bound_moves_to_the_row_plus_one() {
+    let date = zone::SerialScheme::Date.next(0, super::super::gate::system_time(NOW + 30));
+    for (first, witness, moved) in [
+        (0xF400_0000_u32, 1_000_000_000_u32, 1_000_000_001_u32),
+        (1, 1_000_000_000, date),
+    ] {
+        let (_dir, manager, live) = running(1);
+        generation(
+            &manager,
+            "date",
+            Payload::ReplaceFile {
+                path: path_of("lab-test", "zone.toml"),
+                content: String::from(
+                    "name = \"lab.test\"\nkind = \"primary\"\nserial = \"date\"\n",
+                ),
+            },
+            NOW + 5,
+        );
+        let at_date = running_revision(&manager);
+        let gone = |name: &str| Payload::DeleteFile {
+            path: path_of("lab-test", name),
+        };
+        generation(
+            &manager,
+            "delete",
+            Payload::Batch(vec![gone("zone.toml"), gone("records.zone")]),
+            NOW + 10,
+        );
+        set_row(&manager, "lab.test", |row| {
+            row.first = first;
+            row.serial = witness;
+        });
+        generation(
+            &manager,
+            "back",
+            Payload::Rollback { to: at_date },
+            NOW + 30,
+        );
+        assert_eq!(stop_in(&live, "lab-test"), Some(None), "{first}");
+        assert_eq!(served(&live, "lab-test").0, moved, "{first}");
+    }
+}
 
 /// The serial of the SOA of `lab-test` in the files of the revision that runs in `manager`.
 fn running_serial(manager: &ConfigManager) -> String {
@@ -158,42 +278,5 @@ fn a_failed_write_of_the_rows_of_a_rollback_refuses_it_and_stops_nothing() {
         );
         assert_eq!(served(&live, "lab-test").0, left + 1, "{after_commit}");
         assert_eq!(manager.run_serial_moves(NOW + 40), [], "{after_commit}");
-    }
-}
-
-/// A zone that a rollback stops keeps the serial put back in its text, and serves nothing until
-/// the process ends. A start after it, whether the rollback landed or a crash came before its
-/// flip, judges the zone at that text against its row before it serves: it waits, and its move
-/// serves past the row, 4, from a frame of its journal. It never serves 1, the serial put back.
-#[test]
-fn a_zone_that_a_rollback_stops_is_judged_by_the_next_start() {
-    for crash in [false, true] {
-        let (dir, manager, live, at_one) = served_three();
-        rollback_bounds((u64::MAX, 1), || match crash {
-            true => {
-                drop(live);
-                crashed_back(manager, CrashBefore::Flip, at_one);
-            }
-            false => {
-                generation(&manager, "back", Payload::Rollback { to: at_one }, NOW + 20);
-                assert!(lab_stop(&live).starts_with("witness: the rollback cannot write serial 4"));
-                drop((manager, live));
-            }
-        });
-        assert_eq!(lab_row(&dir), Some(3), "{crash}");
-        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
-        replayed.unwrap();
-        assert!(running_serial(&manager).contains("(1 3600"), "{crash}");
-        let stop = lab_stop(&live);
-        assert!(
-            stop.starts_with("witness: zone lab-test serves serial 1"),
-            "{crash}: {stop}"
-        );
-        manager.run_serial_moves(NOW + 150);
-        assert_eq!(stop_in(&live, "lab-test"), Some(None), "{crash}");
-        assert_eq!(served(&live, "lab-test").0, 4, "{crash}");
-        drop(manager);
-        assert_eq!(lab_row(&dir), Some(4), "{crash}");
-        assert_eq!(lab_transactions(&dir), [(1, 4)], "{crash}");
     }
 }
