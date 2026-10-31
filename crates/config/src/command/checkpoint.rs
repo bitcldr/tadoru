@@ -1865,7 +1865,8 @@ impl ConfigManager {
     /// back as due. Right after its lock, the tick tries every result that a zone owes, as every
     /// generation does (task 7a4). A zone that still owes one is taken before any read of it, and
     /// refused at once (ADR-095 Decision 6): its failure is kept with the place that was noted,
-    /// and nothing of its state or its journal is read.
+    /// and nothing of its state or its journal is read. A zone that waits for the serial witness
+    /// is passed over: its entry goes back one retry wait ahead, and no failure is kept (task 10f).
     pub fn run_one_due_checkpoint(
         &self,
         now: i64,
@@ -1954,6 +1955,24 @@ impl ConfigManager {
             // Decision 6).
             if let Some((_, reason)) = self.owed_barrier(&zone) {
                 break (zone, due, Some(reason));
+            }
+            // A zone that waits for the serial witness takes no checkpoint: its head lies behind
+            // its row until its move lands, and a checkpoint moves no serial (task 10f, W10-005).
+            // Its entry goes back one retry wait ahead, with no failure kept, and the tick goes on
+            // to the next zone.
+            if self.witness_wait_of(&zone).is_some() {
+                tracing::debug!(
+                    %zone,
+                    "the zone waits for the serial witness, and takes its checkpoint after its move"
+                );
+                if let Some(since) = at.checked_add(retry_wait()) {
+                    self.checkpoints
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .due
+                        .insert(zone, Due { since, ..due });
+                }
+                continue;
             }
             // The zone again, as it stands under the lock: a generation can have listed it, or a
             // checkpoint can have taken it below the limits, since it was noted. Where nothing
