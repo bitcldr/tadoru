@@ -136,8 +136,12 @@ test("the config of the repository refuses an import of app/ in lib/", async () 
 })
 
 test("the folders of features/ are the features of FEATURES", () => {
-  const folders = readdirSync(join(ROOT, "features"), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
+  const entries = readdirSync(join(ROOT, "features"), { withFileTypes: true })
+  assert.deepEqual(
+    entries.filter((entry) => !entry.isDirectory()).map((entry) => entry.name),
+    [],
+    "features/ holds only the folders of the features",
+  )
+  const folders = entries.map((entry) => entry.name)
   assert.deepEqual(folders.sort(), [...FEATURES].sort())
 })

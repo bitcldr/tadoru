@@ -7,6 +7,7 @@
 // apart.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { stripTypeScriptTypes } from "node:module"
 import { basename, dirname, join, normalize, relative, sep } from "node:path"
 import { test } from "node:test"
 
@@ -28,9 +29,26 @@ const REACT = /^(react|react-dom|react-i18next|@tanstack\/react-[\w-]+)(\/|$)/
 // "type " for a line that type stripping removes, and group 2 is the source.
 // A statement stops at the next line that starts another one.
 const STATEMENT = /^(?:import|export)\s+(type\s+)?(?:(?:(?!^(?:import|export)\b)[^;'"])*?\s+from\s+)?["']([^"']+)["']/gm
-// A call of import() that loads code. An import() after a colon, after typeof
-// or after < names a type, and type stripping removes it.
-const DYNAMIC = /(?<![:<]\s*)(?<!\btypeof\s+)\bimport\(\s*["']([^"']+)["']\s*\)/g
+// A call of import() that loads code, with its source in quotes or in a
+// template. The scan reads it in the code that type stripping leaves, so an
+// import() that names a type is gone and every other one stays.
+const DYNAMIC = /\bimport\(\s*(["'`])([^"'`]+)\1\s*\)/g
+
+// What a slash follows when it starts a regular expression and not a
+// division: a punctuator, an arrow or a keyword.
+const BEFORE_REGEX = /(^|[(,=:[!&|?{};]|=>|\b(?:typeof|case|in|of|void|throw|await|yield|else|return))\s*$/
+
+// The code that Node runs: stripTypeScriptTypes of node:module removes the
+// types, as type stripping does. A source that does not parse, such as a
+// stand-in of a test, stays as it is. The scan of the repository makes sure
+// that each pure file parses.
+export function strippedTypes(source: string): string | null {
+  try {
+    return stripTypeScriptTypes(source)
+  } catch {
+    return null
+  }
+}
 
 // The source with no comments, so the words of a comment neither hide an
 // import nor make one. Strings, templates and regular expressions stay as
@@ -68,7 +86,7 @@ export function withoutComments(source: string): string {
       index += comment.length
     } else if (char === '"' || char === "'" || char === "`") {
       copy(char, false)
-    } else if (char === "/" && /(^|[(,=:[!&|?{};]|\breturn)\s*$/.test(out.slice(-12))) {
+    } else if (char === "/" && BEFORE_REGEX.test(out.slice(-12))) {
       copy("/", true)
     } else {
       out += char
@@ -82,9 +100,10 @@ export function withoutComments(source: string): string {
 // repository. A relative import must name a pure file or a .json file.
 export function importFaults(source: string, path: string): string[] {
   const code = withoutComments(source)
+  const run = withoutComments(strippedTypes(source) ?? source)
   const sources = [
     ...[...code.matchAll(STATEMENT)].filter((match) => match[1] === undefined).map((match) => match[2] ?? ""),
-    ...[...code.matchAll(DYNAMIC)].map((match) => match[1] ?? ""),
+    ...[...run.matchAll(DYNAMIC)].map((match) => match[2] ?? ""),
   ]
   return sources.flatMap((from) => {
     if (from.startsWith("@/")) return [`${from}: Node does not know the alias @/`]
@@ -116,6 +135,7 @@ const PURE = SOURCES.filter(isPure)
 test("the scan finds the pure files of lib/, scripts/ and features/, and no component and no hook", () => {
   assert.ok(PURE.includes(join("lib", "format.ts")))
   assert.ok(PURE.includes(join("scripts", "csp-hashes.ts")))
+  assert.ok(PURE.includes(join("features", "zones", "view.ts")))
   assert.ok(PURE.every((path) => !path.endsWith(".tsx")))
   assert.ok(PURE.every((path) => !basename(path).startsWith("use-")))
   assert.ok(isPure(join("features", "zones", "view.ts")))
@@ -123,6 +143,13 @@ test("the scan finds the pure files of lib/, scripts/ and features/, and no comp
   assert.ok(!isPure(join("features", "zones", "page.tsx")))
   assert.ok(!isPure(join("hooks", "use-now.ts")))
   assert.ok(!isPure(join("components", "zones", "state-class.ts")))
+})
+
+test("Node can strip the types of each pure file", () => {
+  assert.deepEqual(
+    PURE.filter((path) => strippedTypes(readFileSync(join(ROOT, path), "utf8")) === null),
+    [],
+  )
 })
 
 test("each value import of a pure file is one that Node can run", () => {
@@ -183,6 +210,32 @@ test("the scan skips an import in a comment and in the place of a type", () => {
   ]) {
     assert.deepEqual(importFaults(`${line}\n`, PROBE), [], line)
   }
+})
+
+test("a regular expression after an arrow or a keyword starts no string of the scan", () => {
+  const regex = "/[\"']/.test(s)"
+  for (const head of ["=>", "typeof", "case", "in", "of", "void", "throw", "await", "yield", "else", "return"]) {
+    const source = [
+      `const q = (s: string) ${head} ${regex}`,
+      "export {",
+      "  a, // it's",
+      '} from "@/lib/phrase"',
+      "",
+    ].join("\n")
+    assert.equal(importFaults(source, PROBE).length, 1, head)
+  }
+})
+
+test("the scan refuses an import() that loads code, wherever it stands", () => {
+  for (const line of [
+    'const pages = { zone: import("./page.tsx") }',
+    'const p = ok ? null : import("./page.tsx")',
+    'const kind = typeof import("./x.tsx")',
+    "const page = import(`./page.tsx`)",
+  ]) {
+    assert.equal(importFaults(`${line}\n`, PROBE).length, 1, line)
+  }
+  assert.deepEqual(importFaults('let x: import("@/lib/api/x").T\n', PROBE), [])
 })
 
 test("a quote in a regular expression or a string starts no string of the scan", () => {
