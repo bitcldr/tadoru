@@ -116,6 +116,13 @@ A refused hand edit leaves the last good configuration serving. The watcher repe
 refusal every half minute until the file is fixed. `tadoru config validate blocking.toml`
 gives the same answer before the server sees it.
 
+Some refusals do not come from the file: a port in use, a certificate file that is not there yet,
+an address that the machine does not hold, or a stop of the server while it applied the edit. A
+start checks a refused edit again, until the edit was refused 5 times, so a restart after you fix
+the machine lets the edit land. After that the log says `an edit was refused 5 times, so a start no
+longer judges it again`. To try it again without a restart, change the file, or run
+`tadoru config apply` with it.
+
 A fetch that is refused is a different thing. The file is fine, so the configuration keeps
 running, and the log line says which source and why:
 
