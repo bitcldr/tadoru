@@ -161,6 +161,14 @@ impl RecordType {
     pub const fn is_pseudo(self) -> bool {
         self.0 == Self::OPT.0
     }
+
+    /// True for a type that a record of a zone can have. False for the reserved 0 and 65535, for
+    /// OPT, and for the types 128 to 255, the question types and the metadata of a message such
+    /// as TSIG (RFC 6895 section 3.1). The rule of a zone file, here for a reader of records that
+    /// come from the network (`12-zone-replication/02-axfr.md`).
+    pub const fn is_data(self) -> bool {
+        !matches!(self.0, 0 | u16::MAX | 128..=255) && !self.is_pseudo()
+    }
 }
 
 /// The types that have a name in presentation format, and the name each one has.
@@ -256,6 +264,18 @@ impl fmt::Display for RecordType {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// The types that hold no data, by hand from RFC 6895 section 3.1 and the reserved values,
+    /// with the neighbours of each edge as the controls.
+    #[test]
+    fn the_types_that_hold_data() {
+        for value in [0, 41, 128, 250, 251, 255, 65_535] {
+            assert!(!RecordType::new(value).is_data(), "{value}");
+        }
+        for value in [1, 40, 42, 127, 256, 65_280, 65_534] {
+            assert!(RecordType::new(value).is_data(), "{value}");
+        }
+    }
 
     /// Hand-written from the IANA DNS parameters registry, not derived from the
     /// constants themselves.
