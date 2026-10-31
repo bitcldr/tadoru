@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { editDraft, newDraft } from "../../../lib/settings/draft.ts"
-import { type SettingsFile, TABS } from "../../../lib/settings/fields.ts"
+import { editDraft, newDraft } from "../../../lib/drafts/draft.ts"
+import { type SettingsFile, TABS } from "../../../lib/drafts/fields.ts"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "../../../lib/settings/tabs.ts"
 import { english, serverTag } from "../../helpers.ts"
 

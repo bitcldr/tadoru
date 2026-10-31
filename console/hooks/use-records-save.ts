@@ -7,7 +7,7 @@ import { useTranslation } from "react-i18next"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import { changeRecords, type RecordLine } from "@/lib/api/zones"
 import { info, notify, saved } from "@/lib/feedback/toast"
-import { sendKeyed } from "@/lib/settings/save"
+import { sendKeyed } from "@/lib/drafts/save"
 import { emptySets, type RecordsDraft, type RecordsRead, saveBlock } from "@/lib/zones/records-draft"
 import {
   afterSave,

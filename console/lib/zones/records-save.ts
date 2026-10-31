@@ -7,9 +7,9 @@ import type { Problem } from "../api/problem.ts"
 import type { RecordLine, RecordsChanged } from "../api/zones.ts"
 import type { Notice } from "../feedback/toast.ts"
 import type { Phrase } from "../phrase.ts"
-import type { Random } from "../settings/key.ts"
-import type { SentOutcome } from "../settings/save.ts"
-import { sameValue } from "../settings/values.ts"
+import type { Random } from "../drafts/key.ts"
+import type { SentOutcome } from "../drafts/save.ts"
+import { sameValue } from "../drafts/values.ts"
 import {
   changeBody,
   currentRow,

@@ -75,7 +75,7 @@ section of its own.
 for each entry. A `PATCH` takes the whole list, and the server writes the `[[name]]` blocks of
 the file again (C3, ADR-033).
 
-- `lib/settings/tables.ts` names the members of each entry: their kind, the required ones, the
+- `lib/drafts/tables.ts` names the members of each entry: their kind, the required ones, the
   closed words and the value of the server where an entry leaves a member out. A test holds them
   to the schemas `Forward` and `NegativeTrustAnchor`.
 - The input of the field in the draft is the JSON text of the list. So the draft, the review
@@ -176,15 +176,15 @@ field and each member has both keys, and that neither is empty.
 - [x] Check the page in Chrome against a scratch Tadoru, and write what the check found under
       Testing (task 24).
 - [x] Edit `forward` and `negative_trust_anchor` as lists of entries, each in a dialog, with
-      `lib/settings/tables.ts` and its tests. Write ADR-033.
+      `lib/drafts/tables.ts` and its tests. Write ADR-033.
 
 ## Testing
 
-- `tests/lib/settings/tables.test.ts`: the members against the fixture, the inputs of a new
+- `tests/lib/drafts/tables.test.ts`: the members against the fixture, the inputs of a new
   entry and of a read one, an entry built back, a member kept or taken out, the required errors,
   the end of an anchor in UTC, and the summary of each kind.
 
-- `tests/lib/settings/fields.test.ts`: each section of the table above holds its keys.
+- `tests/lib/drafts/fields.test.ts`: each section of the table above holds its keys.
 - `tests/lib/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `server.toml` field has a label and a help that are not empty.
 - By hand: a save with its review list and its link to History, a 422 under its field, a turned

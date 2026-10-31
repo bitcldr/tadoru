@@ -9,8 +9,8 @@ import i18next from "i18next"
 import type { SourceReport } from "../../lib/api/blocklists.ts"
 import { refreshAllSummary, type RunOutcome } from "../../lib/blocklists/refresh-run.ts"
 import { passPhrase } from "../../lib/blocklists/view.ts"
-import { pickFirstPhrase } from "../../lib/settings/conflicts.ts"
-import { restartPhrase } from "../../lib/settings/draft.ts"
+import { pickFirstPhrase } from "../../lib/drafts/conflicts.ts"
+import { restartPhrase } from "../../lib/drafts/draft.ts"
 import { savedPhrase, stillStoredPhrase } from "../../lib/settings/form.ts"
 
 type Messages = { [key: string]: string | Messages }

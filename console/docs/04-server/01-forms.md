@@ -135,7 +135,7 @@ it. The choices below go past the page map, and the maintainer reviews them:
 
 ### The field table
 
-`lib/settings/fields.ts` describes each setting of `server.toml` and `node.toml` in a table
+`lib/drafts/fields.ts` describes each setting of `server.toml` and `node.toml` in a table
 (ADR-022). An entry is data. The rules of a setting come from the schema of the server at run
 time, and `withRules` puts them on the field (ADR-031):
 
@@ -211,7 +211,7 @@ time, and `withRules` puts them on the field (ADR-031):
 
 ### The values of a field
 
-`lib/settings/values.ts` holds the rules of one value:
+`lib/drafts/values.ts` holds the rules of one value:
 
 - `flatten(answer)` turns the `zones` object of the answer into the ten `zones.*` keys. It keeps
   the other keys as they are.
@@ -228,7 +228,7 @@ time, and `withRules` puts them on the field (ADR-031):
 
 ### The draft
 
-`lib/settings/draft.ts`. A draft is `{ base, etag, revision, edits, pending }`:
+`lib/drafts/draft.ts`. A draft is `{ base, etag, revision, edits, pending }`:
 
 - `base` is the flat copy of the answer that the form shows. `etag` is the `ETag` of that read,
   such as `"41.9f86d081884c7d659a2feaa0c55ad015"`. The form sends it back in `If-Match` as it
@@ -312,7 +312,7 @@ time, and `withRules` puts them on the field (ADR-031):
 The maintainer asked for the tabs on 2026-10-18 (ADR-024). They replace the list of section links
 at the side.
 
-- `TABS` in `lib/settings/fields.ts` holds the tabs of each file: the id, the key of the label and
+- `TABS` in `lib/drafts/fields.ts` holds the tabs of each file: the id, the key of the label and
   the sections. Each section of `SECTIONS` sits in one tab, in the order of the page.
   `02-dns.md` and `03-this-node.md` give the groups.
 - `lib/settings/tabs.ts` holds the rules. `tabsOf` gives the tabs of a file. If the answer has a
@@ -356,7 +356,7 @@ at the side.
 
 - "Review and save" opens a dialog with one row for each change: the label of the setting, the
   old value and the new value. A list shows its entries, one on each line, in the mono face.
-  `valueShape` in `lib/settings/values.ts` gives the shape of each value. A switch says "On" or
+  `valueShape` in `lib/drafts/values.ts` gives the shape of each value. A switch says "On" or
   "Off". No value, an empty list and an empty text say "Not set": an empty `metrics_listen`
   turns the metrics off.
 - A setting that applies only after a restart has "Applies after a restart" in its row. The line
@@ -480,7 +480,7 @@ The read fills a key that the file leaves out with its default. So the console c
 default from a value that the file holds. A `null` in a `PATCH` puts a setting back to its
 default, and the server writes its documented line back into the file (C6, ADR-032).
 
-- `canReset(field, value)` in `lib/settings/values.ts` is true when the schema gave the rules of
+- `canReset(field, value)` in `lib/drafts/values.ts` is true when the schema gave the rules of
   the field, the form can change it, and the value differs from the default. A setting with no
   default, such as `name`, needs a value that is not empty. A read-only field and a table give
   false.
@@ -492,7 +492,7 @@ default, and the server writes its documented line back into the file (C6, ADR-0
 
 ### When the server refuses
 
-`sendGuarded(change, etag, key, options)` in `lib/settings/save.ts` gives one outcome (ADR-023).
+`sendGuarded(change, etag, key, options)` in `lib/drafts/save.ts` gives one outcome (ADR-023).
 The change function holds the body, so each resend sends the same body. `sendGuarded` wraps
 `sendKeyed(change, etag, key, options)`, which takes any answer and an optional `etag`. Its
 `saved` outcome carries the answer of the server. The zones pages use it
@@ -524,12 +524,12 @@ The resend rule:
 
 The rule of the key:
 
-- `keyFor(draft, body, random)` in `lib/settings/key.ts` reuses `pending.key` while
+- `keyFor(draft, body, random)` in `lib/drafts/key.ts` reuses `pending.key` while
   `pending.body` is the same as `body`. Else it makes a new key with `newKey`.
 - Before the first try, the form sets `pending` to `{ key, body }`.
 - After `saved`, `refused` or `conflict`, the outcome is known, and `pending` goes back to
   `null`. The next save makes a new key.
-- `pendingAfter(outcome, pending)` in `lib/settings/key.ts` gives `pending` after an outcome, by
+- `pendingAfter(outcome, pending)` in `lib/drafts/key.ts` gives `pending` after an outcome, by
   this rule and the next one.
 - After `unknown`, `failed` or `aborted`, `pending` stays. The next "Save changes" of the same
   body sends the same key, and the server answers with the first outcome. The change cannot apply
@@ -572,7 +572,7 @@ new read:
   value. The user picks one. The pick of "Value of revision 43" removes the edit.
 - "Review and save" waits until each conflict has a pick. The save bar then says "Pick a value for
   1 setting first".
-- The rules of the pick are in `lib/settings/conflicts.ts`. A conflict keeps the input of the
+- The rules of the pick are in `lib/drafts/conflicts.ts`. A conflict keeps the input of the
   user, so a pick of "Your value" after a pick of the revision puts the edit back. The user can
   change the pick until the save.
 - The choices are a radio group above the input of the field. An edit of the field is the value
@@ -738,24 +738,24 @@ These are the words of the frame of the form. The words of each page, section an
   `Idempotency-Key` and the JSON body, and gives `Applied`. A 409 keeps `current_revision`, a 422
   keeps `setting` and `file`, and a 503 keeps its type. A 400, a 403 and a network failure each
   give their problem.
-- `tests/lib/settings/fields.test.ts`: each property of `ServerPatch` and `NodePatch` has an
+- `tests/lib/drafts/fields.test.ts`: each property of `ServerPatch` and `NodePatch` has an
   entry, and each entry names a property. Each kind matches the type of the schema. Each section
   holds its keys. `readOnly` matches the table above. `limitsPhrase` gives a range with its unit
   and default, a lower limit alone, a default alone, a count of entries and of characters, and
   nothing. A field before its rules gives nothing.
-- `tests/lib/settings/rules.test.ts`: `rulesOf` takes the limits from the body schema and the
+- `tests/lib/drafts/rules.test.ts`: `rulesOf` takes the limits from the body schema and the
   default from the read schema, the closed words without `null`, the default of a `[zones]`
   setting, and `x-restart` on its three settings. Each choice field has closed words, and each
   default of a whole field is within its limits. A document with no schemas gives no rules.
   `withRules` puts the rules on a field, keeps a field with no rules, and makes a choice with no
   closed words a text field.
-- `tests/lib/settings/values.test.ts`: `valueOf` of `null`. `canReset` of a value that differs
+- `tests/lib/drafts/values.test.ts`: `valueOf` of `null`. `canReset` of a value that differs
   from the default, of the default, of a setting with no default, with no rules, of a read-only
   field and of a table. `shownInput` of a `null` input. `flatten` of `zones`. `inputOf` and `valueOf` of each
   kind, both ways, with a `null`. `valueOf` refuses "12a" and "1.5" for a `whole` field, drops
   blank lines, and reads `8000-8100` as text and `53` as a number for `ports`. `sameValue` of
   equal lists, lists in another order, and a number and its text.
-- `tests/lib/settings/draft.test.ts`: an edit back to the old value and an empty input on a `null`
+- `tests/lib/drafts/draft.test.ts`: an edit back to the old value and an empty input on a `null`
   are no change. `changesOf` keeps the order of the table, marks the restart settings and gives a
   field error. `bodyOf` holds only the changed keys, a `null` for a reset, and `zones.retry` by its dotted
   name. `fieldOfProblem` of `max_retries`, `forwarders[2]`, `zones.retry` and `forward[0].to`.
@@ -765,11 +765,11 @@ These are the words of the frame of the form. The words of each page, section an
 - `tests/lib/settings/merge.test.ts`: each row of the merge table, with a whole number and with a
   list. Two conflicts and one kept edit give the right counts. "Read again" with edits, of the
   same revision and of a newer one.
-- `tests/lib/settings/conflicts.test.ts`: each conflict of a merge waits for a pick with the input
+- `tests/lib/drafts/conflicts.test.ts`: each conflict of a merge waits for a pick with the input
   of the user. A pick of each side, and a pick back. An edit counts as a pick. A read of the same
   revision keeps the picks, a newer read gives new conflicts, and a read with no edit leaves none.
   The line of the save bar with no conflict, one and two.
-- `tests/lib/settings/save.test.ts` and `key.test.ts`: `waits` from `waits_for_restart`, and none
+- `tests/lib/drafts/save.test.ts` and `key.test.ts`: `waits` from `waits_for_restart`, and none
   for an empty list. Each outcome, the resends with the same
   key and body, a page abort and a deadline abort, and the three replays. `keyFor` with no
   `pending`, with the same body and with another body. The key across two saves.
@@ -839,8 +839,8 @@ These are the words of the frame of the form. The words of each page, section an
 - The check of task 24 found that the review list showed an empty old value of `metrics_listen`
   as an empty cell. It now says "Not set". `tests/lib/settings/form.test.ts` checks
   `reviewShape` of no value, an empty list, an empty text, a switch, a list and a text. Note:
-  that function is now `valueShape` in `lib/settings/values.ts`, and
-  `tests/lib/settings/values.test.ts` checks it.
+  that function is now `valueShape` in `lib/drafts/values.ts`, and
+  `tests/lib/drafts/values.test.ts` checks it.
 - The check found that a toast covered "Review and save" in the save bar. Sonner keeps a toast
   while the pointer is on it, so a pointer on the button kept the toast. The toasts now sit above
   the save bar.

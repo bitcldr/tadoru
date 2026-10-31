@@ -103,7 +103,7 @@ The label and the help of each setting are keys of `settingsFields.blocking.<key
       `tests/lib/navigation.test.ts`. Add the rule of the addresses and the mode, and the upper
       limit of `min_refresh_minutes`. Add the words, and this file to the list of files of
       `tests/lib/settings/words.test.ts`, with the count of `blocking` in its `COUNTS`. Fill the
-      `SCHEMAS` and `SECTION_KEYS` of `blocking` in `tests/lib/settings/fields.test.ts`. Write a
+      `SCHEMAS` and `SECTION_KEYS` of `blocking` in `tests/lib/drafts/fields.test.ts`. Write a
       section "The Blocking page" in `manual/settings.md`. Turn the two tests of `fieldOfProblem` in
       `tests/lib/settings/problems.test.ts` that wait for this file into real checks, with fields of
       `blocking` outside the scope. About 400 lines.
@@ -114,7 +114,7 @@ The label and the help of each setting are keys of `settingsFields.blocking.<key
 
 ## Testing
 
-- `tests/lib/settings/fields.test.ts`: the entries of `blocking` against `BlockingPatch`, and no
+- `tests/lib/drafts/fields.test.ts`: the entries of `blocking` against `BlockingPatch`, and no
   entry for the four lists.
 - `tests/lib/settings/blocking.test.ts`: a change of the mode from `address` with one address and
   with two, and a change to `address`. "Use the default" on the mode `address` with both addresses

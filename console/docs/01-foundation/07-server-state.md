@@ -128,7 +128,7 @@ Task 1 moves every import of `lib/api/schema.d.ts` to `lib/api/gen/types.gen.ts`
 `lib/zones/stub.ts` and `tests/lib/zones/stub.test.ts`. They import it through `lib/api/` after the
 task, so the scan of imports of `lib/api/gen/` passes. That scan came in task 1, in
 `tests/lib/api/gen.test.ts`, and not in task 14 as planned. `tests/lib/blocklists/sources.test.ts` and
-`tests/lib/settings/rules.test.ts` read the schemas of the fixture, not `schema.d.ts`, so they need
+`tests/lib/drafts/rules.test.ts` read the schemas of the fixture, not `schema.d.ts`, so they need
 no change, but the task runs them.
 
 The generated types differ from `schema.d.ts` in one way. A property with a default in the document
@@ -284,7 +284,7 @@ read lands, as today. It shows no answer from the cache, and this holds for page
   "Read again" of today, `mergeAfterConflict` of `lib/settings/merge.ts`, or the rule of ADR-038
   for the records. The base and the tag of the draft change together, in one step. So the draft
   never holds the values of one read and the tag of another.
-- `tests/lib/settings/draft.test.ts` gets a test: a draft with an edit takes a new read, and keeps
+- `tests/lib/drafts/draft.test.ts` gets a test: a draft with an edit takes a new read, and keeps
   its edit, the new base and the new tag together.
 
 ### The end of a session
@@ -542,7 +542,7 @@ gives the new path of each file.
   observer mounted.
 - `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
 - `tests/lib/queries/log.test.ts`: the older rows stay after a poll.
-- `tests/lib/settings/draft.test.ts`: a new read under an edit keeps the edit and swaps the base
+- `tests/lib/drafts/draft.test.ts`: a new read under an edit keeps the edit and swaps the base
   and the tag together.
 - The tests of the rules, such as `save.test.ts`, `key.test.ts`, `check.test.ts`, `paging.test.ts`
   and `older-pages.test.ts`, stay and pass with no change.

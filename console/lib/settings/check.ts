@@ -9,12 +9,12 @@ import type { Result } from "../api/client.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../api/problem.ts"
 import type { CheckedChange, Guard, SettingsBody } from "../api/settings.ts"
 import type { Phrase } from "../phrase.ts"
-import type { Conflict } from "./conflicts.ts"
-import { type Change, type Draft, fieldOfProblem, restartPhrase } from "./draft.ts"
+import type { Conflict } from "../drafts/conflicts.ts"
+import { type Change, type Draft, fieldOfProblem, restartPhrase } from "../drafts/draft.ts"
 import { type Refusal, saveRequest } from "./outcome.ts"
-import type { Random } from "./key.ts"
-import { TRY_DEADLINE_MS } from "./save.ts"
-import type { SettingsFile } from "./fields.ts"
+import type { Random } from "../drafts/key.ts"
+import { TRY_DEADLINE_MS } from "../drafts/save.ts"
+import type { SettingsFile } from "../drafts/fields.ts"
 
 // The state of the check in the review.
 // - checking: the check runs.

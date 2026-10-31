@@ -31,8 +31,8 @@ import {
   shownProblem,
   waitsForRestart,
 } from "@/lib/settings/check"
-import type { Change } from "@/lib/settings/draft"
-import type { SettingsFile } from "@/lib/settings/fields"
+import type { Change } from "@/lib/drafts/draft"
+import type { SettingsFile } from "@/lib/drafts/fields"
 
 type ReviewProps = {
   file: SettingsFile

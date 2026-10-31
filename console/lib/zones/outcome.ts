@@ -5,7 +5,7 @@
 // server.
 import type { Problem } from "../api/problem.ts"
 import type { Notice } from "../feedback/toast.ts"
-import type { SentOutcome } from "../settings/save.ts"
+import type { SentOutcome } from "../drafts/save.ts"
 
 export type ZoneAction = "add" | "remove" | "turnOff" | "turnOn" | "freeze" | "thaw" | "replace"
 

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { FIELDS, type Field, type SettingsFile } from "../../../lib/settings/fields.ts"
-import { type RuleBook, rulesOf, withRules } from "../../../lib/settings/rules.ts"
-import { canReset, flatten, inputOf, sameValue, shownInput, valueOf, valueShape } from "../../../lib/settings/values.ts"
+import { FIELDS, type Field, type SettingsFile } from "../../../lib/drafts/fields.ts"
+import { type RuleBook, rulesOf, withRules } from "../../../lib/drafts/rules.ts"
+import { canReset, flatten, inputOf, sameValue, shownInput, valueOf, valueShape } from "../../../lib/drafts/values.ts"
 import { readFixture } from "../../helpers.ts"
 
 function field(key: string): Field {

@@ -24,8 +24,8 @@ import {
   type PendingRollBack,
   revisionRows,
 } from "@/lib/revisions/view"
-import { keyFor } from "@/lib/settings/key"
-import { sendGuarded } from "@/lib/settings/save"
+import { keyFor } from "@/lib/drafts/key"
+import { sendGuarded } from "@/lib/drafts/save"
 
 // The first page of the list, the newest rows. It keeps its identity across
 // renders, as useRead needs.

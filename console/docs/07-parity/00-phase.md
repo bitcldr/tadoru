@@ -32,7 +32,7 @@ route (ADR-007). The plan is a draft for the review of the maintainer.
 ## Features
 
 1. `01-new-settings.md` - the settings of server features 11.01 and 11.04 to 11.09, as fields in the
-   tabs that exist (ADR-024). The table of `lib/settings/fields.ts` gets an entry for each. A deny
+   tabs that exist (ADR-024). The table of `lib/drafts/fields.ts` gets an entry for each. A deny
    entry of `allow_recursion`, `api_trust` or `http_trust` is a row with the choice "Allow" or
    "Deny", not a `!` that the user types. The review list already sends the dry run of server
    feature 10.03 as it opens (ADR-036). A secret setting, such as the password of a PKCS #12 file (a
@@ -142,7 +142,7 @@ whole time. The account functions also share one task, who can do what, so they 
   - A catalog is a picker that says what each entry does, not a list of addresses to paste.
   - A secret never returns to the browser. The field says "Set" or "Not set", and offers "Change".
   - The DNS client puts an answer into a zone in one step.
-- **A new setting shows before its field.** Until the table of `lib/settings/fields.ts` has an
+- **A new setting shows before its field.** Until the table of `lib/drafts/fields.ts` has an
   entry, a new setting shows read-only on the "Other settings" tab (ADR-022).
 - **ADR-028 decides the order.** A phase of the console that waits for the server does not stop
   the next one, so this phase can start before phases 05 and 06 end. The account functions get a

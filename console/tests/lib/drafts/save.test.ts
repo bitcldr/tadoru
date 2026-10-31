@@ -4,7 +4,7 @@ import { test } from "node:test"
 import type { Result } from "../../../lib/api/client.ts"
 import { consoleProblem, NETWORK_PROBLEM_TYPE, type Problem } from "../../../lib/api/problem.ts"
 import type { Applied, Guard, KeyGuard, SettingsBody } from "../../../lib/api/settings.ts"
-import { type SaveOptions, sendGuarded, sendKeyed } from "../../../lib/settings/save.ts"
+import { type SaveOptions, sendGuarded, sendKeyed } from "../../../lib/drafts/save.ts"
 import { serverTag } from "../../helpers.ts"
 
 const BODY: SettingsBody = { max_retries: 4, "zones.retry": 600 }

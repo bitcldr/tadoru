@@ -6,7 +6,7 @@ import type { Result } from "../api/client.ts"
 import type { Problem } from "../api/problem.ts"
 import type { ZoneRow } from "../api/zones.ts"
 import type { Notice } from "../feedback/toast.ts"
-import type { SentOutcome } from "../settings/save.ts"
+import type { SentOutcome } from "../drafts/save.ts"
 import { type ZoneAction, zoneOutcome } from "./outcome.ts"
 
 // The zone with the time of its read and the tag of its revision. A change

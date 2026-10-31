@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { changesOf, newDraft } from "../../../lib/settings/draft.ts"
+import { changesOf, newDraft } from "../../../lib/drafts/draft.ts"
 import { mergeAfterConflict, mergeNotice } from "../../../lib/settings/merge.ts"
 import { serverTag } from "../../helpers.ts"
 

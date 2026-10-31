@@ -658,7 +658,7 @@ estimated changed lines as git counts them, tests and docs included.
       move the files of commit 2, and add `tests/components/pure-files.test.ts` and `features` in
       the folders of the two scans. Zeus changes the hard rule of `AGENTS.md` on the code that a
       test loads. (about 380)
-- [ ] Move the first half of `lib/settings/` to `lib/drafts/`, with its tests. (about 400)
+- [x] Move the first half of `lib/settings/` to `lib/drafts/`, with its tests. (about 400)
 - [ ] Move the second half of `lib/settings/` to `lib/drafts/`, with its tests. (about 310)
 - [ ] Move the cache and the devices into `features/`, as the first proof of the rules. (about 90)
 - [ ] Move the overview into `features/overview/`. (about 180)

@@ -132,7 +132,7 @@ forgotten freeze refuses every update of the zone." `GET /api/health` gives the 
 
 ### The outcome of a change
 
-Each change goes through `sendKeyed` of `lib/settings/save.ts`, with the resend rule and the key
+Each change goes through `sendKeyed` of `lib/drafts/save.ts`, with the resend rule and the key
 of ADR-023. `sendKeyed` takes any answer, and its `saved` outcome carries it. It sends `If-Match`
 only where it gets an `etag`, so the freeze and the thaw send none. `sendGuarded` of the forms and
 the rollback wraps it, and keeps its behavior and its tests.
@@ -165,7 +165,7 @@ a freeze means that another change froze the zone first.
 `fieldOfZoneProblem(problem)` gives the field of the Add dialog: Id for `zone-exists`. Every other
 problem shows above the fields.
 
-The key of each action follows `keyFor` and `pendingAfter` of `lib/settings/key.ts`. The page keeps
+The key of each action follows `keyFor` and `pendingAfter` of `lib/drafts/key.ts`. The page keeps
 one `pending` for each zone and action, such as the freeze of `home-arpa`. After `unknown`, the
 same action of the same zone sends the same key, and the server answers with the first outcome.
 
@@ -679,7 +679,7 @@ the zone.
   `serial_bump`. Otherwise it sends no body. `readRecords` sends `from` and `version` for a page
   after the first. `exportZone` asks for `text/dns` and gives the text. A 404, a 409 and a 422 each
   give the problem of the server.
-- `tests/lib/settings/save.test.ts`: the `saved` outcome of `sendKeyed` carries the answer, and a
+- `tests/lib/drafts/save.test.ts`: the `saved` outcome of `sendKeyed` carries the answer, and a
   change with no `etag` sends no `If-Match`. The tests of the forms and the rollback still pass.
 - `tests/lib/zones/view.test.ts`: `zoneState` of a stub, of each `serving`, of each `state`, of an
   unknown word, and of a zone that is off and frozen. A freeze of 23 hours has no line, and one of

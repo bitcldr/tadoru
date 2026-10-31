@@ -114,8 +114,8 @@ that each field has both keys, and that neither is empty.
 
 ## Testing
 
-- `tests/lib/settings/fields.test.ts`: each section of the table above holds its keys.
-  `readOnly` holds `console_listen` and `api_listen`. `tests/lib/settings/rules.test.ts`: the
+- `tests/lib/drafts/fields.test.ts`: each section of the table above holds its keys.
+  `readOnly` holds `console_listen` and `api_listen`. `tests/lib/drafts/rules.test.ts`: the
   restart mark is on `metrics_listen`, `udp_workers` and `clock_grace_minutes` only.
 - `tests/lib/settings/words.test.ts`: holds `common.json` to the table above. It checks by key
   that each `node.toml` field has a label and a help that are not empty.

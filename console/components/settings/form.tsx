@@ -19,13 +19,13 @@ import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useSettingsForm } from "@/hooks/use-settings-form"
 import { problemText } from "@/lib/feedback/problem-message"
 import { canWrite } from "@/lib/session/store"
-import type { Choice, Conflict } from "@/lib/settings/conflicts"
-import type { Changes, Draft } from "@/lib/settings/draft"
-import type { Field as SettingField, SettingsFile } from "@/lib/settings/fields"
+import type { Choice, Conflict } from "@/lib/drafts/conflicts"
+import type { Changes, Draft } from "@/lib/drafts/draft"
+import type { Field as SettingField, SettingsFile } from "@/lib/drafts/fields"
 import { historyHref, type OtherSetting, otherSettings } from "@/lib/settings/form"
 import type { Refusal } from "@/lib/settings/outcome"
 import { OTHER_TAB, parseTab, tabMarks, tabOf, tabsOf } from "@/lib/settings/tabs"
-import { type Input, inputOf } from "@/lib/settings/values"
+import { type Input, inputOf } from "@/lib/drafts/values"
 
 // The words of the header of each file: settings.dns, settings.node and
 // settings.blocking.

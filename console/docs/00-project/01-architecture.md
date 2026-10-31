@@ -216,25 +216,25 @@ The DNS page and the This node page are one form, `SettingsForm` in
 `hooks/use-settings-form.ts` reads the file, holds the draft, and runs the save. The rules are in
 `lib/settings/`, and the hook only wires them.
 
-- The fields come from a table in the console, `FIELDS` in `lib/settings/fields.ts` (ADR-022).
+- The fields come from a table in the console, `FIELDS` in `lib/drafts/fields.ts` (ADR-022).
   Each entry holds the key, the file, the section, the kind and the unit of a setting, and the
   flag `readOnly`. `TABS` groups the sections into tabs (ADR-024). The limits, the default, the
   closed words and the restart mark come from the OpenAPI document of the server, through
-  `rulesOf` and `withRules` in `lib/settings/rules.ts` (ADR-031). A test holds the names and the
+  `rulesOf` and `withRules` in `lib/drafts/rules.ts` (ADR-031). A test holds the names and the
   kinds of the table to the schema. A setting that the table does not know shows read-only in
   "Other settings".
-- The draft (`lib/settings/draft.ts`) holds the answer of the read, its `ETag`, its revision, the
+- The draft (`lib/drafts/draft.ts`) holds the answer of the read, its `ETag`, its revision, the
   edits and the pending save. After a save, the draft has no tag until the next read, so it
   cannot save (ADR-029). The body of a `PATCH` holds only the changed settings. A `null` puts a setting back to its
   default (ADR-032).
-- `sendGuarded` in `lib/settings/save.ts` is the save sequence (ADR-023). It sends one `PATCH`
+- `sendGuarded` in `lib/drafts/save.ts` is the save sequence (ADR-023). It sends one `PATCH`
   with `If-Match` and an `Idempotency-Key`. Each try has a deadline of 25 seconds. A 503
   `still-writing`, a network problem or the deadline makes the outcome unknown. Then the sequence
   waits 2 seconds and sends the same body with the same key, at most twice. It takes the change
   function as a parameter, with the body closed over, so a test gives a stub and a rollback sends
   no body. The outcome is `saved`, `refused`, `conflict`,
   `unknown`, `failed` or `aborted`.
-- The key belongs to the draft, not to one click (`lib/settings/key.ts`). `keyFor` gives the key
+- The key belongs to the draft, not to one click (`lib/drafts/key.ts`). `keyFor` gives the key
   of the pending save while its body stays the same, and otherwise a new key. `pendingAfter`
   keeps the pending save after `unknown`, `failed` or `aborted`. So a second save sends the same
   key, and the change never applies twice. A new key comes after `saved`, `refused`, `conflict`

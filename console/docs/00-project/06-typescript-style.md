@@ -128,7 +128,7 @@ do not.
   It tells the two shapes apart by the `type` and the `status` of the body, so the page never
   does.
 - A change with an `Idempotency-Key` keeps its key until the outcome is known (ADR-023). The key
-  belongs to the draft, not to one click. `keyFor` and `pendingAfter` in `lib/settings/key.ts`
+  belongs to the draft, not to one click. `keyFor` and `pendingAfter` in `lib/drafts/key.ts`
   hold the rule for the save of a form and for a rollback, whose body is its revision. `newKey`
   makes 16 random bytes in hexadecimal with `crypto.getRandomValues`. Never use
   `crypto.randomUUID`, because it needs a secure context.
@@ -172,10 +172,10 @@ do not.
   Example: `refreshAll(page, { refresh, read, signal, ... })` in `lib/blocklists/refresh-run.ts`.
   A sequence that waits or has a deadline takes those as options too, so a test runs with no
   timer. Example: `sendGuarded(change, etag, key, { signal, wait, deadline })` in
-  `lib/settings/save.ts`.
+  `lib/drafts/save.ts`.
 - A table of data that copies the server is held to the server by a test. `FIELDS` in
-  `lib/settings/fields.ts` copies each setting of `server.toml` and `node.toml` (ADR-022).
-  `tests/lib/settings/fields.test.ts` holds its names and kinds to the schemas of
+  `lib/drafts/fields.ts` copies each setting of `server.toml` and `node.toml` (ADR-022).
+  `tests/lib/drafts/fields.test.ts` holds its names and kinds to the schemas of
   `tests/fixtures/openapi.json`. It also finds each default and limit as text in the description
   of its property. So a new setting or a changed description fails the test until the table follows.
 - A test can read a file to hold two sources together. The navigation test reads the sidebar table

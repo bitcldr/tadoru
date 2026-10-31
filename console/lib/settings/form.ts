@@ -5,11 +5,11 @@
 
 import type { Notice } from "../feedback/toast.ts"
 import type { Phrase } from "../phrase.ts"
-import { type Changes, type Draft, newDraft } from "./draft.ts"
-import { fieldsOf, type SettingsFile } from "./fields.ts"
+import { type Changes, type Draft, newDraft } from "../drafts/draft.ts"
+import { fieldsOf, type SettingsFile } from "../drafts/fields.ts"
 import { mergeAfterConflict, mergeNotice } from "./merge.ts"
-import type { StillStored } from "./save.ts"
-import { type Answer, flatten } from "./values.ts"
+import type { StillStored } from "../drafts/save.ts"
+import { type Answer, flatten } from "../drafts/values.ts"
 
 export type AfterRead = {
   draft: Draft

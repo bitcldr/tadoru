@@ -3,8 +3,8 @@ import { test } from "node:test"
 
 import { consoleProblem, NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import type { SettingsBody } from "../../../lib/api/settings.ts"
-import type { Pending } from "../../../lib/settings/draft.ts"
-import { keyFor, newKey, pendingAfter } from "../../../lib/settings/key.ts"
+import type { Pending } from "../../../lib/drafts/draft.ts"
+import { keyFor, newKey, pendingAfter } from "../../../lib/drafts/key.ts"
 
 // Fills the bytes with 0, 1, 2, ... and then with the next number on each
 // call, so each key is known and each call gives another key.

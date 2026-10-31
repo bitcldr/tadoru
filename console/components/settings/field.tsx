@@ -13,9 +13,9 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Phrase } from "@/lib/phrase"
-import type { Choice, Conflict } from "@/lib/settings/conflicts"
-import { type Field as SettingField, limitsPhrase } from "@/lib/settings/fields"
-import { canReset, type Input, inputOf, shownInput } from "@/lib/settings/values"
+import type { Choice, Conflict } from "@/lib/drafts/conflicts"
+import { type Field as SettingField, limitsPhrase } from "@/lib/drafts/fields"
+import { canReset, type Input, inputOf, shownInput } from "@/lib/drafts/values"
 import { cn } from "@/lib/utils"
 
 type SettingProps = {

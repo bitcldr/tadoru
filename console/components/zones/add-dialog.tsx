@@ -16,7 +16,7 @@ import { StubSource } from "@/components/zones/stub-source"
 import { ZoneFileField } from "@/components/zones/zone-file-field"
 import type { Problem } from "@/lib/api/problem"
 import { addZone, importZone } from "@/lib/api/zones"
-import { sendKeyed } from "@/lib/settings/save"
+import { sendKeyed } from "@/lib/drafts/save"
 import {
   type AddDraft,
   addBody,
