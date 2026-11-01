@@ -81,7 +81,6 @@ test("afterSave of saved shows the saved values and the new revision, with no ta
   assert.deepEqual(after.conflicts, [])
   assert.equal(after.unknown, false)
   assert.equal(after.refusal, null)
-  assert.equal(after.readAgain, true)
   assert.deepEqual(after.notices, [
     { kind: "saved", phrase: { key: "settings.savedAs", values: { revision: 42 } }, revision: 42 },
     { kind: "info", phrase: { key: "settings.stillStored.name", values: { count: 7 } } },
@@ -140,7 +139,6 @@ test("afterSave of refused names a field of the form, and clears the key", () =>
   assert.equal(after.draft.pending, null)
   assert.deepEqual(after.draft.edits, { max_retries: "4" })
   assert.equal(after.unknown, false)
-  assert.equal(after.readAgain, false)
   assert.deepEqual(after.notices, [])
 })
 
@@ -168,7 +166,6 @@ test("afterSave of conflict keeps the edits, clears the key and reads again", ()
     kind: "conflict",
     problem: { ...PROBLEM, status: 409, type: "/problems/stale-revision" },
   })
-  assert.equal(after.readAgain, true)
   assert.equal(after.unknown, false)
   assert.equal(after.draft.pending, null)
   assert.deepEqual(after.draft.edits, { max_retries: "4" })
@@ -181,7 +178,6 @@ test("afterSave of unknown keeps the key, says so, and gives a failed toast", ()
   const after = afterSave("server", state(request.draft), request.pending, { kind: "unknown", problem: NETWORK })
   assert.equal(after.unknown, true)
   assert.equal(after.draft.pending, request.pending)
-  assert.equal(after.readAgain, false)
   assert.deepEqual(after.notices, [{ kind: "failed", problem: NETWORK }])
 })
 

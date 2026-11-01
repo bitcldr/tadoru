@@ -1,13 +1,24 @@
 // 07-server-state.md, "A page opened again, and drafts". A new answer of the query of a settings
 // file lands under the draft of the form.
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { afterEach, test } from "node:test"
 
-import { takeRead } from "../../../features/settings/reads.ts"
+import { MutationObserver, QueryObserver } from "@tanstack/query-core"
+
+import { checkChange, saveChange, takeRead } from "../../../features/settings/reads.ts"
+import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import { settingsQuery } from "../../../lib/api/settings.ts"
 import { type Conflict, pickValue } from "../../../lib/drafts/conflicts.ts"
 import { type Draft, editDraft, newDraft } from "../../../lib/drafts/draft.ts"
 import { fieldsOf } from "../../../lib/drafts/fields.ts"
-import { serverTag } from "../../helpers.ts"
+import * as session from "../../../lib/session/store.ts"
+import { headersOf, json, problem, serverTag, stubFetch } from "../../helpers.ts"
+
+const OPERATOR = { identity: { id: "1", user: "ada", role: "operator" as const }, csrf: "token-1" }
+
+afterEach(() => {
+  session.clear()
+})
 
 const FIELDS = fieldsOf("server")
 const BASE = { max_retries: 2, cache_bytes: 1024, forwarders: ["1.1.1.1"] }
@@ -64,4 +75,130 @@ test("the same answer twice keeps the conflicts and their picks, and the second 
   assert.deepEqual(again.draft.edits, { max_retries: "4" })
   assert.deepEqual(again.merged, [])
   assert.deepEqual(again.notices, [])
+})
+
+// A server that answers each call with the next answer of its list, and keeps each call. A call
+// past the end of the list reads revision 43.
+function server(...answers: (() => Response | Promise<Response>)[]) {
+  const next = () => (answers.shift() ?? (() => json(BASE, 200, { etag: serverTag(43) })))()
+  const { calls, send } = stubFetch(next as () => Response)
+  const lines = () => calls.map((call) => `${call.init.method} ${call.url}`)
+  return { calls, lines, send }
+}
+
+const pause = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// The form: the query of server.toml, watched, and the save of the form.
+async function form(send: typeof fetch) {
+  session.set(OPERATOR)
+  const client = makeQueryClient()
+  const stop = new QueryObserver(client, settingsQuery("server", send)).subscribe(() => undefined)
+  await pause()
+  const settled: string[] = []
+  const save = new MutationObserver(client, saveChange("server", send))
+  const sent = { key: "key-1", body: { max_retries: 4 } }
+  const settle = (outcome: { kind: string }) => settled.push(`${outcome.kind}, read ${client.isFetching()}`)
+  const run = (signal?: AbortSignal) => save.mutate({ sent, etag: serverTag(41), settle, signal })
+  return { client, stop, settled, save: run }
+}
+
+test("a saved save settles the form first, then marks the file stale, and the form reads it again", async () => {
+  const { calls, lines, send } = server(
+    () => json(BASE, 200, { etag: serverTag(41) }),
+    () => json({ revision: 42, command: "c-1" }),
+  )
+  const { settled, save, stop } = await form(send)
+  await save()
+  await pause()
+  assert.deepEqual(settled, ["saved, read 0"])
+  assert.deepEqual(lines(), ["GET /api/server", "PATCH /api/server", "GET /api/server"])
+  assert.equal(headersOf(calls[1]).get("if-match"), serverTag(41))
+  assert.equal(headersOf(calls[1]).get("idempotency-key"), "key-1")
+  stop()
+})
+
+test("a save that meets a newer revision marks the file stale, so the merge runs on the new read", async () => {
+  const stale = () => problem(409, { type: "/problems/stale-revision", title: "Stale" })
+  const { lines, send } = server(() => json(BASE, 200, { etag: serverTag(41) }), stale)
+  const { settled, save, stop } = await form(send)
+  await save()
+  await pause()
+  assert.deepEqual(settled, ["conflict, read 0"])
+  assert.deepEqual(lines(), ["GET /api/server", "PATCH /api/server", "GET /api/server"])
+  stop()
+})
+
+test("a refused save reads nothing again", async () => {
+  const refused = () => problem(422, { type: "/problems/invalid-setting", title: "Bad", setting: "max_retries" })
+  const { lines, send } = server(() => json(BASE, 200, { etag: serverTag(41) }), refused)
+  const { settled, save, stop } = await form(send)
+  await save()
+  await pause()
+  assert.deepEqual(settled, ["refused, read 0"])
+  assert.deepEqual(lines(), ["GET /api/server", "PATCH /api/server"])
+  stop()
+})
+
+// A save with no known outcome, a failed save and a closed page keep the draft, and read nothing.
+const UNREAD: [string, () => Response, AbortSignal | undefined][] = [
+  [
+    "unknown",
+    () => {
+      throw new TypeError("Failed to fetch")
+    },
+    undefined,
+  ],
+  ["failed", () => problem(500, { type: "about:blank", title: "Internal" }), undefined],
+  ["aborted", () => json({ revision: 42, command: "c" }), AbortSignal.abort()],
+]
+
+for (const [kind, answer, signal] of UNREAD) {
+  test(`a save that ends ${kind} settles the form and reads nothing again`, async () => {
+    const { lines, send } = server(() => json(BASE, 200, { etag: serverTag(41) }), answer, answer, answer)
+    const { settled, save, stop } = await form(send)
+    await save(signal)
+    await pause()
+    assert.deepEqual(settled, [`${kind}, read 0`])
+    assert.equal(lines().filter((line) => line === "GET /api/server").length, 1)
+    stop()
+  })
+}
+
+test("a save that answers after the end of the session settles, and marks nothing", async () => {
+  let release: () => void = () => undefined
+  const held = new Promise<Response>((resolve) => (release = () => resolve(json({ revision: 42, command: "c" }))))
+  const { lines, send } = server(
+    () => json(BASE, 200, { etag: serverTag(41) }),
+    () => held,
+  )
+  const { settled, save, stop } = await form(send)
+  const saving = save()
+  await pause()
+  session.clear()
+  session.set(OPERATOR)
+  release()
+  await saving
+  await pause()
+  assert.deepEqual(settled, ["saved, read 0"])
+  assert.deepEqual(lines(), ["GET /api/server", "PATCH /api/server"])
+  stop()
+})
+
+test("the dry run sends the body with the guard of the save, and marks nothing", async () => {
+  const checked = { revision: 41, changes: [] }
+  const { calls, lines, send } = server(
+    () => json(BASE, 200, { etag: serverTag(41) }),
+    () => json(checked),
+  )
+  const { client, stop } = await form(send)
+  const check = new MutationObserver(client, checkChange("server", send))
+  const result = await check.mutate({
+    body: { max_retries: 4 },
+    guard: { ifMatch: serverTag(41), idempotencyKey: "k" },
+  })
+  await pause()
+  assert.ok(result.ok)
+  assert.deepEqual(lines(), ["GET /api/server", "POST /api/server/check"])
+  assert.equal(headersOf(calls[1]).get("if-match"), serverTag(41))
+  stop()
 })
