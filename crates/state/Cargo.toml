@@ -6,9 +6,12 @@ license.workspace = true
 description = "The SQLite stores, one concrete type per concern and no shared trait: the command log, the accounts and what proves them, the query log, and the serial witness of the zones of this node. The DHCP leases join it in phase 15."
 
 # Rule: the SQLite stores, one concrete type per concern. It persists domain
-# types from `tadoru-core` and knows nothing about DNS or about the shape of a
-# configuration file (`docs/00-project/01-architecture.md`).
+# types from `tadoru-core` and knows nothing about the shape of a configuration
+# file (`docs/00-project/01-architecture.md`). Of DNS it knows one thing: the
+# filter of the query log reads a name with `dns-proto`, to keep a subtree to
+# the boundaries of labels.
 [dependencies]
+dns-proto.workspace = true
 metrics.workspace = true
 # One archive per backup, with a checksum per file and the secrets encrypted
 # (`docs/03-config-store-and-api/14-backup-restore.md`).
