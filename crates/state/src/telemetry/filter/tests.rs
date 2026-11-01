@@ -1,8 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use dns_proto::Name;
 use rusqlite::{Connection, OpenFlags};
 
-use super::{Filter, MAX_VALUES, Values};
+use super::{Filter, MAX_VALUES, NameFilter, Values};
 use crate::telemetry::{
     Cursor, Kind, Policy, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, write_batch,
 };
@@ -42,6 +43,10 @@ fn with(set: impl FnOnce(&mut Filter)) -> Filter {
     filter
 }
 
+fn name(text: &str) -> Name<'static> {
+    Name::from_text(text).unwrap()
+}
+
 fn row(at: i64, qtype: u16, rcode: u16, source: Source) -> QueryRow {
     QueryRow::new(at, qtype, rcode, source)
 }
@@ -73,9 +78,11 @@ fn each_filter_matches_what_it_names_and_nothing_else() {
         },
     ]);
     let values = |list: Vec<u16>| Values::new(list);
-    let b = "192.0.2.2".parse().ok();
+    let (a, b) = ("192.0.2.1".parse().ok(), "192.0.2.2".parse().ok());
+    let www = || Some(NameFilter::exact(&name("www.example.com.")));
     for (filter, ids) in [
         (Filter::default(), vec![1, 2, 3]),
+        (with(|f| f.name = www()), vec![1]),
         (with(|f| f.client = b), vec![2]),
         (with(|f| f.qtype = values(vec![28])), vec![2]),
         (with(|f| f.qtype = values(vec![1, 16])), vec![1, 3]),
@@ -99,6 +106,20 @@ fn each_filter_matches_what_it_names_and_nothing_else() {
                 f.source = Values::new(vec![Source::Cache]);
             }),
             vec![2],
+        ),
+        (
+            with(|f| {
+                f.name = www();
+                f.client = b;
+            }),
+            vec![],
+        ),
+        (
+            with(|f| {
+                f.name = www();
+                f.client = a;
+            }),
+            vec![1],
         ),
     ] {
         assert_eq!(matched(&reader, &filter), ids, "{filter:?}");
@@ -132,10 +153,83 @@ fn failure_is_the_failed_of_the_console() {
     );
 }
 
-/// A filter of no value, or of more than `MAX_VALUES`, cannot be asked.
+/// `subtree` finds the name and the names under it, on a boundary of labels: not a name that
+/// only ends in the same letters, not one whose last dot before them is escaped, and `_` is a
+/// letter rather than a wildcard. The name filter matches a row written in another case, because
+/// the writer folds the column and the filter folds the name. The pages of one row each come
+/// full though the check of `subtree` drops rows after the SQL. Break: answer `true` from
+/// `keeps`, and `a\.example.com.` and `\9.example.com.` come. Compare an exact name with `LIKE`, and `ax.example.com.`
+/// comes.
+#[test]
+fn subtree_keeps_to_labels() {
+    let names = [
+        "www.example.com.",
+        "Example.COM.",
+        "xexample.com.",
+        "a\\.example.com.",
+        "_dmarc.example.com.",
+        "ax.example.com.",
+        "a\\\\.example.com.",
+        // Not a name: a backslash and one digit. It reads as no name, so it is under no zone.
+        "\\9.example.com.",
+    ];
+    let rows: Vec<QueryRow> = (0..)
+        .zip(names)
+        .map(|(at, name)| QueryRow {
+            name: Some(name.to_string()),
+            client: Some("192.0.2.1".parse().unwrap()),
+            ..row(at, 1, 0, Source::Forwarded)
+        })
+        .collect();
+    let (_dir, reader) = written(&rows);
+    let subtree = |zone, client: bool| Filter {
+        name: NameFilter::subtree(&name(zone)),
+        client: client.then(|| "192.0.2.1".parse().unwrap()),
+        ..Filter::default()
+    };
+    for client in [false, true] {
+        assert_eq!(
+            matched(&reader, &subtree("EXAMPLE.com.", client)),
+            [1, 2, 5, 6, 7]
+        );
+        assert_eq!(
+            matched(&reader, &subtree("_x.example.com.", client)),
+            Vec::<i64>::new()
+        );
+    }
+    let exact = |text| Filter {
+        name: Some(NameFilter::exact(&name(text))),
+        ..Filter::default()
+    };
+    assert_eq!(matched(&reader, &exact("example.com.")), [2]);
+    assert_eq!(
+        matched(&reader, &exact("_x.example.com.")),
+        Vec::<i64>::new()
+    );
+
+    // Newest first: `\9.`, which the check drops, then `a\\.`, `ax.` and `_dmarc.`, then `a\.` and
+    // `xexample.`, which the check drops too.
+    let filter = subtree("example.com.", false);
+    let mut cursor = Cursor::Newest;
+    let mut walked = Vec::new();
+    loop {
+        let page = reader
+            .filtered(i64::MIN, i64::MAX, &filter, cursor, 1)
+            .unwrap();
+        walked.extend(page.rows.iter().map(|logged| logged.id));
+        let Some(before) = page.before else { break };
+        assert_eq!(page.rows.len(), 1);
+        cursor = Cursor::Before(before);
+    }
+    assert_eq!(walked, [7, 6, 5, 2, 1]);
+}
+
+/// A filter of no value, or of more than `MAX_VALUES`, and a subtree of the root, which covers
+/// every name, cannot be asked.
 #[test]
 fn a_filter_that_cannot_be_asked_is_refused() {
     assert_eq!(Values::<u16>::new(Vec::new()), None);
     assert_eq!(Values::new(vec![1_u16; 17]).map(|_| ()), None);
     assert!(Values::new(vec![1_u16; MAX_VALUES]).is_some());
+    assert_eq!(NameFilter::subtree(&Name::root()), None);
 }

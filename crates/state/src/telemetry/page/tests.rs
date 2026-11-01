@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
+use dns_proto::Name;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{Cursor, Filter, MAX_PAGE, Page, Position, Range, Walk, rows as between};
 use crate::telemetry::{
-    Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, Values, write_batch,
+    NameFilter, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, Values, write_batch,
 };
 
 /// A query log at the schema of today, with a connection that writes and prunes as the writer
@@ -21,6 +22,16 @@ struct Log {
 
 const A: &str = "192.0.2.1";
 const B: &str = "192.0.2.2";
+
+/// The names of the rows, by `at % 5`. Under `example.` are the first two alone: the dot of
+/// `a\.example.` is escaped, and `xexample.` only ends in the same letters.
+const NAMES: [Option<&str>; 5] = [
+    Some("example."),
+    Some("www.example."),
+    Some("a\\.example."),
+    Some("xexample."),
+    None,
+];
 
 fn log() -> Log {
     let dir = tempfile::tempdir().unwrap();
@@ -42,12 +53,13 @@ fn log() -> Log {
 
 impl Log {
     /// Write one batch, and answer the ids that it took. A row whose `at` divides by 3 asks
-    /// for AAAA, and every other row for A.
+    /// for AAAA, and every other row for A. The name of a row is `NAMES[at % 5]`.
     fn write(&self, rows: &[(i64, &str)]) -> Vec<i64> {
         let rows: Vec<QueryRow> = rows
             .iter()
             .map(|&(at, client)| QueryRow {
                 client: Some(client.parse().unwrap()),
+                name: NAMES[usize::try_from(at.rem_euclid(5)).unwrap()].map(str::to_string),
                 ..QueryRow::new(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
             })
             .collect();
@@ -312,6 +324,9 @@ fn each_walk_reads_along_its_index() {
     });
     let newer = Walk::Newer { after: 0 };
     let client = Some(A.parse().unwrap());
+    let zone = Name::from_text("example.com.").unwrap();
+    let name = Some(NameFilter::exact(&zone));
+    let subtree = NameFilter::subtree(&zone);
     let range = Range { from: 0, to: 0 };
     for (walk, filter, index) in [
         (
@@ -328,8 +343,35 @@ fn each_walk_reads_along_its_index() {
             "INDEX queries_by_client (client=? AND at>? AND at<?)",
         ),
         (
+            older,
+            Filter {
+                name: name.clone(),
+                client,
+                ..Filter::default()
+            },
+            "INDEX queries_by_name (name=? AND at>? AND at<?)",
+        ),
+        (
+            older,
+            Filter {
+                name: subtree.clone(),
+                ..Filter::default()
+            },
+            "INDEX queries_by_time (at>? AND at<?)",
+        ),
+        (
+            older,
+            Filter {
+                name: subtree,
+                client,
+                ..Filter::default()
+            },
+            "INDEX queries_by_client (client=? AND at>? AND at<?)",
+        ),
+        (
             newer,
             Filter {
+                name,
                 client,
                 ..Filter::default()
             },
@@ -364,7 +406,7 @@ impl Seeded {
 }
 
 /// Walks backward and forward from one first read, while batches with any `at` land and rows of
-/// any `id` are pruned between the pages, with a filter or none. Each row comes once, in the order of its walk, each one
+/// any `id` are pruned between the pages, with filters or none, a name among them. Each row comes once, in the order of its walk, each one
 /// that matched when it came, and every row that matches and outlives the walks comes: from the
 /// older walk under the ceiling, and from the newer reads above it.
 #[test]
@@ -379,15 +421,33 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
         };
         let client: Option<IpAddr> = (random.below(2) == 0).then(|| A.parse().unwrap());
         let aaaa = random.below(3) == 0;
+        // No name, one of the four names alone, or the subtree of `example.`.
+        let named = random.below(6);
+        let zone = Name::from_text("example.").unwrap();
+        let name = match named {
+            0..=3 => {
+                let text = NAMES[usize::try_from(named).unwrap()].unwrap();
+                Some(NameFilter::exact(&Name::from_text(text).unwrap()))
+            }
+            4 => NameFilter::subtree(&zone),
+            _ => None,
+        };
         let filter = Filter {
+            name,
             client,
             qtype: Values::new(vec![28]).filter(|_| aaaa),
             ..Filter::default()
         };
         let matches = |at: i64, row_client: &str| {
+            let place = at.rem_euclid(5);
             (from..=to).contains(&at)
                 && client.is_none_or(|asked| asked.to_string() == row_client)
                 && (!aaaa || at % 3 == 0)
+                && match named {
+                    0..=3 => place == i64::try_from(named).unwrap(),
+                    4 => place <= 1,
+                    _ => true,
+                }
         };
         let mut alive: BTreeMap<i64, (i64, &str)> = BTreeMap::new();
         let write = |random: &mut Seeded, alive: &mut BTreeMap<i64, (i64, &str)>| {

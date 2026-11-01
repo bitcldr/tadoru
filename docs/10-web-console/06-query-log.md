@@ -312,7 +312,10 @@ rows first, with `name = ?1 OR substr(name, -length(?2)) = ?2`, where `?2` is `.
 comparison of `substr` is exact, so `_` and `%` are characters and no wildcard. The reader then
 reads each candidate with `Name::from_text` and keeps it where `Name::is_subdomain_of` holds. That
 check drops a name such as `a\.example.com.`, whose last dot before the suffix is escaped and so is
-not a boundary. `xexample.com.` never passes the first step, because `?2` begins with a dot.
+not a boundary. `xexample.com.` never passes the first step, because `?2` begins with a dot. A
+text that does not read as a name is under no zone. For this check `state` depends on `dns-proto`.
+In `state`, `NameFilter::exact` and `NameFilter::subtree` take a `Name`, so the filter holds no text
+that is not a name, and `subtree` refuses the root.
 
 `group` reads a new column, `client_group`, by migration 11. `block_group` names the group of a
 blocked query alone, and before migration 11 no column named the group of a query that no rule
@@ -651,7 +654,7 @@ what it adds too.
       this build cannot read, with restores of archives at versions 9 and 10.
 - [x] The filters of the columns in `state`: `Filter`, `Values` with its cap of 16, one fixed fragment
       for each filter with every value bound, and `Reader::filtered`.
-- [ ] The filter of the name in `state`: `NameFilter::exact` and `NameFilter::subtree`, folded to lower
+- [x] The filter of the name in `state`: `NameFilter::exact` and `NameFilter::subtree`, folded to lower
       case, and the check of `subtree` with `Name::is_subdomain_of` after the SQL.
 - [ ] The bounded walk of the filters in `state`: steps over the index of the design table, 65,536 rows
       read at most for a page, and the cursor where the bound stops.
