@@ -371,7 +371,8 @@ whether the key matches exactly or as a prefix:
   older page is read again with an old cursor or an old version.
 - `restart` is the same for a page that keeps its rows while it reads: `restartPages` stops the
   read in flight, keeps the first page alone in the key, and reads it again. It is for the
-  History page, so its rows stay on the screen. A clear of the query log keeps the real reset.
+  History page and the history of the accounts, so their rows stay on the screen. A clear of the
+  query log keeps the real reset.
 - `set` writes the answer of the change into the key, with no read.
 
 | Change                                              | Actions                                                                                                                                               |
@@ -379,14 +380,14 @@ whether the key matches exactly or as a prefix:
 | Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, restart `["revisions", "list"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
 | Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, restart `["revisions", "list"]`                                                                           |
 | Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read                                                                              |
-| Rollback                                            | reset each infinite family, invalidate every other key except `["openapi"]` and `["session"]`                                                         |
+| Rollback                                            | reset each family of pages, restart each family that restarts, invalidate every other key except `["openapi"]` and `["session"]`                      |
 | Rollback refused, stale or failed                   | restart `["revisions", "list"]`. A rollback with no known outcome counts as one that applied                                                          |
 | Blocking switch                                     | set `["blocking", "state"]` from the answer                                                                                                           |
 | Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight                                                               |
 | Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`                                                                                   |
 | Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                              |
 | Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                             |
-| Account added, changed, removed                     | invalidate `["accounts", "list"]` exact, reset `["accounts", "history"]`                                                                              |
+| Account added, changed, removed                     | invalidate `["accounts", "list"]` exact, restart `["accounts", "history"]`                                                                            |
 | Token added, removed                                | invalidate `["tokens"]` exact                                                                                                                         |
 | Zone added or removed                               | invalidate `["zones", "list"]` exact, restart `["revisions", "list"]`                                                                                 |
 | Zone turned, frozen, thawed                         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, restart `["revisions", "list"]`                                                      |
@@ -395,8 +396,10 @@ whether the key matches exactly or as a prefix:
 | Login, setup, log out                               | "The end of a session"                                                                                                                                |
 
 The rollback comes from the list `families` of `lib/api/keys.ts`. Each family there is plain, a
-family of pages, or kept. The rollback resets each family of pages by its prefix and marks each
-plain family stale by its prefix. So it also marks `["setup"]` stale, and it resets the query log
+family of pages, a family that restarts, or kept. The families that restart are the revisions
+`["revisions", "list"]` and the history of the accounts `["accounts", "history"]`, whose pages keep
+their rows on the screen while they read again. The rollback resets each family of pages by its
+prefix, restarts each family that restarts, and marks each plain family stale by its prefix. So it also marks `["setup"]` stale, and it resets the query log
 `["queries"]`, whose poll merges rows into its first page.
 
 The dry run of a settings file is a mutation too, but it has no action. `tests/lib/api/keys.test.ts`
@@ -581,9 +584,12 @@ gives the new path of each file.
 - [x] Move the save and the dry run of `useSettingsForm` onto mutations, with their tests. (about 300)
 - [x] Move the History page: the pages of the revisions as an infinite query with `pageBelow` and
       `pagesLoaded` of `lib/older-pages.ts`, and the rollback as a mutation. (about 500)
-- [ ] Move the accounts: the accounts, their history, the tokens with `gcTime: 0`, and Your
-      account. Then remove `useOlderPages` and the older rules of `features/history/paging.ts`.
-      (about 330)
+- [x] Move the reads of the accounts: the accounts, their history as an infinite query that
+      restarts, and the tokens of the Accounts page and of Your account. (about 290)
+- [ ] Remove `useOlderPages` and the older rules of `lib/older-pages.ts`,
+      `features/history/paging.ts` and `features/accounts/paging.ts`, with their tests. (about 250)
+- [ ] Move the changes of the accounts onto mutations: add, change, remove, the passwords, and
+      the tokens, the add of a token with `gcTime: 0`. (about 300)
 - [ ] Move the zones list and the actions of a zone: add, remove, turn, freeze, thaw, import,
       replace and export. (about 380)
 - [ ] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
@@ -609,6 +615,8 @@ gives the new path of each file.
   observer mounted.
 - `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
 - `tests/features/query-log/reads.test.ts`: the older rows stay after a poll.
+- `tests/features/accounts/reads.test.ts`: the accounts and the tokens under their keys, and the
+  pages of the history by `seq` until the end, with no pages for a server with no `seq`.
 - `tests/features/history/reads.test.ts`: the pages of the list until the end, a server with no
   pages, each outcome of a rollback and what it reads again, "Read again" with the rows on the
   screen, a failed read again that keeps the rows, a late older page that a rollback drops, and a

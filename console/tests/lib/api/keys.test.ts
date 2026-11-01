@@ -51,7 +51,7 @@ const TABLE: [Change, Action[]][] = [
   [{ kind: "blocklists" }, [invalidate(["blocking", "sources"]), invalidate(["health"])]],
   [{ kind: "cache-flush" }, [reset(["cache"], false)]],
   [{ kind: "log-clear" }, [reset(["queries"], false), invalidate(["stats"], false)]],
-  [{ kind: "account" }, [invalidate(["accounts", "list"]), reset(["accounts", "history"])]],
+  [{ kind: "account" }, [invalidate(["accounts", "list"]), restart(["accounts", "history"])]],
   [{ kind: "token" }, [invalidate(["tokens"])]],
   [{ kind: "zone-list" }, [invalidate(["zones", "list"]), restart(["revisions", "list"])]],
   [
@@ -90,7 +90,7 @@ test("a rollback resets each family of pages and marks every other family but th
     restart(["revisions", "list"], false),
     invalidate(["revisions", "difference"], false),
     invalidate(["accounts", "list"], false),
-    reset(["accounts", "history"], false),
+    restart(["accounts", "history"], false),
     invalidate(["tokens"], false),
     invalidate(["zones", "list"], false),
     invalidate(["zones", "one"], false),

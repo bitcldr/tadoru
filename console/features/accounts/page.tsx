@@ -1,3 +1,4 @@
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -8,34 +9,17 @@ import { PasswordDialog } from "@/features/accounts/password-form"
 import { AccountTable, type RowActions } from "@/features/accounts/table"
 import { TokenTable, useRevoke } from "@/features/accounts/tokens"
 import { Ask } from "@/components/feedback/ask"
-import { type Paging, useOlderPages } from "@/components/feedback/older-pages"
+import { OlderFooter } from "@/components/feedback/older-pages"
 import { Failure, Loading, PanelState, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
-import { useRead } from "@/hooks/use-read"
-import { afterOlderChanges, FIRST_HISTORY_PAGE, loadedChanges, olderChangesPage } from "@/features/accounts/paging"
+import { pagesHistory } from "@/features/accounts/paging"
+import { accountHistoryQuery, accountsQuery, seqOf, tokensQuery } from "@/features/accounts/reads"
 import { accountRows, historyRows, tokenRows } from "@/features/accounts/view"
-import {
-  type AccountChangeRow,
-  type AccountHistoryPage,
-  readAccountHistory,
-  readAccounts,
-  removeAccount,
-} from "@/lib/api/accounts"
-import { readTokens } from "@/lib/api/tokens"
+import { removeAccount } from "@/lib/api/accounts"
+import { keys, restartPages } from "@/lib/api/keys"
 import { failed, saved } from "@/lib/feedback/toast"
-
-// The first page of the history, the newest changes. It keeps its identity
-// across renders, as useRead needs.
-const readFirstChanges = (signal: AbortSignal) => readAccountHistory(FIRST_HISTORY_PAGE, signal)
-
-// The rules of the older pages of the history, from features/accounts/paging.ts.
-const HISTORY_PAGING: Paging<AccountChangeRow, AccountHistoryPage> = {
-  loaded: loadedChanges,
-  next: olderChangesPage,
-  read: readAccountHistory,
-  after: afterOlderChanges,
-}
+import { pagesLoaded } from "@/lib/older-pages"
 
 // The Accounts page of an admin: the accounts table, "New account", and
 // the menu of each row with "Edit", "Set password" and "Remove". Under it
@@ -48,32 +32,38 @@ export function Accounts() {
   const { t } = useTranslation()
   const me = useSession()?.identity.id ?? ""
   // A failed read keeps the rows that the page had, with its problem.
-  const { panel, reading: readingAccounts, readAgain: readAccountsAgain } = useRead(readAccounts)
-  const tokens = useRead(readTokens)
-  const history = useRead(readFirstChanges)
-  const reading = readingAccounts || tokens.reading || history.reading
-  const accounts = panel.data
+  const client = useQueryClient()
+  const accountsRead = useQuery(accountsQuery())
+  const tokens = useQuery(tokensQuery())
+  const history = useInfiniteQuery(accountHistoryQuery())
+  const readingHistory = history.isFetching && !history.isFetchingNextPage
+  const reading = accountsRead.isFetching || tokens.isFetching || readingHistory
+  const accounts = accountsRead.data
   const rows = useMemo(() => (accounts ? accountRows(accounts, me) : null), [accounts, me])
   // A token names its account by id. Until the accounts arrive, it shows
   // the id.
-  const tokenList = tokens.panel.data
+  const tokenList = tokens.data
   const tokenViews = useMemo(() => (tokenList ? tokenRows(tokenList, accounts ?? []) : null), [tokenList, accounts])
-  // "Read again" and each change read the first page, and the older pages
-  // go.
-  const { list: historyList, footer: historyFooter } = useOlderPages(history.panel.data, HISTORY_PAGING, {
-    more: t("accounts.historyOlder"),
-    end: t("accounts.historyOldest"),
-  })
+  // "Read again" and each change read the first page again, with its rows
+  // on the screen, and the older pages go. A failed older page keeps the
+  // rows loaded, with its problem.
+  const { data: pages, error: historyError, isFetchNextPageError } = history
+  const historyList = useMemo(() => {
+    if (pages === undefined) return null
+    const paged = pagesHistory(pages.pages[0] ?? [])
+    return pagesLoaded(pages.pages, seqOf, paged, isFetchNextPageError ? historyError : null)
+  }, [pages, historyError, isFetchNextPageError])
   const changes = historyList?.rows ?? null
   const historyViews = useMemo(() => (changes ? historyRows(changes) : null), [changes])
 
   // A change can touch all three lists: a removed account takes its tokens
   // with it, and each change adds a row to the history.
-  const tokensAgain = tokens.readAgain
-  const historyAgain = history.readAgain
+  const { refetch: accountsAgain } = accountsRead
+  const { refetch: tokensAgain } = tokens
+  const historyAgain = () => void restartPages(client, { queryKey: keys.accountHistory, exact: true })
   const readAgain = () => {
-    readAccountsAgain()
-    tokensAgain()
+    void accountsAgain()
+    void tokensAgain()
     historyAgain()
   }
 
@@ -117,8 +107,8 @@ export function Accounts() {
   let body: React.ReactNode
   if (rows === null) {
     body =
-      panel.problem && !reading ? (
-        <Failure problem={panel.problem} onRetry={readAgain} busy={reading} />
+      accountsRead.error && !reading ? (
+        <Failure problem={accountsRead.error} onRetry={readAgain} busy={reading} />
       ) : (
         <Loading rows={4} className="h-10" />
       )
@@ -127,7 +117,7 @@ export function Accounts() {
     // is never empty.
     body = (
       <>
-        <StaleProblem problem={panel.problem} />
+        <StaleProblem problem={accountsRead.error} />
         <AccountTable rows={rows} actions={actions} />
       </>
     )
@@ -151,10 +141,10 @@ export function Accounts() {
         <h2 id="accounts-tokens" className="font-medium">
           {t("tokens.title")}
         </h2>
-        <StaleProblem problem={tokenViews ? tokens.panel.problem : null} />
+        <StaleProblem problem={tokenViews ? tokens.error : null} />
         <PanelState
-          panel={{ ...tokens.panel, data: tokenViews }}
-          retry={{ onRetry: tokensAgain, busy: tokens.reading }}
+          panel={{ data: tokenViews, problem: tokens.error }}
+          retry={{ onRetry: () => void tokensAgain(), busy: tokens.isFetching }}
           loadingRows={2}
           loadingClass="h-10"
           empty={{ when: (list) => list.length === 0, text: t("tokens.empty") }}
@@ -166,10 +156,10 @@ export function Accounts() {
         <h2 id="accounts-history" className="font-medium">
           {t("accounts.history")}
         </h2>
-        <StaleProblem problem={historyViews ? history.panel.problem : null} />
+        <StaleProblem problem={historyViews && history.isRefetchError ? historyError : null} />
         <PanelState
-          panel={{ ...history.panel, data: historyViews }}
-          retry={{ onRetry: historyAgain, busy: history.reading }}
+          panel={{ data: historyViews, problem: isFetchNextPageError ? null : historyError }}
+          retry={{ onRetry: historyAgain, busy: readingHistory }}
           loadingRows={4}
           loadingClass="h-10"
           empty={{ when: (list) => list.length === 0, text: t("accounts.historyEmpty") }}
@@ -177,7 +167,14 @@ export function Accounts() {
           {(list) => (
             <>
               <HistoryTable rows={list} />
-              {historyFooter}
+              {historyList ? (
+                <OlderFooter
+                  list={historyList}
+                  loading={history.isFetchingNextPage || readingHistory}
+                  onMore={() => void history.fetchNextPage({ cancelRefetch: false })}
+                  words={{ more: t("accounts.historyOlder"), end: t("accounts.historyOldest") }}
+                />
+              ) : null}
             </>
           )}
         </PanelState>

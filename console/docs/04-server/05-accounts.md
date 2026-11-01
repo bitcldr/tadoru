@@ -150,20 +150,22 @@ script.
   | `revoke-token` | "Revoked a token of bob"            |
 
 - Who: `actor_name`, or "Setup" for `setup` and "Command line" for `cli`.
-- The history reads the first page with `limit=200` (`FIRST_HISTORY_PAGE` in
-  `features/accounts/paging.ts`). "Load older changes" under the table reads the page below the
-  smallest `seq` loaded, with `before` and `limit=200` (`olderChangesPage`). `afterOlderChanges`
-  puts its rows under the rows loaded, and a row that is there already does not come twice.
+- The history is the infinite query `accountHistoryQuery` of `features/accounts/reads.ts`. It
+  reads the first page with `limit=200` (`FIRST_HISTORY_PAGE` in `features/accounts/paging.ts`).
+  "Load older changes" under the table reads the page below the smallest `seq` loaded, with
+  `before` and `limit=200` (`pageBelow` of `lib/older-pages.ts`). `pagesLoaded` puts its rows
+  under the rows loaded, and a row that is there already does not come twice.
 - The pages follow the rules of the History page (ADR-034, extended by ADR-037). Only an empty page, or a page with
   no new row, ends the history. Then the button goes, and the line "No older changes." takes the
   focus. A failed page keeps the rows loaded, shows the problem of the server above the button,
   and the button reads the same page again. While a page loads, the button keeps the focus.
 - A server whose rows carry no `seq` has no pages, so the page offers no "Load older changes"
   (`pagesHistory`).
-- "Read again" and each change read the first page, and the older pages go. An older page that
-  comes after that read goes too. So a restore never mixes two histories.
+- "Read again" and each change read the first page, and the older pages go (`restartPages` of
+  `lib/api/keys.ts`). The rows stay on the screen while it reads. An older page that comes after
+  that read goes too. So a restore never mixes two histories.
 - `lib/older-pages.ts` holds the rules that the History page and this history share, and
-  `useOlderPages` in `components/feedback/older-pages.tsx` draws the button and the line of the
+  `OlderFooter` in `components/feedback/older-pages.tsx` draws the button and the line of the
   end for both.
 - A role in "What" is a phrase of its own, with the word of the server for an unknown role. The
   component gives the role its text first, then passes that text as `role`.
