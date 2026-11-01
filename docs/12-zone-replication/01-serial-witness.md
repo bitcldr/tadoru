@@ -651,7 +651,10 @@ publishes. A crash between the two leaves the source ahead of the row, which the
 before it serves ("How a serial moves").
 
 A publish that changes no content writes no row: a freeze, a thaw that keeps the records, a
-checkpoint, a prune of a journal, and a generation that changes another file.
+checkpoint, a prune of a journal, and a generation that changes another file. A change of the
+times of aging alone keeps its serial, and its digest leaves the times out, so it writes no row
+either (W11-001). A checkpoint of a zone whose row lies ahead of it, after a write of a journal
+writer that committed and failed, keeps that row as it is: nothing served the serial of the row.
 
 The witness moves at each publish, and not at each transfer. A serial that a client saw in an SOA
 answer counts as served. A resolver, a monitor and a secondary that polls all read it, and only a
@@ -1308,6 +1311,8 @@ Task 6 built the merge in `state`, and settled these points:
 | The same, where the start cannot finish the generation    | The old generation, rows ahead of its zones  | A hand edit in the configuration root is adopted and moved once more; another change is moved by a `SerialMove`: one extra serial |
 | After the flip of a moved generation, before its projection | The record of the replaced text           | The start finishes the projection        |
 | After the journal append or the flip, before the publish  | The new source, the row equal to it         | `Same`, and the zone serves              |
+| A change of records after its row, before its pending row | The old head, a row ahead of it, no row of the change | `MovePast` by a `SerialMove`: one extra serial. The same key lands later |
+| A write of a writer's row that committed and failed, in the process | The rows read back: a row ahead of the zone | The next writer counts past it: one extra serial. A checkpoint keeps the row ahead, and lands |
 | During a `SerialMove`, before its append                  | The old source, the old row                 | `MovePast` again: one move, no extra serial |
 | During the append of a `SerialMove`, or after it and before its row | A prefix of its steps, or all of them, and the old row | The gate judges what the disk holds against the old row: `Ahead` writes the row and serves, `MovePast` moves once more (ADR-198) |
 | After the row of a `SerialMove`, before its publish       | The source at N, the row at N               | `Same`, and the zone serves              |
@@ -2100,7 +2105,7 @@ sees. Its line says so with "(ADR-194)".
         row. A change sent again under its key, after a row that committed and failed, carries the
         same records, so it judges `Same` at the serial of that row and writes no row: one serial,
         one content.
-- [ ] 11d. `config` and `state`: the edges and the crashes of a writer, a read-back that fails, and
+- [x] 11d. `config` and `state`: the edges and the crashes of a writer, a read-back that fails, and
       the checkpoint of a row ahead.
       - A writer with no next serial inside the bound stops its zone with `witness-bound`, and one
         whose row lies out of reach of one frame stops it with `witness` until a restart
@@ -2108,6 +2113,22 @@ sees. Its line says so with "(ADR-194)".
         and the append costs one serial. A write whose rows do not read back stops its zone, for a
         writer and for a generation, through `SerialWitness::fail_next_read`. A checkpoint that
         builds the zone it serves keeps a row that lies ahead of it.
+      - What it built. `judge_writer` stops the zone with the reason of its refusal where
+        `Witnessed::thaw_to` gives `Exhausted` or `OutOfReach`. The stop of `Exhausted` is kept by
+        the apex in the witness that the process holds, and every publish stops whichever zone
+        serves that apex, so a zone made again there under another id stays stopped, and an id
+        that serves another apex later does not take the stop (R-W11-001). The stop of
+        `OutOfReach` holds the zone id until a restart. With the row at the zone, a clock of
+        `unixtime` past the bound reaches the bound arm of the judgment, and the change takes W
+        plus 1, as an SOA that the update sends past the bound does. A clock that is not ahead of
+        the zone gives the serial after the zone, and where that is behind the row, the move past
+        the row falls back to W plus 1 (R-W11A-001). `WriterCrash` stops an update after its row or after its
+        append, and `LandStep::SerialWitness` stops a change of records after its row. A failed
+        write whose rows do not read back stops the zone, through `SerialWitness::fail_next_read`
+        for the test. In a checkpoint, a zone that the live snapshot serves with the same serial
+        and digest, and whose row lies ahead of it (`MovePast` with the reason `Behind`), keeps its
+        row and lands. Before this task no row was ever ahead of its zone, because an update wrote
+        no row, so the checkpoint met no such zone.
 - [ ] 11e. `config`: a rollback counts past the update of a zone deleted since (R-W10-001).
       - Test: zone B serves an apex and takes an update, B is deleted, and a rollback puts back zone
         A at that apex. A serves past the serial of B's update, which the row now holds. Case B of
@@ -2119,7 +2140,8 @@ sees. Its line says so with "(ADR-194)".
         Test: an owed wake over a cut journal with no frame ends in a served move. The fix round of
         task 9 found it.
 - [ ] 11g. `state` and `config`: the stop of a spent history across a restart (needs a decision:
-      the durable mark of a spent history). 11d stops the zone for as long as the process runs. A
+      the durable mark of a spent history). 11d stops the zone for as long as the process runs, by
+      its apex, and the durable mark keys by the apex too (R-W11-001). A
       row at F + 2^31 - 1 judges `Same` at the start, and task 10f holds that such a zone serves
       after a restart. So the stop of ADR-194 Decision 1 needs a mark of its own in
       `serials.sqlite`: a migration, its transitions, its merge and its row in
@@ -2136,6 +2158,12 @@ sees. Its line says so with "(ADR-194)".
         behind its row answers SERVFAIL for its SOA, and serves after `thaw --serial-bump`. A remade
         journal whose old journal did not read stops with `freeze-uncertain`, and a cut does not
         lift it.
+- [ ] 12a. `config`: the log line of a stop at the bound. A journal writer that stops its zone
+      with `witness-bound`, and a `SerialMove` that stops it so, log only the line that every stop
+      logs. They log the line of "What an operator sees", "a zone serves nothing: its serial
+      reaches half the serial space past its first serial", with its fields: the zone, the apex,
+      the first serial, the serial and the way out. Test: each of the two gives the line with its
+      fields. The review of task 11 found it.
 - [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
       (ADR-194).
       - The manual text that task 10 owes lands with the call of the binary, as D6 of task 10

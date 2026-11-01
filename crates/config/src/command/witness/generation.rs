@@ -341,7 +341,7 @@ impl ConfigManager {
             let apex = apex_of(zone);
             let row = held.rows.get(&apex);
             if held.past_bound.contains_key(&apex)
-                || matches!(held.stop_of(zone), Some(Stop::Lasting(_)))
+                || matches!(held.stop_of(zone), Some(Stop::Lasting(_) | Stop::Spent(_)))
                 || (held.seed_owed && row.is_none())
             {
                 continue;
@@ -433,6 +433,19 @@ impl ConfigManager {
                 Judgment::Same => {}
                 Judgment::Ahead => gate.writes.push(served_row(zone, row, now)),
                 Judgment::MovePast { to, reason } => {
+                    // A checkpoint writes the zone that serves into its files, and changes no
+                    // content. Where the row lies ahead of that zone, as a write of a journal
+                    // writer that committed and failed leaves it, nothing served the serial of the
+                    // row, so the row stays ahead and the checkpoint lands (D14 of task 11).
+                    if matches!(payload, Payload::Checkpoint { .. })
+                        && reason == MoveReason::Behind
+                        && before.is_some_and(|before| {
+                            before.soa().serial == zone.soa().serial
+                                && before.digest() == zone.digest()
+                        })
+                    {
+                        continue;
+                    }
                     let witness = row.map_or(zone.soa().serial, |row| row.serial);
                     // A thaw and a checkpoint keep their file bound to their journal, so neither
                     // moves a serial here. A thaw chooses its serial before its record

@@ -67,6 +67,11 @@ pub(super) struct Held {
     /// Each zone that the serve gate holds stopped until its serial moves past its row, by its id
     /// (`gate.rs`).
     waits: BTreeMap<zone::ZoneId, Wait>,
+    /// Each apex whose history a journal writer found spent, with the reason of its stop: no next
+    /// serial lies inside the bound (W11-002). The stop holds whichever zone serves the apex, for
+    /// as long as the process runs, and not a zone id, which can serve another apex later
+    /// (R-W11-001).
+    spent: BTreeMap<Vec<u8>, String>,
     /// Stop the seed before the mark, as a crash there leaves it.
     #[cfg(test)]
     crash_before_mark: bool,
@@ -146,6 +151,9 @@ fn witnessed(zone: &zone::Zone) -> bool {
 enum Stop {
     /// It lasts until the process ends, as a stop of the replay of the start.
     Lasting(String),
+    /// A journal writer found the history of the apex spent: it lasts until the process ends, by
+    /// the apex (W11-002, R-W11-001).
+    Spent(String),
     /// It waits for the seed of the start, and lifts at its publish.
     Waits(String),
 }
@@ -201,6 +209,9 @@ impl Held {
                  `tadoru zone witness reset {name}` to start its history again on purpose",
                 past.serial, past.first
             )));
+        }
+        if let Some(reason) = self.spent.get(&apex) {
+            return Some(Stop::Spent(reason.clone()));
         }
         match self.rows.get(&apex) {
             Some(row) if row.state == WitnessState::Fenced => Some(Stop::Lasting(format!(
@@ -332,6 +343,7 @@ impl ConfigManager {
             seed_owed,
             waits_published: false,
             waits: BTreeMap::new(),
+            spent: BTreeMap::new(),
             #[cfg(test)]
             crash_before_mark: false,
         };
@@ -346,7 +358,18 @@ impl ConfigManager {
     pub(super) fn witness_stops_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
         self.witness_stops(zones, |stop| match stop {
             Stop::Lasting(reason) => Some(reason),
-            Stop::Waits(_) => None,
+            Stop::Spent(_) | Stop::Waits(_) => None,
+        })
+    }
+
+    /// The stop of each zone of `zones` at an apex whose history a journal writer found spent, for
+    /// every publish of this process. It is kept by the apex, and never by the id of the zone, so
+    /// a zone made again at the apex under another id stops too, and an id that serves another
+    /// apex does not (R-W11-001).
+    pub(super) fn witness_spent_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
+        self.witness_stops(zones, |stop| match stop {
+            Stop::Spent(reason) => Some(reason),
+            Stop::Lasting(_) | Stop::Waits(_) => None,
         })
     }
 
@@ -357,7 +380,7 @@ impl ConfigManager {
     pub(super) fn witness_waits_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
         let waits = self.witness_stops(zones, |stop| match stop {
             Stop::Waits(reason) => Some(reason),
-            Stop::Lasting(_) => None,
+            Stop::Lasting(_) | Stop::Spent(_) => None,
         });
         if !waits.is_empty()
             && let Some(held) = self.witness_lock().as_mut()
