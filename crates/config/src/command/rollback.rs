@@ -23,9 +23,10 @@
 //! `12-zone-replication/01-serial-witness.md`), the serial of the row of the apex put back joins the
 //! served serials. So a zone that the running revision does not hold, such as one deleted since,
 //! and a zone whose journal a cut or a remake replaced, count from the row: case B closes. The four
-//! cases that keep a serial keep it, with a warning, and the serve gate of the generation judges
-//! each zone against its row: it moves the text past the row, or stops the zone. A zone whose row
-//! stops it keeps that stop.
+//! cases that kept a serial with a warning stop the zone instead, until the process ends: no serial
+//! ahead of every served one, a next serial that is not ahead of each, an apex that changed under
+//! the id, and a text that cannot take the serial. The serve gate of the generation judges every
+//! other zone against its row. A zone whose row stops it keeps that stop.
 //!
 //! Where the process holds no witness, as the command line with the server stopped, those cases
 //! keep the serial put back, with a warning, and the next start judges each zone against its row.
@@ -34,7 +35,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::ConfigManager;
-use super::witness::{PutBackRow, reason_word};
+use super::witness::{PutBackRow, STOP_WAITS, reason_word, restart_way_out};
 use crate::generation::{ConfigGeneration, FileSet};
 use crate::zones::Rewritten;
 
@@ -72,6 +73,16 @@ pub(super) enum SerialNote {
         witness: u32,
         reason: zone::MoveReason,
     },
+}
+
+/// What a rollback does with the serials of the zones that it puts back.
+#[derive(Debug, Default)]
+pub(super) struct PutBackSerials {
+    /// What to log of the serials, once the generation is active.
+    pub(super) notes: Vec<SerialNote>,
+    /// Each zone that the rollback stops until the process ends, with the reason, where the
+    /// process holds the witness. The serve gate does not judge these.
+    pub(super) stops: Vec<(zone::ZoneId, String)>,
 }
 
 impl SerialNote {
@@ -135,17 +146,17 @@ impl SerialNote {
 impl ConfigManager {
     /// `files`, the file set of the revision that a rollback puts back over the running revision
     /// `current`, with the serial of each zone moved forward from the serials that it serves now,
-    /// by its scheme, at the time `now`, and what to log of the serials.
+    /// by its scheme, at the time `now`, and what to log and to stop of the serials.
     pub(super) fn rollback_serials(
         &self,
         mut files: FileSet,
         current: Option<u64>,
         now: i64,
-    ) -> (FileSet, Vec<SerialNote>) {
+    ) -> (FileSet, PutBackSerials) {
         let root = &self.roots.config.path;
         // A set whose `server.toml` does not read is the check of the set's to refuse.
         let (Some(running), Some(defaults)) = (current, scheme_of(root, &files)) else {
-            return (files, Vec::new());
+            return (files, PutBackSerials::default());
         };
         let record = self.recorded_generation(running).ok().flatten();
         let snapshot = self.live.as_ref().map(|live| live.snapshot());
@@ -161,7 +172,7 @@ impl ConfigManager {
                 _ => None,
             })
             .collect();
-        let mut notes = Vec::new();
+        let mut put_back = PutBackSerials::default();
         let mut moved = Vec::new();
         let mut bounds = Bounds::of(&files);
         for id in ids {
@@ -176,11 +187,22 @@ impl ConfigManager {
             // gate does not judge past (WR-P08). Its text still moves past the serials that it
             // served, with the notes of phase 09, so the way out of the stop of its row never
             // serves the serial put back behind them (WR-A01).
-            let row = match self.put_back_row(&target) {
-                PutBackRow::Row(row) => Some(row),
-                PutBackRow::Stopped | PutBackRow::Untracked | PutBackRow::NoRow => None,
+            let (held, row) = match self.put_back_row(&target) {
+                PutBackRow::Stopped | PutBackRow::Untracked => (false, None),
+                PutBackRow::NoRow => (true, None),
+                PutBackRow::Row(row) => (true, Some(row)),
             };
             let witness = row.as_ref().map(|row| row.serial);
+            let mut stop = |case: String| {
+                put_back.stops.push((
+                    id.clone(),
+                    format!(
+                        "{STOP_WAITS}: {case}, so the zone serves nothing until the server \
+                         restarts. {}",
+                        restart_way_out(witness)
+                    ),
+                ));
+            };
             let apex = record
                 .as_ref()
                 .and_then(|record| self.running_apex(record, &id));
@@ -206,11 +228,20 @@ impl ConfigManager {
                 witness,
             };
             let (restored, serials) = (target.soa().serial, served.serials());
-            if served.other_apex(target.apex()).is_some() {
-                notes.push(SerialNote::OtherApex {
-                    zone: id,
-                    serial: restored,
-                });
+            if let Some(other) = served.other_apex(target.apex()) {
+                match held {
+                    true => stop(format!(
+                        "the rollback puts zone {id} back at {}, and the running revision \
+                         serves it at {other}, so the serials that it served there do not count \
+                         for {}",
+                        target.apex(),
+                        target.apex()
+                    )),
+                    false => put_back.notes.push(SerialNote::OtherApex {
+                        zone: id,
+                        serial: restored,
+                    }),
+                }
                 continue;
             }
             let scheme = target.overrides().serial().unwrap_or(defaults);
@@ -238,11 +269,18 @@ impl ConfigManager {
             };
             match step(restored, &serials, same, next) {
                 Step::Keep => {}
-                Step::NoOrder => notes.push(SerialNote::NoOrder {
-                    zone: id,
-                    serial: restored,
-                    served: serials,
-                }),
+                Step::NoOrder => match held {
+                    true => stop(format!(
+                        "the rollback puts zone {id} back at serial {restored}, and no serial is \
+                         ahead of every serial that it served ({}) by RFC 1982",
+                        listed(&serials)
+                    )),
+                    false => put_back.notes.push(SerialNote::NoOrder {
+                        zone: id,
+                        serial: restored,
+                        served: serials,
+                    }),
+                },
                 Step::Move(next) => match moved_text(root, &id, &parts, next).filter(|moved| {
                     let (Rewritten::Kept(text) | Rewritten::Whole(text)) = moved;
                     bounds.take(&records_of(&id), text, &files)
@@ -254,7 +292,7 @@ impl ConfigManager {
                         if let Some(row) = &row
                             && !zone::is_ahead(restored, row.serial)
                         {
-                            notes.push(SerialNote::PastRow {
+                            put_back.notes.push(SerialNote::PastRow {
                                 zone: id.clone(),
                                 apex: target.apex().to_string(),
                                 from: restored,
@@ -266,7 +304,7 @@ impl ConfigManager {
                         let text = match text {
                             Rewritten::Kept(text) => text,
                             Rewritten::Whole(text) => {
-                                notes.push(SerialNote::Whole {
+                                put_back.notes.push(SerialNote::Whole {
                                     zone: id.clone(),
                                     serial: next,
                                 });
@@ -275,11 +313,18 @@ impl ConfigManager {
                         };
                         moved.push((id, text));
                     }
-                    None => notes.push(SerialNote::Unwritten {
-                        zone: id,
-                        serial: restored,
-                        next,
-                    }),
+                    None => match held {
+                        true => stop(format!(
+                            "the rollback cannot write serial {next} into the records.zone of \
+                             zone {id}: neither its text nor the export of the zone takes it \
+                             inside the bounds of one file and of the whole configuration"
+                        )),
+                        false => put_back.notes.push(SerialNote::Unwritten {
+                            zone: id,
+                            serial: restored,
+                            next,
+                        }),
+                    },
                 },
             }
         }
@@ -288,7 +333,7 @@ impl ConfigManager {
             let scope = super::scope_of(&path);
             files.insert(path, (text.into_bytes(), scope));
         }
-        (files, notes)
+        (files, put_back)
     }
 
     /// Zone `id` at the files of the running revision that `record` holds, each file read as the
@@ -427,6 +472,15 @@ fn reason_past(restored: u32, row: &state::WitnessRow) -> zone::MoveReason {
     } else {
         zone::MoveReason::Undefined
     }
+}
+
+/// The serials `served`, for the text of a stop.
+fn listed(served: &[u32]) -> String {
+    served
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The path of the `records.zone` of zone `id` in a file set.
@@ -655,7 +709,7 @@ mod tests {
     fn notes_of(manager: &super::ConfigManager, to: u64, now: i64) -> Vec<SerialNote> {
         let current = manager.generations.current().unwrap();
         let files = manager.files_of(to).unwrap();
-        manager.rollback_serials(files, current, now).1
+        manager.rollback_serials(files, current, now).1.notes
     }
 
     /// A rollback of `manager` to `to` at 300, and the `records.zone` that it writes.

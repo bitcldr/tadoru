@@ -199,6 +199,23 @@ pub(in crate::command) enum PutBackRow {
     Row(WitnessRow),
 }
 
+/// The way out of a zone that a generation stops until the process ends because its serial cannot
+/// move: a restart, whose serve gate judges the zone against the row of its apex and moves its
+/// serial past `witness`, the serial of that row where one stands, where the zone is not ahead of
+/// it. A zone ahead of its row serves as it is (WR-A03).
+pub(in crate::command) fn restart_way_out(witness: Option<u32>) -> String {
+    match witness {
+        Some(witness) => format!(
+            "Restart the server: the start judges the zone against the serial witness, and moves \
+             its serial past {witness} where it is not ahead of it"
+        ),
+        None => String::from(
+            "Restart the server: the start judges the zone against the serial witness before it \
+             serves",
+        ),
+    }
+}
+
 impl ConfigManager {
     /// Open the serial witness for the start of the server, at `now`, before the recovery: make
     /// it at the first start of this build, or again with the mark of a lost history where it was
