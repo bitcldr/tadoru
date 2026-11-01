@@ -8193,6 +8193,59 @@ Decided 2026-11-01 by the maintainer, with the plan of the `PATCH` of the transf
   - The fuzz target `setting_write` holds them: an empty list leaves a `[transfer]` table, and an
     `Unset` leaves none.
 
+## ADR-311: `Zones::with_published` decides the lists of many zones of a set built by any setter, from the set that served before, and computes the digest of each zone itself (amends ADR-195 Decision 2)
+
+Decided 2026-11-01, with task 7a2 of `12-zone-replication/03-ixfr.md`: the maintainer takes the
+recommended option D1 of the plan of tasks 5 to 8, with the fixes IX2P-001 and IX2P-002 of its plan
+pass.
+
+- **Context:**
+  - ADR-195 Decision 2 makes `Zones::with_published` the one call that changes the list of a zone,
+    together with the zone and its digest. The design gave it one zone, which it put in place
+    through `Zones::with_zone`.
+  - A generation builds a whole new set from its files. It can add zones, drop zones and change many
+    zones at once, and a start builds every zone at once. One zone at a time through `with_zone`
+    cannot take such a set. Zone by zone, it also runs the rules of a set on a mix of old and new
+    zones, which `Zones::with_zones` says can refuse a set that the whole set does not break.
+  - A digest that the caller gives is not bound to the zone. Where it is the digest of the old
+    content, at the same SOA, the old list would stay beside new content (IX2P-001).
+  - Two entries for one zone in one publish let the order of the entries pass over the precedence
+    of a fresh list, such as a `SerialMove` (IX2P-002).
+- **Decision:**
+  1. `with_published(&self, before: &Zones, published: &[Published])` takes the set after, built
+     and checked by any setter, and the set that serves now. Each `Published` names a zone of the
+     set after by its id, and how it publishes. The call decides the list of each named zone from
+     the zone and the list that `before` holds at that id, by the rules of precedence of
+     `03-ixfr.md`, and gives the set with those lists and the reason of each list that started
+     empty. A zone that the call does not name keeps what the set after holds for it, but for the
+     total budget of ADR-195 Decision 5: the call ends with it, and it can drop the oldest
+     differences of any list of the set, named or not.
+  2. It is still the one call that sets a list. Every setter of `Zones` that replaces or stops a
+     zone drops its list, and keeps the others. So between a setter and the publish, the list of
+     the replaced zone is absent, which sends the whole zone, and no set holds a list beside a zone
+     that it does not match.
+  3. The call computes the digest of each zone after itself (`Zone::digest`). The one exception is
+     a zone after that is the zone before, the same `Arc`, whose list already holds its digest.
+  4. A publish that names a zone that the set after does not hold as an operator's zone, or one zone
+     twice, is refused whole, before any list changes (`PublishError`).
+  5. A zone after that does not serve, stopped or turned off, gets no list.
+- **Rejected:**
+  - *One zone, through `with_zone`, as the design first had it.* It cannot publish a generation,
+    and zone by zone it can refuse a set that the whole set does not break.
+  - *A second call for a generation beside the call of one zone.* Two places would then set lists.
+  - *The digest from the caller.* It costs one pass less on a journal publish, but rule 3 would
+    then rest on a value that nothing binds to the zone (IX2P-001).
+  - *The first entry of a zone named twice decides.* An entry that the order places first could
+    pass over a fresh list (IX2P-002).
+- **Consequences:**
+  - The journal path of `config` (task 9) builds the set after with `with_zone` and publishes it
+    with one `Published`. A generation (task 10) names every operator's zone of its new set: rule 3
+    keeps the list of each zone that did not change, for the cost of its digest.
+  - A journal publish computes the digest of the zone after once more, beside the digest that
+    `config` computes for the serial witness. Task 19 measures it.
+  - The decision of the pipeline (task 12) reads the list and its digest from the same set as the
+    zone, and compares the SOA of the list with the SOA of the zone in full.
+
 ## ADR-312: A thaw that no frame from its head reaches runs with the server stopped, and the next start moves its serial; `accept` names the zones that a fence or a lost history stops (amends ADR-194 Decisions 7 and 12)
 
 Decided 2026-11-01, with task 13 of `12-zone-replication/01-serial-witness.md`: the maintainer takes
