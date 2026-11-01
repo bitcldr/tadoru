@@ -20,7 +20,7 @@ use super::super::{CommandError, ConfigManager, Payload};
 use super::gate::{
     BoundLine, Wait, WaitKind, move_reason, reason_word, served_row, system_time, witnessed_of,
 };
-use super::{Stop, apex_of, witnessed};
+use super::{FreezeDoubt, Stop, apex_of, witnessed};
 
 /// What a generation does where the serial of a zone cannot serve or move, by its payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +118,11 @@ pub(in crate::command) struct GenerationGate {
     pub(in crate::command) ended: Vec<zone::ZoneId>,
     /// The line of each stop of `stops` at the bound (task 12a).
     pub(in crate::command) bound: Vec<BoundLine>,
+    /// Each zone that the generation read under an id that the process had not read, and the
+    /// doubt of the freeze state of each in doubt, which the process keeps once it flips (task
+    /// 12g, ADR-309).
+    pub(in crate::command) read: Vec<zone::ZoneId>,
+    pub(in crate::command) doubts: Vec<(zone::ZoneId, FreezeDoubt)>,
 }
 
 /// The warning that a generation moved the serial of a zone past the serial that it served.
@@ -278,14 +283,42 @@ impl ConfigManager {
                 .into_iter()
                 .map(|(id, _)| id),
         );
+        // The zones whose freeze state is in doubt (ADR-309): those that this process holds, and
+        // each that this generation brings under an id that the process had not read, with the
+        // doubt that its reading found (task 12g). The process keeps the reading of every such
+        // zone, turned off, stopped or held back too, and with no witness held, so a zone turned on
+        // later keeps its doubt, and the command applier knows the freeze state of the others
+        // (R-W12-001).
+        let fresh: Vec<(zone::ZoneId, FreezeDoubt)> = replay
+            .fresh
+            .iter()
+            .filter_map(|(id, doubt)| doubt.clone().map(|doubt| (id.clone(), doubt)))
+            .collect();
+        let read: Vec<zone::ZoneId> = replay.fresh.iter().map(|(id, _)| id.clone()).collect();
+        let doubted: Vec<zone::ZoneId> = snapshot
+            .zones
+            .iter()
+            .map(|zone| zone.id().clone())
+            .filter(|id| {
+                self.freeze_doubt_of(id).is_some() || fresh.iter().any(|(fresh, _)| fresh == id)
+            })
+            .collect();
         let live = self.live.as_ref().map(|live| live.snapshot());
         let witness = self.witness_lock();
         let Some(held) = witness.as_ref() else {
-            return Ok(GenerationGate::default());
+            return Ok(GenerationGate {
+                read,
+                doubts: fresh,
+                ..GenerationGate::default()
+            });
         };
         let defaults = snapshot.server.zone_defaults().serial();
         let built = Arc::clone(&snapshot.zones);
-        let mut gate = GenerationGate::default();
+        let mut gate = GenerationGate {
+            read,
+            doubts: fresh.clone(),
+            ..GenerationGate::default()
+        };
         let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
         // The size of the set as the moves of this generation leave it, for the bound of the set
         // (R-W9-002).
@@ -343,11 +376,16 @@ impl ConfigManager {
             let apex = apex_of(zone);
             let row = held.rows.get(&apex);
             // A zone whose freeze state is not certain is stopped through every generation, and
-            // is not judged (ADR-309).
+            // is not judged (ADR-309). One that this generation brings under a fresh id stops here,
+            // and the process keeps its doubt once the generation flips.
+            if let Some((_, doubt)) = fresh.iter().find(|(fresh, _)| fresh == id) {
+                gate.stops.push((id.clone(), doubt.reason(id)));
+                continue;
+            }
             if held.past_bound.contains_key(&apex)
                 || matches!(held.stop_of(zone), Some(Stop::Lasting(_) | Stop::Spent(_)))
                 || (held.seed_owed && row.is_none())
-                || self.freeze_doubt_of(id).is_some()
+                || doubted.contains(id)
             {
                 continue;
             }
@@ -715,9 +753,13 @@ impl ConfigManager {
     /// Hold the waits and the stops of `gate` once its generation flipped, before the stops of
     /// the process are kept on its snapshot. Each gets its log line.
     pub(in crate::command) fn hold_generation_gate(&self, gate: GenerationGate) {
+        // The doubt of each zone that the generation brings under a fresh id, which logs its own
+        // line, and lasts as the doubts of the start do.
+        self.note_freeze_doubts(gate.read.iter().cloned(), gate.doubts.clone());
         for (id, reason) in &gate.stops {
             match gate.bound.iter().find(|line| line.zone == *id) {
                 Some(line) => line.log(),
+                None if gate.doubts.iter().any(|(doubted, _)| doubted == id) => {}
                 None => tracing::error!(
                     zone = %id,
                     %reason,

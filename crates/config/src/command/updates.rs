@@ -2371,6 +2371,19 @@ impl ConfigManager {
                 unserved.revision,
                 ReadFor::Generation,
             );
+            // A zone under an id that this process has not read, such as one made again over a
+            // kept journal, gets the doubt of its freeze state from this reading (ADR-309). An id
+            // that the start read keeps its answer: only this process wrote its journal since.
+            if !self.freeze_state_read(id) {
+                let doubt = match &reading {
+                    Ok(one) if one.gone => Some(super::witness::FreezeDoubt::Gone),
+                    Ok(one) => one
+                        .journal
+                        .and_then(|journal| self.replacement_doubt(id, journal)),
+                    Err(_) => Some(super::witness::FreezeDoubt::Unread),
+                };
+                out.fresh.push((id.clone(), doubt));
+            }
             match reading {
                 Ok(one) => {
                     if let Some(frozen) = one.frozen {
@@ -3319,7 +3332,22 @@ impl ConfigManager {
                     "the journal is missing, and the revision lists the zone as unmarked",
                 ));
             }
-            return Ok(OneReplay::default());
+            // A zone that nothing places against a journal, whose journal the ledger records in
+            // place all the same, had one: a zone made again over the journal of its id, which
+            // went. A freeze in it can be lost (ADR-309, task 12g). Where the ledger cannot say,
+            // the doubt stands.
+            let had_one = self
+                .control
+                .journals_of(id.as_str(), &[])
+                .map_or(true, |journals| {
+                    journals.iter().any(|journal| {
+                        journal.row.in_place && journal.row.zone.as_deref() == Some(id.as_str())
+                    })
+                });
+            return Ok(OneReplay {
+                gone: had_one,
+                ..OneReplay::default()
+            });
         }
         // A listed zone is read, not opened, so nothing is written or cut. Its journal stops the
         // zone where it does not read, belongs to another zone, is damaged, or where the ledger or
@@ -4768,6 +4796,9 @@ pub(super) struct GenerationReplay {
     /// no frame past the base that the generation marks is one of them, because its files hold
     /// every transaction of it: the serve gate moves its serial in its text (R-W9A-002).
     at_files: Vec<zone::ZoneId>,
+    /// Each zone that the reading read under an id that this process had not read, with the
+    /// doubt of its freeze state where it found one (ADR-309, task 12g).
+    pub(super) fresh: Vec<(zone::ZoneId, Option<super::witness::FreezeDoubt>)>,
 }
 
 impl GenerationReplay {
