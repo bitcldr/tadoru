@@ -963,7 +963,7 @@ A task that needs an ADR says so.
         C, behind C and 2^31 from C, over TCP and over UDP. A zone of one SOA. Each with its control.
       - The fuzz target reads the incremental form from task 4. Until then the target fails on an
         answer in that form, and no seed holds one, so the stack of tasks 2 to 4 lands as one.
-- [ ] 3. `dns-proto`: the tests of the checks of the incremental form (ADR-196).
+- [x] 3. `dns-proto`: the tests of the checks of the incremental form (ADR-196).
       - `Sequence` with the equality of each boundary SOA in full, `SerialOrder`, `SoaMismatch`, and
         `Unfinished` over UDP.
       - Tests: a boundary SOA with the right serial and another lifetime fails, and so does one with
