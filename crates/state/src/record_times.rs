@@ -1,16 +1,21 @@
 //! The time that each record of a zone last changed on this node: `record_times.sqlite` (ADR-307,
 //! `docs/09-authoritative-zones/07-zone-types.md`, "The time a record last changed").
 //!
-//! The store is derived state: if it goes, only the times go. A start reads the whole store and
-//! checks every value before it gives a row, so a store that fails any check, or holds the schema
-//! of a later build, gives no row at all.
+//! The store is derived state. If it goes, only the times go, so it never stops a start. A start
+//! reads the whole store and checks every value before it gives a row. A store that fails any
+//! check, or holds the schema of a later build, moves aside under [`DAMAGED_FILE`], and a new empty
+//! store takes its place. A store that does not read for a cause outside the file, such as its
+//! permissions, stays where it is. The move is safe at each step after a crash: the file first, so
+//! no later start opens it as the store, then its side files. The new store is built under
+//! [`NEW_FILE`] and renamed into place, and a start moves aside a `-wal`, a `-shm` or a `-journal`
+//! that stands with no store, so a new store never opens beside the log of another.
 //!
 //! The checks find every value that breaks a rule. A flipped bit inside a value that still keeps
 //! every rule, such as a time, reads as that value: SQLite keeps no checksum of a page, as in every
 //! SQLite store of this server.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags, params};
@@ -20,12 +25,19 @@ use crate::open::{Durability, Migration, flags, open, resolved};
 
 /// The name of the store under the state root.
 pub const FILE: &str = "record_times.sqlite";
+/// The new store that a start builds, before its rename into place. A start deletes one it finds.
+pub const NEW_FILE: &str = "record_times.sqlite.new";
+/// The name under which a start moves aside a store that fails its checks, with its side files.
+/// A second one is `record_times.sqlite.damaged.2`, and on. The server never reads it.
+pub const DAMAGED_FILE: &str = "record_times.sqlite.damaged";
 /// The last second that a time holds, 9999-12-31T23:59:59Z: the range of `zone::Refreshed`.
 pub const MAX_TIME: u64 = 253_402_300_799;
 /// The largest lifetime of a record (RFC 2181 section 8).
 pub const MAX_TTL: u32 = 2_147_483_647;
 /// The application id in the header of the store, "TDRT", so a file of another store is damage.
 const APPLICATION_ID: i64 = 0x5444_5254;
+/// How many names of [`DAMAGED_FILE`] a start tries before it gives up.
+const MAX_DAMAGED: usize = 1000;
 /// The longest zone id, `zone::ZoneId::MAX`. This crate does not depend on `zone`.
 const MAX_ZONE_ID: usize = 40;
 
@@ -132,8 +144,16 @@ pub enum TimesWrite<'a> {
 pub enum TimesFound {
     /// A store that passed every check.
     Read,
-    /// No store. The start made an empty store.
+    /// No store and no side file. The start made an empty store.
     Made,
+    /// A `-wal`, a `-shm` or a `-journal` with no store, moved aside before the start made an empty
+    /// store.
+    Orphans { moved: Vec<PathBuf> },
+    /// A store that failed a check, moved aside with its side files. The start made an empty store.
+    Damaged {
+        moved: Vec<PathBuf>,
+        problem: String,
+    },
 }
 
 /// The store that a start opened, what it found, and the times of each zone.
@@ -150,39 +170,86 @@ pub struct RecordTimes {
     connection: Mutex<Connection>,
 }
 
+/// A step of the move aside and the remake, where a test stops a start as a crash does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    File,
+    Wal,
+    Shm,
+    Journal,
+    Built,
+}
+
+#[cfg(test)]
+thread_local! {
+    static STOP_AFTER: std::cell::Cell<Option<Step>> = const { std::cell::Cell::new(None) };
+    /// What a test puts under the names of the store after the read and before the moves: a
+    /// `-wal` and a `-shm` that SQLite would drop as the read closes a file that is no database.
+    static BEFORE_MOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The step `step` is done. A test can stop the start here.
+fn reached(step: Step) -> Result<(), String> {
+    #[cfg(test)]
+    if STOP_AFTER.with(|stop| stop.get() == Some(step)) {
+        STOP_AFTER.with(|stop| stop.set(None));
+        return Err(format!("the test stops the start after {step:?}"));
+    }
+    let _ = step;
+    Ok(())
+}
+
 impl RecordTimes {
-    /// Open the store under `state_root` for a start, and read the times of every zone. A
-    /// missing store is made empty.
+    /// Open the store under `state_root` for a start, and read the times of every zone. A store
+    /// that fails a check moves aside, and a new empty one takes its place.
     ///
     /// # Errors
     ///
-    /// A store that fails a check, and one that does not read for a cause outside the file, such
-    /// as its permissions or the disk. No row comes from either.
+    /// Where the store does not read for a cause outside the file, such as its permissions or the
+    /// disk, which moves nothing, and where the move aside or the remake fails. The caller then
+    /// runs with no times.
     pub fn open_at_start(state_root: &Path) -> Result<TimesStart, StoreError> {
+        let remake = |problem: String| StoreError::Failed {
+            operation: "making the store of the times of records again",
+            problem,
+        };
+        remove_sides(&state_root.join(NEW_FILE)).map_err(remake)?;
         let path = state_root.join(FILE);
-        if !stands(&path) {
-            let store = Self::wrap(open(&path, Durability::Relaxed, MIGRATIONS)?);
-            return Ok(TimesStart {
-                store,
-                found: TimesFound::Made,
-                zones: BTreeMap::new(),
-            });
-        }
-        match read_whole(&path) {
-            Ok((store, zones)) => Ok(TimesStart {
-                store,
-                found: TimesFound::Read,
-                zones,
-            }),
-            Err(Unread::Damaged(problem)) => Err(StoreError::Failed {
-                operation: "the store of the times of records is damaged",
-                problem,
-            }),
-            Err(Unread::Failed(problem)) => Err(StoreError::Failed {
-                operation: "reading the store of the times of records",
-                problem,
-            }),
-        }
+        let found = match stands(&path) {
+            false if !sides(&path).iter().any(|side| stands(side)) => TimesFound::Made,
+            false => TimesFound::Orphans {
+                moved: move_aside(state_root).map_err(remake)?,
+            },
+            true => match read_whole(&path) {
+                Ok((store, zones)) => {
+                    return Ok(TimesStart {
+                        store,
+                        found: TimesFound::Read,
+                        zones,
+                    });
+                }
+                // A cause outside the file, such as its permissions or the disk, moves nothing:
+                // the store can read again once the cause goes.
+                Err(Unread::Failed(problem)) => {
+                    return Err(StoreError::Failed {
+                        operation: "reading the store of the times of records",
+                        problem,
+                    });
+                }
+                Err(Unread::Damaged(problem)) => TimesFound::Damaged {
+                    moved: move_aside(state_root).map_err(remake)?,
+                    problem,
+                },
+            },
+        };
+        make_new(state_root).map_err(remake)?;
+        let store = Self::wrap(open(&path, Durability::Relaxed, MIGRATIONS)?);
+        Ok(TimesStart {
+            store,
+            found,
+            zones: BTreeMap::new(),
+        })
     }
 
     fn wrap(connection: Connection) -> Self {
@@ -513,9 +580,102 @@ fn read_whole(path: &Path) -> Result<(RecordTimes, BTreeMap<String, ZoneTimes>),
     Ok((store, zones))
 }
 
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// Whether anything stands at `path`, a link included. A name that cannot be read counts as taken.
 fn stands(path: &Path) -> bool {
     !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// The `-wal`, the `-shm` and the `-journal` of the database at `path`. SQLite replays a
+/// `-journal` into a database beside it as it replays a `-wal`.
+fn sides(path: &Path) -> [PathBuf; 3] {
+    [
+        with_suffix(path, "-wal"),
+        with_suffix(path, "-shm"),
+        with_suffix(path, "-journal"),
+    ]
+}
+
+/// Delete the database at `path` and its side files, where they stand.
+fn remove_sides(path: &Path) -> Result<(), String> {
+    for name in std::iter::once(&path.to_path_buf()).chain(sides(path).iter()) {
+        match std::fs::remove_file(name) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", name.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Move what stands under the names of the store to the first free name of [`DAMAGED_FILE`]: the
+/// file first, then its `-wal`, its `-shm` and its `-journal`, with a sync of the directory after each. Gives the
+/// names that it moved to.
+fn move_aside(state_root: &Path) -> Result<Vec<PathBuf>, String> {
+    #[cfg(test)]
+    BEFORE_MOVE.with(|before| before.take().map(|run| run()));
+    let file = state_root.join(FILE);
+    let [wal, shm, journal] = sides(&file);
+    let base = (1..=MAX_DAMAGED)
+        .map(|n| match n {
+            1 => state_root.join(DAMAGED_FILE),
+            n => state_root.join(format!("{DAMAGED_FILE}.{n}")),
+        })
+        .find(|base| !stands(base) && !sides(base).iter().any(|side| stands(side)))
+        .ok_or_else(|| format!("{MAX_DAMAGED} names of {DAMAGED_FILE} are taken"))?;
+    let [base_wal, base_shm, base_journal] = sides(&base);
+    let mut moved = Vec::new();
+    for (from, to, step) in [
+        (file, base, Step::File),
+        (wal, base_wal, Step::Wal),
+        (shm, base_shm, Step::Shm),
+        (journal, base_journal, Step::Journal),
+    ] {
+        if !stands(&from) {
+            continue;
+        }
+        std::fs::rename(&from, &to)
+            .map_err(|error| format!("{} to {}: {error}", from.display(), to.display()))?;
+        flush_directory(state_root)?;
+        moved.push(to);
+        reached(step)?;
+    }
+    Ok(moved)
+}
+
+/// Build an empty store under [`NEW_FILE`], fold its log into the file, flush it, and rename it
+/// into place. Nothing stands under the names of the store: the caller moved it aside.
+fn make_new(state_root: &Path) -> Result<(), String> {
+    let new = state_root.join(NEW_FILE);
+    {
+        let connection =
+            open(&new, Durability::Relaxed, MIGRATIONS).map_err(|error| error.to_string())?;
+        let mode: String = connection
+            .query_row("PRAGMA journal_mode = DELETE", [], |row| row.get(0))
+            .map_err(|error| format!("closing its log: {error}"))?;
+        if !mode.eq_ignore_ascii_case("delete") {
+            return Err(format!("the new store stays in the journal mode {mode:?}"));
+        }
+    }
+    std::fs::File::open(&new)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("flushing the new store: {error}"))?;
+    reached(Step::Built)?;
+    std::fs::rename(&new, state_root.join(FILE))
+        .map_err(|error| format!("putting the new store in place: {error}"))?;
+    flush_directory(state_root)
+}
+
+fn flush_directory(directory: &Path) -> Result<(), String> {
+    std::fs::File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| format!("flushing {}: {error}", directory.display()))
 }
 
 #[cfg(test)]
