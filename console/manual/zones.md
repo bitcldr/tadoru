@@ -258,8 +258,19 @@ The table has one row for each record, in the order of the zone:
   `ns.home.arpa` in `home.arpa`. A name outside the zone shows in full.
 - "Type": the type of the record, such as `A` or `SOA`. A record of a class other than `IN`
   shows the class too, such as `CH TXT`.
-- "TTL": how many seconds a resolver keeps the record.
-- "Data": the rest of the record, as the server wrote it. Long data wraps to more lines.
+- "TTL": how many seconds a resolver keeps the record, with a short form under it, such as
+  `3600` and `(1h)`.
+- "Data": the rest of the record. Long data wraps to more lines. For some types, the data shows
+  as named parts:
+  - SOA: "Primary name server", "Responsible person", "Serial", "Refresh", "Retry", "Expire" and
+    "Minimum". The responsible person shows as an email address, such as
+    `hostmaster@home.arpa`. Each time has its short form after it, such as `900 (15m)`.
+  - NS: "Name server". MX: "Preference" and "Mail server". SRV: "Priority", "Weight", "Port" and
+    "Target". CAA: "Flags", "Tag" and "Value". HINFO: "Hardware" and "Operating system".
+  - CNAME, DNAME, PTR and ANAME show the name alone.
+
+  A name in the data shows in full, without its final dot. Other types, and data that does not
+  fit its type, show as the server wrote it.
 
 A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has
 no filter. On a phone, each record has two lines: the name and the type, then the TTL and the data.

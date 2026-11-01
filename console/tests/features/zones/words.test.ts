@@ -93,6 +93,7 @@ test("the page and the table use the keys of the table", () => {
     "features/zones/use-zone-change.ts",
     "features/zones/change.ts",
     "features/zones/record-pages.ts",
+    "features/zones/data-fields.ts",
   ]
     .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
     .join("\n")
@@ -153,6 +154,12 @@ test("the page and the table use the keys of the table", () => {
     "zones.pages.changed",
     "zones.pages.goTo",
     "zones.pages.size",
+    "zones.soa.primary",
+    "zones.soa.responsible",
+    "zones.soa.refresh",
+    "zones.soa.retry",
+    "zones.soa.expire",
+    "zones.soa.minimum",
     "zones.off",
     "zones.owner",
     "zones.type",
