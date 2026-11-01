@@ -914,4 +914,7 @@ mod crashes;
 mod gate;
 mod generation;
 mod moves;
+// The rows that the tests of a rollback set go through a seam that builds with debug assertions.
+#[cfg(debug_assertions)]
+mod rollback;
 mod waits;

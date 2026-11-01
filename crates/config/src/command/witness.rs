@@ -28,6 +28,7 @@ mod gate;
 mod generation;
 mod serial_move;
 
+pub(in crate::command) use gate::reason_word;
 use gate::{Wait, WaitKind};
 pub(super) use generation::GenerationGate;
 pub use serial_move::MoveOutcome;
@@ -181,6 +182,23 @@ impl Held {
     }
 }
 
+/// What the witness holds for the apex of a zone that a rollback puts back (task 10).
+#[derive(Debug, Clone)]
+pub(in crate::command) enum PutBackRow {
+    /// The process holds no witness, as the command line with the server stopped, or the witness
+    /// does not cover the zone: phase 09 holds, and the next start judges the zone.
+    Untracked,
+    /// The row stops the zone, or the seed of a first start owes its row. That stop holds the zone
+    /// with its own way out, and the rollback adds none (WR-P08). The rollback still moves the
+    /// text past the serials that the zone served, as with no witness, so the way out of the stop
+    /// never serves a serial behind them (WR-A01).
+    Stopped,
+    /// The apex has no row, and the history is not lost: it never served.
+    NoRow,
+    /// The row of the apex.
+    Row(WitnessRow),
+}
+
 impl ConfigManager {
     /// Open the serial witness for the start of the server, at `now`, before the recovery: make
     /// it at the first start of this build, or again with the mark of a lost history where it was
@@ -293,6 +311,23 @@ impl ConfigManager {
         };
         *self.witness_lock() = Some(held);
         Ok(started)
+    }
+
+    /// What the witness holds for the apex of `zone`, a zone that a rollback puts back: the row is
+    /// read by the apex of `zone` itself, never by an apex that the running revision serves under
+    /// its id (WR-P01).
+    pub(in crate::command) fn put_back_row(&self, zone: &zone::Zone) -> PutBackRow {
+        let held = self.witness_lock();
+        let Some(held) = held.as_ref().filter(|_| witnessed(zone)) else {
+            return PutBackRow::Untracked;
+        };
+        if held.stop_of(zone).is_some() {
+            return PutBackRow::Stopped;
+        }
+        match held.rows.get(&apex_of(zone)) {
+            Some(row) => PutBackRow::Row(row.clone()),
+            None => PutBackRow::NoRow,
+        }
     }
 
     /// The stop of each zone of `zones` that the witness covers and that its row stops, with the
