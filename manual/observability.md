@@ -342,7 +342,7 @@ seconds.
 | `dns_query_duration_seconds`     | histogram | `transport`           | The time from a query arriving to its answer being written      |
 | `dns_malformed_packets_total`    | counter   | `transport`           | Packets that do not read. A query gets no answer, and an update gets the header alone |
 | `dns_truncated_responses_total`  | counter   |                       | Answers too large for UDP, sent with the TC bit                 |
-| `dns_refused_total`              | counter   | `reason`              | Queries the server refuses to serve: `recursion` for a client outside `allow_recursion`, `zone` for a client outside `query_from`, and `rebinding` for an answer that points at a private address |
+| `dns_refused_total`              | counter   | `reason`              | Queries the server refuses to serve: `recursion` for a client outside `allow_recursion`, `zone` for a client outside `query_from`, `rebinding` for an answer that points at a private address, and `transfer` for a zone transfer refused, or answered NOTAUTH |
 | `dns_rate_limited_total`         | counter   | `limit`, `scope`      | Queries a rate limit dropped. Over UDP they get no answer, so this is the only record |
 | `dns_capacity_refused_total`     | counter   |                       | Queries answered SERVFAIL because the server already ran as many resolutions as it allows |
 | `dns_resolutions_in_flight`      | gauge     |                       | Resolutions that run now                                        |
