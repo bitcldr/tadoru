@@ -1352,8 +1352,11 @@ as for the other `zone` commands.
 
 Each record of a zone of the operator has the time that it last changed on this node. The records
 table of the console shows it, and `tadoru zone records` prints it. The time is a note for a
-person. Nothing in the server decides on it. Where the server does not know the time exactly, the
-record has none.
+person. Nothing in the server decides on it. The promise is the exact time or none: for every
+failure that the store can find, a lost write, a crash, a damaged file or a gap in the history, the
+record has no time. The one exception is a flipped bit inside a stored value that still keeps every
+rule, which can show a wrong time, as in every SQLite store of this server ("A damaged store"
+below).
 
 **What a change is.** A record is its identity: the owner in any case, the type, and the canonical
 data, as `zone::record_key` gives it. A zone holds each identity once, so the identity names one
@@ -1505,6 +1508,15 @@ Before it opens the store, each start deletes a `record_times.sqlite.new` with i
 store. SQLite reads a `-wal` beside a store as the log of that store, so a new store must never
 open beside the side file of another. A missing store is not damage: the start makes a new one by
 step 3, and every time is unknown.
+
+The checks find every store whose structure or values break a rule. The schema holds the same
+rules, as `STRICT` tables with a `CHECK` on each value, so only a damaged page holds a value that
+breaks one. A store that does not read for a cause outside the file, such as its permissions or
+the disk, is not damage: it stays in place, and the server runs with no times until it reads
+again. The checks do not find a flipped bit inside a value that still keeps every rule, such as a
+time or a lifetime, because SQLite keeps no checksum of a page. That bit is the one exception to
+the promise of the exact time or none. It holds for every SQLite store of this server, and the
+times keep no checksum of their own.
 
 **The read.** The applier keeps the rows of each zone in memory, as one shared map per zone with
 the records version of its point. A change makes a new map for its zone alone. The `ZoneView`
@@ -2692,22 +2704,32 @@ jumps gives the times of that clock.
 - [x] The time a record last changed, task 0: docs: ADR-307, the section "The time a record last
       changed" of this file, the rows of `record_times.sqlite` and its `.damaged` twin in the
       storage layout, the term "point of the times" in the glossary, and these task lines.
-- [ ] The time a record last changed, task 1: `state`: `record_times.sqlite` in
-      `state::record_times`, in WAL mode with `synchronous=NORMAL`: its application id and schema
-      version, the load that reads the whole store and checks it (`PRAGMA quick_check`, each row,
-      each point) before it gives any row, the move aside of a damaged store or one of a later
-      schema with its `-wal` and `-shm` as `.damaged`, `.damaged.2` and on, the write of the rows of
-      a change and of the point in one transaction, the move of the points of many zones in one
-      statement, and the delete of a zone. Tests: a write then a load, a file that does not open, a
-      store that fails `quick_check`, a row with a digest of 31 bytes, a lifetime past 2147483647,
-      an off flag of 2, a time of 0, a point with a field that does not read, a later schema, a
-      second `.damaged`, no row given from a store that fails its checks, and a property test that
-      a run of writes gives the rows of the final set. The move aside renames the store, then its
-      `-wal` and `-shm`, and makes the new store as `.new` then renames it. Each start deletes a
-      `.new` and moves aside a `-wal` or `-shm` with no store. Tests of a crash after each step of
-      the move (by a hook that stops after step 1, 2 and the write of `.new`): the next start opens
-      no damaged file as the store, opens no new store beside an old `-wal`, and gives no time; and
-      a `-wal` left with no store after a restore is moved aside before the new store opens.
+- [x] The time a record last changed, task 1a: `state`: `record_times.sqlite` in
+      `state::record_times`, in WAL mode with `synchronous=NORMAL`: its application id, its schema
+      version and its `STRICT` tables with a `CHECK` on each value; the start that makes a missing
+      store empty, reads a store whole and checks it (`PRAGMA quick_check`, each row, each point)
+      before it gives any row, and tells a damaged store from one that does not read for a cause
+      outside the file, each an error that gives no row; the write of the rows of a change and of
+      the point in one transaction, the move of the points of many zones in one statement, and the
+      delete of a zone. Tests: a write then a load, a write out of range, each value that the
+      schema refuses, a file that does not open as a database, a store that fails `quick_check`, a
+      row with a digest of 31 bytes, a lifetime past 2147483647, an off flag of 2, a time of 0, a
+      point with a field that does not read, a later schema, another application id, a store that
+      its permissions keep from reading (an error, its bytes kept), a property test that a run of
+      writes gives the rows of the final set, and a property test that a start over damaged bytes
+      never panics and gives at most the rows written, each of its range.
+- [ ] The time a record last changed, task 1b (needs 1a): `state`: a damaged store moves aside
+      with its `-wal`, `-shm` and `-journal` as `.damaged`, `.damaged.2` and on: the file first,
+      then its side files, each with a sync of the directory. A store that does not read for a
+      cause outside the file stays in place. The new store is made as `.new` and renamed into
+      place. Each start deletes a `.new` and moves aside a `-wal`, a `-shm` or a `-journal` that
+      stands with no store. Tests: each damage of 1a moves the store aside and gives no row, a
+      second damage takes `.damaged.2`, a store that its permissions keep from reading moves
+      nothing, a crash after each step of the move and after the write of `.new` (by a hook that
+      stops the start there), after which the next start opens no damaged file as the store, opens
+      no new store beside an old `-wal` or `-journal`, keeps the old files, and gives no time; a
+      `-wal` that holds rows and is left with no store, as a restore cut between its deletes leaves
+      it, moved aside before the new store opens; and a `-journal` with no store moved aside.
 - [ ] The time a record last changed, task 2: `zone` and `config`: the digest of the identity,
       `blake3` over the tag `tadoru/record-times/1` and each part after its length; the rows that a
       frame changes, judged against the zone before the frame, with a removal and an add of one

@@ -34,6 +34,7 @@ which databases exist.
 | `auth`               | The accounts: names, roles, verifiers, tokens, sessions | A credential change        |
 | `telemetry`          | The query log, and the aggregates `13-stats.md` adds    | Some rows of a log         |
 | `serials`            | Per apex, the first and the last serial served and the digest (`12-zone-replication/01-serial-witness.md`) | The history of each apex: every zone stops until `accept` or `raise` |
+| `record_times`       | The time that each record of a zone last changed on this node (ADR-307) | Only the times: each record shows none until it changes |
 | `leases` (phase 15)  | DHCP offers, leases, declines, the registration outbox | A double-allocated address |
 
 The last column is the argument for the durability settings below. These are not
@@ -53,6 +54,9 @@ allocation means a generation directory nothing knows about.
 
 `serials` uses `FULL` too. A lost write there is a serial that can go back.
 
+`record_times` uses `NORMAL`. Its rows are derived, and a lost write leaves the point of the times
+of a zone behind its head, which the next start mends or drops (ADR-307).
+
 `telemetry` uses `NORMAL`. A lost query log row after a power failure is not
 worth the cost of flushing on every batch, and the volume is such that the cost
 is real.
@@ -65,6 +69,7 @@ is real.
 | `auth`      | the auth manager      |
 | `leases`    | the DHCP engine       |
 | `telemetry` | the telemetry writer  |
+| `record_times` | the command applier. A task of `09-authoritative-zones/07-zone-types.md` makes `tadoru restore` delete it with the server stopped |
 | `serials`   | the config manager, through the command applier and the generation path. `tadoru zone witness` and `tadoru restore` write it with the server stopped |
 
 SQLite allows one writer at a time regardless; naming the writer means the

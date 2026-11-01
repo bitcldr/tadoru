@@ -28,6 +28,7 @@ mod flock;
 mod open;
 pub mod owner;
 pub mod prune_lock;
+pub mod record_times;
 pub mod telemetry;
 pub mod witness;
 
@@ -52,6 +53,10 @@ pub use control::{
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
 pub use owner::Owner;
+pub use record_times::{
+    RecordTimes, Timed, TimedRow, TimesFound, TimesHead, TimesPoint, TimesStart, TimesWrite,
+    ZoneTimes,
+};
 pub use telemetry::{
     Answered, Cursor, Filter, Folded, Hourly, Logged, NameFilter, Page, Position, QueryLog,
     QueryRow, Ranked, Retention, Source, TelemetryStore, Top, Values,
