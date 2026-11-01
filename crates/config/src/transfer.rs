@@ -110,6 +110,11 @@ pub(crate) fn rules_of(
 /// The most ranges that one warning names, before it counts the rest.
 pub const RANGES_IN_A_WARNING: usize = 8;
 
+/// The most zones below a zone that its warning names, before it counts the rest, and the most
+/// ranges it names for each.
+pub const ZONES_IN_A_WARNING: usize = 8;
+pub const RANGES_OF_A_ZONE_IN_A_WARNING: usize = 4;
+
 /// A family of addresses, as a warning names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
@@ -198,6 +203,19 @@ impl<T: std::fmt::Display> std::fmt::Display for Listed<T> {
     }
 }
 
+/// A zone below another, and the ranges of the rules of the other that it refuses in part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusing {
+    pub id: ZoneId,
+    pub networks: Listed<IpNet>,
+}
+
+impl std::fmt::Display for Refusing {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} ({})", self.id, self.networks)
+    }
+}
+
 /// Something about the transfer of a zone that a revision passes and an operator wants to know
 /// (`02-axfr.md`, "The warnings of a revision"). Nothing here refuses a revision (ADR-190 point 4).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -223,6 +241,13 @@ pub enum TransferWarning {
         networks.each()
     )]
     PastQueryFrom { id: ZoneId, networks: Listed<IpNet> },
+    /// Zones of this server below the zone whose `query_from` does not hold networks of its
+    /// rules whole (ADR-303). A client there is refused the transfer of the whole zone.
+    #[error(
+        "zone {id} transfers to ranges that zones below it refuse in part, so the transfer is \
+         refused there: {below}"
+    )]
+    PastDescendants { id: ZoneId, below: Listed<Refusing> },
 }
 
 /// The work that [`warnings`] did, for the test that bounds it: each list of `query_from` made
@@ -272,8 +297,8 @@ pub(crate) fn warnings_with(
         for warning in family_warnings(id, &networks) {
             out.push((path.clone(), warning));
         }
-        // The networks that each list refuses in part, by the list. A list is searched once for
-        // a zone.
+        // The networks that each list refuses in part, by the list, for the zone and the zones
+        // below it. A list that two of them share is searched once.
         let mut refused: Vec<(usize, Vec<IpNet>)> = Vec::new();
         let mut refused_by = |list: usize, lists: &mut Lists<'_>, work: &mut Work| -> Vec<IpNet> {
             if let Some((_, found)) = refused.iter().find(|(seen, _)| *seen == list) {
@@ -300,10 +325,30 @@ pub(crate) fn warnings_with(
         let past = refused_by(own, &mut lists, work);
         if !past.is_empty() {
             out.push((
-                path,
+                path.clone(),
                 TransferWarning::PastQueryFrom {
                     id: id.clone(),
                     networks: Listed::of(past, RANGES_IN_A_WARNING),
+                },
+            ));
+        }
+        let mut below = Vec::new();
+        for descendant in zones.descendants(zone) {
+            let list = lists.of(descendant);
+            let past = refused_by(list, &mut lists, work);
+            if !past.is_empty() {
+                below.push(Refusing {
+                    id: descendant.id().clone(),
+                    networks: Listed::of(past, RANGES_OF_A_ZONE_IN_A_WARNING),
+                });
+            }
+        }
+        if !below.is_empty() {
+            out.push((
+                path,
+                TransferWarning::PastDescendants {
+                    id: id.clone(),
+                    below: Listed::of(below, ZONES_IN_A_WARNING),
                 },
             ));
         }
