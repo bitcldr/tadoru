@@ -331,12 +331,25 @@ a new record. The two versions can.
 
 ### The strict apply of a test (`zone::testing::apply_strict`)
 
-Every test of a difference applies it with one helper, behind the feature `test-support`:
+Every test of a difference applies it with one helper, behind the feature `test-support` in a
+build with debug assertions, as `tadoru/tests/hook_gates.rs` holds every test hook:
 
 - It refuses a deletion of a record that the set does not hold, and an addition of a record that the
   set already holds.
 - It checks that the deleted records lie in the set before and not in the set after, and that the
   added ones lie in the set after and not in the set before.
+
+The set is `testing::Secondary`: the copy that a secondary holds, built from a zone with
+`Secondary::of`. It holds each record of `Zone::transferable` by its identity (the owner in any
+case, the type and the canonical data), with its exact form. A deletion, the older SOA included,
+needs the exact form held, else `StrictError::Missing`. An addition, the newer SOA included, needs
+the identity absent, else `StrictError::Present`. So an addition of a record that the copy holds in
+another case or at another lifetime is refused, as a secondary refuses it. A new lifetime is legal,
+because the deletion runs first. The two checks above then run by exact form, else
+`StrictError::Kept`. `apply_strict(&copy, differences)` takes any iterator of `&Difference`, so it
+reads a live list and the `Vec<Difference>` of `Transferred::Incremental` alike. The plan of the
+task chose the two levels: a copy by exact form alone lets a difference add `WWW A` beside
+`www A`.
 
 The property tests of `Zone::difference`, the fuzz target `zone_differences` and the tests of the
 pipeline all use it. A set apply that takes a deletion of a missing record lets a wrong difference
@@ -1032,7 +1045,7 @@ A task that needs an ADR says so.
         limit, and thirty records of 60,000 octets of data each stay inside the bound and the
         buffers, by the peak measure of `tests/support/peak.rs` (IX2P-003 of the plan pass,
         R-IX5-001 of its review).
-- [ ] 5b. `zone`: `testing::apply_strict` behind the feature `test-support`, and the property
+- [x] 5b. `zone`: `testing::apply_strict` behind the feature `test-support`, and the property
       test of `Zone::difference` (ADR-195).
       - Tests: each refusal of `apply_strict` with its control.
       - A property test over random changes from `Zone::update` and `Zone::edit`, cuts made and
