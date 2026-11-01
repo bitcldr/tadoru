@@ -1246,7 +1246,8 @@ from = ["198.51.100.0/28"]
   entry named twice is refused, and so is an IPv4 address or range written in IPv6 form. Unlike
   `[[update.allow]]`, a rule takes `0.0.0.0/0` and `::/0`, so a zone can be open to every address.
 - A key that a rule does not take is refused, such as `key`, which a later release adds.
-- These rules cover every zone.
+- These rules cover every zone whose `zone.toml` names no rules of its own
+  ([Transfers](#transfers-transferallow)).
 
 `PATCH /api/server` does not change the rules yet. It refuses `zones.transfer.allow` and
 `zones.transfer` with 400, whatever their value: a list of rules, an empty list or `null`. Change them in the file, with `tadoru config edit`, or with `PUT /api/server`, which takes the
@@ -1835,7 +1836,7 @@ A `primary` zone holds its records here, in `records.zone`. A `stub` zone is on 
 and this server knows their names. A stub takes its name servers from `primaries`, or, without
 `primaries`, from its `records.zone`. A stub with `primaries` has no `records.zone`.
 `primaries`, `dnssec` and `rebind_protection` are keys of a stub alone, and `[[update.allow]]`
-is a key of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
+and `[[transfer.allow]]` are keys of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
 
 This build serves both kinds of stub ([Local Zones](zones.md)). A static stub has its servers in
 its `records.zone`. A stub with `primaries` learns them from the first primary that answers, and
@@ -1936,6 +1937,37 @@ types = ["A"]
 - A sender over UDP can forge its address, so a rule takes an update over UDP only with
   `udp = true`. Over TCP, the connection proves that a reply reached the address. That is trust in
   a network, not proof of a sender: any program on that machine, or behind that NAT, can send.
+
+### Transfers: `[[transfer.allow]]`
+
+A zone can name who can transfer it, in place of the rules of `[[zones.transfer.allow]]` in
+`server.toml` ([Defaults of a zone](#defaults-of-a-zone)). A rule here takes the keys of a rule
+there. This release reads and checks the rules, and answers no transfer yet.
+
+```toml
+# zones/example-com/zone.toml
+name = "example.com"
+
+[[transfer.allow]]
+from = ["192.0.2.53"]
+
+[[transfer.allow]]
+from = ["198.51.100.0/28"]
+```
+
+| Key              | Default | Range                      | What it does                                      |
+| ---------------- | ------- | -------------------------- | ------------------------------------------------- |
+| `transfer`       |         | A table that holds `allow` | Who can transfer this zone, in place of `[zones]` |
+| `transfer.allow` |         | Up to 16 rules             | The rules, one `[[transfer.allow]]` each          |
+
+- The rules of `zone.toml` replace those of `[[zones.transfer.allow]]` in `server.toml` whole. A
+  zone that writes no `[transfer]` takes the rules of `[zones]`.
+- A `[transfer]` table with no rule closes the zone, whatever `[zones]` says. Write it as
+  `[transfer]` with `allow = []`, or as `[transfer]` alone.
+- The rules stand on a primary alone. A stub zone refuses them.
+
+`PATCH /api/zones/{id}` does not change the rules yet. It refuses `transfer.allow` and `transfer`
+with 400, whatever their value: a list of rules, an empty list or `null`. Change them in the file, or with `tadoru config edit`.
 
 ### Aging: `[update.aging]`
 

@@ -231,6 +231,7 @@ pub fn arrays_of(path: &std::path::Path) -> &'static [ArrayOfTables] {
 pub fn deferred_arrays_of(path: &std::path::Path) -> &'static [&'static str] {
     match path.file_name().and_then(std::ffi::OsStr::to_str) {
         Some(crate::server::FILE) => &["zones.transfer.allow"],
+        Some(crate::zones::META) => &["transfer.allow"],
         _ => &[],
     }
 }
@@ -1093,8 +1094,10 @@ mod tests {
     #[test]
     fn each_array_inside_a_table_is_deferred_by_name() {
         // The tables inside a table of a file, by the dotted name of the inner table.
-        let inner: [(&str, &str, &[Rule]); 1] =
-            [("server.toml", "zones.transfer", raw::ZoneTransfer::RULES)];
+        let inner: [(&str, &str, &[Rule]); 2] = [
+            ("server.toml", "zones.transfer", raw::ZoneTransfer::RULES),
+            ("zone.toml", "transfer", raw::ZoneTransfer::RULES),
+        ];
         assert!(
             zone_defaults::RULES
                 .iter()
@@ -1120,7 +1123,7 @@ mod tests {
                 );
             }
         }
-        for file in ["node.toml", "blocking.toml", "clients.toml", "zone.toml"] {
+        for file in ["node.toml", "blocking.toml", "clients.toml"] {
             assert!(deferred_arrays_of(Path::new(file)).is_empty(), "{file}");
         }
     }

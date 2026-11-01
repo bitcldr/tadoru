@@ -1084,7 +1084,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         `manual/api.md` is generated again. The read schema holds `zones.transfer.allow`, and the
         body of `PATCH /api/server` leaves it out until its own task (`deferred_arrays_of`).
       - Tests: each refusal with its control.
-- [ ] `config`: `[[transfer.allow]]` in `zone.toml`, which replaces the rules of `[zones]` whole.
+- [x] `config`: `[[transfer.allow]]` in `zone.toml`, which replaces the rules of `[zones]` whole.
       - The refusal on a stub, and `[transfer]` with no `allow`, which closes the zone.
       - `manual/configuration.md` gains the entry.
       - Tests: each refusal with its control, through the check of `zone.toml`.

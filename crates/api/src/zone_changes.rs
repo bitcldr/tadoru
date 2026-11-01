@@ -1963,6 +1963,43 @@ mod tests {
         assert!(after.ends_with(&format!("\n{rules}")), "{after}");
     }
 
+    /// `PATCH /api/zones/{id}` refuses the rules of transfers and their table with 400, whatever
+    /// the value, and `zone.toml` stays byte for byte (review R-ACA-001). `enabled` is the control.
+    #[tokio::test]
+    async fn a_patch_of_a_zone_leaves_its_rules_of_transfers_alone() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let text = "name = \"static.test\"\nkind = \"primary\"\n\n# the secondary\n\
+                    [[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n";
+        written(&manager, "zone-rules", "zones/static-zone/zone.toml", text);
+        let before = manager.generations().current().unwrap();
+        for body in [
+            r#"{"transfer.allow": []}"#,
+            r#"{"transfer.allow": null}"#,
+            r#"{"transfer.allow": [{"from": ["198.51.100.1"]}]}"#,
+            r#"{"transfer": null}"#,
+            r#"{"'transfer'.allow": []}"#,
+        ] {
+            let (status, _, answer) = call(&router, patch("static-zone", body, &[])).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+            assert!(answer.contains("Change them in zone.toml"), "{answer}");
+            assert_eq!(
+                files_of(&manager, "static-zone").0.as_deref(),
+                Some(text),
+                "{body}"
+            );
+        }
+        assert_eq!(manager.generations().current().unwrap(), before);
+        let (status, _, answer) =
+            call(&router, patch("static-zone", r#"{"enabled": false}"#, &[])).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let after = files_of(&manager, "static-zone").0.unwrap();
+        assert!(after.contains("enabled = false"), "{after}");
+        assert!(
+            after.contains("# the secondary\n[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n"),
+            "{after}"
+        );
+    }
+
     /// A change of `zone.toml` lands as one revision: a static zone turned off, and a zone with an
     /// update policy whose lifetime moves, which takes the change because its apex stays.
     #[tokio::test]
