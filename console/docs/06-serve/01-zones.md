@@ -490,10 +490,22 @@ zones and DHCP". DHCP joins the group with server phase 15.
 
 The page of one zone is not in the sidebar. An item of `lib/navigation.ts` gets an optional
 `children` list of patterns, and Zones lists `/zones/$id/`. `findPage` gives the item for a path
-that matches a pattern of its `children`. `/` and `/account/` stay as they are. The
-breadcrumb then reads "Serve / Zones", and Zones is marked in the sidebar. The top bar knows only
-the path. The name of the zone comes from the read of the page. So the breadcrumb does not name
-the zone.
+that matches a pattern of its `children`. `/` and `/account/` stay as they are. Zones is marked
+in the sidebar.
+
+On the page of one zone, "Zones" in the breadcrumb of the top bar is always a link back to the
+list, never the current page. While the zone loads, after a failed read, and for a zone that is
+gone, the breadcrumb reads "Serve > Zones". When the zone is read, it reads
+"Serve > Zones > home.arpa", and the name is the current page. The top bar knows only the path,
+and the name of the zone comes from the read of the page. So the page gives the name to the
+shell with `useCrumb` of `contexts/crumb.tsx`, a core context in the dashboard layout, and
+`topCrumbs` of `lib/navigation.ts` places it. The page gives the name of its title, with no
+final dot. The name is in the mono face, and it ends in "..." when the bar has no room for it.
+`useCrumb` keeps the path of the page with the name, and `topCrumbs` shows the name only on that
+path. So after Back, Forward or a typed address, the name of another zone never shows, not even
+for a moment. The maintainer asked for the name on
+2026-11-01. The feature cannot reach the top bar itself (ADR-048), so the core holds the slot and
+the feature fills it. Another page of one object can use the same slot.
 
 ### Words on the screen
 
@@ -712,6 +724,9 @@ the zone.
 - [x] Show the records of a zone in a table with pages, with "Previous" and "Next" and the place
       in the list, in place of one long table that scrolls. The maintainer asked for it on
       2026-10-31.
+- [x] Name the zone in the breadcrumb of the top bar, as "Serve > Zones > home.arpa", with Zones
+      as a link back to the list: `contexts/crumb.tsx` and `topCrumbs` in `lib/navigation.ts`,
+      with their tests. The maintainer asked for it on 2026-11-01.
 
 ## Testing
 

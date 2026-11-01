@@ -98,7 +98,7 @@ path of each file that moved.
 | `features/<feature>/` | The page of one feature, its parts, its hooks and its pure rules                                     | Its own folder and the core. Never another feature     |
 | `components/`         | Shared parts: `ui/` (shadcn), `shell/`, `feedback/`, `nav/`, `polling/`, `forms/`, `providers.tsx`   | `components/`, `hooks/`, `contexts/`, `lib/`           |
 | `hooks/`              | Shared hooks: polling, a read, the size of a node, a phone screen, the end of a component, the lists | `hooks/`, `contexts/`, `lib/`                          |
-| `contexts/`           | The session, the API document, the blocking switch, the leave guard, the theme                       | `components/`, `hooks/`, `lib/`                        |
+| `contexts/`           | The session, the API document, the blocking switch, the leave guard, the theme, the crumb            | `components/`, `hooks/`, `lib/`                        |
 | `i18n/`               | i18next and `common.json`                                                                            | Packages only                                          |
 | `lib/api/`            | The API client and the code generated from the OpenAPI document                                      | `lib/api/`, `lib/session/store.ts` and `lib/latest.ts` |
 | `lib/`                | Shared pure helpers: formats, words, feedback, polling, the session store, drafts and saves          | `lib/` only                                            |

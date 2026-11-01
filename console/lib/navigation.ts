@@ -133,10 +133,47 @@ export function oldZoneAddress(params: { id: string }, search: { id?: string }):
 // Finds the group and item of the page at the path, for the breadcrumb of
 // the top bar. A child page gives the item of its parent. It answers null
 // for a path that is not in navigation.
-export function findPage(pathname: string): { group: NavigationGroup; item: NavigationItem } | null {
+export function findPage(
+  pathname: string,
+): { group: NavigationGroup<PagePath>; item: NavigationItem<PagePath> } | null {
   for (const group of groups) {
     const item = group.items.find((entry) => isCurrentItem(entry, pathname))
     if (item) return { group, item }
   }
   return null
+}
+
+// One crumb of the top bar. A label is a key of common.json. "group" is the
+// group of the sidebar, which a narrow screen hides. "parent" is a link to
+// the page of the sidebar above a page of one object. "page" and "name" are
+// the current page: "name" is the name of the object as the page shows it,
+// such as the name of a zone.
+export type TopCrumb =
+  | { kind: "group"; label: string }
+  | { kind: "parent"; label: string; path: PagePath }
+  | { kind: "page"; label: string }
+  | { kind: "name"; name: string }
+
+// The name that the page of one object gave, with the path of that page.
+export type PageName = { path: string; name: string }
+
+// Tells whether two paths are one page, with or without the last slash.
+function samePath(a: string, b: string): boolean {
+  return (a.endsWith("/") ? a : `${a}/`) === (b.endsWith("/") ? b : `${b}/`)
+}
+
+// The crumbs of the top bar for the path. On a child path of an item, such
+// as /zones/$id/, the item is always a link back to its list, and the name
+// of the object follows it once the page knows it. A name counts only on the
+// path that gave it, so the name of another page, such as the zone before a
+// Back, never shows. A page of the sidebar shows its item as the current page.
+export function topCrumbs(pathname: string, given: PageName | null): TopCrumb[] {
+  const page = findPage(pathname)
+  if (page === null) return isCurrentPage(ACCOUNT_PATH, pathname) ? [{ kind: "page", label: "page.account" }] : []
+  const group: TopCrumb = { kind: "group", label: page.group.label }
+  const { item } = page
+  if (isCurrentPage(item.path, pathname)) return [group, { kind: "page", label: item.label }]
+  const parent: TopCrumb = { kind: "parent", label: item.label, path: item.path }
+  if (given === null || given.name === "" || !samePath(given.path, pathname)) return [group, parent]
+  return [group, parent, { kind: "name", name: given.name }]
 }

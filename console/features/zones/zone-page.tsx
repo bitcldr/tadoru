@@ -17,6 +17,7 @@ import { StubPanel } from "@/features/zones/stub-panel"
 import { ReplaceDialog } from "@/features/zones/replace-dialog"
 import { ThawDialog } from "@/features/zones/thaw-dialog"
 import { ZoneMenu } from "@/features/zones/zone-menu"
+import { useCrumb } from "@/contexts/crumb"
 import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
 import { useRead } from "@/hooks/use-read"
@@ -107,7 +108,10 @@ function ZoneBody({ id }: { id: string }) {
   )
 
   // The problem comes first: a zone that is gone shows no old data.
-  if (panel.problem && !reading && zoneGone(panel.problem)) return <NotFound id={id} />
+  const gone = panel.problem !== null && !reading && zoneGone(panel.problem)
+  // The top bar names the zone as the title does.
+  useCrumb(gone ? null : (header?.name ?? null))
+  if (gone) return <NotFound id={id} />
   if (zone === null || header === null) {
     return (
       <Shell>

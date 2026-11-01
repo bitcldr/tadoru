@@ -190,7 +190,8 @@ line, such as "Primary. Takes updates. Serial 2026102103. 14 records." A zone wi
 turned off says "9, 1 off." A stopped zone gives no count, so the line has none. The address of
 the page is `/zones/home-arpa/`, with the id of the zone, so you can keep it as a bookmark. A
 bookmark of the older form, `/zones/zone/?id=home-arpa`, opens the same page at the new address.
-The page is not in the sidebar, and "Zones" stays marked there while you read it.
+The page is not in the sidebar, and "Zones" stays marked there while you read it. The top bar
+names the zone, such as "Serve > Zones > home.arpa". Click "Zones" there to go back to the list.
 
 The header has these buttons:
 
@@ -507,8 +508,3 @@ the same item again to send the same request. It cannot apply twice. The Thaw di
 its own lines and stays open. The Replace dialog does the same, with its own line: The server did
 not say whether it replaced the records. Click "Replace records" to ask again. The same request
 cannot apply twice.
-
-## What the page cannot do yet
-
-The breadcrumb at the top reads "Serve / Zones", and it does not name the zone. Later versions of
-the console add this.

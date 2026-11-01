@@ -42,6 +42,11 @@ over the page. Click a page, or press Escape, to close it.
 The top bar shows where you are, such as "Settings > DNS". On a narrow screen, it shows only the
 name of the page.
 
+On the page of one zone, the top bar also names the zone, such as "Serve > Zones > home.arpa".
+Click "Zones" to go back to the list of zones. Until the zone loads, and when it does not load,
+the top bar shows "Serve > Zones" alone. A long name ends in "...". The title of the page
+shows the whole name.
+
 At the right end, before the blocking switch, the top bar shows the name of the node, such as
 "Node dns1". After you save a new name on the This node page, the new name shows at once. A node
 with no name shows no name there. A long name ends in "...". To see the whole name, put the

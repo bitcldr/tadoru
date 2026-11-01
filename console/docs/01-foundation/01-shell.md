@@ -86,7 +86,10 @@ Your account (`/account/`) is in the user menu, not in the sidebar.
   theme is a submenu at the side. On a phone, the menu fills the sheet, and a submenu at its side
   has no room. So there the three themes show in the menu itself, under the label "Theme".
 - The top bar holds the button of the sidebar, and the group and name of the current page.
-  `findPage(path)` in `lib/navigation.ts` finds them. The blocking switch is at the right end
+  `findPage(path)` in `lib/navigation.ts` finds them. A page of one object, such as a zone, gives
+  the name of the object with `useCrumb` of `contexts/crumb.tsx`. Then `topCrumbs` makes the
+  name of the page a link back to its list, and adds the name of the object as the current page
+  (`docs/06-serve/01-zones.md`). The blocking switch is at the right end
   (`docs/03-filter/01-blocking-switch.md`). Before it, the top bar shows the name of the node as
   plain text, such as "Node dns1" (`NodeName` in `components/shell/node-name.tsx`). A node with
   no name shows nothing there. The name takes only the room that the page name and the switch
