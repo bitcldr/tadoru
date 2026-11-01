@@ -1,0 +1,421 @@
+//! The limits of a zone transfer (`docs/12-zone-replication/02-axfr.md`, ADR-190 point 8,
+//! ADR-306).
+//!
+//! The counts live in `DnsService`, beside the rate table, and not in the policy, so a revision
+//! resets none of them. One lock holds them all: a transfer is admitted a few times a minute for
+//! each client, and the lock is held for a map read, or for the one `Zone::footprint` of a version
+//! that no transfer holds yet.
+
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// The window of the starts.
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// The window of the octets.
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// The largest message of a transfer, which what is left of the octets of an hour must hold for a
+/// transfer to start: the two-octet length in front of a message over TCP.
+const MESSAGE_OCTETS: u64 = u16::MAX as u64;
+
+/// The limits of a transfer, the constants of the table of `02-axfr.md` by default. A value
+/// rather than constants alone, so a test reaches a limit without a gibibyte of messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TransferLimits {
+    /// Transfers at once on the server.
+    pub(crate) transfers: usize,
+    /// Transfers at once for one address, and for one prefix.
+    pub(crate) per_client: usize,
+    /// Starts a minute for one address.
+    pub(crate) starts: u32,
+    /// Starts a minute for one prefix.
+    pub(crate) prefix_starts: u32,
+    /// Octets of transfer messages an hour for one address.
+    pub(crate) octets: u64,
+    /// Versions of one zone that transfers hold, the live one included where one holds it: each
+    /// is retained once the live set moves past it.
+    pub(crate) versions: usize,
+    /// The footprints of every version that transfers hold, live or not.
+    pub(crate) budget: usize,
+    /// Keys of the table of counts, addresses and prefixes together (ADR-306).
+    pub(crate) keys: usize,
+}
+
+impl Default for TransferLimits {
+    fn default() -> Self {
+        Self {
+            transfers: 10,
+            per_client: 2,
+            starts: 6,
+            prefix_starts: 12,
+            octets: 1 << 30,
+            versions: 2,
+            budget: 256 << 20,
+            keys: 4096,
+        }
+    }
+}
+
+/// The limit that refused a transfer, the label of its log line and its counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Limit {
+    Starts,
+    Places,
+    Octets,
+    Versions,
+    Budget,
+    /// The table of counts was full, so the address or the prefix of the client has no count
+    /// (ADR-306).
+    Keys,
+}
+
+impl Limit {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Starts => "starts",
+            Self::Places => "places",
+            Self::Octets => "octets",
+            Self::Versions => "versions",
+            Self::Budget => "budget",
+            Self::Keys => "keys",
+        }
+    }
+}
+
+/// What a client is counted by. Tagged, so an address that is the first address of its own prefix,
+/// such as `192.0.2.0`, keeps a count apart from its prefix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    Address(IpAddr),
+    Prefix(IpAddr),
+}
+
+impl Key {
+    /// The two keys of `client`: its address, and its prefix by the rule of the rate table, a `/24`
+    /// of IPv4 or a `/56` of IPv6.
+    fn of(client: IpAddr) -> [Self; 2] {
+        [
+            Self::Address(client),
+            Self::Prefix(crate::rate::prefix_of(client)),
+        ]
+    }
+}
+
+/// The counts of one key.
+#[derive(Debug, Clone, Copy)]
+struct Count {
+    /// Starts in the window that began at `minute`.
+    starts: u32,
+    minute: Instant,
+    /// Octets in the window that began at `hour`. An address key alone counts them.
+    octets: u64,
+    hour: Instant,
+    /// Transfers that run now.
+    places: usize,
+}
+
+impl Count {
+    fn fresh(now: Instant) -> Self {
+        Self {
+            starts: 0,
+            minute: now,
+            octets: 0,
+            hour: now,
+            places: 0,
+        }
+    }
+
+    /// Start a new window where the old one ended.
+    fn roll(&mut self, now: Instant) {
+        if now.saturating_duration_since(self.minute) >= MINUTE {
+            self.starts = 0;
+            self.minute = now;
+        }
+        if now.saturating_duration_since(self.hour) >= HOUR {
+            self.octets = 0;
+            self.hour = now;
+        }
+    }
+
+    /// Whether the table may drop this count: no transfer runs, its minute is over, and its hour
+    /// holds no octets.
+    fn idle(&self, now: Instant) -> bool {
+        let over =
+            |since: Instant, window: Duration| now.saturating_duration_since(since) >= window;
+        self.places == 0 && over(self.minute, MINUTE) && (self.octets == 0 || over(self.hour, HOUR))
+    }
+}
+
+/// One version of a zone that transfers hold.
+#[derive(Debug)]
+struct HeldVersion {
+    zone: Arc<zone::Zone>,
+    /// Its `Zone::footprint`, measured once, as its first transfer is admitted.
+    footprint: usize,
+    holders: usize,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    counts: HashMap<Key, Count>,
+    /// Transfers that run now on the server.
+    running: usize,
+    versions: Vec<HeldVersion>,
+}
+
+/// The counts of every transfer of a service.
+#[derive(Debug)]
+pub(crate) struct Transfers {
+    limits: TransferLimits,
+    state: Mutex<State>,
+    /// How many times a version was measured, which the test of the order of the checks reads.
+    measured: AtomicU64,
+}
+
+impl Default for Transfers {
+    fn default() -> Self {
+        Self::new(TransferLimits::default())
+    }
+}
+
+/// The places of one admitted transfer, and the version it holds, given back when it drops.
+#[derive(Debug)]
+pub(crate) struct Held {
+    transfers: Arc<Transfers>,
+    client: IpAddr,
+    zone: Arc<zone::Zone>,
+}
+
+impl Transfers {
+    pub(crate) fn new(limits: TransferLimits) -> Self {
+        Self {
+            limits,
+            state: Mutex::default(),
+            measured: AtomicU64::new(0),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many times `Zone::footprint` ran.
+    #[cfg(test)]
+    pub(crate) fn measured(&self) -> u64 {
+        self.measured.load(Ordering::Relaxed)
+    }
+
+    /// Record one start of `client` at `now`: every AXFR and IXFR query on plain TCP, a FORMERR and
+    /// a refusal included. The two keys of the client are made together or not at all, so a start
+    /// that the full table has no room for counts against neither (R-AP-001), and
+    /// [`Transfers::starts_within`] then refuses its client.
+    pub(crate) fn start(&self, client: IpAddr, now: Instant) {
+        let mut state = self.lock();
+        let keys = Key::of(client);
+        if !self.room_for(&mut state, &keys, now) {
+            return;
+        }
+        for key in keys {
+            let count = state.counts.entry(key).or_insert_with(|| Count::fresh(now));
+            count.roll(now);
+            count.starts = count.starts.saturating_add(1);
+        }
+    }
+
+    /// Whether the table has room for each of `keys` that it has no count for, all of them at
+    /// once. A table without that room first drops every idle count.
+    fn room_for(&self, state: &mut State, keys: &[Key], now: Instant) -> bool {
+        let fits = |state: &State| {
+            let missing = keys
+                .iter()
+                .filter(|key| !state.counts.contains_key(key))
+                .count();
+            state.counts.len().saturating_add(missing) <= self.limits.keys
+        };
+        if fits(state) {
+            return true;
+        }
+        Self::drop_idle(state, now);
+        fits(state)
+    }
+
+    /// Drop every idle count. A prefix holds no octets, so it stays while any address under it
+    /// is not idle: a client the table counts never loses the prefix half of its count (R-APA-002).
+    fn drop_idle(state: &mut State, now: Instant) {
+        let busy: HashSet<IpAddr> = state
+            .counts
+            .iter()
+            .filter_map(|(key, count)| match key {
+                Key::Address(address) if !count.idle(now) => Some(crate::rate::prefix_of(*address)),
+                _ => None,
+            })
+            .collect();
+        state.counts.retain(|key, count| {
+            !count.idle(now) || matches!(key, Key::Prefix(prefix) if busy.contains(prefix))
+        });
+    }
+
+    /// Whether `client` stays inside its starts at `now`: the starts of the minute, this one
+    /// included, of its address and of its prefix. A key with no count is refused (ADR-306).
+    pub(crate) fn starts_within(&self, client: IpAddr, now: Instant) -> Result<(), Limit> {
+        let mut state = self.lock();
+        let limits = [self.limits.starts, self.limits.prefix_starts];
+        for (key, limit) in Key::of(client).into_iter().zip(limits) {
+            let count = state.counts.get_mut(&key).ok_or(Limit::Keys)?;
+            count.roll(now);
+            if count.starts > limit {
+                return Err(Limit::Starts);
+            }
+        }
+        Ok(())
+    }
+
+    /// Admit one transfer of `zone` for `client` at `now`. The checks run cheapest first, and
+    /// `Zone::footprint` last of all, only for a version that no transfer holds (review AZ-008):
+    ///
+    /// 1. The places: 10 on the server, 2 for the address and 2 for the prefix.
+    /// 2. The octets of the hour of the address: what is left holds one message of 65,535 octets.
+    /// 3. `Arc::ptr_eq` against the versions held: a version that a transfer holds is shared.
+    /// 4. A new version: the versions of its zone that transfers hold, each once, this one
+    ///    included, stay at most 2. Each is retained once the live set moves past it, so the
+    ///    bound holds whatever the set publishes after, and a live version that no transfer holds
+    ///    takes no room (R-AP-002). Then its footprint, once.
+    /// 5. The budget: the footprints of every version held, live or not, this one included, stay
+    ///    at most 256 MiB. Every held version is charged, so the sum holds whatever the live set
+    ///    publishes after, and `reload_zones` needs no part in it (AP-003).
+    pub(crate) fn admit(
+        self: &Arc<Self>,
+        client: IpAddr,
+        zone: &Arc<zone::Zone>,
+        now: Instant,
+    ) -> Result<Held, Limit> {
+        let mut state = self.lock();
+        let limits = self.limits;
+        if state.running >= limits.transfers {
+            return Err(Limit::Places);
+        }
+        let keys = Key::of(client);
+        for key in keys {
+            let count = state.counts.get_mut(&key).ok_or(Limit::Keys)?;
+            count.roll(now);
+            if count.places >= limits.per_client {
+                return Err(Limit::Places);
+            }
+            // A transfer starts only where its first message, of up to 65,535 octets, fits what is
+            // left of the hour (R-APA-003).
+            let left = limits.octets.saturating_sub(count.octets);
+            if matches!(key, Key::Address(_)) && left < MESSAGE_OCTETS {
+                return Err(Limit::Octets);
+            }
+        }
+        let held = state
+            .versions
+            .iter()
+            .position(|version| Arc::ptr_eq(&version.zone, zone));
+        let at = match held {
+            Some(at) => at,
+            None => {
+                // The versions of the zone held after this admission, each once. Every one of them
+                // is retained once the live set moves past it: where the live version is among
+                // them, its turn is reserved, and where no transfer holds it, it never turns
+                // retained, so it takes no room (R-AP-002).
+                let of_zone = state
+                    .versions
+                    .iter()
+                    .filter(|version| version.zone.apex() == zone.apex())
+                    .count();
+                if of_zone.saturating_add(1) > limits.versions {
+                    return Err(Limit::Versions);
+                }
+                self.measured.fetch_add(1, Ordering::Relaxed);
+                let footprint = zone.footprint();
+                let reserved: usize = state.versions.iter().map(|version| version.footprint).sum();
+                if reserved.saturating_add(footprint) > limits.budget {
+                    return Err(Limit::Budget);
+                }
+                state.versions.push(HeldVersion {
+                    zone: Arc::clone(zone),
+                    footprint,
+                    holders: 0,
+                });
+                state.versions.len() - 1
+            }
+        };
+        if let Some(version) = state.versions.get_mut(at) {
+            version.holders += 1;
+        }
+        state.running += 1;
+        for key in keys {
+            if let Some(count) = state.counts.get_mut(&key) {
+                count.places += 1;
+            }
+        }
+        Ok(Held {
+            transfers: Arc::clone(self),
+            client,
+            zone: Arc::clone(zone),
+        })
+    }
+
+    /// The octets of the hour of `client`, for a test.
+    #[cfg(test)]
+    pub(crate) fn octets_of(&self, client: IpAddr) -> u64 {
+        self.lock()
+            .counts
+            .get(&Key::Address(client))
+            .map_or(0, |count| count.octets)
+    }
+
+    /// Charge `octets` to the hour of `client` where they fit, for a test that fills the hour.
+    #[cfg(test)]
+    pub(crate) fn spend(&self, client: IpAddr, octets: u64, now: Instant) {
+        let mut state = self.lock();
+        let key = Key::Address(client);
+        if self.room_for(&mut state, &[key], now) {
+            let count = state.counts.entry(key).or_insert_with(|| Count::fresh(now));
+            count.roll(now);
+            count.octets = count.octets.saturating_add(octets);
+        }
+    }
+
+    /// How many versions transfers hold, and how many transfers run.
+    #[cfg(test)]
+    pub(crate) fn holding(&self) -> (usize, usize) {
+        let state = self.lock();
+        (state.versions.len(), state.running)
+    }
+}
+
+impl Held {
+    /// The client the places count for.
+    pub(crate) fn client(&self) -> IpAddr {
+        self.client
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut state = self.transfers.lock();
+        state.running = state.running.saturating_sub(1);
+        for key in Key::of(self.client) {
+            if let Some(count) = state.counts.get_mut(&key) {
+                count.places = count.places.saturating_sub(1);
+            }
+        }
+        if let Some(at) = state
+            .versions
+            .iter()
+            .position(|version| Arc::ptr_eq(&version.zone, &self.zone))
+            && let Some(version) = state.versions.get_mut(at)
+        {
+            version.holders = version.holders.saturating_sub(1);
+            if version.holders == 0 {
+                state.versions.swap_remove(at);
+            }
+        }
+    }
+}

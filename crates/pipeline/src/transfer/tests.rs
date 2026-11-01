@@ -62,9 +62,21 @@ pub(super) fn set(zones: Vec<zone::Zone>) -> Arc<zone::Zones> {
     Arc::new(zone::Zones::new(zones, zone::Served::Upstream).expect("zones this test wrote"))
 }
 
+/// Limits with room for the many queries of one test from one client. The tests of the limits
+/// set their own.
+pub(super) fn roomy() -> super::TransferLimits {
+    super::TransferLimits {
+        starts: 1_000,
+        prefix_starts: 1_000,
+        ..super::TransferLimits::default()
+    }
+}
+
 /// A service with `zones` and the rules of `[zones]`.
 pub(super) fn service(zones: Vec<zone::Zone>, transfer: zone::TransferRules) -> DnsService {
-    let service = DnsService::new().with_zones(set(zones));
+    let service = DnsService::new()
+        .with_transfer_limits(roomy())
+        .with_zones(set(zones));
     let settings = crate::Settings {
         zone_transfer: transfer,
         ..service.settings()
@@ -838,4 +850,391 @@ async fn an_ixfr_off_plain_tcp_or_from_a_stranger_is_refused() {
     )
     .await;
     assert_eq!(single(&asked).0.answers.len(), 1);
+}
+
+/// The tests of the limits, on the counts alone with an explicit clock, and through the decision.
+mod limits {
+    use super::super::{Limit, TransferLimits, Transfers};
+    use super::*;
+    use std::time::Duration;
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().expect("an address this test wrote")
+    }
+
+    /// A service of `zones`, open to every address, under `limits`.
+    fn open(zones: Vec<zone::Zone>, limits: TransferLimits) -> DnsService {
+        service(zones, rules(&[&["0.0.0.0/0", "::/0"]])).with_transfer_limits(limits)
+    }
+
+    fn of_example(limits: TransferLimits) -> DnsService {
+        open(vec![zone_of("example.test.", EXAMPLE, None, None)], limits)
+    }
+
+    /// What the decision answers an AXFR of `example.test.` from `client`.
+    async fn from(service: &DnsService, client: &str) -> (Streamed, Vec<u8>) {
+        ask(service, &axfr(), context(client, Transport::Tcp)).await
+    }
+
+    fn busy(asked: &(Streamed, Vec<u8>)) -> bool {
+        matches!(asked.0, Streamed::Once(_)) && coded(asked) == (Rcode::SERVFAIL, vec![])
+    }
+
+    /// Ten transfers at once on the server, and two for one address and for one prefix. A dropped
+    /// transfer gives its place back, and its version with it.
+    #[tokio::test]
+    async fn the_places_of_the_server_of_an_address_and_of_a_prefix() {
+        let service = of_example(roomy());
+        let mut held = Vec::new();
+        for n in 0..10 {
+            held.push(transfer(from(&service, &format!("10.0.{n}.1")).await));
+        }
+        assert!(busy(&from(&service, "10.0.10.1").await), "the eleventh");
+        held.pop();
+        let eleventh = transfer(from(&service, "10.0.10.1").await);
+        drop((held, eleventh));
+        assert_eq!(service.transfers.holding(), (0, 0));
+        let two: Vec<Transfer> = vec![
+            transfer(from(&service, "10.9.0.1").await),
+            transfer(from(&service, "10.9.0.1").await),
+        ];
+        assert!(
+            busy(&from(&service, "10.9.0.1").await),
+            "the third of one address"
+        );
+        assert!(
+            busy(&from(&service, "10.9.0.2").await),
+            "the third of one prefix"
+        );
+        assert!(matches!(
+            from(&service, "10.9.1.1").await.0,
+            Streamed::Transfer(_)
+        ));
+        drop(two);
+    }
+
+    /// (AP-001) The starts of one address count every transfer query on plain TCP, a FORMERR and a
+    /// refusal included, and their limit is enforced after the checks of the client. The seventh
+    /// query of a minute keeps its FORMERR where it is malformed, and its REFUSED where no rule
+    /// allows it. Allowed and valid, it gets SERVFAIL. The sixth, allowed and valid, transfers.
+    #[tokio::test]
+    async fn the_seventh_start_keeps_a_code_decided_before_the_limit() {
+        let mut malformed = axfr();
+        malformed
+            .authorities
+            .push(soa_at("example.test.", Class::IN, 1));
+        let closed = query("closed.test.", RecordType::AXFR, true);
+        for (seventh, code) in [
+            (&malformed, Rcode::FORMERR),
+            (&closed, Rcode::REFUSED),
+            (&axfr(), Rcode::SERVFAIL),
+        ] {
+            let service = open(
+                vec![
+                    zone_of("example.test.", EXAMPLE, None, None),
+                    zone_of(
+                        "closed.test.",
+                        &EXAMPLE.replace("example.test", "closed.test"),
+                        None,
+                        Some(rules(&[])),
+                    ),
+                ],
+                TransferLimits::default(),
+            );
+            for sixth in 1..=6 {
+                let asked = from(&service, "192.0.2.1").await;
+                assert!(matches!(asked.0, Streamed::Transfer(_)), "start {sixth}");
+            }
+            let asked = ask(&service, seventh, context("192.0.2.1", Transport::Tcp)).await;
+            assert_eq!(coded(&asked).0, code);
+            // An IXFR that would be current spends the starts too.
+            let mut current = query("example.test.", RecordType::IXFR, true);
+            current
+                .authorities
+                .push(soa_at("example.test.", Class::IN, 7));
+            let asked = ask(&service, &current, context("192.0.2.1", Transport::Tcp)).await;
+            assert_eq!(coded(&asked).0, Rcode::SERVFAIL);
+        }
+    }
+
+    /// The window of the starts is a minute, and a prefix gets twelve. An address that is the first
+    /// address of its own prefix keeps two counts (AP-002): it gets its sixth start and loses its
+    /// seventh, where one shared count would lose its fourth.
+    #[test]
+    fn the_starts_of_an_address_and_of_its_prefix_are_two_counts() {
+        let now = Instant::now();
+        for base in ["192.0.2.0", "2001:db8::"] {
+            let counts = Transfers::new(TransferLimits::default());
+            for start in 1..=6 {
+                counts.start(ip(base), now);
+                assert_eq!(
+                    counts.starts_within(ip(base), now),
+                    Ok(()),
+                    "{base} {start}"
+                );
+            }
+            counts.start(ip(base), now);
+            assert_eq!(counts.starts_within(ip(base), now), Err(Limit::Starts));
+            counts.start(ip(base), now + Duration::from_secs(60));
+            assert_eq!(
+                counts.starts_within(ip(base), now + Duration::from_secs(60)),
+                Ok(())
+            );
+        }
+        let counts = Transfers::new(TransferLimits::default());
+        for n in 1..=12 {
+            counts.start(ip(&format!("192.0.2.{n}")), now);
+        }
+        assert_eq!(counts.starts_within(ip("192.0.2.12"), now), Ok(()));
+        counts.start(ip("192.0.2.13"), now);
+        assert_eq!(
+            counts.starts_within(ip("192.0.2.13"), now),
+            Err(Limit::Starts)
+        );
+    }
+
+    /// (R-APA-003) A transfer starts only where what is left of the octets of the hour holds one
+    /// message of 65,535 octets. With 65,534 left the client is busy. With 65,535 left it is
+    /// admitted, and gives its first message. The hour ends.
+    #[tokio::test]
+    async fn a_client_with_less_than_a_message_left_is_busy() {
+        const LIMIT: u64 = 1 << 20;
+        let limits = TransferLimits {
+            octets: LIMIT,
+            ..roomy()
+        };
+        let now = Instant::now();
+        let service = of_example(limits);
+        service
+            .transfers
+            .spend(ip("192.0.2.1"), LIMIT - 65_534, now);
+        assert!(busy(&from(&service, "192.0.2.1").await), "65,534 left");
+        let service = of_example(limits);
+        service
+            .transfers
+            .spend(ip("192.0.2.1"), LIMIT - 65_535, now);
+        let admitted = transfer(from(&service, "192.0.2.1").await);
+        assert!(
+            admitted
+                .messages()
+                .next()
+                .is_some_and(|first| first.is_ok()),
+            "65,535 left gives the first message"
+        );
+        drop(admitted);
+        service.transfers.spend(ip("192.0.2.1"), 1, now);
+        assert!(busy(&from(&service, "192.0.2.1").await));
+        let zone = Arc::clone(
+            service
+                .settings()
+                .zones
+                .at_apex(&Name::from_text("example.test.").expect("a name"))
+                .expect("the zone"),
+        );
+        let later = now + Duration::from_secs(3600);
+        service.transfers.start(ip("192.0.2.1"), later);
+        assert!(
+            service
+                .transfers
+                .admit(ip("192.0.2.1"), &zone, later)
+                .is_ok()
+        );
+    }
+
+    /// `example.test` with the serial `serial`.
+    fn version(serial: u32) -> zone::Zone {
+        zone_of(
+            "example.test.",
+            &EXAMPLE.replace("( 7 ", &format!("( {serial} ")),
+            None,
+            None,
+        )
+    }
+
+    /// A third retained version of one zone is busy: two transfers hold two versions, and the live
+    /// set moved on to a third. Once one ends, the next one passes. A transfer of a version that
+    /// one holds shares it.
+    #[tokio::test]
+    async fn a_third_retained_version_is_busy() {
+        let service = open(vec![version(1)], roomy());
+        let first = transfer(from(&service, "10.0.1.1").await);
+        service.reload_zones(set(vec![version(2)]), None);
+        let second = transfer(from(&service, "10.0.2.1").await);
+        let shared = transfer(from(&service, "10.0.3.1").await);
+        assert!(Arc::ptr_eq(second.zone(), shared.zone()));
+        service.reload_zones(set(vec![version(3)]), None);
+        assert!(busy(&from(&service, "10.0.4.1").await));
+        drop(first);
+        let third = transfer(from(&service, "10.0.4.1").await);
+        assert_eq!(service.transfers.holding().0, 2);
+        drop((second, shared, third));
+    }
+
+    /// (R-AP-002) The bound of versions counts each version that transfers hold once, the live one
+    /// included where a transfer holds it. A live version that no transfer holds takes no room:
+    /// with v1 held, a query that took v2 is admitted after a reload published v3. A third version
+    /// held at once is busy, a held one is shared, and v3 passes once v1 drops.
+    #[test]
+    fn a_live_version_that_no_transfer_holds_takes_no_room() {
+        let now = Instant::now();
+        let counts = Arc::new(Transfers::new(roomy()));
+        let [v1, v2, v3] = [1, 2, 3].map(|serial| Arc::new(version(serial)));
+        let admit = |client: &str, zone: &Arc<zone::Zone>| {
+            counts.start(ip(client), now);
+            counts.admit(ip(client), zone, now)
+        };
+        let first = admit("10.0.1.1", &v1).expect("v1");
+        let second = admit("10.0.2.1", &v2).expect("v2 beside v1, with v3 live and unheld");
+        assert_eq!(admit("10.0.3.1", &v3).err(), Some(Limit::Versions));
+        let shared = admit("10.0.4.1", &v2).expect("a held version is shared");
+        drop(first);
+        let third = admit("10.0.3.1", &v3).expect("v3 once v1 drops");
+        assert_eq!(counts.holding(), (2, 3));
+        drop((second, shared, third));
+        assert_eq!(counts.holding(), (0, 0));
+    }
+
+    /// (AP-003) The budget charges every version that a transfer holds, live or not, so it holds
+    /// across a reload. With a budget between the larger footprint and the sum, a transfer of A
+    /// passes and one of B is busy while A is held. A reload of A while it is held admits no
+    /// transfer of the new A. The control: B alone passes, and passes again after A drops.
+    #[tokio::test]
+    async fn the_budget_holds_across_a_reload() {
+        let other = |serial: u32| {
+            zone_of(
+                "other.test.",
+                &EXAMPLE
+                    .replace("example.test", "other.test")
+                    .replace("( 7 ", &format!("( {serial} ")),
+                None,
+                None,
+            )
+        };
+        let (a, b) = (version(1).footprint(), other(1).footprint());
+        let limits = TransferLimits {
+            budget: a.max(b) + a.min(b) / 2,
+            ..roomy()
+        };
+        let service = open(vec![version(1), other(1)], limits);
+        let to_b = query("other.test.", RecordType::AXFR, true);
+        let alone = transfer(ask(&service, &to_b, context("10.0.1.1", Transport::Tcp)).await);
+        drop(alone);
+        let first = transfer(from(&service, "10.0.2.1").await);
+        assert!(busy(
+            &ask(&service, &to_b, context("10.0.3.1", Transport::Tcp)).await
+        ));
+        service.reload_zones(set(vec![version(2), other(1)]), None);
+        assert!(
+            busy(&from(&service, "10.0.4.1").await),
+            "the new A beside the old one"
+        );
+        drop(first);
+        drop(transfer(
+            ask(&service, &to_b, context("10.0.5.1", Transport::Tcp)).await,
+        ));
+        assert_eq!(service.transfers.holding(), (0, 0));
+    }
+
+    /// (AZ-008) `Zone::footprint` runs only for a version that no transfer holds, after the cheap
+    /// checks: a client past its starts, its places or its octets costs none, and a second transfer
+    /// of a held version costs none.
+    #[tokio::test]
+    async fn footprint_runs_only_for_a_version_that_no_transfer_holds() {
+        let limits = TransferLimits {
+            per_client: 1,
+            starts: 2,
+            octets: 1 << 20,
+            ..roomy()
+        };
+        let service = of_example(limits);
+        let held = transfer(from(&service, "192.0.2.1").await);
+        assert_eq!(service.transfers.measured(), 1);
+        assert!(busy(&from(&service, "192.0.2.1").await), "past its places");
+        let shared = transfer(from(&service, "198.51.100.1").await);
+        service
+            .transfers
+            .spend(ip("203.0.113.1"), 1 << 20, Instant::now());
+        assert!(
+            busy(&from(&service, "203.0.113.1").await),
+            "past its octets"
+        );
+        drop((held, shared));
+        assert!(busy(&from(&service, "192.0.2.1").await), "past its starts");
+        assert_eq!(service.transfers.measured(), 1);
+        drop(transfer(from(&service, "198.51.100.1").await));
+        assert_eq!(service.transfers.measured(), 2);
+    }
+
+    /// A revision resets no count: a client past its starts stays past them after a reload.
+    #[tokio::test]
+    async fn a_revision_does_not_reset_a_count() {
+        let service = of_example(TransferLimits {
+            starts: 1,
+            ..roomy()
+        });
+        drop(transfer(from(&service, "192.0.2.1").await));
+        assert!(busy(&from(&service, "192.0.2.1").await));
+        let settings = service.settings();
+        service.reload(2, settings);
+        assert!(busy(&from(&service, "192.0.2.1").await));
+    }
+
+    /// (ADR-306) A full table of counts refuses an allowed client that it has no count for, after the
+    /// checks of the client. The table drops a count that holds no place, whose minute is over and
+    /// whose hour holds no octets, and keeps one with octets in its hour. It keeps the prefix of
+    /// that one too, which holds no octets, so the client it counts keeps both halves of its count
+    /// (R-APA-002): 192.0.2.1 stays within its starts where 198.51.100.1 gets no count.
+    #[tokio::test]
+    async fn a_full_table_of_counts_refuses_a_client_it_cannot_count() {
+        let service = of_example(TransferLimits { keys: 2, ..roomy() });
+        drop(transfer(from(&service, "192.0.2.1").await));
+        assert!(busy(&from(&service, "198.51.100.1").await));
+        let stranger = query("example.com.", RecordType::AXFR, true);
+        let asked = ask(&service, &stranger, context("203.0.113.1", Transport::Tcp)).await;
+        assert_eq!(
+            coded(&asked),
+            prohibited(),
+            "a refusal decided before the limit wins"
+        );
+        let now = Instant::now();
+        let counts = Transfers::new(TransferLimits { keys: 3, ..roomy() });
+        counts.start(ip("192.0.2.1"), now);
+        counts.spend(ip("192.0.2.1"), 10, now);
+        let later = now + Duration::from_secs(61);
+        counts.start(ip("198.51.100.1"), later);
+        assert_eq!(
+            counts.starts_within(ip("198.51.100.1"), later),
+            Err(Limit::Keys)
+        );
+        counts.start(ip("192.0.2.1"), later);
+        assert_eq!(counts.starts_within(ip("192.0.2.1"), later), Ok(()));
+        assert_eq!(counts.octets_of(ip("192.0.2.1")), 10);
+        let much_later = now + Duration::from_secs(3601);
+        counts.start(ip("198.51.100.1"), much_later);
+        assert_eq!(counts.starts_within(ip("198.51.100.1"), much_later), Ok(()));
+    }
+
+    /// (R-AP-001) A start makes the two keys of its client together or not at all. With the table
+    /// one key short of both, a start counts against neither. Once the table has room again, the
+    /// client gets its six starts of the minute and loses its seventh.
+    #[test]
+    fn a_start_the_table_has_no_room_for_counts_against_neither_key() {
+        let now = Instant::now();
+        let counts = Transfers::new(TransferLimits {
+            keys: 3,
+            ..TransferLimits::default()
+        });
+        counts.start(ip("10.0.0.1"), now);
+        let client = ip("192.0.2.1");
+        let full = now + Duration::from_secs(59);
+        counts.start(client, full);
+        assert_eq!(counts.starts_within(client, full), Err(Limit::Keys));
+        let room = now + Duration::from_secs(60);
+        for start in 1..=6 {
+            counts.start(client, room);
+            assert_eq!(counts.starts_within(client, room), Ok(()), "start {start}");
+        }
+        counts.start(client, room);
+        assert_eq!(counts.starts_within(client, room), Err(Limit::Starts));
+    }
 }
