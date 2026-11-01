@@ -169,11 +169,17 @@ fn unread_reason(read: &state::StoreError) -> String {
 
 impl Held {
     /// Take `row`, which the store wrote, into the rows held, with the larger EXPIRE of the row
-    /// that it replaces: a write never lowers `max_expire`.
+    /// that it replaces: a write never lowers `max_expire`. The mark of a spent history stays
+    /// where W stays, as the store keeps it (ADR-308).
     fn take_written(&mut self, row: &WitnessRow) {
-        let kept = self.rows.get(&row.apex).and_then(|old| old.max_expire);
+        let old = self.rows.get(&row.apex);
+        let kept = old.and_then(|old| old.max_expire);
+        let spent = old
+            .filter(|old| old.serial == row.serial)
+            .and_then(|old| old.spent_at);
         let mut row = row.clone();
         row.max_expire = row.max_expire.max(kept);
+        row.spent_at = spent;
         self.rows.insert(row.apex.clone(), row);
     }
 
@@ -456,6 +462,7 @@ impl ConfigManager {
                 seeds.insert(
                     apex.clone(),
                     WitnessRow {
+                        spent_at: None,
                         apex,
                         first: serial,
                         serial,

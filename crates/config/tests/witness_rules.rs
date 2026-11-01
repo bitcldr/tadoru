@@ -18,6 +18,7 @@ const EDGES: [u32; 6] = [0, 1, (1 << 31) - 1, 1 << 31, (1 << 31) + 1, u32::MAX];
 
 fn row(first: u32, serial: u32) -> WitnessRow {
     WitnessRow {
+        spent_at: None,
         apex: b"\x04home\x04arpa\x00".to_vec(),
         first,
         serial,
@@ -96,4 +97,58 @@ fn the_store_and_the_judgment_agree_at_the_edges_of_the_circle() {
         taken > 50 && refused > 50,
         "{taken} taken, {refused} refused"
     );
+}
+
+/// The store takes the mark of a spent history exactly where a journal writer finds no next
+/// serial: `Witnessed::thaw_to` gives `ThawStop::Exhausted` (ADR-308). For F at each edge and W at
+/// F plus each edge inside the bound, and at the last serial from F. The control: some rows take
+/// the mark and some refuse it.
+#[test]
+fn the_store_marks_a_spent_history_where_the_writer_finds_it_exhausted() {
+    let (mut spent, mut open) = (0usize, 0usize);
+    for first in EDGES {
+        let widths = EDGES
+            .into_iter()
+            .filter(|width| *width < 1 << 31)
+            .chain([(1 << 31) - 2]);
+        for width in widths {
+            let serial = first.wrapping_add(width);
+            let dir = tempfile::tempdir().unwrap();
+            let (store, _) = SerialWitness::open(dir.path()).unwrap();
+            let mut writes = vec![WitnessWrite::Serve(row(first, first))];
+            if serial != first {
+                writes.push(WitnessWrite::Serve(row(first, serial)));
+            }
+            store.record(&writes).unwrap();
+            let witnessed = Witnessed::new(
+                first,
+                serial,
+                Some(ContentDigest::new([1; 32])),
+                ContentDigest::VERSION,
+                RowState::Served,
+            )
+            .unwrap();
+            let exhausted = matches!(
+                witnessed.thaw_to(serial, serial.wrapping_add(1)),
+                Err(zone::ThawStop::Exhausted)
+            );
+            store.fail_next_write();
+            let spend = WitnessWrite::Spend {
+                apex: row(first, serial).apex,
+                at: 1,
+            };
+            let takes = match store.record(&[spend]) {
+                Err(StoreError::Failed { .. }) => true,
+                Err(StoreError::WitnessRefused { .. }) => false,
+                other => panic!("F {first}, W {serial}: {other:?}"),
+            };
+            assert_eq!(takes, exhausted, "F {first}, W {serial}");
+            if takes {
+                spent += 1;
+            } else {
+                open += 1;
+            }
+        }
+    }
+    assert!(spent > 0 && open > 0, "{spent} spent, {open} with room");
 }

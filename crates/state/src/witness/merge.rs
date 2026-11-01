@@ -23,7 +23,7 @@ use super::audit::{AuditState, SettledCommand, WitnessAudit};
 use super::{
     MAX_WITNESS_ROWS, SerialWitness, WitnessContent, WitnessFile, WitnessRow, WitnessState,
     WitnessWrite, apex_text, apply, content, hex, inside_bound, is_ahead, is_inside_bound,
-    quarantine, read_file, stored,
+    merged_mark, quarantine, read_file, stored,
 };
 use crate::ControlStore;
 use crate::error::StoreError;
@@ -60,6 +60,9 @@ pub struct MergedRow {
     pub archive: WitnessContent,
     /// The row after the merge.
     pub merged: WitnessContent,
+    /// The mark of a spent history of the row after the merge, so a preview can name a zone that
+    /// stays stopped until a reset (ADR-308).
+    pub spent: Option<i64>,
 }
 
 /// What a merge did, or what it would do.
@@ -244,6 +247,7 @@ impl SerialWitness {
                 local: local.as_ref().map(WitnessRow::content),
                 archive: archived.content(),
                 merged: row.content(),
+                spent: row.spent_at,
             });
             apply(&transaction, &WitnessWrite::Import(row), fence_incoming)?;
         }
@@ -438,6 +442,7 @@ pub(super) fn merge_row(
         if fence_incoming {
             row.state = WitnessState::Fenced;
         }
+        row.spent_at = merged_mark(None, archive.spent_at, &row);
         return (row, MergeKind::New);
     };
     // A W of the copy inside the bound from the local F, and the local W, are ordered by their
@@ -464,6 +469,9 @@ pub(super) fn merge_row(
     // The larger EXPIRE comes in whichever row stays, and it is no change of what the row says, so
     // it fences nothing (R5AA-007).
     row.max_expire = local.max_expire.max(archive.max_expire);
+    // The mark of a spent history (ADR-308): the local mark stays, and the mark of the copy comes
+    // only where the merged W is the last serial from the F that the row keeps.
+    row.spent_at = merged_mark(local.spent_at, archive.spent_at, &row);
     let fenced = local.state == WitnessState::Fenced
         || archive.state == WitnessState::Fenced
         || kind != MergeKind::OneFirst

@@ -8019,3 +8019,57 @@ damaged store, and the view after a failed write.
     nothing decides on it.
   - A cluster that needs one time on every node carries the time of a generation in its commands,
     in a later ADR.
+
+## ADR-308: A history that a journal writer finds spent is a durable mark of the row of its apex, and a reset alone clears it (amends ADR-194 Decisions 1, 2 and 13)
+
+Decided 2026-11-01 by the maintainer, with task 11g of `12-zone-replication/01-serial-witness.md`.
+The plan pass of Codex (WS-P01, WS-P05) and the review of Codex and Athena (WG-C01, WG-A01 to
+WG-A07) shaped it. Task 11g1 builds the store (`state`). Task 11g2 builds the writer that sets the
+mark and the start that reads it (`config`).
+
+- **Context:**
+  - A journal writer needs a serial one step past W. Where W is F + 2^31 - 1, the last serial
+    inside the bound, no such serial exists (`ThawStop::Exhausted`). Task 11d refuses the change
+    and stops the zone with `witness-bound`, by the apex, in the memory of the process alone.
+  - At a restart the zone equals its row, so the serve gate judges `Same`, and the zone serves.
+    The next change stops it again (W11-002). So the stop of Decision 1 lasts only until a restart.
+  - A row at F + 2^31 - 1 is a legal place to serve. A thaw, a generation or a writer can reach
+    it, and nothing is wrong until a change needs the next serial.
+  - The other paths that meet the bound judge a candidate that differs from the row, so each
+    start finds their stop again.
+- **Decision:**
+  1. Migration 4 of `serials.sqlite` adds the column `spent_at` to `witness`: `NULL`, or the time
+     when a journal writer found the history of the apex spent, in seconds since 1970. A CHECK
+     holds it at 0 or more, and the table is `STRICT`, so a write can store no other value. A
+     value that does not read as an integer all the same reads as a mark at time 0, with a
+     warning: the zone stops, and no other apex loses its history. The mark lives on the row of the
+     apex, so it stops whichever zone serves the apex, under any id (R-W11-001).
+  2. A new write kind, `spend`, sets it. The table of transitions takes it only on a row whose W
+     plus 1 passes the bound from F. It refuses it on a row with room and on an apex with no row.
+     A second `spend` keeps the first time.
+  3. A write that keeps W keeps the mark: `serve` and `accept`. A write that moves W drops it,
+     since only a row with room can move. `raise` cannot reach such a row. `reset` clears it,
+     because F becomes W and the history has room again. A `reset` of an apex with no zone deletes
+     the row with its mark.
+  4. A merge never changes a mark that the local file holds, whatever W wins. A mark of the copy
+     comes only where the local row has none, and the merged W is the last serial inside the bound
+     from the F of the merged row. That one rule holds in every case: a new apex, one F or two, an
+     equal W, a copy ahead, and a store with a lost history or not. A mark of a copy lies at the
+     last serial from its own F, so across two F it never comes. The preview of a restore shows
+     the mark of each merged row.
+  5. With task 11g2, a journal writer that finds no next serial writes `spend` before it publishes
+     its stop, and the start stops the apex of each row with a mark, with `witness-bound` and the
+     way out `tadoru zone witness reset <apex>`. A mark on a row with room, which only a hand edit
+     of the file makes, then reads as spent, with a warning, and moves no file aside.
+- **Why not a third value of `state`:** `state` says who vouches for the row, and a fenced row
+  can be spent too. A column keeps the two apart, and no rule of a fence changes.
+- **Why not a rule of the row alone:** a row at its last serial is a legal place to serve. Only a
+  refused change says that the zone must stop, so the mark records that refusal.
+- **Why not read a damaged mark as damage of the file:** that moves the whole file aside, and
+  every apex loses its history, for a fault that stops one zone.
+- **Consequences:**
+  - A build before migration 4 refuses to open the file, with `SchemaFromTheFuture`, and changes
+    nothing. So no older build serves a spent apex.
+  - An archive from before migration 4 holds no mark. Its rows come in with none.
+  - From task 11g2, the stop of a spent history lasts across a restart, until a reset with the
+    server stopped. Until then the store holds the mark and nothing writes it.

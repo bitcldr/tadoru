@@ -885,6 +885,7 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
             let mut witness = manager.witness_lock();
             let held = witness.as_mut().unwrap();
             let ahead = WitnessRow {
+                spent_at: None,
                 apex: wire("lab.test"),
                 first: 10,
                 serial: 10,
@@ -1416,6 +1417,7 @@ pub(super) fn seat_row(manager: &ConfigManager, apex: &str, serial: u32) {
     let mut witness = manager.witness_lock();
     let held = witness.as_mut().unwrap();
     let row = WitnessRow {
+        spent_at: None,
         apex: wire(apex),
         first: serial,
         serial,

@@ -556,6 +556,7 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
         let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
         store
             .record(&[state::WitnessWrite::Serve(WitnessRow {
+                spent_at: None,
                 apex: wire("new.test"),
                 first: FAR,
                 serial: FAR,

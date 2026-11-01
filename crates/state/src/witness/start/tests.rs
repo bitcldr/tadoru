@@ -592,12 +592,12 @@ fn a_file_past_the_limit_of_its_size_is_damaged() {
 }
 
 /// A file of the second migration, as task 5 left it, opens marked: the open brings it to the
-/// third migration before the check of the schema, so its row reads with no EXPIRE and its
-/// quarantine is empty. The controls: the same file with the table `applied` of the second
+/// last migration before the check of the schema, so its row reads with no EXPIRE and no mark of
+/// a spent history, and its quarantine is empty. The controls: the same file with the table `applied` of the second
 /// migration gone is damaged, so the check reads the schema after the migration, and with the
 /// table `witness` gone it is damaged too, though migration 3 fails on it (R5AA-004).
 #[test]
-fn a_file_of_the_second_migration_opens_marked_with_the_third() {
+fn a_file_of_the_second_migration_opens_marked_with_the_last() {
     for drop in [None, Some("applied"), Some("witness")] {
         let dir = tempfile::tempdir().unwrap();
         {
@@ -633,13 +633,14 @@ fn a_file_of_the_second_migration_opens_marked_with_the_third() {
         assert_eq!(found.found, WitnessFound::Marked);
         assert_eq!(found.rows.rows.len(), 1);
         assert_eq!(found.rows.rows[0].max_expire, None);
+        assert_eq!(found.rows.rows[0].spent_at, None);
         assert_eq!(found.rows.quarantine, []);
         let version: u32 = by_hand(&dir)
             .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
     }
 }
 

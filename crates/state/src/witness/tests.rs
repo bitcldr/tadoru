@@ -32,6 +32,7 @@ pub(super) fn row(
     state: WitnessState,
 ) -> WitnessRow {
     WitnessRow {
+        spent_at: None,
         apex: apex(name),
         first,
         serial,
@@ -61,7 +62,8 @@ fn put(dir: &tempfile::TempDir, row: &WitnessRow, name: &str) {
     by_hand(dir)
         .execute(
             &format!(
-                "INSERT INTO witness ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+                "INSERT INTO witness ({COLUMNS})
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
             ),
             params![
                 row.apex,
@@ -77,6 +79,7 @@ fn put(dir: &tempfile::TempDir, row: &WitnessRow, name: &str) {
                 row.zone_id,
                 row.served_at,
                 row.max_expire,
+                row.spent_at,
             ],
         )
         .unwrap();
