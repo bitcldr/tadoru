@@ -49,3 +49,40 @@ export function afterOlderPage<Row>(
   const added = result.data.filter((row) => !known.has(number(row)))
   return { first, rows: [...before.rows, ...added], oldest: added.length === 0, problem: null }
 }
+
+// The rules of the same lists as the pages of an infinite query (07-server-state.md). `pages` are
+// the pages that the query read, the first page first.
+
+// The `before` of the page below the rows loaded, or undefined at the end of the list: a list that
+// gives no pages, an empty first page, or an older page that adds no row.
+export function pageBelow<Row>(
+  pages: readonly (readonly Row[])[],
+  number: (row: Row) => number,
+  paged: boolean,
+): number | undefined {
+  const last = pages.at(-1)
+  if (!paged || last === undefined) return undefined
+  if (pages.length > 1) {
+    const known = new Set(pages.slice(0, -1).flatMap((page) => page.map(number)))
+    if (!last.some((row) => !known.has(number(row)))) return undefined
+  }
+  return smallest(pages.flat(), number) ?? undefined
+}
+
+// What the table shows: each row once, in the order of the pages. `oldest` says that an older page
+// reached the end. `problem` is the problem of the last older page that failed.
+export function pagesLoaded<Row>(
+  pages: readonly (readonly Row[])[],
+  number: (row: Row) => number,
+  paged: boolean,
+  problem: Problem | null,
+): Loaded<Row> {
+  const seen = new Set<number>()
+  const rows = pages.flat().filter((row) => {
+    if (seen.has(number(row))) return false
+    seen.add(number(row))
+    return true
+  })
+  const more = pageBelow(pages, number, paged) !== undefined
+  return { rows, more, oldest: paged && pages.length > 1 && !more, problem }
+}
