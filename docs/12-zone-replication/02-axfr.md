@@ -1310,7 +1310,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         after the publication (review AC-005).
       - Tests: one log line per new revision and none for an update, two writers of one revision,
         and a writer held behind another.
-- [ ] `config`: the writer of blocks reads an array of tables under a table (`command/blocks.rs`).
+- [x] `config`: the writer of blocks reads an array of tables under a table (`command/blocks.rs`).
       Split from the task of the `PATCH` on 2026-11-01. The API still refuses the two names.
       - The dotted name in `ArrayOfTables`, the parent tables, `Same::Zone` and
         `rules::Emptied`. In `zone.toml` an empty list keeps a `[transfer]` table, so the zone
