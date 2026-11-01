@@ -1484,10 +1484,23 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - It waits for each transfer. Then it asks both servers every question of `questions.txt`. The
         answers must agree, with the names of the ANAME zone left out of the comparison alone.
       - The run checks that BIND logged the refusal of the ANAME zone.
-- [ ] `pipeline`: the fuzz target `pipeline` gains a mode of a stream transport.
+- [x] `pipeline`: the fuzz target `pipeline` gains a mode of a stream transport.
       - AXFR and IXFR questions against the zones of its fixture. Each answer reads back through
         `Reader`, in its mode, to the records of its zone.
       - A 60-second smoke run.
+      - What it built: a query over TCP or TLS whose first byte divided by 5 is odd goes through
+        `handle_stream`, from the client of the rule or from a stranger, by the next bit, so the
+        seeds of `handle` keep their meaning. Every answer keeps the rules of the mode of
+        `handle`, padding included, which both modes now share (review R-BDA-001). A stranger
+        never gets a transfer, and gets only REFUSED, FORMERR or BADVERS with every section empty
+        to one, equal in its header bits, its code and its EDNS record to the answer to the same
+        query for a name outside every zone (R-BDA-003). A transfer comes over TCP alone, and the stream gives nothing after
+        the message that ends it (R-BDA-002). The checks live in
+        `crates/pipeline/src/transfer/fuzzing.rs`. `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p
+        pipeline seeds` writes eleven seeds, and `cargo test -p pipeline` replays each to the
+        outcome it was written for, and every seed and regression of the stream mode through its
+        checks (R-BDAA-002). The smoke ran here for 60 seconds with no crash, built with nightly
+        and the flags of `cargo fuzz`.
 - [ ] `zone`: one lifetime for each set of a transferred zone, the lowest of its records, as RFC 2181
       section 5.2 asks. The reader lowers the lifetime across exact copies of one record alone, so
       `www A 192.0.2.1 300` and `www A 192.0.2.2 60` read back with two lifetimes in one set. The

@@ -22,6 +22,8 @@ use crate::{
     Transport, row_for, telemetry, update,
 };
 
+#[cfg(any(test, fuzzing))]
+pub(crate) mod fuzzing;
 mod limits;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
