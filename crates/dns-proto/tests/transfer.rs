@@ -1,14 +1,19 @@
-//! Random zones through the writer of a transfer and back through its reader.
+//! Random zones and random differences through the writer of a transfer and back through its
+//! reader.
 //!
-//! A seeded generator builds zones of A, AAAA, NS, CNAME, PTR, DNAME, MX, TXT, SRV, RP, MINFO,
-//! NAPTR, DNSKEY, RRSIG, DS, NSEC, NSEC3, NSEC3PARAM, SVCB, HTTPS and types this crate does not
-//! know, so each rule of compression and each length of a type is in play, with owners in mixed
-//! case. Each zone goes
+//! A seeded generator builds records of a representative set of types, not of every type: A,
+//! AAAA, NS, CNAME, PTR, DNAME, MX, TXT, SRV, RP, MINFO, NAPTR, DNSKEY, RRSIG, DS, NSEC, NSEC3,
+//! NSEC3PARAM, SVCB, HTTPS and types this crate does not know, so the rules of compression and
+//! the lengths of types are in play, with owners in mixed case. Each zone goes
 //! through `transfer::Pack` at two aims, and the messages go through `transfer::Reader` as an AXFR
 //! answer and as an IXFR answer in the form of AXFR. The reader must give the zone back whole: the
 //! SOA and every record, in their order, octet for octet once written in full. The same zone with
 //! copies of its records put in reads back without them. A writer broken on purpose, which drops
 //! the last record or the closing SOA, must fail the same check, so the check can fail.
+//!
+//! Random lists of differences go the same way as incremental answers of IXFR, and must read back
+//! as the same differences, octet for octet. A writer that drops one deleted record must fail that
+//! check.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -17,7 +22,7 @@ use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use dns_proto::transfer::{
-    Limits, Mode, Pack, Reader, Step, TRANSFER_MESSAGE, TransferError, Transferred,
+    Difference, Limits, Mode, Pack, Reader, Step, TRANSFER_MESSAGE, TransferError, Transferred,
 };
 use dns_proto::{
     Algorithm, Class, DigestType, Dnskey, DnskeyFlags, Ds, Edns, Name, Naptr, Nsec, Nsec3,
@@ -401,4 +406,227 @@ fn copies_put_in_a_random_zone_are_dropped() {
         let got = read(&apex, Mode::Axfr, &messages);
         assert_eq!(matches(&soa, &records, &got), Ok(()), "round {round}");
     }
+}
+
+/// The SOA of `apex` at `serial`. A version can change its TTL and its MNAME.
+fn version(random: &mut Random, apex: &str, serial: u32) -> Record<'static> {
+    let ttl = [3600, 300, 60][random.below(3)];
+    let mname = random.pick(&["ns", "NS", "ns2"]);
+    Record::new(
+        name(apex),
+        Class::IN,
+        Ttl::new(ttl).unwrap(),
+        RData::Soa(Soa {
+            mname: name(&format!("{mname}.{apex}")),
+            rname: name(&format!("admin.{apex}")),
+            serial,
+            refresh: 3600,
+            retry: 600,
+            expire: 86400,
+            minimum: 300,
+        }),
+    )
+}
+
+/// Up to `count` records of `apex`, each once.
+fn list(random: &mut Random, apex: &str, count: usize) -> Vec<Record<'static>> {
+    let mut seen = HashSet::new();
+    let mut records = Vec::new();
+    for _ in 0..count {
+        let ttl = Ttl::new(random.below(86_400) as u32).unwrap();
+        let record = Record::new(owner(random, apex), Class::IN, ttl, rdata(random, apex));
+        if seen.insert(identity(&record)) {
+            records.push(record);
+        }
+    }
+    records
+}
+
+/// A random history of `apex` from the serial `client`: one to five changes, or one change of
+/// the longest distance, 2^31 - 1, in round `round` of 7. Some records leave and come back with
+/// another TTL in one change. Gives the SOA of the server and the differences.
+fn history(random: &mut Random, round: usize, client: u32) -> (Record<'static>, Vec<Difference>) {
+    let apex = random.pick(&APEXES);
+    let steps: Vec<u32> = match round % 7 {
+        0 => vec![(1 << 31) - 1],
+        _ => (0..1 + random.below(5))
+            .map(|_| 1 + random.below(1 << 28) as u32)
+            .collect(),
+    };
+    let mut serial = client;
+    let mut older = version(random, apex, serial);
+    let mut differences = Vec::new();
+    for step in steps {
+        serial = serial.wrapping_add(step);
+        let newer = version(random, apex, serial);
+        let (gone, new) = (random.below(20), random.below(20));
+        let deleted = list(random, apex, gone);
+        let mut added = list(random, apex, new);
+        if let Some(first) = deleted.first()
+            && random.below(3) == 0
+            && !added
+                .iter()
+                .any(|record| identity(record) == identity(first))
+        {
+            let mut again = first.clone();
+            again.ttl = Ttl::new(first.ttl.seconds() / 2).unwrap();
+            added.push(again);
+        }
+        let difference = Difference::new(older, newer.clone(), deleted, added).unwrap();
+        differences.push(difference);
+        older = newer;
+    }
+    (older, differences)
+}
+
+/// The records of an incremental answer: the SOA of the server, each difference, the SOA again.
+fn incremental_stream(soa: &Record<'static>, differences: &[Difference]) -> Vec<Record<'static>> {
+    let mut all = vec![soa.clone()];
+    all.extend(differences.iter().flat_map(Difference::records).cloned());
+    all.push(soa.clone());
+    all
+}
+
+/// Whether `got` holds `differences` to `soa`, every record octet for octet in full.
+fn matches_incremental(
+    soa: &Record<'_>,
+    differences: &[Difference],
+    got: &Result<Transferred, TransferError>,
+) -> Result<(), String> {
+    let Ok(Transferred::Incremental {
+        soa: read_soa,
+        differences: read,
+    }) = got
+    else {
+        return Err(format!("not an incremental answer: {got:?}"));
+    };
+    if in_full(read_soa) != in_full(soa) || read.len() != differences.len() {
+        return Err(format!("{} differences to {read_soa}", read.len()));
+    }
+    for (index, (read, given)) in read.iter().zip(differences).enumerate() {
+        let lengths = |d: &Difference| (d.deleted().len(), d.added().len());
+        let octets = |d: &Difference| d.records().map(in_full).collect::<Vec<_>>();
+        if lengths(read) != lengths(given) || octets(read) != octets(given) {
+            return Err(format!("the difference {index} differs"));
+        }
+    }
+    Ok(())
+}
+
+/// Random histories go through `Pack` at two aims and back through `Reader` as incremental
+/// answers, over TCP, and over UDP where one message holds the answer. The control in each round
+/// with a deleted record is a writer that drops it, which the check must refuse.
+#[test]
+fn random_differences_go_through_the_writer_and_back_through_the_reader() {
+    let mut random = Random(0x6a09_e667_f3bc_c908);
+    let mut controls = 0;
+    for round in 0..60 {
+        let client = match round % 4 {
+            0 => u32::MAX - random.below(3) as u32,
+            _ => (random.below(1 << 31) as u32) << 1 | random.below(2) as u32,
+        };
+        let (soa, differences) = history(&mut random, round, client);
+        let apex = soa.name.clone();
+        let records = incremental_stream(&soa, &differences);
+        let tcp = Mode::Ixfr {
+            serial: client,
+            datagram: false,
+        };
+        for aim in [512, TRANSFER_MESSAGE] {
+            let case = format!("round {round}, aim {aim}, client {client}");
+            let messages = stream(&apex, RecordType::IXFR, &records, aim);
+            let got = read(&apex, tcp, &messages);
+            assert_eq!(
+                matches_incremental(&soa, &differences, &got),
+                Ok(()),
+                "{case}"
+            );
+            if aim == TRANSFER_MESSAGE && messages.len() == 1 {
+                let udp = Mode::Ixfr {
+                    serial: client,
+                    datagram: true,
+                };
+                let got = read(&apex, udp, &messages);
+                assert_eq!(
+                    matches_incremental(&soa, &differences, &got),
+                    Ok(()),
+                    "{case}"
+                );
+            }
+            // The control: a writer that drops the first deleted record of a difference.
+            let Some((at, dropped)) = differences
+                .iter()
+                .enumerate()
+                .find_map(|(at, difference)| Some((at, difference.deleted().first()?)))
+            else {
+                continue;
+            };
+            let place = 1
+                + differences[..at]
+                    .iter()
+                    .map(|difference| difference.records().count())
+                    .sum::<usize>()
+                + 1;
+            assert_eq!(in_full(&records[place]), in_full(dropped), "{case}");
+            let mut short = records.clone();
+            short.remove(place);
+            let broken = read(&apex, tcp, &stream(&apex, RecordType::IXFR, &short, aim));
+            assert!(
+                matches_incremental(&soa, &differences, &broken).is_err(),
+                "{case}: the control passed"
+            );
+            controls += 1;
+        }
+    }
+    assert!(controls > 0, "no round had a deleted record");
+}
+
+/// Streams broken by hand from one random history of three changes: without the closing SOA,
+/// with the first two differences swapped, with the last difference sent twice, and without the
+/// newer SOA of the first difference. Each fails with the error of its rule. The control is the
+/// stream whole.
+#[test]
+fn hand_broken_incremental_streams_fail() {
+    let mut random = Random(0xbb67_ae85_84ca_a73b);
+    let client = 41;
+    let (soa, differences) = loop {
+        let (soa, differences) = history(&mut random, 1, client);
+        if differences.len() >= 3 {
+            break (soa, differences);
+        }
+    };
+    let apex = soa.name.clone();
+    let mode = Mode::Ixfr {
+        serial: client,
+        datagram: false,
+    };
+    let read_records = |records: &[Record<'static>]| {
+        read(&apex, mode, &stream(&apex, RecordType::IXFR, records, 512))
+    };
+    let whole = incremental_stream(&soa, &differences);
+    assert_eq!(
+        matches_incremental(&soa, &differences, &read_records(&whole)),
+        Ok(())
+    );
+    assert_eq!(
+        read_records(&whole[..whole.len() - 1]),
+        Err(TransferError::Unfinished)
+    );
+    let mut swapped = differences.clone();
+    swapped.swap(0, 1);
+    assert_eq!(
+        read_records(&incremental_stream(&soa, &swapped)),
+        Err(TransferError::Sequence)
+    );
+    let mut twice = differences.clone();
+    twice.push(differences[differences.len() - 1].clone());
+    assert_eq!(
+        read_records(&incremental_stream(&soa, &twice)),
+        Err(TransferError::SoaMismatch)
+    );
+    let newer = 1 + 1 + differences[0].deleted().len();
+    let mut no_newer = whole.clone();
+    assert_eq!(in_full(&no_newer[newer]), in_full(differences[0].newer()));
+    no_newer.remove(newer);
+    assert_eq!(read_records(&no_newer), Err(TransferError::Sequence));
 }

@@ -977,7 +977,7 @@ A task that needs an ADR says so.
         feeds empty messages, and ends streams early through `finish`. `cargo test -p dns-proto
         seeds` writes its seeds in each form.
       - A 60-second smoke run.
-- [ ] 4b. `dns-proto`: a property test of the incremental form.
+- [x] 4b. `dns-proto`: a property test of the incremental form.
       - A property test with a seeded generator: random lists of differences go through `Pack` and
         back through `Reader`. Its control is a broken writer that drops one deleted record, and the
         property must catch it. Hand-written broken streams stand beside it.
