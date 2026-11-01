@@ -262,16 +262,26 @@ way, as `config` reads a revision.
 
 | Case                                                                 | Warning                                                         |
 | -------------------------------------------------------------------- | --------------------------------------------------------------- |
-| A rule whose `from` reaches a whole family. That is a network of IPv4 shorter than `/8` or of IPv6 shorter than `/16`, or a union that covers the family | zone `<id>` can be transferred by every address of IPv4, or of IPv6 |
-| A network of a rule that the `query_from` of the zone does not cover whole | zone `<id>` transfers to `<range>`, and `query_from` refuses part of it |
-| A network of a rule that the `query_from` of a descendant does not cover whole | zone `<id>` transfers to `<range>`, and the zone `<child>` below it refuses part of it, so the transfer is refused there |
+| The networks of the rules of a zone, together, hold a whole family | zone `<id>` can be transferred by every address of IPv4 (or IPv6) |
+| Else, a network of IPv4 shorter than `/8`, or of IPv6 shorter than `/16` | zone `<id>` can be transferred by `<range>`, a network wider than a /8 of IPv4 (a /16 of IPv6) |
 | A zone with an ANAME that a rule reaches                             | zone `<id>` holds an ANAME, and no transfer carries it          |
 | A record of a zone that a rule reaches, which fits no message on its own | zone `<id>` holds a `<type>` record at `<owner>` too large for a transfer |
 
+The rules are OR'd, so the reach of a zone is the union of the networks of all its rules, and the
+first two rows warn once per family. `05-tsig.md` decides what a rule with a key reaches, and tests
+the family warning with keyed rules.
+
+The warning of `query_from` is the next task.
+
 "Covers whole" is a set question over prefixes: the union of the networks of `query_from` holds
-every address of the network of the rule. `dns_proto::IpNet::union_covers(outer, inner)` answers
-it, with a property test against a walk over small prefixes. It came with `09-authoritative-zones/
-03-aname.md`, so no method is added for this feature (ADR-303).
+every address of the network of the rule. It is the question of
+`dns_proto::IpNet::union_covers(outer, inner)` (ADR-303). A call of it per network is too slow for
+the largest legal set: 200 zones, 126 of them nested and the rest below the deepest, with 1,024
+networks of rules and 64 entries of `query_from` each, make more than 17 million questions (review
+AC-001). So `config::transfer` makes each list of `query_from` into sorted, merged intervals once,
+`Coverage`, and answers each question with one binary search and no allocation. A property test
+holds `Coverage::holds` to
+`union_covers` in both families and at both ends of each.
 
 The check counts the size of such a record with three more parts: the question at the apex, an OPT
 record, and the room that `Pack` keeps for the additional section. That room grows with
@@ -1093,15 +1103,22 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       replace them, and `allow = []` closes the zone, each with an address that only `[zones]`
       allows and one that only `zone.toml` allows. `GET /api/server` answers the rules. This is
       the config half of review AZ-005, which the `tadoru` line closes.
-- [ ] `config`: the warnings of the addresses of a rule: a whole family, `query_from`, and a
-      descendant (ADR-303).
-      - Each `query_from` of the set becomes merged intervals once, and each network is one search
-        in them, held to `IpNet::union_covers` by a property test (review AC-001). A test counts the
-        work of the largest legal set.
-      - One warning of the descendants per zone, with capped lists (review AC-002).
+- [x] `config`: the warning of a rule open to a whole family, or to a network wider than a `/8`
+      of IPv4 or a `/16` of IPv6.
+      - A list of networks becomes merged intervals, and a network is one search in them, held to
+        `IpNet::union_covers` by a property test (review AC-001).
       - Tests: each warning with its control, in both families. A union of `0.0.0.0/1` and
-        `128.0.0.0/1` warns, and so does `10.0.0.0/8` against a `query_from` of `10.0.0.0/16`. A
-        zone of the server's own warns nothing.
+        `128.0.0.0/1` warns. A zone of the server's own warns nothing.
+- [ ] `config`: the warning of a rule past the `query_from` of its zone.
+      - Each `query_from` of the set becomes intervals once.
+      - Tests: each warning with its control, in both families. `10.0.0.0/8` against a
+        `query_from` of `10.0.0.0/16` warns, and a list names 8 ranges and counts the rest.
+- [ ] `config`: the warning of the zones below a zone whose `query_from` refuses part of a rule
+      (ADR-303).
+      - One warning per zone, with capped lists (review AC-002). A test counts the work of the
+        largest legal set (review AC-001).
+      - Tests: a zone below at a cut, below a cut and with no cut, each with its control, in both
+        families. A stopped zone below counts, and one turned off does not.
 - [ ] `config`: the warnings of an ANAME and of a record too large for any message, and the
       warnings in the log once per new revision, at most 64 and a summary.
       - The edge of a message is the one of `Pack`. The decision that a revision is new is made under
