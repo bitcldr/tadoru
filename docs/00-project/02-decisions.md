@@ -7835,3 +7835,187 @@ R-AP-001, R-AP-002, R-APA-002 and R-APA-003 of the code.
   - A transfer can end part way with the reason `octets`. The secondary keeps its copy and asks
     again after its retry time. A client with less than 65,535 octets left of its hour starts no
     transfer until the hour ends.
+
+## ADR-307: Each node keeps the time that each record of a zone last changed in `record_times.sqlite`, a store of its own that the applier writes and that never holds a guess (adds to ADR-022, ADR-095, ADR-099 and ADR-156)
+
+Decided 2026-11-01 by the maintainer, from the plan of the task "The time a record last changed"
+of `09-authoritative-zones/07-zone-types.md` and the Codex plan pass on it (RM-P01 to RM-P08). The
+maintainer chose a store of its own over times kept in memory alone. The maintainer also chose the
+meaning of a change, a missing field where the time is not known, the time in
+`tadoru zone records`, and the time of aging in the API. The review of the first text (RM-A01 to
+RM-A05, RM-B01 to RM-B12) set the commit points, the point of the times, the repair and the checks
+of the store. The maintainer kept the strong tag over the records alone, with the exception of
+Decision 12. The check of the fixes (RM-C01 to RM-C03) closed rule 0 of the repair, the move of a
+damaged store, and the view after a failed write.
+
+- **Context:**
+  - The records table of the console shows, for each record, when it last changed. The route
+    `GET /api/zones/{id}/records` gives the line of each record and its `off` flag, and no time.
+  - Each frame of a journal has a time, and its lists of removed and added records give the change
+    of each record. A checkpoint folds the frames into `records.zone`. For a zone with no update
+    policy it runs five minutes after the last change. For any zone it runs past 1,000 frames or
+    4 MiB. The prune of ADR-151 then drops the frames that no kept revision needs. So the journal
+    keeps the time of a change only while a kept revision needs its frame.
+  - The store keeps ten generations for the whole configuration, and a change of any setting
+    counts. A diff of the kept generations reaches back ten changes of the configuration, not ten
+    changes of the zone.
+  - The `;refreshed=` mark of ADR-156 is the time of aging. A refresh moves it with no change of
+    the record, and a record that the API adds has none.
+  - The records version of ADR-095 Decision 7 is a digest. It says whether two reads saw the same
+    records, across a restart, a rollback and a restore. It cannot say where in the journal a read
+    stopped (RM-P01).
+  - A generation record holds no time. The command row in `control.sqlite` holds `received_at`,
+    written when the command arrives, before its generation is staged. Its `finished_at` is written
+    after the pointer moves, by the applier or by the recovery of a start, so after a crash it is
+    the time of the recovery (RM-B01).
+- **Decision:**
+  1. **What a change is.** A record is its identity: the owner in any case, the type, and the
+     canonical data of RFC 4034 section 6.2, or the bytes for a type that does not read by its
+     layout (RFC 3597). A zone holds each identity once (`ZoneError::Duplicate`). The time of a
+     record moves where it is added, where its lifetime changes, and where it is turned off or on.
+     A change of the data is a removal and an add. A change of the case of a name alone keeps the
+     identity, the lifetime and the off flag, so it does not move the time (RM-B05). A refresh of
+     aging that changes nothing else does not move it. A change of the SOA moves the time of the
+     SOA alone.
+  2. **Whose time it is.** Whole seconds since 1970, from 1 to the last second of the range of
+     `Refreshed`. A change with a time outside that range writes no time, and its record shows none
+     (RM-B09).
+     - For a frame, the time that its writer stamped in the frame. Today the writer is the command
+       applier of this node. A frame that a cluster carries keeps the time of its writer (RM-A04).
+     - For a generation, `received_at` of its command on this node: written before the pointer
+       moves, so a crash does not change it (RM-B01). A hand edit therefore has the time at which
+       the server took the edit. With the server stopped, it is the time of the start that took it.
+     - Two nodes do not promise one time.
+  3. **The store.** `record_times.sqlite` in the state root, owned by the `state` crate. It is
+     derived state. No node promises the rows of another, the store is not secret, and the archive
+     does not carry it.
+     - A row: the zone, the digest of the identity, the lifetime, the off flag and the time, keyed by
+       the zone and the digest. The digest is `blake3` over a fixed encoding: a tag with the version
+       of the encoding, then each part with its length (RM-B10). The schema version of the store
+       names the version of the encoding, so a new encoding is a new schema.
+     - The point of the times of a zone: the records version of ADR-095 Decision 7, the revision and
+       the identity of its record (ADR-099), a digest of the files of the zone in that revision, the
+       journal id, and the sequence of the head. The rows of the zone are its records at that point.
+  4. **The commit points and their order (RM-A02).** A change commits at the marker that already
+     decides it: for a frame, the append of the frame as the start reads and settles it (ADR-095);
+     for a generation, the rename of `generations/current`. Then, under the lock of the applier, the
+     applier writes the store, then it publishes the view. A crash before the write leaves the point
+     behind its head, and the repair of point 7 mends it. A frame that the start does not settle
+     leaves a point that is not on the path to the head, and the repair takes rule 3.
+  5. **The writer.** The command applier of `config` alone writes the store, under its lock. One
+     transaction holds the rows of a change and the new point of the times:
+     - For a frame, its own lists, each judged against the zone before the frame and never against
+       the store (RM-B02). A removal and an add of one identity in one frame are paired first. Then
+       `Removal::Deleted` and `Removal::DeletedWhileOff` delete the row,
+       `Removal::TurnedOff`, `Addition::TurnedOn` and a new lifetime set the columns and the time,
+       and `Addition::New` and `Addition::AddedOff` of a new identity add a row. An `Addition::New`
+       of an identity that the zone serves at the same lifetime is a refresh, and changes no row.
+     - For a generation that changes the files of a zone, the diff of the zone before and after, at
+       the time of the generation. A rollback, a thaw and a base are a generation and a frame. The
+       two are one change: the diff of the zone before the generation and after the frame, at the
+       time of the generation (RM-B06). A checkpoint changes no record, so its diff is empty.
+     - Each generation moves the point of every zone whose records version it does not change, in
+       one statement, so a change of a setting keeps every time (RM-B03).
+     - A deleted zone loses its rows and its point.
+     - The store runs in WAL mode with `synchronous=NORMAL`. A commit of the store then does not wait
+       for the disk. A power cut can lose its last transactions, and the repair mends them (RM-B09).
+  6. **A write that fails.** The change stands, and the store never fails a change, a serve or a
+     start. The log takes one warning. The zone is marked unrepaired in memory, its point stays, and
+     its later changes write no row. The applier drops the map of the zone from memory at once, and
+     the view that it publishes after the failed write holds no map for the zone. So its records
+     show no time until the repair, whatever version the zone reaches, a version of the point
+     included (RM-P05, RM-C03). Before a
+     checkpoint, a prune or a generation that changes an unrepaired zone, the applier tries the
+     repair first. Where the store still fails, that step runs all the same, and the zone can then
+     lose every time at the next repair (RM-A01).
+  7. **The repair, exact or nothing.** A start runs it for each zone after its recovery has decided
+     the running revision and the heads, and before the first view. The next change of an
+     unrepaired zone runs it under the lock. It takes the first rule that applies:
+     0. The records version of the point is the version of the zone, the journal id and the
+        sequence of the point are the head of the zone, and no generation since the revision of the
+        point changed the files of the zone. The last holds where the revision of the point is the
+        current revision. Otherwise each revision from the point to the current one is read from
+        its generation record, and each holds the digest of the files of the point for the zone. A
+        revision that the prune removed proves nothing, so the rule then fails. The rows stand, and
+        the point moves to the current revision. A generation that changed the zone and a later one
+        that put the same records back fail this rule, because the version alone is equal again
+        and the rows can be older than the change (RM-C01).
+     1. The journal of the point is the current journal, the digest of the files of the point is the
+        digest of the files of the zone, and the sequence of the point lies between the base and
+        the head. The replay from the files gives the zone before each frame after the point, and
+        those frames give the rows at their own times.
+     2. The revision of the point is the parent of the current revision, the current revision
+        changed the files of the zone, and the head of the point is the head that the current
+        revision records for the zone. The diff of the zone at the point and the zone now gives the
+        rows, at the time of the current generation. A rollback, a thaw and a base pass this rule as
+        one change.
+     3. In any other case the zone loses every row, and its point moves to its head. Its times are
+        unknown until each record changes again. A checkpoint or a prune between, a cut, a remake, a
+        lost journal and a point that is not on the path to the head are such cases. The repair
+        does not cross a checkpoint, because that needs a replay from an older generation for a path
+        that only a failure takes (RM-B07).
+  8. **A restore.** `tadoru restore` deletes `record_times.sqlite`, then its `-wal` and `-shm`, as its
+     first step, under the mark `restore-unfinished`, before it replaces any file (RM-B08). A crash
+     between the deletes leaves side files with no store, which the next start moves aside by
+     point 9. After a
+     restore every time is unknown (RM-P06).
+  9. **A damaged store (RM-A03, RM-C02).** The start reads the whole store before it publishes any
+     time. It checks the application id and the schema version, runs `PRAGMA quick_check`, and
+     checks each row and each point: a valid zone id, a digest of 32 bytes, a lifetime from 0 to
+     2147483647, an off flag of 0 or 1, a time in the range of point 2, and each field of a point.
+     Any failure makes the whole store damaged, and a store of a later schema is the same. Every
+     time is then unknown, and the server starts. Each step of the move is safe after a crash:
+     1. The start closes the store and renames `record_times.sqlite` to
+        `record_times.sqlite.damaged`, or `.damaged.2` and on. The live name is then free, so no
+        later start opens the damaged file as the store.
+     2. It renames `record_times.sqlite-wal` and `-shm`, where they exist, to the same name with
+        `-wal` and `-shm`, and syncs the directory.
+     3. It makes the new store as `record_times.sqlite.new`, writes its schema, closes it, renames it
+        to `record_times.sqlite`, and syncs the directory.
+
+     Before it opens the store, each start does two things. It deletes a `record_times.sqlite.new`
+     with its `-wal` and `-shm`, from a step 3 that a crash cut short. Where `record_times.sqlite`
+     is missing, it moves a `-wal` and a `-shm` that remain aside, under the next free
+     `.damaged` name, before it makes a new store. So a new store never opens with a side file
+     of another store. A missing store is not damage: the start makes a new one by step 3, and every
+     time is unknown.
+  10. **The read (RM-A05, RM-B12).** The applier publishes the times of each zone in the `ZoneView`,
+      one shared map for each zone with the records version of its point. A change makes a new map
+      for its zone alone. A page gives a time only where the version of the point is the version of
+      the zone in the same view, and only where the lifetime and the off flag of the row are those
+      of the record on the page. Otherwise the field is absent. A read opens no SQLite. The view
+      counts the changes of the times, so a repair or a failed write builds a new view.
+  11. **The API.** Each `RecordLine` gets `modified_at`, seconds since 1970, absent where the time
+      is not known, never `null` or 0. A second task gives `refreshed_at`, the time of aging of
+      ADR-156, with the same rule. `tadoru zone records` prints the time of the change.
+  12. **The entity tag (RM-B04).** The tag of the records route stays the records version, strong.
+      It names the records, not the bytes of the body. That was already so: each page of one
+      version carries one tag over other bytes. `modified_at` and `refreshed_at` are notes outside
+      the tag. For one version they change only after a failed write, a repair or a restart, and
+      the route answers no `If-None-Match`, so no client reads a cached time through the tag. This
+      adds to ADR-099 point 2 for this route alone. A weak tag is not used, because `If-Match`
+      compares strongly, and a change of the records through the API would then never match.
+- **Why not derive the time from the journal at each read:** the checkpoint folds the frames, and
+  the prune then drops them, so the time goes with them.
+- **Why not derive it from the kept generations:** they reach back ten changes of the whole
+  configuration, so the times of a quiet zone go for reasons that the operator cannot see, and a
+  cold read replays up to ten zones.
+- **Why not a mark of the time in `records.zone`:** it changes the format of the file and the line
+  of every record, and a hand edit that changes a record and keeps its mark keeps a false time.
+- **Why not keep the times in memory alone:** each restart makes every time unknown. The
+  maintainer chose the store.
+- **Why not give an unknown record the time of a start, of a generation or of its recovery:** that
+  time says that a change happened then, and none did.
+- **Why not hold a checkpoint or a prune back while a zone is unrepaired:** the room of ADR-094 and
+  the bounds of ADR-081 and ADR-151 depend on them. A store that fails costs the times alone.
+- **Consequences:**
+  - The store holds about 100 bytes for each record with its key, about 10 MB for a zone of
+    100,000 records. The view holds about the same in memory. Each change adds one transaction under
+    the lock of the applier, and copies the map of its zone, as the change copies the zone itself.
+    Each generation that changes a zone adds one diff of it.
+  - Records from before this build, every record after a restore or a damaged store, and the
+    records of a zone that took rule 3 show no time until they change.
+  - A wall clock that jumps gives the times of that clock. The time is a note for a person, and
+    nothing decides on it.
+  - A cluster that needs one time on every node carries the time of a generation in its commands,
+    in a later ADR.
