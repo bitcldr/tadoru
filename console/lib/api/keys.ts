@@ -1,7 +1,7 @@
 // The keys of the cache of queries, and what each change of the server does to them
 // (07-server-state.md, "Query keys" and "Changes"). Each key starts with the family of its routes,
 // so a reader can see it, and a prefix matches a family. No React here: a test runs it in Node.
-import type { QueryClient, QueryKey } from "@tanstack/query-core"
+import type { InfiniteData, QueryClient, QueryFilters, QueryKey } from "@tanstack/query-core"
 
 import * as session from "../session/store.ts"
 
@@ -35,9 +35,10 @@ export const keys = {
 } as const satisfies Record<string, QueryKey | ((...parts: never[]) => QueryKey)>
 
 // Each family of keys, by what a change does to it. "pages": the family holds pages read with a
-// cursor or a version, so a change resets it and never marks it stale. "kept": the end of a
+// cursor or a version, so a change resets it and never marks it stale. "restart": pages too, but a
+// change keeps the first page on the screen while it reads that page again. "kept": the end of a
 // session and a rollback leave it. Each other family is "plain".
-export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "kept" }[] = [
+export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "restart" | "kept" }[] = [
   { key: keys.openapi, kind: "kept" },
   { key: keys.session, kind: "kept" },
   { key: keys.setup, kind: "plain" },
@@ -49,7 +50,8 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "kept
   { key: keys.queries, kind: "pages" },
   { key: keys.cache, kind: "pages" },
   { key: ["settings"], kind: "plain" },
-  { key: keys.revisions, kind: "pages" },
+  // The History page keeps its rows while it reads again (04-history.md).
+  { key: keys.revisions, kind: "restart" },
   { key: ["revisions", "difference"], kind: "plain" },
   { key: keys.accounts, kind: "plain" },
   { key: keys.accountHistory, kind: "pages" },
@@ -61,16 +63,19 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "kept
 
 // "invalidate" marks a plain query stale, and a page that watches it reads again. "reset" drops
 // the pages of a query and reads the first page again, so no older page is read with an old cursor
-// or version. "set" writes the answer of the change into the key, with no read. exact: false
+// or version. "restart" keeps the first page alone on the screen, and reads it again
+// (restartPages). "set" writes the answer of the change into the key, with no read. exact: false
 // matches each key that starts with the key.
 export type Action =
-  { do: "invalidate" | "reset"; key: QueryKey; exact: boolean } | { do: "set"; key: QueryKey; data: unknown }
+  | { do: "invalidate" | "reset" | "restart"; key: QueryKey; exact: boolean }
+  | { do: "set"; key: QueryKey; data: unknown }
 
 // The changes of the server that make answers stale. A login, a setup and a log out are not here:
 // they end the session (end-session.ts).
 export type Change =
   | { kind: "settings"; file: SettingsFile }
   | { kind: "rollback" }
+  | { kind: "rollback-failed" }
   | { kind: "blocking-switch"; state: unknown }
   | { kind: "blocking-switch-failed" }
   | { kind: "settings-conflict"; file: SettingsFile }
@@ -86,12 +91,13 @@ export type Change =
 
 const invalidate = (key: QueryKey, exact = true): Action => ({ do: "invalidate", key, exact })
 const reset = (key: QueryKey, exact = true): Action => ({ do: "reset", key, exact })
+const restart = (key: QueryKey, exact = true): Action => ({ do: "restart", key, exact })
 
 // The actions of each change, as the table of 07-server-state.md, "Changes", gives them.
 export function afterChange(change: Change): Action[] {
   switch (change.kind) {
     case "settings": {
-      const actions = [invalidate(keys.settings(change.file)), reset(keys.revisions)]
+      const actions = [invalidate(keys.settings(change.file)), restart(keys.revisions)]
       if (change.file === "clients") return actions
       actions.push(invalidate(keys.health))
       if (change.file === "blocking") actions.push(invalidate(keys.blocking, false))
@@ -100,8 +106,12 @@ export function afterChange(change: Change): Action[] {
     case "rollback":
       return families.flatMap(({ key, kind }) => {
         if (kind === "kept") return []
+        if (kind === "restart") return [restart(key, false)]
         return [kind === "pages" ? reset(key, false) : invalidate(key, false)]
       })
+    // A rollback that did not apply changed no file, but the list can be older than the server.
+    case "rollback-failed":
+      return [restart(keys.revisions)]
     case "blocking-switch":
       return [{ do: "set", key: keys.blockingState, data: change.state }]
     // The change stopped the read in flight first, and the state on the server did not change.
@@ -122,9 +132,9 @@ export function afterChange(change: Change): Action[] {
     case "token":
       return [invalidate(keys.tokens)]
     case "zone-list":
-      return [invalidate(keys.zones), reset(keys.revisions)]
+      return [invalidate(keys.zones), restart(keys.revisions)]
     case "zone":
-      return [invalidate(keys.zones), invalidate(keys.zone(change.id)), reset(keys.revisions)]
+      return [invalidate(keys.zones), invalidate(keys.zone(change.id)), restart(keys.revisions)]
     case "zone-file":
       return [...afterChange({ kind: "zone", id: change.id }), reset(keys.records(change.id))]
     case "records":
@@ -157,8 +167,21 @@ export async function applyActions(
       }
       const filters = { queryKey: action.key, exact: action.exact }
       if (action.do === "invalidate") return client.invalidateQueries(filters)
+      if (action.do === "restart") return restartPages(client, filters)
       await client.cancelQueries(filters)
       return client.resetQueries(filters)
     }),
   )
+}
+
+// Reads the first page of an infinite query again, and keeps it on the screen while it reads. The
+// read in flight stops first, so a late older page never lands. The older pages go before the read,
+// so none is read again with an old cursor. A query with no data reads its first page as usual.
+// "Read again" of a page with older pages runs it too.
+export async function restartPages(client: QueryClient, filters: QueryFilters): Promise<void> {
+  await client.cancelQueries(filters)
+  client.setQueriesData<InfiniteData<unknown>>(filters, (data) =>
+    data === undefined ? data : { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) },
+  )
+  await client.refetchQueries({ ...filters, type: "active" })
 }

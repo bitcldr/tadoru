@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { QueryObserver } from "@tanstack/query-core"
+import { InfiniteQueryObserver, QueryObserver } from "@tanstack/query-core"
 
 import {
   type Action,
@@ -12,6 +12,7 @@ import {
   type Change,
   families,
   keys,
+  restartPages,
   startChange,
 } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
@@ -19,48 +20,50 @@ import * as session from "../../../lib/session/store.ts"
 
 const invalidate = (key: readonly unknown[], exact = true): Action => ({ do: "invalidate", key, exact })
 const reset = (key: readonly unknown[], exact = true): Action => ({ do: "reset", key, exact })
+const restart = (key: readonly unknown[], exact = true): Action => ({ do: "restart", key, exact })
 
 const TABLE: [Change, Action[]][] = [
   [
     { kind: "settings", file: "server" },
-    [invalidate(["settings", "server"]), reset(["revisions", "list"]), invalidate(["health"])],
+    [invalidate(["settings", "server"]), restart(["revisions", "list"]), invalidate(["health"])],
   ],
   [
     { kind: "settings", file: "node" },
-    [invalidate(["settings", "node"]), reset(["revisions", "list"]), invalidate(["health"])],
+    [invalidate(["settings", "node"]), restart(["revisions", "list"]), invalidate(["health"])],
   ],
   [
     { kind: "settings", file: "blocking" },
     [
       invalidate(["settings", "blocking"]),
-      reset(["revisions", "list"]),
+      restart(["revisions", "list"]),
       invalidate(["health"]),
       invalidate(["blocking"], false),
     ],
   ],
-  [{ kind: "settings", file: "clients" }, [invalidate(["settings", "clients"]), reset(["revisions", "list"])]],
+  [{ kind: "settings", file: "clients" }, [invalidate(["settings", "clients"]), restart(["revisions", "list"])]],
   [
     { kind: "blocking-switch", state: { enabled: false } },
     [{ do: "set", key: ["blocking", "state"], data: { enabled: false } }],
   ],
   [{ kind: "blocking-switch-failed" }, [invalidate(["blocking", "state"])]],
+  [{ kind: "rollback-failed" }, [restart(["revisions", "list"])]],
   [{ kind: "settings-conflict", file: "node" }, [invalidate(["settings", "node"])]],
   [{ kind: "blocklists" }, [invalidate(["blocking", "sources"]), invalidate(["health"])]],
   [{ kind: "cache-flush" }, [reset(["cache"], false)]],
   [{ kind: "log-clear" }, [reset(["queries"], false), invalidate(["stats"], false)]],
   [{ kind: "account" }, [invalidate(["accounts", "list"]), reset(["accounts", "history"])]],
   [{ kind: "token" }, [invalidate(["tokens"])]],
-  [{ kind: "zone-list" }, [invalidate(["zones", "list"]), reset(["revisions", "list"])]],
+  [{ kind: "zone-list" }, [invalidate(["zones", "list"]), restart(["revisions", "list"])]],
   [
     { kind: "zone", id: "z1" },
-    [invalidate(["zones", "list"]), invalidate(["zones", "one", "z1"]), reset(["revisions", "list"])],
+    [invalidate(["zones", "list"]), invalidate(["zones", "one", "z1"]), restart(["revisions", "list"])],
   ],
   [
     { kind: "zone-file", id: "z1" },
     [
       invalidate(["zones", "list"]),
       invalidate(["zones", "one", "z1"]),
-      reset(["revisions", "list"]),
+      restart(["revisions", "list"]),
       reset(["zones", "records", "z1"]),
     ],
   ],
@@ -84,7 +87,7 @@ test("a rollback resets each family of pages and marks every other family but th
     reset(["queries"], false),
     reset(["cache"], false),
     invalidate(["settings"], false),
-    reset(["revisions", "list"], false),
+    restart(["revisions", "list"], false),
     invalidate(["revisions", "difference"], false),
     invalidate(["accounts", "list"], false),
     reset(["accounts", "history"], false),
@@ -102,7 +105,7 @@ function overlaps(key: readonly unknown[], other: readonly unknown[]): boolean {
 }
 
 test("no change marks a family of pages stale, so no older page is read with an old cursor", () => {
-  const pages = families.filter((family) => family.kind === "pages").map((family) => family.key)
+  const pages = families.filter((family) => family.kind !== "plain" && family.kind !== "kept").map((f) => f.key)
   for (const change of [...TABLE.map(([change]) => change), { kind: "rollback" } as const]) {
     for (const action of afterChange(change)) {
       if (action.do !== "invalidate") continue
@@ -182,4 +185,60 @@ test("an exact action on a zone leaves its records, and a set writes the answer 
   assert.equal(client.getQueryData(keys.blockingState), 42)
   records.stop()
   state.stop()
+})
+
+// A list in pages whose reads the test holds: page 0 is the first page, and each next page is one
+// more. Each read of the first page gives the count of its reads.
+function pagedList(client: ReturnType<typeof makeQueryClient>) {
+  const held: (() => void)[] = []
+  let firsts = 0
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey: keys.revisions,
+    queryFn: ({ pageParam }: { pageParam: number }) =>
+      new Promise<string>((resolve) => {
+        const page = pageParam === 0 ? `first ${(firsts += 1)}` : `older ${pageParam}`
+        held.push(() => resolve(page))
+      }),
+    initialPageParam: 0,
+    getNextPageParam: (_last: string, pages: string[]) => pages.length,
+  })
+  const stop = observer.subscribe(() => undefined)
+  const release = async () => {
+    while (held.length > 0) held.shift()?.()
+    await settle(client)
+  }
+  return { observer, stop, release, pages: () => observer.getCurrentResult().data?.pages }
+}
+
+test("a restart keeps the first page on the screen while it reads it again, and drops the older pages", async () => {
+  const client = makeQueryClient()
+  const list = pagedList(client)
+  await new Promise((resolve) => setTimeout(resolve, 1))
+  await list.release()
+  void list.observer.fetchNextPage()
+  await new Promise((resolve) => setTimeout(resolve, 1))
+  await list.release()
+  assert.deepEqual(list.pages(), ["first 1", "older 1"])
+
+  void list.observer.fetchNextPage()
+  await new Promise((resolve) => setTimeout(resolve, 1))
+  const restarting = startChange(client)({ kind: "rollback-failed" })
+  await new Promise((resolve) => setTimeout(resolve, 1))
+  assert.deepEqual(list.pages(), ["first 1"], "the older pages go, and the first page stays")
+  await list.release()
+  await restarting
+  assert.deepEqual(list.pages(), ["first 2"], "the late older page did not land")
+  list.stop()
+})
+
+test("a restart of a list with no data reads its first page", async () => {
+  const client = makeQueryClient()
+  const list = pagedList(client)
+  const restarting = restartPages(client, { queryKey: keys.revisions, exact: true })
+  await new Promise((resolve) => setTimeout(resolve, 1))
+  await list.release()
+  await restarting
+  assert.equal(list.pages()?.length, 1)
+  assert.match(list.pages()?.[0] ?? "", /^first /)
+  list.stop()
 })

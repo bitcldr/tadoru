@@ -369,26 +369,30 @@ whether the key matches exactly or as a prefix:
   query.
 - `reset` drops the answer and reads the first page again. It is for an infinite query, so no
   older page is read again with an old cursor or an old version.
+- `restart` is the same for a page that keeps its rows while it reads: `restartPages` stops the
+  read in flight, keeps the first page alone in the key, and reads it again. It is for the
+  History page, so its rows stay on the screen. A clear of the query log keeps the real reset.
 - `set` writes the answer of the change into the key, with no read.
 
-| Change                                              | Actions                                                                                                                                             |
-| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, reset `["revisions", "list"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
-| Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, reset `["revisions", "list"]`                                                                           |
-| Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read                                                                            |
-| Rollback                                            | reset each infinite family, invalidate every other key except `["openapi"]` and `["session"]`                                                       |
-| Blocking switch                                     | set `["blocking", "state"]` from the answer                                                                                                         |
-| Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight                                                             |
-| Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`                                                                                 |
-| Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                            |
-| Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                           |
-| Account added, changed, removed                     | invalidate `["accounts", "list"]` exact, reset `["accounts", "history"]`                                                                            |
-| Token added, removed                                | invalidate `["tokens"]` exact                                                                                                                       |
-| Zone added or removed                               | invalidate `["zones", "list"]` exact, reset `["revisions", "list"]`                                                                                 |
-| Zone turned, frozen, thawed                         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, reset `["revisions", "list"]`                                                      |
-| Zone imported or replaced                           | the same, and reset `["zones", "records", id]`                                                                                                      |
-| Records of a zone                                   | invalidate `["zones", "one", id]` and `["zones", "list"]` exact, reset `["zones", "records", id]`                                                   |
-| Login, setup, log out                               | "The end of a session"                                                                                                                              |
+| Change                                              | Actions                                                                                                                                               |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, restart `["revisions", "list"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
+| Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, restart `["revisions", "list"]`                                                                           |
+| Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read                                                                              |
+| Rollback                                            | reset each infinite family, invalidate every other key except `["openapi"]` and `["session"]`                                                         |
+| Rollback refused, stale or failed                   | restart `["revisions", "list"]`. A rollback with no known outcome counts as one that applied                                                          |
+| Blocking switch                                     | set `["blocking", "state"]` from the answer                                                                                                           |
+| Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight                                                               |
+| Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`                                                                                   |
+| Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                              |
+| Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                             |
+| Account added, changed, removed                     | invalidate `["accounts", "list"]` exact, reset `["accounts", "history"]`                                                                              |
+| Token added, removed                                | invalidate `["tokens"]` exact                                                                                                                         |
+| Zone added or removed                               | invalidate `["zones", "list"]` exact, restart `["revisions", "list"]`                                                                                 |
+| Zone turned, frozen, thawed                         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, restart `["revisions", "list"]`                                                      |
+| Zone imported or replaced                           | the same, and reset `["zones", "records", id]`                                                                                                        |
+| Records of a zone                                   | invalidate `["zones", "one", id]` and `["zones", "list"]` exact, reset `["zones", "records", id]`                                                     |
+| Login, setup, log out                               | "The end of a session"                                                                                                                                |
 
 The rollback comes from the list `families` of `lib/api/keys.ts`. Each family there is plain, a
 family of pages, or kept. The rollback resets each family of pages by its prefix and marks each
