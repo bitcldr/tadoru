@@ -81,7 +81,8 @@ pub(crate) async fn checkpoints(
 /// [`checkpoints`], with `busy` for whether an update holds a place in the queue, and a tick of
 /// `every`, which a test makes short.
 ///
-/// After the checkpoint and the prune of a journal, each tick runs the rounds of its prunes, of the
+/// After the checkpoint and the prune of a journal, and the moves of the serial witness that wait
+/// ([`ConfigManager::run_serial_moves`]), each tick runs the rounds of its prunes, of the
 /// record changes and of the ledger ([`ConfigManager::prune_rounds`], task 9b of
 /// `07-zone-types.md`, task L2b2 of `10-dynamic-updates-later.md`), on a blocking thread of their
 /// own. They read `busy` before every batch, and a batch reads the clock under the lock of the
@@ -121,6 +122,11 @@ async fn checkpoints_every(
             // The prune of a journal comes after the checkpoint of the tick, at most one, and
             // logs what it did (ADR-151, point 3).
             checkpointing.run_one_due_prune(std::time::Instant::now(), busy_now);
+            // Then each move of the serial witness that waits: one that a generation let go, or
+            // that the settle of an owed result woke. Each holds the lock of the applier for one
+            // zone alone, and a waiting update does not hold it back, because the zone answers
+            // SERVFAIL until it moves (task 12b of `12-zone-replication/01-serial-witness.md`).
+            checkpointing.run_serial_moves(crate::unix_time());
         })
         .await;
         if let Err(error) = ran {
@@ -835,6 +841,95 @@ mod tests {
             .unwrap();
         drop(channel);
         answering.await.unwrap();
+    }
+
+    /// A start over `dir` that holds the serial witness, in the order of the binary up to its
+    /// publish: the witness, the recovery, and the replay, published into the live snapshot that
+    /// it gives. It runs no move of the serial witness, so a zone that must move waits for one.
+    fn started_with_witness(dir: &tempfile::TempDir, now: i64) -> (Arc<ConfigManager>, Arc<Live>) {
+        let decided = |name: &str| Decided {
+            path: dir.path().join(name),
+            source: Source::Flag,
+        };
+        let roots = Roots {
+            config: decided("config"),
+            state: decided("state"),
+            runtime: decided("run"),
+        };
+        let live = Arc::new(Live::starting());
+        let manager = ConfigManager::open(&roots)
+            .unwrap()
+            .with_live(Arc::clone(&live));
+        manager.open_witness(now).unwrap();
+        manager.recover(now).unwrap();
+        let running = manager.verified_current().unwrap().unwrap();
+        let snapshot = manager.snapshot_of(running).unwrap();
+        manager
+            .replay_and_publish(snapshot, |snapshot| {
+                live.publish(snapshot);
+                Ok::<(), config::CommandError>(())
+            })
+            .unwrap();
+        (Arc::new(manager), live)
+    }
+
+    /// The serial that `home.arpa` serves, and whether it is stopped.
+    fn home(live: &Live) -> (u32, bool) {
+        let snapshot = live.load();
+        let zone = snapshot
+            .zones
+            .iter()
+            .find(|zone| zone.id().as_str() == "home-arpa")
+            .unwrap();
+        (zone.soa().serial, zone.stopped().is_some())
+    }
+
+    /// Each tick of the checkpoints runs the moves of the serial witness that wait (task 12b of
+    /// `12-zone-replication/01-serial-witness.md`). `home.arpa` serves 1 and gets its row at a
+    /// first start. Its row then moves to 6, as after a crash between the row of a writer and its
+    /// append, so the next start publishes the zone stopped, waiting for its move. The control:
+    /// nothing moves it for a while with no tick. Then the timer of the checkpoints moves it to 7,
+    /// and it serves.
+    #[tokio::test]
+    async fn a_tick_runs_the_moves_that_wait() {
+        let (dir, manager, live) = served(None);
+        drop((manager, live));
+        let (manager, live) = started_with_witness(&dir, 200);
+        assert_eq!(home(&live), (1, false));
+        drop((manager, live));
+        let (store, _) = state::SerialWitness::open(&dir.path().join("state")).unwrap();
+        let mut ahead = store
+            .read_all()
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|row| row.zone_id.as_deref() == Some("home-arpa"))
+            .unwrap();
+        ahead.serial = 6;
+        store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();
+        drop(store);
+        let (manager, live) = started_with_witness(&dir, 300);
+        assert_eq!(home(&live), (1, true), "the zone waits for its move");
+        let tick = std::time::Duration::from_millis(10);
+        tokio::time::sleep(tick * 5).await;
+        assert_eq!(home(&live), (1, true), "nothing moves it with no tick");
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let timer = tokio::spawn(checkpoints_every(
+            Arc::clone(&manager),
+            || false,
+            stopping,
+            (tick, crate::record_prune::Warnings::default()),
+        ));
+        let started = std::time::Instant::now();
+        while home(&live) != (7, false) && started.elapsed() < std::time::Duration::from_secs(10) {
+            tokio::time::sleep(tick).await;
+        }
+        assert_eq!(home(&live), (7, false), "the tick moved the zone");
+        stop.send(true).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), timer)
+            .await
+            .expect("the timer stops when it is told")
+            .unwrap();
     }
 
     /// A panic of the rounds of a tick gives its own log line, and the next tick goes on.

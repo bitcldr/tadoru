@@ -821,7 +821,10 @@ Some zones have files in the configuration root that differ from the running rev
 generation of that edit judges such a zone, and it gets no `SerialMove` of its own (SWA-06). That
 case is a crash after the rows of a hand edit and before its flip. The start then adopts the edit,
 which moves the serial in its text. A journal frame there makes the edit wait for the quiet
-checkpoint, so the start writes none.
+checkpoint, so the start adopts the edits before it runs the moves, and writes none for such a
+zone. Where the start refuses the adoption, for a cause of the machine or the build (ADR-199), the
+zone serves the running revision, and a zone of it that is behind its row moves by a `SerialMove`.
+Its edit then waits for the quiet checkpoint once it lands (D7 of task 12).
 
 ### The thaw (SWA-02)
 
@@ -1096,20 +1099,30 @@ a serial behind the row moves past the row, with the same line.
 ### The start
 
 The start reads the witness before it serves any zone. The order is durable, and each step syncs
-before the next (SWC-008):
+before the next (SWC-008). Task 12b set it as built:
 
-1. It opens `serials.sqlite`. Where the file does not exist and `control.sqlite` holds no mark, this
-   is the first start of this build: it makes the file, with a new lineage. Then it settles each
-   audit row of `accept`, `raise` or `reset` left at `received`. It reads the table `applied` and
-   the lineage for that, and then runs the prune of `applied`.
-2. It replays the journals, as today, and adopts the edits of the configuration root that wait.
-3. Where the file is new, it seeds a row for each zone that serves, from its serial and digest, and
-   syncs. The line is a warning where zones exist: "made the serial witness, and N zones start their
-   history at their serials now".
-4. It writes the mark `witness_since` into `control.sqlite`, and syncs.
-5. It runs the serve gate for each zone, and publishes. The listeners serve.
+1. It opens `serials.sqlite` (`open_witness`, before the recovery). Where the file does not exist
+   and `control.sqlite` holds no mark, this is the first start of this build: it makes the file,
+   with a new lineage. Then it settles each audit row of `accept`, `raise` or `reset` left at
+   `received`. It reads the table `applied` and the lineage for that, and then runs the prune of
+   `applied` and of the quarantine.
+2. The recovery of the start, which finishes a staged generation with its rows and appends a thaw
+   that the running generation commits.
+3. The adoption of a state root with no revision, then the pass of the start over the
+   configuration root, which adopts each edit that waits. Each is a generation, and its gate judges
+   every zone that it serves, since nothing is published yet. A move goes into the text of the edit.
+   A refused edit is judged again at the next start (ADR-199, ADR-200).
+4. The replay of the journals. Where the file is new, it seeds a row for each zone that serves,
+   from its serial and digest, and syncs. The line is a warning where zones exist: "made the serial
+   witness, and N zones start their history at their serials now". It writes the mark
+   `witness_since` into `control.sqlite`, and syncs. It runs the serve gate for each zone, writes
+   the rows of `Ahead`, and publishes. A zone whose serial must move is published stopped with its
+   wait.
+5. The moves (`run_serial_moves`), right after the publish and before the updates are answered,
+   each under its own hold of the lock of the applier. Each tick of the checkpoints runs them
+   again, for a wait that a generation lets go or that the settle of an owed result wakes.
 
-A crash before step 4 leaves a file with no mark. The next start reconciles that file: it keeps each
+A crash before the mark of step 4 leaves a file with no mark. The next start reconciles that file: it keeps each
 row, seeds the rows that are missing, and writes the mark. It never makes the file again and never
 cuts it. No build before this one sent a transfer, so no secondary follows an older serial.
 
@@ -1733,8 +1746,7 @@ sees. Its line says so with "(ADR-194)".
         stops the zone and names the way out.
       - What it built, beyond the line. `ConfigManager::submit_serial_move` moves one zone, and
         `ConfigManager::run_serial_moves` runs each wait of the kind `Move`. Their calls in the
-        binary, at the end of the start and at each tick of the checkpoints, land with the call of
-        task 13 that opens the witness. The wait keeps the candidate that the replay built, with
+        binary, at the end of the start and at each tick of the checkpoints, landed with task 12b. The wait keeps the candidate that the replay built, with
         its head and its revision. A generation takes the candidate of its own snapshot and clears
         the head, so a move of a zone with a journal reads the zone again (`zone_as_read`). A move
         that cannot be made, because the zone does not read or another check stops it, turns its
@@ -2255,7 +2267,7 @@ sees. Its line says so with "(ADR-194)".
         no writer of this build moves the row or the candidate of a zone that waits stopped. A
         generation that changes it judges the zone itself. So the arm logs the line, and no test
         holds it.
-- [ ] 12b. `config` and `tadoru`: the moves at the end of the start and at each tick of the
+- [x] 12b. `config` and `tadoru`: the moves at the end of the start and at each tick of the
       checkpoints. They do nothing until the call of the binary opens the witness (D6).
       - The binary runs `run_serial_moves` right after the publish of the start, at the step
         `moved`, and at each tick, after the checkpoint and the prune of a journal. A tick does not
@@ -2267,6 +2279,16 @@ sees. Its line says so with "(ADR-194)".
         from its row moves at its start by a plan of two steps. A frozen zone behind its row stays
         stopped until `thaw --serial-bump`. A tick moves a wait that a generation let go. The order
         of the steps of a start.
+      - What it built. `tadoru` calls `run_serial_moves` after the step `published`, logs the count
+        of the moves where there are any, and names the step `moved` before `pruned`. The timer of
+        the checkpoints calls it after the prune of a journal, in the same blocking task. The test
+        helper `a_start` (`witness/tests/start.rs`) runs the order of the binary, the pass of the
+        start over the configuration root included. Tests: the four zones of "Testing" through three
+        starts with nothing changed, then a hand edit that moves once in its text and gets no
+        frame; a dynamic zone 2^31 from its row that moves in two steps at its start, with its
+        control ahead of its row; a frozen zone behind its row that stays stopped through the moves
+        of its start until its bump, with its control at its row; a tick of the timer that moves a
+        zone left waiting; and the step `moved` in `tadoru/tests/start_order.rs`.
 - [ ] 12c. `state`: migration 19 of `control.sqlite`, the field `freeze_read` of the row of a journal
       that a cut or a remake makes (ADR-309). Each writer records `unread` until task 12f.
       - Tests: a ledger of migration 18 keeps its journals with no reading, each reading is kept as
