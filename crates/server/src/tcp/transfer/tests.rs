@@ -62,12 +62,48 @@ pub(super) fn open(text: &str, from: &[&str]) -> DnsService {
 
 /// A query for `example.test` of `qtype`, in octets written by hand: no flag set, one question.
 pub(super) fn asked(id: u16, qtype: RecordType) -> Vec<u8> {
+    question(id, b"\x07example\x04test\x00", qtype)
+}
+
+/// A query for the name in wire form `name` of `qtype`, with RD set.
+pub(super) fn question(id: u16, name: &[u8], qtype: RecordType) -> Vec<u8> {
     let mut bytes = id.to_be_bytes().to_vec();
-    bytes.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-    bytes.extend_from_slice(b"\x07example\x04test\x00");
+    let flags: u8 = if qtype == RecordType::AXFR { 0 } else { 1 };
+    bytes.extend_from_slice(&[flags, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    bytes.extend_from_slice(name);
     bytes.extend_from_slice(&qtype.value().to_be_bytes());
     bytes.extend_from_slice(&1u16.to_be_bytes());
     bytes
+}
+
+/// A name that the forwarding service of `crate::testing` sends to its slow upstream.
+pub(super) const SLOW: &[u8] = b"\x04slow\x07example\x03net\x00";
+
+/// `service` with the zone of `text` in place of its own, open to a transfer from `from`.
+pub(super) fn opened(service: DnsService, text: &str, from: &[&str]) -> DnsService {
+    let zones = open(text, from).settings();
+    service.reload(
+        2,
+        pipeline::Settings {
+            zones: zones.zones,
+            zone_transfer: zones.zone_transfer,
+            ..service.settings()
+        },
+    );
+    service
+}
+
+/// Run `test` on a runtime of one thread, paused or on the real clock, under a recorder of its
+/// metrics.
+pub(super) fn tallied(paused: bool, test: impl Future<Output = ()>) -> crate::testing::Tally {
+    let tally = crate::testing::Tally::default();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(paused)
+        .build()
+        .unwrap();
+    metrics::with_local_recorder(&tally, || runtime.block_on(test));
+    tally
 }
 
 /// Serve one plain TCP connection from [`PEER`] over a stream of `capacity` octets each way.
@@ -538,4 +574,315 @@ async fn the_cancel_and_the_take_are_one_step() {
             }
         }
     }
+}
+
+/// A transfer to a peer that reads one message every 3 seconds takes about 36 seconds, past the
+/// idle timeout of 10, and reads back whole. Once it ended, the connection is quiet, and the idle
+/// timer closes it 10 seconds later, counted once.
+#[test]
+fn a_transfer_of_thirty_seconds_outlives_the_idle_timeout() {
+    let tally = tallied(true, async {
+        let (mut client, task) = connected(open(&texts(180), &["192.0.2.1"]), 1024);
+        let started = Instant::now();
+        write_message(&mut client, &asked(0x0C01, RecordType::AXFR))
+            .await
+            .unwrap();
+        let mut read = Vec::new();
+        let ended = loop {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            read.push(read_message(&mut client).await.unwrap());
+            match read_back(0x0C01, &read) {
+                Err(TransferError::Unfinished) => {}
+                ended => break ended,
+            }
+        };
+        assert_eq!(whole(ended), Ok(records_of(180)));
+        assert!(
+            started.elapsed() > Duration::from_secs(30),
+            "{:?}",
+            started.elapsed()
+        );
+        let quiet = Instant::now();
+        assert!(until_closed(&mut client).await.is_empty());
+        let waited = quiet.elapsed();
+        assert!(
+            waited >= Duration::from_secs(10) && waited < Duration::from_secs(11),
+            "closed {waited:?} after the transfer"
+        );
+        task.await.unwrap();
+    });
+    assert_eq!(
+        tally.of(pipeline::telemetry::TCP_TIMEOUTS, "kind", "idle"),
+        1
+    );
+}
+
+/// One octet of the length of a query arrives during a transfer, the transfer then ends, which
+/// wakes the reader, and the rest of the query comes 2 seconds later. The query is read whole.
+#[tokio::test(start_paused = true)]
+async fn a_length_split_across_a_wake_is_read_whole() {
+    use tokio::io::AsyncWriteExt;
+    for split in [true, false] {
+        // A small stream, so the transfer waits for the client to read it.
+        let (mut client, task) = connected(open(&texts(60), &["192.0.2.1"]), 1024);
+        write_message(&mut client, &asked(0x0D01, RecordType::AXFR))
+            .await
+            .unwrap();
+        let mut read = vec![read_message(&mut client).await.unwrap()];
+        let framed = crate::tcp::frame(&asked(0x0D02, RecordType::A)).unwrap();
+        let at = if split { 1 } else { 0 };
+        client.write_all(&framed[..at]).await.unwrap();
+        // The reader takes the octet before the transfer ends.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        while read_back(0x0D01, &read).is_err() {
+            read.push(read_message(&mut client).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        client.write_all(&framed[at..]).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(30), read_message(&mut client))
+            .await
+            .expect("an answer")
+            .expect("the connection is open");
+        assert_eq!(id_of(&answer), 0x0D02, "split {split}");
+        drop(client);
+        task.await.unwrap();
+    }
+}
+
+/// A client that closes its half of the stream after an AXFR and a slow query still reads both
+/// answers, and the connection then closes. The control keeps its half open.
+#[tokio::test]
+async fn a_half_close_drains_a_transfer_and_a_query() {
+    use tokio::io::AsyncWriteExt;
+    let upstream = crate::testing::slow_upstream(Duration::from_millis(600)).await;
+    for half_close in [true, false] {
+        let service = opened(
+            crate::testing::forwarding(upstream, Duration::from_secs(3)),
+            &texts(60),
+            &["192.0.2.1"],
+        );
+        let (mut client, task) = connected(service, 64 * 1024);
+        write_message(&mut client, &asked(0x0E01, RecordType::AXFR))
+            .await
+            .unwrap();
+        write_message(&mut client, &question(0x0E02, SLOW, RecordType::A))
+            .await
+            .unwrap();
+        if half_close {
+            client.shutdown().await.unwrap();
+        }
+        let mut read: Vec<Vec<u8>> = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !(read.iter().any(|message| id_of(message) == 0x0E02)
+                && read_back(0x0E01, &read).is_ok())
+            {
+                match read_message(&mut client).await {
+                    Ok(message) => read.push(message),
+                    Err(_) => break,
+                }
+            }
+        })
+        .await
+        .expect("both answers in time");
+        assert_eq!(
+            whole(read_back(0x0E01, &read)),
+            Ok(records_of(60)),
+            "half-close {half_close}"
+        );
+        let answer = read
+            .iter()
+            .find(|message| id_of(message) == 0x0E02)
+            .expect("the query's answer");
+        let answer = Message::parse(answer).unwrap();
+        assert_eq!((answer.rcode(), answer.answers.len()), (Rcode::NOERROR, 1));
+        if half_close {
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .expect("the drained connection closed")
+                .unwrap();
+        } else {
+            drop(client);
+            task.await.unwrap();
+        }
+    }
+}
+
+/// A peer that resets its connection while a slow query runs cancels it at once: the connection
+/// ends long before the upstream answers.
+#[tokio::test]
+async fn a_reset_cancels_a_query_in_flight() {
+    let upstream = crate::testing::slow_upstream(Duration::from_secs(2)).await;
+    let service = crate::testing::forwarding(upstream, Duration::from_secs(5));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (server, peer) = listener.accept().await.unwrap();
+    let task = tokio::spawn(serve_connection(
+        server,
+        pipeline::PeerAddress::new(peer).unwrap(),
+        "127.0.0.1:53".parse().unwrap(),
+        service,
+        1232,
+        plain(),
+        Relayed::default(),
+    ));
+    write_message(&mut client, &question(0x0F01, SLOW, RecordType::A))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    socket2::SockRef::from(&client)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
+    drop(client);
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the connection ended")
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(1000),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A peer that goes away while a transfer waits on its full stream fails the next write, and
+/// that ends the connection at once: the transfer is cut, and the slow query on the same
+/// connection is cancelled rather than waited for.
+#[test]
+fn a_failed_write_ends_the_connection_at_once() {
+    let tally = tallied(false, async {
+        let upstream = crate::testing::slow_upstream(Duration::from_millis(600)).await;
+        let service = opened(
+            crate::testing::forwarding(upstream, Duration::from_secs(3)),
+            &texts(300),
+            &["192.0.2.1"],
+        );
+        let (mut client, task) = connected(service, 1024);
+        write_message(&mut client, &asked(0x1001, RecordType::AXFR))
+            .await
+            .unwrap();
+        write_message(&mut client, &question(0x1002, SLOW, RecordType::A))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(client);
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the connection ended")
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "{:?}",
+            started.elapsed()
+        );
+    });
+    assert_eq!(
+        tally.of(pipeline::telemetry::TRANSFERS, "outcome", "cut"),
+        1
+    );
+}
+
+/// A half-closed connection waits for its answers within a hard bound: a task that never ends
+/// is given up 10 minutes and the write timeout after the end of file. The control, a task that
+/// ends after 5 seconds, ends the wait then. A transfer that started later moves the bound to its
+/// own deadline.
+#[tokio::test(start_paused = true)]
+async fn a_half_close_drains_within_a_hard_bound() {
+    for (lasts, ends_after) in [
+        (None, Duration::from_secs(610)),
+        (Some(Duration::from_secs(5)), Duration::from_secs(5)),
+    ] {
+        let streams = Streams::new(Arc::new(ConnectionGate::default()), Arc::new(Notify::new()));
+        let mut queries = tokio::task::JoinSet::new();
+        queries.spawn(async move {
+            match lasts {
+                Some(lasts) => tokio::time::sleep(lasts).await,
+                None => std::future::pending::<()>().await,
+            }
+        });
+        let started = Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(3600),
+            crate::tcp::drain_half_closed(&mut queries, &Notify::new(), &streams),
+        )
+        .await
+        .expect("the wait ended by its bound");
+        assert_eq!(started.elapsed(), ends_after);
+    }
+
+    let streams = Streams::new(Arc::new(ConnectionGate::default()), Arc::new(Notify::new()));
+    streams.started(Instant::now() + Duration::from_secs(700));
+    let mut queries = tokio::task::JoinSet::new();
+    queries.spawn(std::future::pending::<()>());
+    let started = Instant::now();
+    crate::tcp::drain_half_closed(&mut queries, &Notify::new(), &streams).await;
+    assert_eq!(started.elapsed(), Duration::from_secs(710));
+}
+
+/// A half-closed connection whose writer holds 99 answers for a client that reads one message
+/// every 9 seconds closes by its absolute bound, 610 seconds after the end of file: the writer
+/// gets no write timeout of its own past it. The control, a client that reads at once, gets every
+/// answer.
+#[tokio::test(start_paused = true)]
+async fn a_half_closed_connection_with_a_slow_writer_closes_by_its_bound() {
+    use tokio::io::AsyncWriteExt;
+    for slow in [true, false] {
+        let (mut client, task) = connected(open(&texts(1), &["192.0.2.1"]), 16);
+        for id in 0..99 {
+            write_message(&mut client, &asked(0x1800 + id, RecordType::A))
+                .await
+                .unwrap();
+        }
+        client.shutdown().await.unwrap();
+        let closed = Instant::now();
+        let mut answers = 0;
+        loop {
+            if slow {
+                tokio::time::sleep(Duration::from_secs(9)).await;
+            }
+            if read_message(&mut client).await.is_err() {
+                break;
+            }
+            answers += 1;
+        }
+        task.await.unwrap();
+        let took = closed.elapsed();
+        match slow {
+            true => {
+                assert!(answers < 99, "{answers} answers");
+                assert!(
+                    took <= Duration::from_secs(620),
+                    "closed {took:?} after the end of file"
+                );
+            }
+            false => assert_eq!(answers, 99),
+        }
+    }
+}
+
+/// A gate that drains during a half-close keeps the bound of the half-close where that comes
+/// first, so a query admitted with a later deadline does not extend it. The control, a drain
+/// with no half-close, keeps the bound of its gate.
+#[test]
+fn a_drain_during_a_half_close_keeps_the_half_close_bound() {
+    let now = Instant::now();
+    let latest = Some(now + Duration::from_secs(3600));
+    let half_closed = now + Duration::from_secs(610);
+    assert_eq!(
+        crate::tcp::drain_bound(latest, now, Some(half_closed)),
+        half_closed
+    );
+    assert_eq!(
+        crate::tcp::drain_bound(latest, now, None),
+        now + Duration::from_secs(3610)
+    );
+    // A gate bound that comes first stays.
+    let soon = Some(now + Duration::from_secs(5));
+    assert_eq!(
+        crate::tcp::drain_bound(soon, now, Some(half_closed)),
+        now + Duration::from_secs(15)
+    );
 }

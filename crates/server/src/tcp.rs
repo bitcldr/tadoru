@@ -57,6 +57,12 @@ pub const MAX_CONNECTIONS: usize = 1000;
 /// backpressure: no queue grows without bound.
 const MAX_IN_FLIGHT: usize = 100;
 
+/// How long a half-closed connection waits at most for the answers it admitted, from its end of
+/// file: the 10 minutes of a zone transfer (`12-zone-replication/02-axfr.md`). A transfer that
+/// started later extends the wait to its own deadline. The write of the last answer adds
+/// [`WRITE_TIMEOUT`].
+const HALF_CLOSED: Duration = Duration::from_secs(600);
+
 mod transfer;
 
 /// One message for the writer of a connection.
@@ -733,6 +739,13 @@ async fn serve_connection<S, C, F>(
         std::sync::Arc::clone(&closing),
     ));
 
+    // The count of the zone transfers in flight, which turns the idle timer off. The timer is a
+    // sleep of its own beside the read, so the read of a length outlives every wake of the loop.
+    let mut streaming = streams.count();
+    let idle = tokio::time::sleep(idle_timeout);
+    tokio::pin!(idle);
+    // Set where the peer closed its half of the stream between two messages.
+    let mut half_closed = false;
     loop {
         // The check before each read, from the policy that runs now. It saves the read of a query
         // that `handle` would refuse, and it guarantees nothing: `handle` decides. A peer the list
@@ -748,21 +761,47 @@ async fn serve_connection<S, C, F>(
             break;
         }
 
-        // A connection with nothing to say is closed rather than held open.
-        let mut length = [0u8; 2];
-        tokio::select! {
-            read = tokio::time::timeout(idle_timeout, reader.read_exact(&mut length)) => match read {
-                Ok(Ok(_)) => {}
-                // A closed connection and an idle one both end the loop. Neither is an error worth
-                // reporting in the log, and only the idle one is a timeout.
-                Ok(Err(_)) => break,
-                Err(_) => {
-                    Timeout::Idle.count_first(transport, &counted);
-                    break;
+        // A connection with nothing to say is closed rather than held open, unless a zone
+        // transfer streams on it (`12-zone-replication/02-axfr.md`). The read is one future
+        // across every wake, so an octet of a length that arrived before a wake is never lost.
+        idle.as_mut()
+            .reset(tokio::time::Instant::now() + idle_timeout);
+        let length = {
+            let read = read_length(&mut reader);
+            tokio::pin!(read);
+            loop {
+                let quiet = *streaming.borrow_and_update() == 0;
+                tokio::select! {
+                    read = &mut read => break read,
+                    () = &mut idle, if quiet => {
+                        Timeout::Idle.count_first(transport, &counted);
+                        break Err(io::ErrorKind::TimedOut.into());
+                    }
+                    changed = streaming.changed() => {
+                        if changed.is_err() {
+                            break Err(io::ErrorKind::BrokenPipe.into());
+                        }
+                        // The last transfer ended: the connection is quiet from now.
+                        if *streaming.borrow() == 0 {
+                            idle.as_mut()
+                                .reset(tokio::time::Instant::now() + idle_timeout);
+                        }
+                    }
+                    () = closing.notified() => break Err(io::ErrorKind::Interrupted.into()),
                 }
-            },
-            () = closing.notified() => break,
-        }
+            }
+        };
+        let length = match length {
+            Ok(Some(length)) => length,
+            // A clean end of file between two messages is a half-close: the peer still reads.
+            Ok(None) => {
+                half_closed = true;
+                break;
+            }
+            // A reset, an error, an end of file inside a length, an idle connection, or the close
+            // of the connection. None is an error worth reporting in the log.
+            Err(_) => break,
+        };
 
         // The slot is reserved before the body is read, so the peer cannot make
         // this connection hold a 64 KiB buffer for every query it has in flight.
@@ -775,7 +814,7 @@ async fn serve_connection<S, C, F>(
 
         // The body is read beside the close signal as well, so a peer that sends half a message
         // after its refusal does not hold the connection for the read timeout. Found by review.
-        let mut query = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        let mut query = vec![0u8; usize::from(length)];
         tokio::select! {
             read = tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut query)) => match read {
                 Ok(Ok(_)) => {}
@@ -854,6 +893,15 @@ async fn serve_connection<S, C, F>(
         while queries.try_join_next().is_some() {}
     }
 
+    // A half-closed connection reads no query again, and drains every answer it admitted, each
+    // query and each zone transfer within its own deadline (ADR-193 point 7). The gate stays
+    // open: a query read just before the end of file may not have reached its admission yet. A
+    // failed write, or an answer that ends the connection, still wakes this wait.
+    let half_closed = match half_closed {
+        true => Some(drain_half_closed(&mut queries, &closing, &streams).await),
+        false => None,
+    };
+
     // A connection whose gate closed drains. Each query the gate admitted ends at the deadline
     // that `admit` gave it, and its answer then goes out under `WRITE_TIMEOUT`. So the drain ends
     // at the hard bound: `WRITE_TIMEOUT` after the later of now and the latest admitted deadline.
@@ -864,8 +912,7 @@ async fn serve_connection<S, C, F>(
     // answer: the writer ends after it, and the drain ends with the writer, so the queries behind
     // it are cancelled as before, and the refusal itself is never cut. Found by review.
     if gate.is_draining() {
-        let now = tokio::time::Instant::now();
-        let bound = gate.close().map_or(now, |latest| latest.max(now)) + WRITE_TIMEOUT;
+        let bound = drain_bound(gate.close(), tokio::time::Instant::now(), half_closed);
         let mut ended = None;
         let _ = tokio::time::timeout_at(bound, async {
             loop {
@@ -900,9 +947,81 @@ async fn serve_connection<S, C, F>(
     // answered, and close the connection as the transport closes one.
     queries.shutdown().await;
     drop(responses);
-    if let Some(Ok(Some(writer))) = write_side.join_next().await {
-        close(reader.unsplit(writer)).await;
+    // A half-closed connection keeps its absolute bound through the writer and the close, so
+    // each message the writer still holds gets no write timeout of its own past it.
+    let Some(bound) = half_closed else {
+        if let Some(Ok(Some(writer))) = write_side.join_next().await {
+            close(reader.unsplit(writer)).await;
+        }
+        return;
+    };
+    if let Ok(Some(Ok(Some(writer)))) = tokio::time::timeout_at(bound, write_side.join_next()).await
+    {
+        let _ = tokio::time::timeout_at(bound, close(reader.unsplit(writer))).await;
     }
+}
+
+/// The hard bound of the drain of a gate: [`WRITE_TIMEOUT`] after the later of `now` and
+/// `latest`, the latest deadline that the gate admitted. A connection that was half-closed before
+/// keeps its own bound where that comes first, so a drain never extends it.
+fn drain_bound(
+    latest: Option<tokio::time::Instant>,
+    now: tokio::time::Instant,
+    half_closed: Option<tokio::time::Instant>,
+) -> tokio::time::Instant {
+    let bound = latest.map_or(now, |latest| latest.max(now)) + WRITE_TIMEOUT;
+    half_closed.map_or(bound, |half_closed| bound.min(half_closed))
+}
+
+/// Wait, after a half-close, until every query and zone transfer that the connection admitted
+/// ended, or until a failed write or an answer that ends the connection wakes `closing`.
+///
+/// Each query and each transfer ends at its own deadline, so the wait ends by itself. It still
+/// has a hard bound, so a task that never ends cannot hold the connection: [`HALF_CLOSED`] after
+/// the end of file, or the latest deadline of a transfer if that is later, and then
+/// [`WRITE_TIMEOUT`] for the last write. At the bound the loop cancels what is left. Gives the
+/// bound, which also holds the writer that sends what is left, and the close.
+async fn drain_half_closed(
+    queries: &mut tokio::task::JoinSet<()>,
+    closing: &tokio::sync::Notify,
+    streams: &transfer::Streams,
+) -> tokio::time::Instant {
+    let ended = tokio::time::Instant::now();
+    // A transfer that starts after the end of file moves the bound, and its start wakes the wait.
+    let mut streaming = streams.count();
+    loop {
+        let bound = streams.latest().map_or(ended + HALF_CLOSED, |latest| {
+            latest.max(ended + HALF_CLOSED)
+        }) + WRITE_TIMEOUT;
+        tokio::select! {
+            joined = queries.join_next() => if joined.is_none() {
+                return bound;
+            },
+            () = closing.notified() => return bound,
+            changed = streaming.changed() => if changed.is_err() {
+                return bound;
+            },
+            () = tokio::time::sleep_until(bound) => {
+                debug!("a half-closed connection reached the bound of its drain");
+                return bound;
+            }
+        }
+    }
+}
+
+/// The length of the next message, or `None` at a clean end of file before its first octet: a
+/// half-close. An end of file after the first octet is an error. The future holds an octet that
+/// arrived alone, so the connection never drops it part way while it lives.
+async fn read_length<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<u16>> {
+    let mut length = [0u8; 2];
+    match reader.read(&mut length).await? {
+        0 => return Ok(None),
+        1 => {
+            reader.read_exact(&mut length[1..]).await?;
+        }
+        _ => {}
+    }
+    Ok(Some(u16::from_be_bytes(length)))
 }
 
 /// The writer of a connection: each answer in the channel goes out whole, in the order it was
@@ -952,7 +1071,12 @@ async fn write_answers<W: AsyncWrite + Unpin>(
                     break;
                 }
             }
-            Ok(Err(_)) => return None,
+            // A peer that reset or closed the connection: everything else it asked is
+            // cancelled now, rather than at the next read.
+            Ok(Err(_)) => {
+                closing.notify_one();
+                return None;
+            }
             Err(_) => {
                 debug!(%client, "closing a connection that stopped reading");
                 Timeout::Write.count_first(transport, &counted);
