@@ -1,10 +1,10 @@
+import { useQuery } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useApi } from "@/contexts/api"
 import { useUnsaved } from "@/contexts/unsaved"
 import { nodeSaved } from "@/hooks/use-node-name"
-import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Result } from "@/lib/api/client"
 import { readRevisions, type Revision } from "@/lib/api/revisions"
@@ -18,24 +18,15 @@ import {
   checkNodeSettings,
   checkServerSettings,
   type Guard,
-  readBlocking,
-  readNodeSettings,
-  readServerSettings,
   type Settings,
   type SettingsBody,
+  settingsQuery,
 } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
-import type { Panel } from "@/lib/polling/panel"
-import {
-  type Choice,
-  type Conflict,
-  conflictsAfterRead,
-  editConflict,
-  pickValue,
-  waiting,
-} from "@/lib/drafts/conflicts"
-import { editInDraft, hiddenKeys, settleDraft, settleRead } from "@/features/settings/blocking"
+import { type Panel, panelOf } from "@/lib/polling/panel"
+import { type Choice, type Conflict, editConflict, pickValue, waiting } from "@/lib/drafts/conflicts"
+import { editInDraft, hiddenKeys, settleDraft } from "@/features/settings/blocking"
 import { changesOf, type Changes, type Draft } from "@/lib/drafts/draft"
 import { type Field, fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
 import { headerPhrase } from "@/features/settings/header"
@@ -50,19 +41,12 @@ import {
   dropCheck,
   NO_CHECK,
 } from "@/lib/drafts/check"
-import { afterRead, changeCount } from "@/lib/drafts/form"
+import { takeRead } from "@/features/settings/reads"
+import { changeCount } from "@/lib/drafts/form"
 import { afterSave, type Refusal, saveRequest } from "@/lib/drafts/outcome"
 import { NO_RULES, rulesOf, withRules } from "@/lib/drafts/rules"
 import { sendGuarded } from "@/lib/drafts/save"
 import type { Answer, Input } from "@/lib/drafts/values"
-
-type Read = (signal: AbortSignal) => Promise<Result<Settings<Answer>>>
-
-const READS: Record<SettingsFile, Read> = {
-  server: readServerSettings,
-  node: readNodeSettings,
-  blocking: readBlocking,
-}
 
 const CHANGES: Record<SettingsFile, (body: SettingsBody, guard: Guard) => Promise<Result<Applied>>> = {
   server: changeServerSettings,
@@ -129,13 +113,15 @@ export type SettingsForm = {
 
 const NO_CHANGES: Changes = { changes: [], errors: {} }
 
-// The state of one settings form: the read with useRead, the draft, and the
-// count of changes. Each read runs afterRead, so "Read again" keeps the
-// edits on top of the new read and shows the toast of the merge when the
-// revision changed. The form tells useUnsaved the count, so the shell asks
-// before it leaves a page with changes. A scope keeps the fields of its keys
-// alone, for a page that shows a part of a file, such as the sources of
-// blocking.toml (ADR-040). With no scope, the form shows the whole file.
+// The state of one settings form: the query of the file, the draft, and the
+// count of changes. Each new answer of the query runs takeRead, so "Read
+// again" keeps the edits on top of the new read and shows the toast of the
+// merge when the revision changed. A page opened again shows its loading
+// state, because the cache drops the query when its page goes (gcTime 0).
+// The form tells useUnsaved the count, so the shell asks before it leaves a
+// page with changes. A scope keeps the fields of its keys alone, for a page
+// that shows a part of a file, such as the sources of blocking.toml
+// (ADR-040). With no scope, the form shows the whole file.
 export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): SettingsForm {
   const { t } = useTranslation()
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -208,35 +194,29 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
     setUnknown(next)
   }, [])
 
-  const read = useCallback(
-    async (signal: AbortSignal) => {
-      // The revisions come on their own, so a slow list never holds up the
-      // form.
-      void readRevisions({}, signal).then((history) => {
-        if (history.ok && !signal.aborted) setRevisions(history.data)
-      })
-      const result = await READS[file](signal)
-      if (result.ok && !signal.aborted) {
-        // A newer read can change the mode of blocking.toml under the edits,
-        // and the rule can then take out a conflict and its notice.
-        const read = afterRead(latest.current.draft, result.data.settings, result.data.etag)
-        const next = settleRead(file, read, latest.current.fields)
-        const kept = conflictsAfterRead(latest.current.conflicts, next.conflicts, next.draft)
-        put(next.draft)
-        putConflicts(kept)
-        setMerged(next.conflicts)
-        // A check answers for the revision of its If-Match. While the review
-        // is open, the check runs again on the new read.
-        const now = afterReadRun(latest.current.run, latest.current.draft, latest.current.conflicts)
-        if (now.kind === "again") void runCheck()
-        else putRun(now.run)
-        notify(next.notices, latest.current.t)
-      }
-      return result
-    },
-    [file, put, putConflicts, putRun, runCheck],
-  )
-  const { panel, reading, readAgain } = useRead(read)
+  const query = useQuery(settingsQuery(file))
+  const reading = query.isFetching
+  const { refetch } = query
+  const readAgain = useCallback(() => void refetch(), [refetch])
+  const read: Settings<Answer> | undefined = query.data
+  const panel = panelOf({ data: read, error: query.error })
+  const updatedAt = query.dataUpdatedAt
+
+  // The revisions of the header are read beside each read of the file, as
+  // it starts: on open, on "Read again" and after a save. A slow list never
+  // holds up the form. A new read stops the one before, and so does the end
+  // of the page.
+  const listing = useRef<AbortController | null>(null)
+  useEffect(() => {
+    if (!reading) return
+    listing.current?.abort()
+    const controller = new AbortController()
+    listing.current = controller
+    void readRevisions({}, controller.signal).then((history) => {
+      if (history.ok && !controller.signal.aborted) setRevisions(history.data)
+    })
+  }, [reading])
+  useEffect(() => () => listing.current?.abort(), [])
 
   const api = useApi()
   const rules = useMemo(() => (api.kind === "ready" ? rulesOf(api.spec, file) : NO_RULES), [api, file])
@@ -250,6 +230,31 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   useEffect(() => {
     latest.current = { ...latest.current, fields }
   }, [fields])
+
+  // Each new answer lands under the draft once: the first read, "Read
+  // again", and a change that marks the key stale. The base and the tag of
+  // the draft change in one step. The guard on dataUpdatedAt matters: the
+  // effect also runs again with the same answer, on a new identity of a
+  // callback or under StrictMode. A second merge of that answer gives no
+  // conflict, so it would clear the merged keys that open the tab of the
+  // first conflict, and it would run the check of an open review again.
+  const landed = useRef(0)
+  useEffect(() => {
+    if (read === undefined || landed.current === updatedAt) return
+    landed.current = updatedAt
+    const now = latest.current
+    const next = takeRead(file, now, read, now.fields)
+    put(next.draft)
+    putConflicts(next.conflicts)
+    setMerged(next.merged)
+    // A check answers for the revision of its If-Match. While the review is
+    // open, the check runs again on the new read.
+    const after = afterReadRun(latest.current.run, latest.current.draft, latest.current.conflicts)
+    if (after.kind === "again") void runCheck()
+    else putRun(after.run)
+    notify(next.notices, now.t)
+  }, [file, read, updatedAt, put, putConflicts, putRun, runCheck])
+
   const changes = useMemo(() => (draft ? changesOf(draft, rules) : NO_CHANGES), [draft, rules])
   const count = draft ? changeCount(draft) : 0
   const revision = draft?.revision ?? null

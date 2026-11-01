@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
+import { QueryObserver } from "@tanstack/query-core"
+
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
+import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import {
   changeBlocking,
   changeNodeSettings,
@@ -12,9 +15,10 @@ import {
   readBlocking,
   readNodeSettings,
   readServerSettings,
+  settingsQuery,
 } from "../../../lib/api/settings.ts"
 import * as session from "../../../lib/session/store.ts"
-import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
+import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
 const GUARD = { ifMatch: '"41"', idempotencyKey: "key-1" }
@@ -45,11 +49,10 @@ for (const [name, read, path, settings] of READS) {
   })
 
   test(`${name} passes its signal to fetch`, async () => {
-    const { calls, send } = heldFetch()
+    const { nextCall, send } = heldFetch()
     const controller = new AbortController()
     void read(controller.signal, send)
-    await Promise.resolve()
-    assert.equal(calls[0]?.init.signal, controller.signal)
+    assert.ok(followsSignal(await nextCall(), controller))
   })
 
   test(`${name} gives the problem of a 403`, async () => {
@@ -229,3 +232,42 @@ for (const [name, check, path, body] of CHECKS) {
     assert.equal(result.problem.type, "/problems/still-checking")
   })
 }
+
+for (const file of ["server", "node", "blocking"] as const) {
+  test(`the query of ${file}.toml reads under its key, and keeps the tag with the settings`, async () => {
+    const settings = { max_retries: 2 }
+    const { send } = stubFetch(() => json(settings, 200, { etag: '"41"' }))
+    const query = settingsQuery(file, send)
+    assert.deepEqual(query.queryKey, ["settings", file])
+    assert.deepEqual(await makeQueryClient().query(query), { settings, etag: '"41"' })
+  })
+}
+
+test("a failed read of a settings file throws its problem", async () => {
+  const { send } = stubFetch(() => problem(503, { type: "/problems/not-ready", title: "Not ready" }))
+  await assert.rejects(makeQueryClient().query(settingsQuery("node", send)), (error: { status: number }) => {
+    return error.status === 503
+  })
+})
+
+// 07-server-state.md, "A page opened again, and drafts": the form of a page opened again starts
+// from a read of this visit, so it shows its loading state until that read lands.
+test("a settings page opened again finds no answer of its last visit", async () => {
+  const client = makeQueryClient()
+  let revision = 41
+  const { send } = stubFetch(() => json({ max_retries: 2 }, 200, { etag: `"${revision++}"` }))
+  const first = new QueryObserver(client, settingsQuery("server", send))
+  const leave = first.subscribe(() => undefined)
+  await client.getQueryCache().find({ queryKey: ["settings", "server"] })?.promise
+  assert.equal(first.getCurrentResult().data?.etag, '"41"')
+  leave()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+
+  const again = new QueryObserver(client, settingsQuery("server", send))
+  assert.equal(again.getCurrentResult().data, undefined)
+  assert.equal(again.getCurrentResult().status, "pending")
+  const stop = again.subscribe(() => undefined)
+  await client.getQueryCache().find({ queryKey: ["settings", "server"] })?.promise
+  assert.equal(again.getCurrentResult().data?.etag, '"42"')
+  stop()
+})
