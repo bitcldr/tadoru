@@ -82,6 +82,10 @@ pub const REFUSED_RECURSION: &str = "recursion";
 /// name, or of a zone that an alias led into.
 pub const REFUSED_ZONE: &str = "zone";
 
+/// The reason label of [`REFUSED`] for a REFUSED or NOTAUTH answer to a zone transfer
+/// (`12-zone-replication/02-axfr.md`).
+pub const REFUSED_TRANSFER: &str = "transfer";
+
 /// The reason label of [`REFUSED`] for an answer that leads a client into this network.
 ///
 /// Two shapes of the same protection, under one label. An answer that points at a private address,

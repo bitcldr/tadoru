@@ -1176,7 +1176,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         Behind a trusted PROXY header, a relay that no rule allows with a claimed client that a rule
         allows gets the zone, and the inverse is refused. A claimed client in its IPv4-mapped form
         is read as IPv4.
-- [ ] `pipeline`: the decision for AXFR, second part: the zones that never transfer.
+- [x] `pipeline`: the decision for AXFR, second part: the zones that never transfer.
       - The stub check before `covering_in`, a zone turned off, a zone that this build serves, a
         stopped zone, an ANAME, and the descendants (ADR-303), at a cut, below a cut and with no
         cut. Each with its control.
