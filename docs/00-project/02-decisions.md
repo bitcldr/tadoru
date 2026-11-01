@@ -8148,9 +8148,6 @@ found nothing.
     once, until a statement.
   - The binary opens the witness with tasks 13, 15 and 17 of `01-serial-witness.md`.
   - Task 15 reads the statements into the doubt of point 4.
-||||||| parent of de4b71fa (wip-t1a)
-
-||||||| base
 
 ## ADR-310: In the rules of a zone, an empty list closes the zone and `null` gives it back the rules of `[zones]` (amends ADR-092 point 5 for `[[transfer.allow]]` of `zone.toml`)
 
