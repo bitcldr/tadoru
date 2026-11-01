@@ -649,8 +649,12 @@ what it adds too.
       where frames stay, because the install copies the main file alone. Found by review.
 - [x] The note of a restore tells an upgrade that fails in the staging folder from an archive that
       this build cannot read, with restores of archives at versions 9 and 10.
-- [ ] The filters in `state`: the fragments, the bounded walk over the three indexes, and the check
-      of `subtree`.
+- [x] The filters of the columns in `state`: `Filter`, `Values` with its cap of 16, one fixed fragment
+      for each filter with every value bound, and `Reader::filtered`.
+- [ ] The filter of the name in `state`: `NameFilter::exact` and `NameFilter::subtree`, folded to lower
+      case, and the check of `subtree` with `Name::is_subdomain_of` after the SQL.
+- [ ] The bounded walk of the filters in `state`: steps over the index of the design table, 65,536 rows
+      read at most for a page, and the cursor where the bound stops.
 - [ ] The filters in `api`: their parsing, `Rcode::parse` in `dns-proto` with a test over every code
       that `Display` writes, and `failure`. (#340)
 - [ ] `resolver::Path`, `Step`, `Path::off`, `nested` and `absorb`, and `Resolution::resolve_traced`

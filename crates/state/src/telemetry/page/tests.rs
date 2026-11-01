@@ -5,8 +5,10 @@ use std::net::IpAddr;
 
 use rusqlite::{Connection, OpenFlags};
 
-use super::{Cursor, MAX_PAGE, Page, Position, Walk, statement};
-use crate::telemetry::{Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, write_batch};
+use super::{Cursor, Filter, MAX_PAGE, Page, Position, Range, Walk, rows as between};
+use crate::telemetry::{
+    Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, Values, write_batch,
+};
 
 /// A query log at the schema of today, with a connection that writes and prunes as the writer
 /// thread would, and a reader on its own connection, so each page reads its own snapshot.
@@ -39,13 +41,14 @@ fn log() -> Log {
 }
 
 impl Log {
-    /// Write one batch, and answer the ids that it took.
+    /// Write one batch, and answer the ids that it took. A row whose `at` divides by 3 asks
+    /// for AAAA, and every other row for A.
     fn write(&self, rows: &[(i64, &str)]) -> Vec<i64> {
         let rows: Vec<QueryRow> = rows
             .iter()
             .map(|&(at, client)| QueryRow {
                 client: Some(client.parse().unwrap()),
-                ..QueryRow::new(at, 1, 0, Source::Forwarded)
+                ..QueryRow::new(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
             })
             .collect();
         write_batch(&self.writer, &rows, &self.privacy).unwrap();
@@ -207,18 +210,20 @@ fn a_deep_page_reads_only_its_rows() {
         .collect();
     log.write(&rows);
     for client in [None, Some(A.parse().unwrap())] {
+        let filter = Filter {
+            client,
+            ..Filter::default()
+        };
         let steps = |cursor: Cursor| {
             log.reader
                 .page(i64::MIN, i64::MAX, client, cursor, 10)
                 .unwrap();
-            let sql = statement(
-                Walk::Older(Position {
-                    at: 0,
-                    id: 0,
-                    ceiling: 0,
-                }),
-                client.is_some(),
-            );
+            let start = Walk::Older(Position {
+                at: 0,
+                id: 0,
+                ceiling: 0,
+            });
+            let sql = between(start, Range { from: 0, to: 0 }, &filter).text;
             let cached = log.reader.connection.prepare_cached(&sql).unwrap();
             let steps = cached.get_status(rusqlite::StatementStatus::VmStep);
             cached.reset_status(rusqlite::StatementStatus::VmStep);
@@ -276,8 +281,8 @@ fn a_position_whose_row_was_pruned_still_bounds_the_walk() {
     assert_eq!((ids(&second), second.before), (vec![2, 1], None));
 }
 
-/// Each walk reads along its index, with no sort of the rows. Break: drop `NOT INDEXED`, and the
-/// newer read takes `queries_by_time` and sorts the range by `id`.
+/// Each walk reads along its index, with no sort of the rows. Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and sorts
+/// the range by `id`.
 #[test]
 fn each_walk_reads_along_its_index() {
     let log = log();
@@ -300,36 +305,40 @@ fn each_walk_reads_along_its_index() {
             .collect();
         details.join("; ")
     };
-    let start = Position {
+    let older = Walk::Older(Position {
         at: 0,
         id: 0,
         ceiling: 0,
-    };
-    for (walk, client, index) in [
+    });
+    let newer = Walk::Newer { after: 0 };
+    let client = Some(A.parse().unwrap());
+    let range = Range { from: 0, to: 0 };
+    for (walk, filter, index) in [
         (
-            Walk::Older(start),
-            false,
-            "USING INDEX queries_by_time (at>? AND at<?)",
+            older,
+            Filter::default(),
+            "INDEX queries_by_time (at>? AND at<?)",
         ),
         (
-            Walk::Older(start),
-            true,
-            "USING INDEX queries_by_client (client=? AND at>? AND at<?)",
+            older,
+            Filter {
+                client,
+                ..Filter::default()
+            },
+            "INDEX queries_by_client (client=? AND at>? AND at<?)",
         ),
         (
-            Walk::Newer { after: 0 },
-            false,
-            "USING INTEGER PRIMARY KEY (rowid>?)",
-        ),
-        (
-            Walk::Newer { after: 0 },
-            true,
-            "USING INTEGER PRIMARY KEY (rowid>?)",
+            newer,
+            Filter {
+                client,
+                ..Filter::default()
+            },
+            "INTEGER PRIMARY KEY (rowid>?)",
         ),
     ] {
-        let plan = plan(statement(walk, client));
-        assert!(plan.contains(index), "{plan}");
-        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        let rows = plan(between(walk, range, &filter).text);
+        assert!(rows.contains(&format!("USING {index}")), "{rows}");
+        assert!(!rows.contains("TEMP B-TREE"), "{rows}");
     }
 }
 
@@ -355,7 +364,7 @@ impl Seeded {
 }
 
 /// Walks backward and forward from one first read, while batches with any `at` land and rows of
-/// any `id` are pruned between the pages. Each row comes once, in the order of its walk, each one
+/// any `id` are pruned between the pages, with a filter or none. Each row comes once, in the order of its walk, each one
 /// that matched when it came, and every row that matches and outlives the walks comes: from the
 /// older walk under the ceiling, and from the newer reads above it.
 #[test]
@@ -369,8 +378,16 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
             (40, 160)
         };
         let client: Option<IpAddr> = (random.below(2) == 0).then(|| A.parse().unwrap());
+        let aaaa = random.below(3) == 0;
+        let filter = Filter {
+            client,
+            qtype: Values::new(vec![28]).filter(|_| aaaa),
+            ..Filter::default()
+        };
         let matches = |at: i64, row_client: &str| {
-            (from..=to).contains(&at) && client.is_none_or(|asked| asked.to_string() == row_client)
+            (from..=to).contains(&at)
+                && client.is_none_or(|asked| asked.to_string() == row_client)
+                && (!aaaa || at % 3 == 0)
         };
         let mut alive: BTreeMap<i64, (i64, &str)> = BTreeMap::new();
         let write = |random: &mut Seeded, alive: &mut BTreeMap<i64, (i64, &str)>| {
@@ -387,7 +404,10 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
         }
         let read = |cursor: Cursor, random: &mut Seeded, alive: &BTreeMap<i64, (i64, &str)>| {
             let limit = usize::try_from(random.below(5) + 1).unwrap();
-            let page = log.reader.page(from, to, client, cursor, limit).unwrap();
+            let page = log
+                .reader
+                .filtered(from, to, &filter, cursor, limit)
+                .unwrap();
             for logged in &page.rows {
                 let (at, row_client) = alive[&logged.id];
                 assert_eq!(logged.row.at, at, "seed {seed}");

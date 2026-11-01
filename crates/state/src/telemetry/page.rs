@@ -3,8 +3,9 @@
 
 use std::net::IpAddr;
 
-use rusqlite::params;
+use rusqlite::types::Value;
 
+use super::filter::{Filter, Sql};
 use super::{QueryRow, Reader, read_query_row};
 use crate::error::StoreError;
 
@@ -71,7 +72,24 @@ const COLUMNS: &str = "at, client, name, qtype, rcode, answers, elapsed_us, sour
     block_origin, extended_errors, via, kind, client_group, id";
 
 impl Reader {
-    /// One page of the rows of `from..=to`, for one client or every client, from `cursor`.
+    /// One page of the rows of `from..=to`, for one client or every client, from `cursor`. The
+    /// page of [`Reader::filtered`] with `client` as its one filter.
+    pub fn page(
+        &self,
+        from: i64,
+        to: i64,
+        client: Option<IpAddr>,
+        cursor: Cursor,
+        limit: usize,
+    ) -> Result<Page, StoreError> {
+        let filter = Filter {
+            client,
+            ..Filter::default()
+        };
+        self.filtered(from, to, &filter, cursor, limit)
+    }
+
+    /// One page of the rows of `from..=to` that `filter` matches, from `cursor`.
     ///
     /// Each row comes once across the pages of one walk, while the writer adds rows and prunes
     /// them. The older walk holds `id <= ceiling`, and the newer reads take `id > after`, and no
@@ -84,11 +102,11 @@ impl Reader {
     /// read starts again, as `Newest` for the older walk and from the first row for the newer one.
     /// `limit` reads as 1 to [`MAX_PAGE`], and counts the rows that this build cannot read too. A
     /// position whose row is gone still bounds the walk.
-    pub fn page(
+    pub fn filtered(
         &self,
         from: i64,
         to: i64,
-        client: Option<IpAddr>,
+        filter: &Filter,
         cursor: Cursor,
         limit: usize,
     ) -> Result<Page, StoreError> {
@@ -109,18 +127,19 @@ impl Reader {
             .map_err(|error| failed(&error))?;
         // Where a table is copied by hand, the sequence can be behind its rows.
         let given = given.max(newest);
-        let client = client.map(|address| address.to_string());
+        let range = Range { from, to };
 
         let (mut read, before, after) = match cursor {
             Cursor::After(after) => {
                 let after = if after > given { 0 } else { after };
-                let mut read = self.walk(Walk::Newer { after }, from, to, client, limit)?;
-                let after = if read.len() > limit {
-                    read.truncate(limit);
-                    read.last().map_or(after, |last| last.id)
-                } else {
+                let (mut read, reached) = self.walk(Walk::Newer { after }, range, filter, limit)?;
+                let after = match reached {
+                    Reached::Full => {
+                        read.truncate(limit);
+                        read.last().map_or(after, |last| last.id)
+                    }
                     // Every row past `after` came, so the next read starts at the last id given.
-                    given
+                    Reached::End => given,
                 };
                 (read, None, after)
             }
@@ -133,16 +152,20 @@ impl Reader {
                         ceiling: given,
                     },
                 };
-                let mut read = self.walk(Walk::Older(start), from, to, client, limit)?;
-                let before = (read.len() > limit).then(|| {
-                    read.truncate(limit);
-                    read.last().map_or(start, |last| Position {
-                        at: last.at,
-                        id: last.id,
-                        ceiling: start.ceiling,
-                    })
-                });
-                (read, before, start.ceiling)
+                let (mut read, reached) = self.walk(Walk::Older(start), range, filter, limit)?;
+                let ceiling = start.ceiling;
+                let before = match reached {
+                    Reached::Full => {
+                        read.truncate(limit);
+                        read.last().map(|last| Position {
+                            at: last.at,
+                            id: last.id,
+                            ceiling,
+                        })
+                    }
+                    Reached::End => None,
+                };
+                (read, before, ceiling)
             }
         };
         read.sort_by_key(|entry| std::cmp::Reverse((entry.at, entry.id)));
@@ -170,79 +193,93 @@ impl Reader {
         })
     }
 
-    /// Up to `limit + 1` rows of one direction, so the caller knows whether more are left.
-    ///
-    /// The older walk names its index, so its order is the order of the index and no sort runs:
-    /// `queries_by_time` holds `(at, id)`, and `queries_by_client` holds `(client, at, id)`. Its
-    /// upper end on `at` is one bound parameter, the smaller of `to` and the position. With two,
-    /// SQLite starts the range at `to`, and a deep page reads every row above its position.
-    ///
-    /// The newer read walks the primary key from `after`, and says so: with a range of `at`,
-    /// SQLite takes `queries_by_time` and sorts the rows by `id`, which reads every row of the
-    /// range for a poll that wants the few written since.
+    /// Up to `limit + 1` matching rows of one direction, so the caller knows whether more are
+    /// left.
     fn walk(
         &self,
         walk: Walk,
-        from: i64,
-        to: i64,
-        client: Option<String>,
+        range: Range,
+        filter: &Filter,
         limit: usize,
-    ) -> Result<Vec<Read>, StoreError> {
-        let count = i64::try_from(limit + 1).unwrap_or(i64::MAX);
+    ) -> Result<(Vec<Read>, Reached), StoreError> {
+        let mut found = Vec::new();
+        let between = rows(walk, range, filter);
         let mut statement = self
             .connection
-            .prepare_cached(&statement(walk, client.is_some()))
+            .prepare_cached(&between.text)
             .map_err(|error| failed(&error))?;
-        let found = match walk {
-            Walk::Older(start) => {
-                // Within one millisecond the order goes on by `id`. Below the position's
-                // millisecond, every `id` of `to` comes.
-                let (upper, below) = if start.at <= to {
-                    (start.at, start.id)
-                } else {
-                    (to, i64::MAX)
-                };
-                statement.query_map(
-                    params![from, upper, count, client, below, start.ceiling],
-                    read_row,
-                )
-            }
-            Walk::Newer { after } => {
-                statement.query_map(params![from, to, count, client, after], read_row)
+        let mut matching = statement
+            .query(rusqlite::params_from_iter(&between.values))
+            .map_err(|error| failed(&error))?;
+        while let Some(row) = matching.next().map_err(|error| failed(&error))? {
+            found.push(read_row(row).map_err(|error| failed(&error))?);
+            if found.len() > limit {
+                return Ok((found, Reached::Full));
             }
         }
-        .map_err(|error| failed(&error))?;
-        let mut rows = Vec::new();
-        for row in found {
-            rows.push(row.map_err(|error| failed(&error))?);
-        }
-        Ok(rows)
+        Ok((found, Reached::End))
     }
 }
 
-/// The statement of one walk, from fixed fragments. No text of a request goes into it.
-fn statement(walk: Walk, client: bool) -> String {
-    let client_test = if client { "client = ?4" } else { "?4 IS NULL" };
+/// The matching rows of one walk. Every filter is a fixed fragment with bound values.
+///
+/// The older walk names its index, so its order is the order of the index and no sort runs:
+/// `queries_by_time` holds `(at, id)`, `queries_by_client` `(client, at, id)` and
+/// `queries_by_name` `(name, at, id)`. Its upper end on `at` is one bound parameter, the smaller of
+/// `to` and the position. With two, SQLite starts the range at `to`, and a deep page reads every
+/// row above its position.
+///
+/// The newer walk reads the primary key from `after`, and says so: with a range of `at`, SQLite
+/// takes `queries_by_time` and sorts the rows by `id`, which reads every row of the range for a
+/// poll that wants the few written since.
+fn rows(walk: Walk, range: Range, filter: &Filter) -> Sql {
     match walk {
-        Walk::Older(_) => {
-            let index = if client {
-                "queries_by_client"
-            } else {
-                "queries_by_time"
-            };
-            format!(
-                "SELECT {COLUMNS} FROM queries INDEXED BY {index}
-                 WHERE {client_test} AND at >= ?1 AND at <= ?2
-                   AND (at < ?2 OR id < ?5) AND id <= ?6
-                 ORDER BY at DESC, id DESC LIMIT ?3"
-            )
+        Walk::Older(start) => {
+            let mut sql = Sql::new(&format!(
+                "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE at >= ?",
+                filter.along().index()
+            ));
+            sql.values.push(Value::from(range.from));
+            older_upper(&mut sql, start, range);
+            sql.and("id <= ?", [Value::from(start.ceiling)]);
+            filter.conditions(&mut sql);
+            sql.push(" ORDER BY at DESC, id DESC");
+            sql
         }
-        Walk::Newer { .. } => format!(
-            "SELECT {COLUMNS} FROM queries NOT INDEXED
-             WHERE {client_test} AND at >= ?1 AND at <= ?2 AND id > ?5
-             ORDER BY id LIMIT ?3"
-        ),
+        Walk::Newer { after } => {
+            let mut sql = Sql::new(&format!(
+                "SELECT {COLUMNS} FROM queries NOT INDEXED
+                 WHERE id > ? AND at >= ? AND at <= ?"
+            ));
+            sql.values
+                .extend([after, range.from, range.to].map(Value::from));
+            filter.conditions(&mut sql);
+            sql.push(" ORDER BY id");
+            sql
+        }
     }
+}
+
+/// The upper end of the older walk: strictly below its position, and at `to` at most. Within one
+/// millisecond the order goes on by `id`. Below the position's millisecond, every `id` of `to`
+/// comes.
+fn older_upper(sql: &mut Sql, start: Position, range: Range) {
+    let (upper, below) = if start.at <= range.to {
+        (start.at, start.id)
+    } else {
+        (range.to, i64::MAX)
+    };
+    sql.and(
+        "at <= ? AND (at < ? OR id < ?)",
+        [upper, upper, below].map(Value::from),
+    );
+}
+
+/// The range of `at` that a page asks for.
+#[derive(Debug, Clone, Copy)]
+struct Range {
+    from: i64,
+    to: i64,
 }
 
 /// The direction of a walk, and where it starts.
@@ -250,6 +287,15 @@ fn statement(walk: Walk, client: bool) -> String {
 enum Walk {
     Older(Position),
     Newer { after: i64 },
+}
+
+/// Why a walk stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reached {
+    /// More than `limit` rows matched.
+    Full,
+    /// The walk read every row of its range.
+    End,
 }
 
 /// One row that a walk passed, read or not, with the place that the cursors move past.
