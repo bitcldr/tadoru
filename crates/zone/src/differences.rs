@@ -46,10 +46,6 @@ pub struct Differences {
 
 /// Why [`Differences::with_difference`] gave no list that holds the new difference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "`Zones::with_published` reads it, from task 7a2")
-)]
 pub(crate) enum Unfit {
     /// The difference does not start at the SOA of the list, in its exact form.
     Unchained,
@@ -61,24 +57,17 @@ pub(crate) enum Unfit {
 impl Differences {
     /// The empty list of `zone`, whose digest is `digest`: one pass over its records for the
     /// octets of a whole answer. `None` for a stopped zone, which holds no SOA record.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "`Zones::with_published` calls it, from task 7a2")
-    )]
     pub(crate) fn empty(zone: &Zone, digest: ContentDigest) -> Option<Self> {
-        let soa = zone.soa_record()?;
-        // The SOA twice, and every other record once: the SOA once more than the records hold it.
-        let whole_octets =
-            sum(std::iter::once(soa.wire_len()).chain(zone.holds().map(Record::wire_len)));
-        Some(Self::empty_at(soa.clone(), digest, whole_octets))
+        let whole_octets = whole_octets_of(zone)?;
+        Some(Self::empty_at(
+            zone.soa_record()?.clone(),
+            digest,
+            whole_octets,
+        ))
     }
 
     /// The empty list at `soa`, of a zone whose digest is `digest` and whose whole answer is
     /// `whole_octets`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "`Zones::with_published` calls it, from task 7a2")
-    )]
     pub(crate) fn empty_at(
         soa: Record<'static>,
         digest: ContentDigest,
@@ -97,10 +86,6 @@ impl Differences {
     /// [`Unfit::Bound`], with the octets, so the caller starts an empty list with no pass over the
     /// zone. A difference that does not start at the SOA of the list, in its exact form, is
     /// [`Unfit::Unchained`].
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "`Zones::with_published` calls it, from task 7a2")
-    )]
     pub(crate) fn with_difference(
         &self,
         difference: Difference,
@@ -223,6 +208,17 @@ impl Differences {
     }
 }
 
+/// The octets of the records of a whole answer of `zone`: the SOA twice, and every other record
+/// once, each with every name in full. One pass over the zone, which allocates nothing. `None` for
+/// a stopped zone, which holds no SOA record.
+pub(crate) fn whole_octets_of(zone: &Zone) -> Option<usize> {
+    let soa = zone.soa_record()?;
+    // The SOA once more than the records hold it.
+    Some(sum(
+        std::iter::once(soa.wire_len()).chain(zone.holds().map(Record::wire_len))
+    ))
+}
+
 /// The step of `one`, from its older serial to its newer one round the circle.
 fn step(one: &Difference) -> u64 {
     u64::from(one.newer_serial().wrapping_sub(one.older_serial()))
@@ -247,12 +243,13 @@ impl Lists {
     }
 
     /// Put `list` beside the zone `id`, in place of the one there.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "`Zones::with_published` calls it, from task 7a2")
-    )]
     pub(crate) fn set(&mut self, id: ZoneId, list: Arc<Differences>) {
         self.by_zone.insert(id, list);
+    }
+
+    /// Take the list beside the zone `id` away.
+    pub(crate) fn remove(&mut self, id: &ZoneId) {
+        self.by_zone.remove(id);
     }
 
     /// These lists without the list of each zone that `dropped` names.

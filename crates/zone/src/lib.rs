@@ -49,6 +49,7 @@ pub mod journal;
 mod learned_stub;
 mod master;
 mod policy;
+mod publish;
 mod refreshed;
 mod replay;
 mod serial;
@@ -81,6 +82,7 @@ pub use learned_stub::{
 pub use master::crlf_escapes_for_fuzzing;
 pub use master::{Files, Line, LineError, Problem, made_by_a_signer, read_line, read_owner};
 pub use policy::{Aging, AgingNow, NamePattern, UpdatePolicy, UpdateRule, UpdateTypes};
+pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
 pub use refreshed::Refreshed;
 pub use replay::ReplayError;
 pub use serial::{SerialScheme, is_ahead};
