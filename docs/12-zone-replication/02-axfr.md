@@ -162,6 +162,16 @@ This feature builds the serving half in full, and the reader of the consuming ha
 This feature lands working. Its last code task opens transfers to an operator, and its own BIND test
 and fuzz campaign run in this file.
 
+Until that task, the listeners of the binary refuse every transfer (decided on 2026-11-01). The
+binary does not open the serial witness yet (task 7 of `01-serial-witness.md`, which waits for tasks
+11g, 13, 15 and 17), and ADR-191 puts the witness before any transfer. So `server::tcp::serve_bound`
+and DNS over TLS serve each connection with `Transfers::Refused`: every query goes through
+`DnsService::handle`, which refuses a transfer at its check of the transport, with REFUSED and
+Extended DNS Error 18. A rule of `zone.toml` or of `[zones]` is read and checked, and opens nothing.
+The task that opens transfers in the binary turns the gate to `Transfers::Streamed`, with the
+witness wiring, the manual pages and the transfer half of the witness test in the same commit. The
+tests of the stream build their connections with `Transfers::Streamed`.
+
 The reader is pure, and it is the check that every test of the serving half reads its stream with.
 Its production caller, the secondary, comes with `09-secondary-zone-types.md`. With the reader there
 alone, the serving half needs a second, private checker in its tests. The parser of untrusted input
@@ -720,7 +730,8 @@ better answer for both kinds. "RFC conformance" marks the reading of RFC 5936 se
 takes.
 
 DNS over TLS runs the same loop. The pipeline refuses a transfer there, so the loop never
-meets one until `06-xfr-over-tls-quic.md` opens it.
+meets one until `06-xfr-over-tls-quic.md` opens it. Its connections take `Transfers::Refused` as
+plain TCP does until transfers open, so one gate holds both.
 
 ### Limits and timeouts (decided on 2026-10-28)
 
@@ -1365,18 +1376,32 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         `WRITE_TIMEOUT`, and its places come back, while the reader waits for a length, waits for
         a slot, holds part of a body, or read the end of the file before the transfer counted
         itself. Each beside a control that finishes.
-- [ ] `tadoru`: `Settings::zone_transfer` from the checked configuration, which opens transfers.
-      - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
-        `manual/query-log.md` and `manual/rfcs.md`.
+- [x] `server`: the listeners of the binary refuse every transfer until the binary opens the serial
+      witness. Added on 2026-11-01, after the plan pass of Codex on the `tadoru` task (AO-001,
+      AO-002): the stream on TCP already reached the rules of `zone.toml`.
+      - `Transfers::Refused` on the connections of `serve_bound` and of DNS over TLS.
+      - Tests: the listener of `serve_bound` refuses an AXFR that the rules allow, with REFUSED and
+        code 18, and the same service on a connection of the stream gives the zone. A built server
+        with a rule in `zone.toml` and one in `[zones]` refuses an AXFR from 127.0.0.1 with code 18
+        and no record, and answers an SOA query on the same connection.
+- [ ] `tadoru`: `Settings::zone_transfer` from the checked configuration, behind the refusal of the
+      listeners.
       - Required test (review AZ-005), the one that closes it: a built server loads the
         configuration of the config test, a `[zones]` rule that allows A, a zone with no rules, a
         zone whose rules allow B alone, and a zone with `allow = []`. All six decisions of A and B
         run through `Policy::may_transfer`, and each matches the table of the config test.
-      - The words "answers no transfer yet" go from `raw.rs`, the default `server.toml` and
-        `manual/configuration.md`.
+- [ ] `tadoru` and `server`: open zone transfers in the binary (needs task 7 of
+      `01-serial-witness.md`, which waits for tasks 11g, 13, 15 and 17). It lands with the
+      witness wiring of the binary, in one commit with every page below (AO-001, AO-002).
+      - The listeners take `Transfers::Streamed`.
+      - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
+        `manual/query-log.md`, `manual/rfcs.md`, `manual/blocking.md` and the line of `README.md`
+        that says zone transfers are not built.
+      - The words "answers no transfer yet" go from `raw.rs`, the default `server.toml`,
+        `manual/configuration.md` and the generated `manual/api.md`.
       - RFC 5936 and RFC 1995 become `partial` in the RFC index, with this file as their owner.
       - Tests: a built server answers `dig axfr` from an allowed address, and refuses another. The
-        manual tests pass.
+        manual tests pass, with a test that refuses the old words of a refusal of every transfer.
       - The transfer half of the witness test of ADR-095 Decision 12: a restored zone transfers with
         its moved serial. A zone that the witness stops, at the bound and fenced after a restore
         onto an empty state root, answers a transfer with SERVFAIL.

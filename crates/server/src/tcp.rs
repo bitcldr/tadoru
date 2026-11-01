@@ -151,14 +151,32 @@ pub(crate) struct Profile<C> {
     /// A connection whose writer failed is dropped instead. Its peer stopped reading, so a close
     /// that writes would wait on it too.
     pub(crate) close: C,
+    /// Whether a zone transfer that the pipeline admits streams on this connection.
+    pub(crate) transfers: Transfers,
+}
+
+/// Whether the queries of a connection reach the stream entry of the pipeline, which can answer
+/// with a zone transfer (`12-zone-replication/02-axfr.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Transfers {
+    /// Every query goes through `DnsService::handle`, which refuses each transfer at its check of
+    /// the transport: REFUSED, with Extended DNS Error 18 where the query carries an OPT record.
+    /// The listeners that [`serve_bound`] and DNS over TLS run take this, until the binary opens
+    /// the serial witness, so no rule of a file opens a transfer before the witness holds its
+    /// serials (ADR-191).
+    Refused,
+    /// Every query goes through `DnsService::handle_stream`, and a transfer streams.
+    Streamed,
 }
 
 /// The profile of plain TCP: an idle timeout of 10 seconds, and a close that shuts the write side.
+/// It streams the transfers that the pipeline admits. [`serve_bound`] refuses them instead.
 fn plain<S>() -> Profile<fn(S) -> ShutDown<S>> {
     Profile {
         transport: Transport::Tcp,
         idle_timeout: IDLE_TIMEOUT,
         close: ShutDown,
+        transfers: Transfers::Streamed,
     }
 }
 
@@ -471,13 +489,18 @@ pub async fn serve_bound(
                         relayed
                     }
                 };
+                // Every transfer is refused here until the binary opens the serial witness.
+                let profile = Profile {
+                    transfers: Transfers::Refused,
+                    ..plain()
+                };
                 serve_admitted(
                     stream,
                     admission,
                     (client, arrived_on),
                     service,
                     max_udp_payload,
-                    plain(),
+                    profile,
                     relayed,
                 )
                 .await;
@@ -692,6 +715,7 @@ async fn serve_connection<S, C, F>(
         transport,
         idle_timeout,
         close,
+        transfers,
     } = profile;
     let (mut reader, writer) = tokio::io::split(stream);
     // Each answer says whether it is the last this connection sends. A refusal for a client over
@@ -881,10 +905,21 @@ async fn serve_connection<S, C, F>(
             }
 
             let mut answer = Vec::new();
-            let outcome = service
-                .handle_stream(&query, context, &mut answer)
-                .instrument(trace_span!("query", %client, transport = transport.label()))
-                .await;
+            let span = trace_span!("query", %client, transport = transport.label());
+            let outcome = match transfers {
+                Transfers::Streamed => {
+                    service
+                        .handle_stream(&query, context, &mut answer)
+                        .instrument(span)
+                        .await
+                }
+                Transfers::Refused => Streamed::Once(
+                    service
+                        .handle(&query, context, &mut answer)
+                        .instrument(span)
+                        .await,
+                ),
+            };
             let outcome = match outcome {
                 Streamed::Once(outcome) => outcome,
                 // A zone transfer streams in this task, its first message in the slot of its
@@ -1863,6 +1898,7 @@ mod tests {
             transport,
             idle_timeout,
             close: |stream: DuplexStream| async move { drop(stream) },
+            transfers: Transfers::Streamed,
         };
         let task = tokio::spawn(serve_connection(
             server,
@@ -2305,6 +2341,7 @@ mod tests {
                 let _ = released.await;
                 drop(stream);
             },
+            transfers: Transfers::Streamed,
         };
 
         let (client, server) = tokio::io::duplex(64 * 1024);
@@ -2353,6 +2390,7 @@ mod tests {
             close: move |_stream: DuplexStream| async move {
                 ran.store(true, std::sync::atomic::Ordering::SeqCst);
             },
+            transfers: Transfers::Streamed,
         };
         let task = tokio::spawn(serve_connection(
             server,

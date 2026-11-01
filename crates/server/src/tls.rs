@@ -551,6 +551,9 @@ pub(crate) async fn serve_handshaken<S>(
             transport: Transport::Tls,
             idle_timeout: IDLE_TIMEOUT,
             close: close_in_order::<S>,
+            // The pipeline refuses a transfer over TLS at either entry. The gate of plain TCP
+            // holds here too, so `06-xfr-over-tls-quic.md` opens both in one place.
+            transfers: crate::tcp::Transfers::Refused,
         },
         relayed,
     )
