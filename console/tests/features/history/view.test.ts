@@ -243,7 +243,7 @@ test("with restorable, canRollBack keeps the role and the tag of the running row
 })
 
 test("with restorable, a row of an older page offers a rollback", () => {
-  // The first page and an older page, as afterOlder joins them.
+  // The first page and an older page, as pagesLoaded joins them.
   const rows = marked([...activated(260, 61), ...activated(60, 40).map((row) => ({ ...row, running: false }))], [41])
   const older = rows.find((row) => row.revision === 41)
   assert.ok(older)

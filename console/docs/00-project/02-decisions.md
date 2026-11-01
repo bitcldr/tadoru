@@ -828,7 +828,7 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
     release that ships them, so `server-requests.md` keeps row C5 until then.
   - Phase 07 gets no "Test this change" button.
 
-## ADR-037: The account history reads in pages (extends ADR-034)
+## ADR-037: The account history reads in pages (extends ADR-034; the hook `useOlderPages` superseded by ADR-046, and the path of its rules by ADR-048)
 
 - **Context:** `GET /api/accounts/history` gave only the newest 200 changes, so an older change
   could not be reached (E14). The server now gives the history in pages. Each row has `seq`, a

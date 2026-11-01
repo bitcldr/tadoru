@@ -403,12 +403,11 @@ script.
   URL or in the console.
 - `tests/lib/api/accounts.test.ts`: `readAccountHistory` sends `before` and `limit` in the query
   string, and a 400 of a bad page gives the problem of the server.
-- `tests/features/accounts/paging.test.ts`: the first page asks for 200. `olderChangesPage` asks below
-  the smallest `seq`. `pagesHistory` is true only for rows with `seq`, and rows with no `seq` get
-  no "Load older changes". A row loaded already does not come twice, by its `seq`.
+- `tests/features/accounts/paging.test.ts`: the first page asks for 200, and `pagesHistory` is
+  true only for rows with `seq`. `tests/features/accounts/reads.test.ts` reads the pages below the
+  smallest `seq` until the end, and rows with no `seq` get no "Load older changes".
 - `tests/lib/older-pages.test.ts` holds the shared rules: an empty page or a page with no new row
-  ends the list, a failed page keeps the rows and its problem, and a new first page leaves the
-  older pages.
+  ends the list, each row comes once, and a failed page keeps the rows and its problem.
 - `tests/features/accounts/view.test.ts`: `historyRows` keeps the order of the server, also when a
   newer change has an older time.
 - `tests/features/accounts/tabs.test.ts`: `ACCOUNT_TABS` holds "Password" then "Tokens", each label

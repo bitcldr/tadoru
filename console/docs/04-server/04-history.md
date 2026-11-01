@@ -377,11 +377,9 @@ The design stays small, so a change after the review is cheap.
   guess: `canRollBack` of each role, the running row, a `failed` row and a running row with no
   `tag`. The 10th `activated` row below the running one gives true, and the 11th gives false.
   Each time inside `withZone("America/New_York", ...)`.
-- `tests/features/history/paging.test.ts`: the first page asks for 200. A short page leaves the list
-  open, and an empty page or a page with no new row ends it. `olderPage` asks below the smallest
-  revision. An older page goes under the rows loaded, with no row twice. A server that marks no
-  row `running` gets no "Load older revisions". A failed page keeps the rows and its problem. A
-  new first page leaves the older pages.
+- `tests/features/history/paging.test.ts`: the first page asks for 200. The rules of the older
+  pages are in `tests/lib/older-pages.test.ts` (`pageBelow`, `pagesLoaded`), and their reads in
+  `tests/features/history/reads.test.ts`.
 - `tests/features/history/changes.test.ts`: the word of each change, with and without settings, and
   the word of the server for an unknown change. An empty list of a changed file says only
   comments or layout. A count alone says the count. The short form shows 3 files and 5 settings,

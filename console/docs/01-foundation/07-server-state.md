@@ -586,7 +586,7 @@ gives the new path of each file.
       `pagesLoaded` of `lib/older-pages.ts`, and the rollback as a mutation. (about 500)
 - [x] Move the reads of the accounts: the accounts, their history as an infinite query that
       restarts, and the tokens of the Accounts page and of Your account. (about 290)
-- [ ] Remove `useOlderPages` and the older rules of `lib/older-pages.ts`,
+- [x] Remove `useOlderPages` and the older rules of `lib/older-pages.ts`,
       `features/history/paging.ts` and `features/accounts/paging.ts`, with their tests. (about 250)
 - [ ] Move the changes of the accounts onto mutations: add, change, remove, the passwords, and
       the tokens, the add of a token with `gcTime: 0`. (about 300)
