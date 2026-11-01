@@ -247,12 +247,11 @@ remake replaced, and every zone after a restore.
 
 Phase 12 closes case B with the serial witness of
 [The Serial Witness](../12-zone-replication/01-serial-witness.md), where the process holds it
-(ADR-194 Decision 7, ADR-304), once its task 11 makes every writer of a journal write the row. The
-rollback then counts from the row of the apex that it puts back, and from every zone that serves
+(ADR-194 Decision 7, ADR-304), since its task 11 makes every writer of a journal write the row.
+The rollback counts from the row of the apex that it puts back, and from every zone that serves
 that apex now, whatever its id. A zone deleted since, a zone whose apex changed, and a journal that
-a cut or a remake replaced all count from that row. Until task 11, an update of a zone deleted
-since, of any id, served a serial that no row holds, and the rollback does not count it. The zones
-of a restore are task 17 of that file. Where no serial is ahead of every served serial, or the
+a cut or a remake replaced all count from that row, and so does an update of a zone deleted since,
+of any id. The zones of a restore are task 17 of that file. Where no serial is ahead of every served serial, or the
 text cannot take the serial, the zone stops until a restart in place of the warning. A command of
 the command line with the server stopped holds no witness, and keeps the rule above. The next
 start judges each zone against the row.
@@ -405,11 +404,11 @@ The RFC index lists these rows as `partial`, and this section is their owner for
       whose text does not fit, stays with a warning.
 - [ ] Case B: the serial of a zone that a rollback brings back after the running revision deleted
       it, of a zone whose apex changed under its id or whose journal a cut or a remake replaced, and
-      of every zone after a restore, ahead of the highest serial that it served (needs task 11 of
+      of every zone after a restore, ahead of the highest serial that it served (needs task 17 of
       [The Serial Witness](../12-zone-replication/01-serial-witness.md)). Task 10 there counts
-      from the row of the apex and from what serves it now (ADR-304). An update of a zone deleted
-      since, of any id, served a serial that no row holds until the journal writers write the row
-      (task 11). The restore is its task 17.
+      from the row of the apex and from what serves it now (ADR-304), and task 11 writes the serial
+      of each update into the row, so every case but the restore is built. The restore is its task
+      17.
 - [x] The text of a new zone from the defaults, the SOA and the NS set, with its refusals: no name
       server, and a `name_server` inside the new zone without its address in the request. BIND
       refuses to load a primary zone whose in-zone server has no address.
