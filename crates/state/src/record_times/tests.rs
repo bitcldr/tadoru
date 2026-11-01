@@ -88,6 +88,17 @@ fn the_schema_refuses_each_value_that_the_read_refuses() {
     }
 }
 
+/// What the test leaves under each name of `DAMAGED_FILE`.
+fn damaged(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(DAMAGED_FILE))
+        .collect();
+    names.sort();
+    names
+}
+
 /// Rows and points read back as written, by a delta, a whole write, a move of points and a
 /// delete. Breaks: drop the delete of `deleted`, or the cascade of the rows of a zone.
 #[test]
@@ -142,9 +153,10 @@ fn a_write_out_of_range_is_refused() {
     assert_eq!(Timed::new(1, false, MAX_TIME + 1), None);
 }
 
-/// Each value that the checks refuse makes the whole store damaged, and no row comes from it. The
-/// values go in with the checks of the schema off, as a damaged page holds them. Breaks: drop any
-/// one check of `point_of`, `row_of` or `read_whole`.
+/// Each value that the checks refuse makes the whole store damaged: it moves aside, the start
+/// gives no row, and the new store reads. A second damage takes the second name. The values go in
+/// with the checks of the schema off, as a damaged page holds them. Breaks: drop any one check of
+/// `point_of`, `row_of` or `read_whole`.
 #[test]
 fn a_value_that_fails_a_check_damages_the_whole_store() {
     let cases = [
@@ -166,17 +178,33 @@ fn a_value_that_fails_a_check_damages_the_whole_store() {
         let root = tempfile::tempdir().unwrap();
         written(root.path());
         unchecked(root.path(), case);
-        let refused = RecordTimes::open_at_start(root.path()).unwrap_err();
+        let again = start(root.path());
         assert!(
-            refused
-                .to_string()
-                .starts_with("the store of the times of records is damaged"),
-            "case {n}: {case}: {refused}"
+            matches!(&again.found, TimesFound::Damaged { moved, .. } if !moved.is_empty()),
+            "case {n}: {case}: {:?}",
+            again.found
+        );
+        assert!(again.zones.is_empty(), "case {n}: {case}");
+        assert!(again.store.read_all().unwrap().is_empty(), "case {n}");
+        drop(again);
+        written(root.path());
+        unchecked(root.path(), case);
+        assert!(matches!(
+            start(root.path()).found,
+            TimesFound::Damaged { .. }
+        ));
+        assert_eq!(
+            damaged(root.path()).first().map(String::as_str),
+            Some(DAMAGED_FILE)
+        );
+        assert!(
+            damaged(root.path()).contains(&format!("{DAMAGED_FILE}.2")),
+            "case {n}"
         );
     }
 }
 
-/// A file that is no database, and a store whose pages fail the quick check, give no row.
+/// A file that is no database, and a store whose pages fail the quick check, are damage.
 #[test]
 fn a_file_that_does_not_read_is_damage() {
     let root = tempfile::tempdir().unwrap();
@@ -185,12 +213,10 @@ fn a_file_that_does_not_read_is_damage() {
         b"no database at all, not even close",
     )
     .unwrap();
-    let refused = RecordTimes::open_at_start(root.path()).unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .starts_with("the store of the times of records is damaged")
-    );
+    assert!(matches!(
+        start(root.path()).found,
+        TimesFound::Damaged { .. }
+    ));
 
     let root = tempfile::tempdir().unwrap();
     let rows: Vec<([u8; 32], Timed)> = (0..2000u32)
@@ -210,16 +236,103 @@ fn a_file_that_does_not_read_is_damage() {
     assert!(bytes.len() > 4096 * 4);
     bytes[4096 * 2..4096 * 3].fill(0x5a);
     std::fs::write(&path, bytes).unwrap();
-    let refused = RecordTimes::open_at_start(root.path()).unwrap_err();
+    let again = start(root.path());
     assert!(
-        refused
-            .to_string()
-            .starts_with("the store of the times of records is damaged")
+        matches!(again.found, TimesFound::Damaged { .. }),
+        "{:?}",
+        again.found
     );
+    assert!(again.zones.is_empty());
 }
 
-/// A store that does not read for a cause outside the file, here its permissions, is a failure of
-/// the read and not damage, and it keeps its bytes. Breaks: read every error of the open as damage.
+/// A crash after each step of the move aside and of the remake: the next start opens no damaged
+/// file as the store, no new store beside an old `-wal`, gives no time, and leaves every old file
+/// under a name of `DAMAGED_FILE`. Breaks: move the `-wal` before the file, or open a store at a
+/// start that finds a `-wal` with no file.
+#[test]
+fn a_crash_at_each_step_of_the_move_gives_no_time() {
+    for step in [Step::File, Step::Wal, Step::Shm, Step::Journal, Step::Built] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(FILE);
+        let [wal, shm, journal] = sides(&path);
+        std::fs::write(&path, b"damaged").unwrap();
+        let sides = (wal.clone(), shm.clone(), journal.clone());
+        BEFORE_MOVE.with(|before| {
+            *before.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(&sides.0, b"an old log").unwrap();
+                std::fs::write(&sides.1, b"an old index").unwrap();
+                std::fs::write(&sides.2, b"an old journal").unwrap();
+            }));
+        });
+        STOP_AFTER.with(|stop| stop.set(Some(step)));
+        assert!(RecordTimes::open_at_start(root.path()).is_err(), "{step:?}");
+        let again = start(root.path());
+        assert!(again.zones.is_empty(), "{step:?}");
+        assert_ne!(again.found, TimesFound::Read, "{step:?}");
+        assert!(!stands(&root.path().join(NEW_FILE)), "{step:?}");
+        let kept: Vec<Vec<u8>> = damaged(root.path())
+            .iter()
+            .map(|name| std::fs::read(root.path().join(name)).unwrap())
+            .collect();
+        for old in [
+            &b"damaged"[..],
+            b"an old log",
+            b"an old index",
+            b"an old journal",
+        ] {
+            assert!(kept.iter().any(|kept| kept == old), "{step:?}");
+        }
+        assert_ne!(std::fs::read(&path).unwrap(), b"damaged");
+        assert!(!std::fs::read(&wal).is_ok_and(|log| log == b"an old log"));
+        assert!(!stands(&journal), "{step:?}");
+        again
+            .store
+            .write("a", TimesWrite::Whole { rows: &[] }, &point(1))
+            .unwrap();
+    }
+}
+
+/// A `-wal` that holds rows of another store, left with no store, as a restore that a crash cut
+/// between its deletes leaves: the start moves it aside before it opens a new store, so none of
+/// its rows comes back. Breaks: make the new store with the `-wal` in place.
+#[test]
+fn a_log_with_no_store_is_moved_aside_before_the_new_store_opens() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE);
+    let [wal, ..] = sides(&path);
+    let store = start(root.path()).store;
+    let rows = [([7; 32], timed(5, false, 5))];
+    store
+        .write("a", TimesWrite::Whole { rows: &rows }, &point(1))
+        .unwrap();
+    let log = std::fs::read(&wal).unwrap();
+    assert!(!log.is_empty());
+    drop(store);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&wal, &log).unwrap();
+    let again = start(root.path());
+    assert!(matches!(&again.found, TimesFound::Orphans { moved } if moved.len() == 1));
+    assert!(again.zones.is_empty());
+    assert!(again.store.read_all().unwrap().is_empty());
+}
+
+/// A `-journal` with no store, as a switch of the journal mode that a crash cut short leaves, is
+/// moved aside before the new store opens, so SQLite replays none of it there. Breaks: leave
+/// `-journal` out of `sides`.
+#[test]
+fn a_journal_with_no_store_is_moved_aside() {
+    let root = tempfile::tempdir().unwrap();
+    let [.., journal] = sides(&root.path().join(FILE));
+    std::fs::write(&journal, b"a hot journal of another store").unwrap();
+    let again = start(root.path());
+    assert!(matches!(&again.found, TimesFound::Orphans { moved } if moved.len() == 1));
+    assert!(!stands(&journal));
+    assert!(again.zones.is_empty());
+}
+
+/// A store that does not read for a cause outside the file, here its permissions, stays where it
+/// is with its bytes, and the start answers an error and moves nothing. Breaks: read every error
+/// of the open as damage.
 #[test]
 fn a_store_that_cannot_be_opened_stays_in_place() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -230,13 +343,9 @@ fn a_store_that_cannot_be_opened_stays_in_place() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     let refused = RecordTimes::open_at_start(root.path());
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let refused = refused.unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .starts_with("reading the store of the times of records")
-    );
+    assert!(refused.is_err());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(damaged(root.path()).is_empty());
     assert_eq!(start(root.path()).found, TimesFound::Read);
 }
 
@@ -332,9 +441,7 @@ fn a_start_over_damaged_bytes_never_panics() {
             bytes[at] ^= u8::try_from(seed >> 56).unwrap() | 1;
         }
         std::fs::write(&path, bytes).unwrap();
-        let Ok(again) = RecordTimes::open_at_start(root.path()) else {
-            continue;
-        };
+        let again = start(root.path());
         // A store that reads gives what the checks let through: at most the two zones and three
         // rows written, each a value of its range. A flip inside a value that keeps every rule can
         // change it, as in every SQLite store of this server. Any other start gives no row.
