@@ -13,6 +13,46 @@ use crate::live::Live;
 
 const NOW: i64 = 1_791_374_400;
 
+/// The message of the line of a stop at the bound (task 12a).
+const BOUND_LINE: &str =
+    "a zone serves nothing: its serial reaches half the serial space past its first serial";
+
+/// The lines of `logs` that hold the line of a stop at the bound, with the colours of the
+/// terminal taken out, so a test reads its fields as `name=value`.
+fn bound_lines(logs: &str) -> Vec<String> {
+    logs.lines()
+        .map(|line| {
+            let mut plain = String::new();
+            let mut chars = line.chars();
+            while let Some(char) = chars.next() {
+                match char {
+                    '\u{1b}' => {
+                        for end in chars.by_ref() {
+                            if end == 'm' {
+                                break;
+                            }
+                        }
+                    }
+                    other => plain.push(other),
+                }
+            }
+            plain
+        })
+        .filter(|line| line.contains(BOUND_LINE))
+        .collect()
+}
+
+/// Assert that `line` holds each of `fields`, as `name=value` and whole.
+fn holds_fields(line: &str, fields: &[&str]) {
+    for field in fields {
+        let held = match field.contains(' ') {
+            true => line.contains(&format!(" {field}")),
+            false => line.split(' ').any(|word| word == *field),
+        };
+        assert!(held, "{field} in {line}");
+    }
+}
+
 /// The state root of `dir`.
 fn state_root(dir: &tempfile::TempDir) -> std::path::PathBuf {
     dir.path().join("state")

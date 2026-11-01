@@ -2233,13 +2233,28 @@ sees. Its line says so with "(ADR-194)".
         behind its row answers SERVFAIL for its SOA, and serves after `thaw --serial-bump`. A remade
         journal whose old journal did not read stops with `freeze-uncertain`, and a cut does not
         lift it.
-- [ ] 12a. `config`: the log line of a stop at the bound. A journal writer that stops its zone
+- [x] 12a. `config`: the log line of a stop at the bound. A journal writer that stops its zone
       with `witness-bound`, and a `SerialMove` that stops it so, log only the line that every stop
       logs. They log the line of "What an operator sees", "a zone serves nothing: its serial
       reaches half the serial space past its first serial", with its fields: the zone, the apex,
       the first serial, the serial and the way out. Test: each of the two gives the line with its
       fields. The review of task 11 found it. The line of the start gate and of a rollback at the
       bound take the same fields (D10).
+      - What it built. `BoundLine` (`witness/gate.rs`) logs the line with the fields `zone`,
+        `apex`, `first`, `serial` and `way_out`, beside the line "the zone is stopped" that every
+        stop logs. The serial is the candidate where it lies at or past 2^31 from the first serial,
+        and else the serial of the row, which lies at the end of the history, so no move past it has
+        room: a writer with no next serial, and a rollback that puts back a serial behind such a
+        row. The start gate, a rollback or a restore (`hold_generation_gate`), a journal writer
+        (`spend`) and a `SerialMove` whose judgment under the lock stops at the bound log it. The
+        stops of the start gate and of a generation that are not at the bound log "a zone serves
+        nothing: its serial cannot move past the serial it served". Tests: a writer at the end of
+        its history, a candidate past the bound at a start, and a rollback past the bound each give
+        the line with its fields, and each control gives none. No test reaches the bound in a
+        `SerialMove`: the move judges the candidate that the gate judged against the same row, and
+        no writer of this build moves the row or the candidate of a zone that waits stopped. A
+        generation that changes it judges the zone itself. So the arm logs the line, and no test
+        holds it.
 - [ ] 12b. `config` and `tadoru`: the moves at the end of the start and at each tick of the
       checkpoints. They do nothing until the call of the binary opens the witness (D6).
       - The binary runs `run_serial_moves` right after the publish of the start, at the step
