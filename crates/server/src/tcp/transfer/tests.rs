@@ -1307,6 +1307,177 @@ async fn a_cut_keeps_the_reason_of_its_first_cancel() {
     assert_eq!(log.cuts(), ["time-limit", "drain"]);
 }
 
+/// Where the reader of a connection waits when a revision withdraws the trust in its relay.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Waits {
+    /// For the length of the next query.
+    Length,
+    /// For a slot of the channel, which answers to a client that reads nothing fill.
+    Slot,
+    /// For the rest of a body, of which half arrived.
+    Body,
+    /// For nothing: the client closed its half right after its query, before the transfer
+    /// counted itself.
+    HalfClose,
+}
+
+/// A revision that withdraws the trust in the load balancer of a connection ends its transfer
+/// within the write timeout, with one SERVFAIL, wherever its reader waits, and gives its place
+/// back. Each case has a control with no revision, whose transfer reads back whole (review
+/// AS-001).
+#[test]
+fn a_withdrawn_relay_ends_the_transfer_whatever_the_reader_waits_on() {
+    use tokio::io::AsyncWriteExt;
+    let mut cuts = 0;
+    let tally = tallied(true, async {
+        let log = crate::testing::logged();
+        let mut client_number = 0;
+        for waits in [Waits::Length, Waits::Slot, Waits::Body, Waits::HalfClose] {
+            for withdraw in [true, false] {
+                // Each case has a client of its own, inside the starts of one address.
+                client_number += 1;
+                let claimed: std::net::IpAddr =
+                    format!("203.0.113.{client_number}").parse().unwrap();
+                let service = open(&texts(300), &["203.0.113.0/24"]);
+                let mut settings = service.settings();
+                settings.proxy_protocol_from = vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()];
+                service.reload(2, settings);
+                let (client, server) = tokio::io::duplex(1024);
+                let task = tokio::spawn(serve_connection(
+                    server,
+                    crate::testing::peer(PEER),
+                    "192.0.2.53:53".parse::<SocketAddr>().unwrap(),
+                    service.clone(),
+                    1232,
+                    plain(),
+                    Relayed {
+                        proxy_header: true,
+                        client_address: Some(claimed),
+                    },
+                ));
+                let (mut reading, writing) = tokio::io::split(client);
+                let mut writing = Some(writing);
+                write_message(writing.as_mut().unwrap(), &asked(0x1601, RecordType::AXFR))
+                    .await
+                    .unwrap();
+                let mut read: Vec<Vec<u8>> = Vec::new();
+                let rest = crate::tcp::frame(&asked(0x1602, RecordType::A)).unwrap();
+                let mut asking = None;
+                match waits {
+                    Waits::Length => {}
+                    // Answers to 120 queries fill the channel of 100 while the client reads
+                    // nothing, so the reader waits for a slot. The queries go from a task of
+                    // their own, because the stream fills both ways. Once a slot frees, the
+                    // query that waited for it meets the trust check of `handle` too, so this
+                    // case holds the bound of the cut more than the watcher.
+                    Waits::Slot => {
+                        // The transfer queues its 8 first, so they wait ahead of the answers.
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        let mut writing = writing.take().unwrap();
+                        asking = Some(tokio::spawn(async move {
+                            for id in 0..120 {
+                                if write_message(&mut writing, &asked(0x1700 + id, RecordType::A))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            writing
+                        }));
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Waits::Body => {
+                        read.push(read_message(&mut reading).await.unwrap());
+                        let writing = writing.as_mut().unwrap();
+                        writing.write_all(&rest[..10]).await.unwrap();
+                    }
+                    Waits::HalfClose => writing.as_mut().unwrap().shutdown().await.unwrap(),
+                }
+                if waits != Waits::Slot && read.is_empty() {
+                    read.push(read_message(&mut reading).await.unwrap());
+                }
+                let revised = Instant::now();
+                if withdraw {
+                    let mut settings = service.settings();
+                    settings.proxy_protocol_from = Vec::new();
+                    service.reload(3, settings);
+                }
+                if waits == Waits::Slot {
+                    // The client reads nothing for 3 seconds, so the reader keeps waiting.
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                }
+                let mut ended_at = revised;
+                loop {
+                    if waits != Waits::Slot {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    if waits == Waits::Body && !withdraw && read.len() == 3 {
+                        let writing = writing.as_mut().unwrap();
+                        writing.write_all(&rest[10..]).await.unwrap();
+                    }
+                    let Ok(message) = read_message(&mut reading).await else {
+                        break;
+                    };
+                    read.push(message);
+                    ended_at = Instant::now();
+                    if read_back(0x1601, &read) != Err(TransferError::Unfinished) {
+                        break;
+                    }
+                }
+                let ended = read_back(0x1601, &read);
+                if withdraw {
+                    assert_eq!(
+                        ended,
+                        Err(TransferError::Rcode(Rcode::SERVFAIL)),
+                        "{waits:?}"
+                    );
+                    assert!(
+                        ended_at - revised <= WRITE_TIMEOUT,
+                        "{waits:?}: ended {:?} after the revision",
+                        ended_at - revised
+                    );
+                    if waits == Waits::Slot {
+                        // Cut while the client read nothing: what it then reads of the transfer
+                        // is at most the message in its write, before the terminator.
+                        let sent = read
+                            .iter()
+                            .filter(|message| id_of(message) == 0x1601)
+                            .count();
+                        assert!(
+                            sent <= 3,
+                            "{sent} messages of the transfer, the terminator included"
+                        );
+                    }
+                    cuts += 1;
+                } else {
+                    assert_eq!(whole(ended), Ok(records_of(300)), "{waits:?}");
+                }
+                if let Some(asking) = asking {
+                    asking.abort();
+                    let _ = asking.await;
+                }
+                drop((reading, writing));
+                tokio::time::timeout(Duration::from_secs(60), task)
+                    .await
+                    .expect("the connection ended")
+                    .unwrap();
+            }
+        }
+        assert_eq!(log.cuts(), ["drain"; 4]);
+        assert_eq!(log.sent(), 4);
+    });
+    assert_eq!(cuts, 4);
+    assert_eq!(
+        tally.of(pipeline::telemetry::TRANSFERS, "outcome", "cut"),
+        4
+    );
+    assert_eq!(
+        tally.unlabelled_gauge(pipeline::telemetry::TRANSFERS_IN_FLIGHT),
+        0.0
+    );
+}
+
 /// A gate that drains during a half-close keeps the bound of the half-close where that comes
 /// first, so a query admitted with a later deadline does not extend it. The control, a drain
 /// with no half-close, keeps the bound of its gate.

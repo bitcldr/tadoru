@@ -63,6 +63,11 @@ const MAX_IN_FLIGHT: usize = 100;
 /// [`WRITE_TIMEOUT`].
 const HALF_CLOSED: Duration = Duration::from_secs(600);
 
+/// How often a connection checks the trust in its relay while a zone transfer streams on it
+/// (`12-zone-replication/02-axfr.md`). A transfer runs for minutes with no query to carry that
+/// check, so a revision that withdraws the trust ends it within this time.
+const TRUST_CHECK: Duration = Duration::from_secs(1);
+
 mod transfer;
 
 /// One message for the writer of a connection.
@@ -735,6 +740,16 @@ async fn serve_connection<S, C, F>(
         std::sync::Arc::clone(&counted),
     ));
 
+    // The trust in the relay while a zone transfer streams, checked apart from the reader, so it
+    // holds whatever the reader waits on (review AS-001). The set aborts it with the connection.
+    let mut watching = tokio::task::JoinSet::new();
+    watching.spawn(watch_trust(
+        service.clone(),
+        client,
+        relayed,
+        std::sync::Arc::clone(&streams),
+    ));
+
     // The count of the zone transfers in flight, which turns the idle timer off. The timer is a
     // sleep of its own beside the read, so the read of a length outlives every wake of the loop.
     let mut streaming = streams.count();
@@ -810,7 +825,13 @@ async fn serve_connection<S, C, F>(
         // When the peer has MAX_IN_FLIGHT queries outstanding, this waits, the
         // socket is not read, and the peer's own send buffer fills. That is the
         // backpressure.
-        let Ok(slot) = responses.clone().reserve_owned().await else {
+        // The wait for a slot ends at a close too, so a connection that the trust watcher closes
+        // drains at once.
+        let slot = tokio::select! {
+            slot = responses.clone().reserve_owned() => slot,
+            () = closing.notified() => break,
+        };
+        let Ok(slot) = slot else {
             break;
         };
 
@@ -1016,6 +1037,43 @@ async fn drain_half_closed(
             () = tokio::time::sleep_until(bound) => {
                 debug!("a half-closed connection reached the bound of its drain");
                 return bound;
+            }
+        }
+    }
+}
+
+/// Check the trust in the relay of a connection each [`TRUST_CHECK`] while a zone transfer
+/// streams on it: the check that the reader runs before each read. Where the running policy no
+/// longer trusts the claim the connection was opened under, the connection drains, and every
+/// transfer of it ends (ADR-190 point 7, ADR-193 point 5). No query has to arrive for it.
+async fn watch_trust(
+    service: DnsService,
+    client: PeerAddress,
+    relayed: Relayed,
+    streams: Arc<transfer::Streams>,
+) {
+    let mut streaming = streams.count();
+    loop {
+        if streaming.wait_for(|count| *count > 0).await.is_err() {
+            return;
+        }
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + TRUST_CHECK, TRUST_CHECK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {
+                    if service.expects_proxy_header(client.ip()) != relayed.proxy_header {
+                        streams.close_now();
+                        return;
+                    }
+                }
+                quiet = async { streaming.wait_for(|count| *count == 0).await.is_ok() } => {
+                    if !quiet {
+                        return;
+                    }
+                    break;
+                }
             }
         }
     }
