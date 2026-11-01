@@ -367,12 +367,12 @@ tadoru: ./data/config/zones/home/zone.toml, setting names: "laptop.example.net" 
 
 ## A transfer rule the server will not take
 
-A rule of `[[zones.transfer.allow]]` in `server.toml` is checked when the file is read and by
-`tadoru config validate`. A refusal names the rule by its
+A rule of `[[transfer.allow]]` in `zone.toml`, or of `[[zones.transfer.allow]]` in `server.toml`,
+is checked when the file is read and by `tadoru config validate`. A refusal names the rule by its
 place, counted from 0, and the last good configuration keeps serving:
 
 ```
-tadoru: ./data/config/server.toml, setting zones.transfer.allow[1].from: names no network. A rule names the networks that can transfer the zone, one at least
+tadoru: ./data/config/zones/home/zone.toml, setting transfer.allow[1].from: names no network. A rule names the networks that can transfer the zone, one at least
 ```
 
 | The refusal says                              | What to change                                                       |
@@ -384,6 +384,7 @@ tadoru: ./data/config/server.toml, setting zones.transfer.allow[1].from: names n
 | `writes an IPv4 address as an IPv6 one`       | Write the IPv4 form. A client of it arrives as an IPv4 address       |
 | `::/96 or a range inside it`                  | Write the IPv4 form of the range                                     |
 | `is named twice`                              | Delete one of the two entries                                        |
+| `is a key of a primary zone` at `transfer`    | Delete `[transfer]`, or set `kind = "primary"`: a stub holds no zone |
 | ``unknown field `query_from` ``               | Move the key above the first `[[zones.transfer.allow]]` block        |
 | ``unknown field `key` ``                      | Delete the key. This release takes `from` alone                      |
 
