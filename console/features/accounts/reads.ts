@@ -1,12 +1,25 @@
-// The reads of the Accounts page and of Your account on the cache of queries (07-server-state.md,
-// "Query keys"). The history is an infinite query, newest first, with `before` as the page
-// parameter. Tests give their own fetch as the last parameter.
-import type { QueryFunctionContext, QueryKey } from "@tanstack/query-core"
+// The reads and the changes of the Accounts page and of Your account on the cache of queries
+// (07-server-state.md, "Query keys" and "Changes"). The history is an infinite query, newest
+// first, with `before` as the page parameter. Each change is a mutation. Tests give their own
+// fetch as the last parameter.
+import type { MutationFunctionContext, QueryFunctionContext, QueryKey } from "@tanstack/query-core"
 
-import { type AccountChangeRow, readAccountHistory, readAccounts } from "../../lib/api/accounts.ts"
-import { unwrap } from "../../lib/api/client.ts"
-import { keys } from "../../lib/api/keys.ts"
-import { readTokens } from "../../lib/api/tokens.ts"
+import {
+  type AccountChangeRow,
+  type ChangeAccount,
+  createAccount,
+  type NewAccount,
+  readAccountHistory,
+  readAccounts,
+  removeAccount,
+  setPassword,
+  changeAccount,
+} from "../../lib/api/accounts.ts"
+import { type Result, unwrap } from "../../lib/api/client.ts"
+import { keys, startChange } from "../../lib/api/keys.ts"
+import { NETWORK_PROBLEM_TYPE } from "../../lib/api/problem.ts"
+import { type Created, createToken, readTokens, revokeToken } from "../../lib/api/tokens.ts"
+import { makeAccount, type MakeOutcome } from "./make.ts"
 import { pageBelow } from "../../lib/older-pages.ts"
 import { FIRST_HISTORY_PAGE, HISTORY_PAGE, pagesHistory } from "./paging.ts"
 
@@ -44,4 +57,104 @@ export function accountHistoryQuery(send?: typeof fetch) {
     getNextPageParam: (_last: AccountChangeRow[], pages: AccountChangeRow[][]) =>
       pageBelow(pages, seqOf, pagesHistory(pages[0] ?? [])),
   }
+}
+
+type Apply = ReturnType<typeof startChange>
+
+// One change of an account or a token. It keeps the session of its start (startChange), and the
+// answer of a later session changes nothing. Where `changed` holds, it marks the accounts, the
+// tokens and the history stale ("account" and "token" of keys.ts give all three).
+function change<V, R>(kind: "account" | "token", run: (variables: V) => Promise<R>, changed: (answer: R) => boolean) {
+  return {
+    mutationFn: run,
+    onMutate: (_variables: V, { client }: MutationFunctionContext): Apply => startChange(client),
+    onSuccess: (answer: R, _variables: V, apply: Apply | undefined) => {
+      if (apply && changed(answer)) void apply({ kind })
+    },
+  }
+}
+
+// A change whose variables hold a password, or whose answer holds the secret of a token. It never
+// waits in the cache: it leaves it as it settles, by the identity of its variables, so no timer
+// keeps the secret (gcTime 0 is the fallback). Its variables are an object of their own.
+function secret<V extends object, R>(options: ReturnType<typeof change<V, R>>) {
+  return {
+    ...options,
+    gcTime: 0,
+    onSettled: (
+      _answer: R | undefined,
+      _error: unknown,
+      variables: V,
+      _apply: unknown,
+      { client }: MutationFunctionContext,
+    ) => {
+      const cache = client.getMutationCache()
+      for (const mutation of cache.findAll({ predicate: (found) => found.state.variables === variables })) {
+        cache.remove(mutation)
+      }
+    },
+  }
+}
+
+const ok = (answer: Result<unknown>) => answer.ok
+// A removal changed the lists where it worked, where the row was gone already (404), and where no
+// answer came, because the removal may have applied, as the rule of a rollback says. A refusal
+// changed nothing.
+const gone = (answer: Result<unknown>) =>
+  answer.ok || answer.problem.status === 404 || answer.problem.type === NETWORK_PROBLEM_TYPE
+
+export type NewAccountInput = { account: NewAccount; password: string }
+
+// "New account": the account, then its password (makeAccount). A refusal made no account.
+export function makeChange(send?: typeof fetch) {
+  const options = change(
+    "account",
+    ({ account, password }: NewAccountInput): Promise<MakeOutcome> =>
+      makeAccount(
+        account,
+        password,
+        (body) => createAccount(body, send),
+        (id, body) => setPassword(id, body, send),
+      ),
+    (outcome: MakeOutcome) => outcome.kind !== "refused",
+  )
+  return secret(options)
+}
+
+export function editChange(send?: typeof fetch) {
+  return change(
+    "account",
+    ({ id, change: body }: { id: string; change: ChangeAccount }) => changeAccount(id, body, send),
+    ok,
+  )
+}
+
+// An admin sets the password of another account, with no current password.
+export function passwordChange(send?: typeof fetch) {
+  const options = change(
+    "account",
+    ({ id, password }: { id: string; password: string }) => setPassword(id, { password }, send),
+    ok,
+  )
+  return secret(options)
+}
+
+export function removeChange(send?: typeof fetch) {
+  return change("account", (id: string) => removeAccount(id, send), gone)
+}
+
+// The server shows the secret of a new token once.
+export function tokenAdd(send?: typeof fetch) {
+  return secret(change("token", ({ label }: { label: string | undefined }) => createToken(label, send), ok))
+}
+
+// The secret of a new token, out of the mutation: the dialog keeps it in its own state alone. The
+// cache dropped the mutation as it settled, and the reset drops the answer from the observer.
+export function takeSecret(answer: { data: Created }, reset: () => void): string {
+  reset()
+  return answer.data.token
+}
+
+export function tokenRevoke(send?: typeof fetch) {
+  return change("token", (id: string) => revokeToken(id, send), gone)
 }

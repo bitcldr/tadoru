@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -14,21 +15,19 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { takeSecret, tokenAdd } from "@/features/accounts/reads"
 import type { Problem } from "@/lib/api/problem"
-import { createToken } from "@/lib/api/tokens"
 
 type NewTokenProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  // Reads the tokens again after the server made the token.
-  onDone: () => void
 }
 
 // "New token": an optional label, then the token once. The server shows the
 // token this once only, and the token acts as the user. So the token lives
 // in the state of the dialog only: it goes to no storage, no address, no
 // log and no toast (ADR-003). Closing the dialog drops it.
-export function NewTokenDialog({ open, onOpenChange, onDone }: NewTokenProps) {
+export function NewTokenDialog({ open, onOpenChange }: NewTokenProps) {
   const { t } = useTranslation()
   // While the token shows, a click outside the dialog does not close it,
   // so the user does not lose the token by mistake. "Close" and Escape do.
@@ -50,41 +49,36 @@ export function NewTokenDialog({ open, onOpenChange, onDone }: NewTokenProps) {
         {/* The form is there only while the dialog is open. Closing the
             dialog unmounts it at once, and the token with it. */}
         {open ? (
-          <NewTokenForm
-            busy={busy}
-            setBusy={setBusy}
-            onShow={() => setShowing(true)}
-            onClose={() => change(false)}
-            onDone={onDone}
-          />
+          <NewTokenForm busy={busy} setBusy={setBusy} onShow={() => setShowing(true)} onClose={() => change(false)} />
         ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-type NewTokenFormProps = Busy & { onShow: () => void; onClose: () => void; onDone: () => void }
+type NewTokenFormProps = Busy & { onShow: () => void; onClose: () => void }
 
-function NewTokenForm({ busy, setBusy, onShow, onClose, onDone }: NewTokenFormProps) {
+function NewTokenForm({ busy, setBusy, onShow, onClose }: NewTokenFormProps) {
   const { t } = useTranslation()
   const [label, setLabel] = useState("")
   const [problem, setProblem] = useState<Problem | null>(null)
   // The token that the server made, shown once.
   const [token, setToken] = useState<string | null>(null)
+  const { mutateAsync: send, reset } = useMutation(tokenAdd())
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setBusy(true)
     setProblem(null)
-    const answer = await createToken(label.trim() || undefined)
+    const answer = await send({ label: label.trim() || undefined })
     setBusy(false)
     if (!answer.ok) {
       setProblem(answer.problem)
       return
     }
-    setToken(answer.data.token)
+    // The secret lives in this dialog alone: the mutation lets it go.
+    setToken(takeSecret(answer, reset))
     onShow()
-    onDone()
   }
 
   if (token !== null) return <ShownToken token={token} onClose={onClose} />

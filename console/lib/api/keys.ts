@@ -127,10 +127,11 @@ export function afterChange(change: Change): Action[] {
       return [reset(keys.cache, false)]
     case "log-clear":
       return [reset(keys.queries, false), invalidate(keys.stats, false)]
+    // A removed account takes its tokens, and the history holds each change of an account and of
+    // a token, so both changes mark the three lists.
     case "account":
-      return [invalidate(keys.accounts), restart(keys.accountHistory)]
     case "token":
-      return [invalidate(keys.tokens)]
+      return [invalidate(keys.accounts), invalidate(keys.tokens), restart(keys.accountHistory)]
     case "zone-list":
       return [invalidate(keys.zones), restart(keys.revisions)]
     case "zone":

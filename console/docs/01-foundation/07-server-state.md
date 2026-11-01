@@ -387,8 +387,9 @@ whether the key matches exactly or as a prefix:
 | Refresh, accept, "Refresh all" of blocklists        | invalidate `["blocking", "sources"]` exact, invalidate `["health"]`                                                                                   |
 | Flush of the cache                                  | reset `["cache"]` prefix                                                                                                                              |
 | Clear of the query log                              | reset `["queries"]` prefix, invalidate `["stats"]` prefix                                                                                             |
-| Account added, changed, removed                     | invalidate `["accounts", "list"]` exact, restart `["accounts", "history"]`                                                                            |
-| Token added, removed                                | invalidate `["tokens"]` exact                                                                                                                         |
+| Account added, changed, removed, a password set     | invalidate `["accounts", "list"]` and `["tokens"]` exact, restart `["accounts", "history"]`                                                           |
+| Token added, revoked                                | the same: the history holds each change of a token                                                                                                    |
+| Account removed or token revoked: 404 or no answer  | the same, because the row is gone or may be. A refusal changes nothing                                                                                |
 | Zone added or removed                               | invalidate `["zones", "list"]` exact, restart `["revisions", "list"]`                                                                                 |
 | Zone turned, frozen, thawed                         | invalidate `["zones", "list"]` and `["zones", "one", id]` exact, restart `["revisions", "list"]`                                                      |
 | Zone imported or replaced                           | the same, and reset `["zones", "records", id]`                                                                                                        |
@@ -420,8 +421,12 @@ of pages.
   `afterSave` as now. The settings form gives that step in the variables of its save
   (`saveChange` of `features/settings/reads.ts`). `onSuccess` runs it before the actions, so the
   read again lands on the draft of the save. That save sets `gcTime: 0`, so the mutation leaves
-  the cache when it ends, and its variables keep no step or signal of a closed page. Only a mutation with no outcome union, such as the add of a token, throws its
-  `Problem`.
+  the cache when it ends, and its variables keep no step or signal of a closed page. The
+  changes of the accounts and the tokens give the `Result` of their route, or the outcome of
+  `makeAccount`, and never throw either. The add of an account, a password set by an admin and
+  the add of a token leave the cache as they settle (`secret` of `features/accounts/reads.ts`,
+  with `gcTime: 0` behind it), because their variables hold a password or their answer holds the
+  secret of a token.
 - Problem documents. A failed read throws its `Problem` into `query.error`. A failed change gives
   its `Problem` in its outcome, or throws it into `mutation.error`. `problemMessage` and
   `problemText` stay.
@@ -588,8 +593,11 @@ gives the new path of each file.
       restarts, and the tokens of the Accounts page and of Your account. (about 290)
 - [x] Remove `useOlderPages` and the older rules of `lib/older-pages.ts`,
       `features/history/paging.ts` and `features/accounts/paging.ts`, with their tests. (about 250)
-- [ ] Move the changes of the accounts onto mutations: add, change, remove, the passwords, and
-      the tokens, the add of a token with `gcTime: 0`. (about 300)
+- [x] Move the changes of the accounts onto mutations: add, change, remove, the passwords, and
+      the tokens, the add of a token with `gcTime: 0`. The change of the own password stays as it
+      is, because it ends the session. (about 300)
+- [ ] Move the change of your own password onto a mutation with `gcTime: 0`, and clear its form
+      after a refused submission.
 - [ ] Move the zones list and the actions of a zone: add, remove, turn, freeze, thaw, import,
       replace and export. (about 380)
 - [ ] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
@@ -616,7 +624,13 @@ gives the new path of each file.
 - `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
 - `tests/features/query-log/reads.test.ts`: the older rows stay after a poll.
 - `tests/features/accounts/reads.test.ts`: the accounts and the tokens under their keys, and the
-  pages of the history by `seq` until the end, with no pages for a server with no `seq`.
+  pages of the history by `seq` until the end, with no pages for a server with no `seq`. Each
+  change of an account or a token reads the three lists again, also a new account whose password
+  the server refused, and a removal or a revoke with a 404 or no answer. A refused change reads
+  nothing. `takeSecret` takes the secret of a new token out of the mutation, and the cache holds
+  no mutation right after. The add of an account and a password, saved or refused, leave the
+  cache as they settle, with no timer. A change
+  after the end of the session reads nothing.
 - `tests/features/history/reads.test.ts`: the pages of the list until the end, a server with no
   pages, each outcome of a rollback and what it reads again, "Read again" with the rows on the
   screen, a failed read again that keeps the rows, a late older page that a rollback drops, and a

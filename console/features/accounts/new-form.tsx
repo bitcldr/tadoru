@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -6,23 +7,20 @@ import { TextField } from "@/components/forms/text-field"
 import { ProblemLines } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { makeAccount } from "@/features/accounts/make"
+import { makeChange } from "@/features/accounts/reads"
 import { newAccountBody, type PasswordProblem, passwordProblem, roleChoices } from "@/features/accounts/view"
-import { createAccount, setPassword } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
 import { saved, stopped } from "@/lib/feedback/toast"
 
 type NewAccountProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  // Reads the accounts again after the server made the account.
-  onDone: () => void
 }
 
 // "New account": the name, the shown name, the role and the password twice.
 // The console checks the password first. Then it makes the account, and
 // sets its password with a second request.
-export function NewAccountDialog({ open, onOpenChange, onDone }: NewAccountProps) {
+export function NewAccountDialog({ open, onOpenChange }: NewAccountProps) {
   const { t } = useTranslation()
   // While the requests run, the dialog does not close, so their outcome
   // always has a form to show in.
@@ -35,16 +33,17 @@ export function NewAccountDialog({ open, onOpenChange, onDone }: NewAccountProps
         </DialogHeader>
         {/* The form lives inside the dialog, so closing the dialog drops
             what the user typed, the passwords too. */}
-        <NewAccountForm busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} onDone={onDone} />
+        <NewAccountForm busy={busy} setBusy={setBusy} onClose={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
   )
 }
 
-type NewAccountFormProps = Busy & { onClose: () => void; onDone: () => void }
+type NewAccountFormProps = Busy & { onClose: () => void }
 
-function NewAccountForm({ busy, setBusy, onClose, onDone }: NewAccountFormProps) {
+function NewAccountForm({ busy, setBusy, onClose }: NewAccountFormProps) {
   const { t } = useTranslation()
+  const { mutateAsync: send } = useMutation(makeChange())
   const [name, setName] = useState("")
   const [display, setDisplay] = useState("")
   const [role, setRole] = useState("viewer")
@@ -60,12 +59,7 @@ function NewAccountForm({ busy, setBusy, onClose, onDone }: NewAccountFormProps)
     if (found) return
     setBusy(true)
     setProblem(null)
-    const outcome = await makeAccount(
-      newAccountBody({ name, role, display }),
-      password,
-      (account) => createAccount(account),
-      (id, body) => setPassword(id, body),
-    )
+    const outcome = await send({ account: newAccountBody({ name, role, display }), password })
     setBusy(false)
     switch (outcome.kind) {
       case "refused":
@@ -79,7 +73,6 @@ function NewAccountForm({ busy, setBusy, onClose, onDone }: NewAccountFormProps)
         break
     }
     onClose()
-    onDone()
   }
 
   return (

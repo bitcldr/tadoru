@@ -1,3 +1,4 @@
+import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -13,7 +14,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { type PasswordProblem, passwordProblem } from "@/features/accounts/view"
-import { type AccountRow, setPassword } from "@/lib/api/accounts"
+import { passwordChange } from "@/features/accounts/reads"
+import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
 import { saved } from "@/lib/feedback/toast"
 
@@ -23,13 +25,11 @@ type PasswordProps = {
   // the user.
   account: AccountRow | null
   onClose: () => void
-  // Reads the accounts again, so the row shows "Set".
-  onDone: () => void
 }
 
 // "Set password": the password twice. The admin sends no current password.
 // Every session of the account ends.
-export function PasswordDialog({ account, onClose, onDone }: PasswordProps) {
+export function PasswordDialog({ account, onClose }: PasswordProps) {
   const { t } = useTranslation()
   // While the request runs, the dialog does not close.
   const [busy, setBusy] = useState(false)
@@ -42,24 +42,18 @@ export function PasswordDialog({ account, onClose, onDone }: PasswordProps) {
         </DialogHeader>
         {/* Closing the dialog drops the form, and the passwords with it. */}
         {account ? (
-          <PasswordForm
-            key={account.id}
-            account={account}
-            busy={busy}
-            setBusy={setBusy}
-            onClose={onClose}
-            onDone={onDone}
-          />
+          <PasswordForm key={account.id} account={account} busy={busy} setBusy={setBusy} onClose={onClose} />
         ) : null}
       </DialogContent>
     </Dialog>
   )
 }
 
-type PasswordFormProps = Busy & { account: AccountRow; onClose: () => void; onDone: () => void }
+type PasswordFormProps = Busy & { account: AccountRow; onClose: () => void }
 
-function PasswordForm({ account, busy, setBusy, onClose, onDone }: PasswordFormProps) {
+function PasswordForm({ account, busy, setBusy, onClose }: PasswordFormProps) {
   const { t } = useTranslation()
+  const { mutateAsync: send } = useMutation(passwordChange())
   const [password, setPasswordText] = useState("")
   const [again, setAgain] = useState("")
   const [check, setCheck] = useState<PasswordProblem | null>(null)
@@ -72,7 +66,7 @@ function PasswordForm({ account, busy, setBusy, onClose, onDone }: PasswordFormP
     if (found) return
     setBusy(true)
     setProblem(null)
-    const answer = await setPassword(account.id, { password })
+    const answer = await send({ id: account.id, password })
     setBusy(false)
     if (!answer.ok) {
       setProblem(answer.problem)
@@ -80,7 +74,6 @@ function PasswordForm({ account, busy, setBusy, onClose, onDone }: PasswordFormP
     }
     saved(t("accounts.passwordDone", { name: account.name }))
     onClose()
-    onDone()
   }
 
   return (

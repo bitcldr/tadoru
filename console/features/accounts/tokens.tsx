@@ -1,11 +1,12 @@
+import { useMutation } from "@tanstack/react-query"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
 import { type ReactNode, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
 import { Button } from "@/components/ui/button"
+import { tokenRevoke } from "@/features/accounts/reads"
 import type { TokenViewRow } from "@/features/accounts/view"
-import { revokeToken } from "@/lib/api/tokens"
 import { failed, saved } from "@/lib/feedback/toast"
 
 type ColumnId = "token" | "label" | "account" | "made" | "actions"
@@ -149,23 +150,19 @@ export type Revoke = {
 }
 
 // "Revoke" of the Accounts page and of Your account: the question first,
-// then DELETE /api/tokens/{id}, a toast, and onDone, which reads the lists
-// again. The server answers 204, and 404 for a token that is already gone.
+// then DELETE /api/tokens/{id} and a toast. The change marks the lists stale. The server answers 204, and 404 for a token that is already gone.
 // The row stays after the question closes, so its words do not go blank
 // during the close animation.
-export function useRevoke(onDone: () => void): Revoke {
+export function useRevoke(): Revoke {
   const { t } = useTranslation()
   const [revoking, setRevoking] = useState<TokenViewRow | null>(null)
   const [asking, setAsking] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const { mutateAsync: send, isPending: busy } = useMutation(tokenRevoke())
 
   const revoke = async (id: string) => {
-    setBusy(true)
-    const answer = await revokeToken(id)
-    setBusy(false)
+    const answer = await send(id)
     if (answer.ok) saved(t("tokens.revoked", { id }))
     else failed(answer.problem, t)
-    onDone()
   }
 
   const ask = (row: TokenViewRow) => {
