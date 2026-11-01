@@ -2087,11 +2087,19 @@ sees. Its line says so with "(ADR-194)".
         because a rule by address never covers the SOA of the apex, and A3b, which ages a client
         update, is parked. So the tests of a sent SOA and of a change of times alone judge the
         change itself.
-- [ ] 11c. `config`: the change of records and the ACME record count from the row.
+- [x] 11c. `config`: the change of records and the ACME record count from the row.
       - The judgment after the engine, and the row between step 13 and step 14, so a failed row is a
         `503` that keeps nothing. An ACME record takes the path of an update.
       - Tests: each moves past a row ahead of its head, and a failed row refuses it: a `503` with no
         row of the ledger, and `RefusedRetry` for ACME. Each has its control.
+      - What it built. `judge_writer` runs after `Zone::edit` gives a change, and a refusal of it
+        is a `503` with no rule, which the API shows as `unavailable`. A move that does not replay
+        is a `503` too, not the stored `500` `unreplayable`, because no row is kept before step
+        14. `Landing` carries the row, which `land` writes after the journal of step 13. The line
+        of a move comes after the publish. `LandStep::SerialWitness` is the crash step after the
+        row. A change sent again under its key, after a row that committed and failed, carries the
+        same records, so it judges `Same` at the serial of that row and writes no row: one serial,
+        one content.
 - [ ] 11d. `config` and `state`: the edges and the crashes of a writer, a read-back that fails, and
       the checkpoint of a row ahead.
       - A writer with no next serial inside the bound stops its zone with `witness-bound`, and one

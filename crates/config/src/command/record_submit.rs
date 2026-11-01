@@ -894,6 +894,13 @@ impl ConfigManager {
                 };
             }
         };
+        // Where the process holds the serial witness, the serial counts from the row of the apex
+        // (ADR-194 Decision 7), before the outcomes, the room and the checks count it. A change
+        // that no serial can take is a `503` that keeps nothing.
+        let (applied, written) = match self.judge_writer(zone, *applied, scheme, (serial_at, now)) {
+            Ok(judged) => judged,
+            Err(reason) => return answered(RecordChangeAnswer::again(reason)),
+        };
         // Step 10: the room of ADR-094, then the checks across files.
         let carried = match self.room_after(id, (zone, &applied.zone), &applied.change, &published)
         {
@@ -987,6 +994,7 @@ impl ConfigManager {
             zones,
             carried,
             live,
+            written,
         }))
     }
 
