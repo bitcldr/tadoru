@@ -969,6 +969,15 @@ remake still run on such a zone with the server stopped, where phase 09 lets the
   another zone, a row behind the current journal that names none, and a read of the ledger that
   fails. The reason names the journal of the cut or the
   remake.
+- **What a writer records.** A cut and a remake record `read` only where they read the journal that
+  they replaced whole to its known end, that journal was itself certain by the walk above, and the
+  freeze state carried over: a remake keeps only a thawed state, or the freeze that a thaw of the
+  running generation follows, and a cut keeps it where the frames that it drops hold no freeze and
+  no thaw. A cut or a remake of a journal that the start stops for its journal never reads it whole.
+  So `read` comes only from a cut or a remake of a zone that the start stops for a change of records
+  (ADR-170), or a remake of a zone with no anchor. The command applier records `held` where it makes
+  a missing journal again in a process whose start read the zone with no doubt, and `unread` where
+  that start found the journal gone.
 
 ### The statement of a freeze state (decided on 2026-10-27)
 
@@ -2383,12 +2392,26 @@ sees. Its line says so with "(ADR-194)".
         and the owed wake of 11f leaves its journal with no frame past its files by a checkpoint
         with the server stopped in place of a cut, so it keeps its check: the break of 11f, a
         remake that leaves the head, still fails it.
-- [ ] 12f. `config`: each writer of a replacement records what it read: the cut, the remake, and the
+- [x] 12f. `config`: each writer of a replacement records what it read: the cut, the remake, and the
       two remakes of the command applier (D1).
       - Tests: a remake of a damaged journal records `unread`, and a remake of a whole journal with
         no anchor records `read`. A replacement of a journal in doubt records `unread`. An update
         that makes a missing journal again records `held`, and one in a process whose start found
         the journal gone records `unread`.
+      - What it built. `witness::read_of` holds the rule, `ConfigManager::whole_state` reads a
+        journal whole, and `Cut::freeze_read` and `Remake::freeze_read` carry what each decided into
+        the ledger. `remake_missing` records `held` from `freeze_state_held`. Tests: the rule over
+        its eight cases; a remake of a damaged journal records `unread`, and a remake of a listed
+        zone's first journal records `read` and serves; a cut of a damaged tail records `unread`; a
+        second remake of a listed zone records `unread` where the first recorded `unread`, and
+        `read` where it recorded `read`; an update that makes a missing journal again records
+        `held` and serves, and after a start that found the journal gone records `unread`, which a
+        later start stops; the `SerialMove` of task 11f records `held`; and the cut and the remake
+        of a zone that the start stops for a change of records record `read`
+        (`record_recovery/tests/way_out.rs`). No test drops a freeze or a thaw by a cut that reads
+        whole: such a cut needs a zone stopped for a change of records, and a freeze refuses a zone
+        whose change did not settle, so no writer of this build puts a mark among the frames that
+        it drops. The rule holds that case alone.
 - [ ] 12g. `config`: a generation finds the doubt of a zone under an id that the start did not read
       (D9).
       - Tests: a zone made again over a kept journal that a remake left unread stops, and so does

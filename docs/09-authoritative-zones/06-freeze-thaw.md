@@ -236,7 +236,10 @@ usual. A cut at any other point of such a journal is refused. A cut that would k
 thaw of the running generation follows is refused too, because it would end the wait for that thaw
 with no thaw: the wait stays, and the start appends the thaw. A freeze whose own frame is damaged,
 or whose journal is gone, no longer reads as a freeze, and nothing here stops a journal command over
-it; a task below records the typed witness of each freeze that would.
+it; a task below records the typed witness of each freeze that would. Under the serial witness, the
+start stops such a zone with `freeze-uncertain`, and each cut and remake records in its row of the
+ledger whether it read the journal that it replaced to its end, so a cut or a remake does not lift
+that stop (ADR-309, `12-zone-replication/01-serial-witness.md`, "The freeze").
 
 ### The answer to an update, as built
 

@@ -3764,7 +3764,11 @@ impl ConfigManager {
 
     /// Whether the ledger, or a head of this process, knows a sequence of `journal` past `last`,
     /// or the error where the ledger cannot say and no head knows one.
-    fn try_knows_past(&self, journal: [u8; 16], last: u64) -> Result<bool, state::StoreError> {
+    pub(super) fn try_knows_past(
+        &self,
+        journal: [u8; 16],
+        last: u64,
+    ) -> Result<bool, state::StoreError> {
         let in_heads = self
             .heads
             .lock()
@@ -4424,7 +4428,12 @@ impl ConfigManager {
                 state::Replacement::Remake {
                     from: Some(current),
                 },
-                state::FreezeRead::Unread,
+                // This process holds the freeze state of the zone where its start read it with no
+                // doubt, and a frozen zone makes no journal again (ADR-309 point 3).
+                match self.freeze_state_held(id) {
+                    true => state::FreezeRead::Held,
+                    false => state::FreezeRead::Unread,
+                },
             )
             .map_err(|error| failed(&error))?;
         Journal::place(&zones_dir, id).map_err(|error| failed(&error))?;

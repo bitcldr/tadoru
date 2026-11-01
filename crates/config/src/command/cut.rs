@@ -28,6 +28,8 @@ pub struct Cut {
     /// The `blake3` digest of the octets of `updates.jnl` that the decision read.
     /// [`ConfigManager::make_cut`] makes nothing where the file holds other octets.
     digest: [u8; 32],
+    /// What the cut read of the journal that it cuts (ADR-309), which the ledger keeps.
+    freeze_read: state::FreezeRead,
 }
 
 impl Cut {
@@ -70,6 +72,12 @@ impl Cut {
     /// The count of known transactions past the point, which the cut drops.
     pub fn gone(&self) -> u64 {
         self.gone
+    }
+
+    /// What the cut read of the journal that it cuts: `read` where it read that journal whole, that
+    /// journal was certain, and the frames that it drops hold no freeze and no thaw (ADR-309).
+    pub fn freeze_read(&self) -> state::FreezeRead {
+        self.freeze_read
     }
 }
 
@@ -191,6 +199,8 @@ impl ConfigManager {
             ReadFor::Start => self.read_of_start(read),
             ReadFor::Generation => self.read_of_generation(read),
         };
+        // Only a zone that the start does not stop for its journal can be read whole (ADR-309).
+        let journal_read = reading.is_ok();
         match reading {
             Err(super::updates::Stop::Failed(reason)) => {
                 return Err(JournalCommandError::Unreadable(reason));
@@ -429,6 +439,19 @@ impl ConfigManager {
             ))
         })?;
         self.check_after(read, after, Work::Cut)?;
+        // What the cut reads of the journal that it cuts (ADR-309): the whole journal, known to its
+        // end, which was itself certain, and frames past the point that hold no freeze and no
+        // thaw, so the freeze state of the zone carries over.
+        let whole =
+            journal_read && known == last && self.whole_state(id, current, Some(&bytes)).is_some();
+        let kept = reading.transactions.iter().all(|(transaction, _)| {
+            transaction.sequence <= at
+                || !matches!(
+                    transaction.kind,
+                    zone::journal::Kind::Freeze | zone::journal::Kind::Thaw
+                )
+        });
+        let certain = self.replacement_doubt(id, current).is_none();
         Ok(Cut {
             zone: id.clone(),
             revision: read.revision,
@@ -439,6 +462,7 @@ impl ConfigManager {
             waiting: self.waiting_for(id, read)?,
             gone: known.saturating_sub(at),
             digest,
+            freeze_read: super::witness::read_of(whole, certain, kept),
         })
     }
 }
@@ -532,7 +556,7 @@ impl ConfigManager {
                     from: cut.from,
                     at: cut.at,
                 },
-                state::FreezeRead::Unread,
+                cut.freeze_read,
             )
             .map_err(|error| Work::Cut.uncertain(zone, &error))?;
         self.put_in_place(Work::Cut, zone, journal, last)?;

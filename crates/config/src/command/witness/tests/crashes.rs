@@ -685,6 +685,15 @@ fn a_woken_move_makes_its_missing_journal_again() {
                 );
                 assert_eq!(served(&live, "example-test").0, moved_to);
                 assert!(!frames_of_example(&dir).is_empty());
+                // This process read the zone with no doubt at its start, so the journal that the
+                // move makes again records `held` (ADR-309).
+                let made = manager
+                    .control
+                    .journals_of("example-test", &[])
+                    .unwrap()
+                    .last()
+                    .map(|journal| journal.row.freeze_read);
+                assert_eq!(made, Some(Some(state::FreezeRead::Held)));
             }
             true => assert!(
                 !matches!(moved.as_slice(), [(_, MoveOutcome::Moved { .. })]),
