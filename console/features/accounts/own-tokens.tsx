@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query"
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -5,9 +6,8 @@ import { NewTokenDialog } from "@/features/accounts/new-token"
 import { TokenTable, useRevoke } from "@/features/accounts/tokens"
 import { PanelState, StaleProblem } from "@/components/feedback/states"
 import { Button } from "@/components/ui/button"
-import { useRead } from "@/hooks/use-read"
+import { tokensQuery } from "@/features/accounts/reads"
 import { ownTokens, tokenRows } from "@/features/accounts/view"
-import { readTokens } from "@/lib/api/tokens"
 
 // The tab "Tokens" of Your account: the tokens of the user, "New token" and
 // "Revoke". The tab names the panel, so the part has no heading of its own.
@@ -16,8 +16,8 @@ import { readTokens } from "@/lib/api/tokens"
 // change, and does not poll (ADR-009).
 export function OwnTokens({ id }: { id: string }) {
   const { t } = useTranslation()
-  const { panel, reading, readAgain } = useRead(readTokens)
-  const list = panel.data
+  const { data: list, error, isFetching: reading, refetch } = useQuery(tokensQuery())
+  const readAgain = () => void refetch()
   // The account of each token is the user, so the rows need no names.
   const rows = useMemo(() => (list ? tokenRows(ownTokens(list, id), []) : null), [list, id])
   const [making, setMaking] = useState(false)
@@ -31,9 +31,9 @@ export function OwnTokens({ id }: { id: string }) {
         </Button>
       </div>
       {/* A read that failed after an earlier one worked keeps the list. */}
-      <StaleProblem problem={rows ? panel.problem : null} />
+      <StaleProblem problem={rows ? error : null} />
       <PanelState
-        panel={{ ...panel, data: rows }}
+        panel={{ data: rows, problem: error }}
         retry={{ onRetry: readAgain, busy: reading }}
         loadingRows={2}
         loadingClass="h-10"

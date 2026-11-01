@@ -50,11 +50,11 @@ export const families: readonly { key: QueryKey; kind: "plain" | "pages" | "rest
   { key: keys.queries, kind: "pages" },
   { key: keys.cache, kind: "pages" },
   { key: ["settings"], kind: "plain" },
-  // The History page keeps its rows while it reads again (04-history.md).
+  // The History page and the history of the accounts keep their rows while they read again.
   { key: keys.revisions, kind: "restart" },
   { key: ["revisions", "difference"], kind: "plain" },
   { key: keys.accounts, kind: "plain" },
-  { key: keys.accountHistory, kind: "pages" },
+  { key: keys.accountHistory, kind: "restart" },
   { key: keys.tokens, kind: "plain" },
   { key: keys.zones, kind: "plain" },
   { key: ["zones", "one"], kind: "plain" },
@@ -128,7 +128,7 @@ export function afterChange(change: Change): Action[] {
     case "log-clear":
       return [reset(keys.queries, false), invalidate(keys.stats, false)]
     case "account":
-      return [invalidate(keys.accounts), reset(keys.accountHistory)]
+      return [invalidate(keys.accounts), restart(keys.accountHistory)]
     case "token":
       return [invalidate(keys.tokens)]
     case "zone-list":
