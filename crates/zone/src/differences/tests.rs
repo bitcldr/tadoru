@@ -1,0 +1,247 @@
+//! The tests of [`Differences`]: each bound at its edge, the octets of a whole answer as a change
+//! moves them, and `since` across the wrap of the serials.
+//!
+//! Every SOA record here is `home.arpa IN SOA ns.home.arpa admin.home.arpa`, 72 octets in full:
+//! the apex 11, the fixed part 10, `ns.home.arpa` 14, `admin.home.arpa` 17 and five times 4. A
+//! difference of its two SOA records alone is 144 octets.
+
+use dns_proto::{Class, Name, RData, Soa, Ttl};
+
+use super::*;
+
+fn name(text: &str) -> Name<'static> {
+    Name::from_text(text).unwrap()
+}
+
+fn soa_named(serial: u32, mname: &str) -> Record<'static> {
+    Record::new(
+        name("home.arpa"),
+        Class::IN,
+        Ttl::new(300).unwrap(),
+        RData::Soa(Soa {
+            mname: name(mname),
+            rname: name("admin.home.arpa"),
+            serial,
+            refresh: 3600,
+            retry: 600,
+            expire: 604_800,
+            minimum: 300,
+        }),
+    )
+}
+
+fn soa(serial: u32) -> Record<'static> {
+    soa_named(serial, "ns.home.arpa")
+}
+
+/// `b.home.arpa IN A 192.0.2.2`: 27 octets.
+fn address() -> Record<'static> {
+    Record::new(
+        name("b.home.arpa"),
+        Class::IN,
+        Ttl::new(300).unwrap(),
+        RData::A([192, 0, 2, 2].into()),
+    )
+}
+
+fn step(older: u32, newer: u32) -> Difference {
+    Difference::new(soa(older), soa(newer), Vec::new(), Vec::new()).unwrap()
+}
+
+fn digest() -> ContentDigest {
+    ContentDigest::new([7; 32])
+}
+
+fn list(serial: u32, whole_octets: usize) -> Differences {
+    Differences::empty_at(soa(serial), digest(), whole_octets)
+}
+
+/// `list` after the steps through `serials`.
+fn through(mut list: Differences, serials: &[u32]) -> Differences {
+    for pair in serials.windows(2) {
+        list = list
+            .with_difference(step(pair[0], pair[1]), digest())
+            .unwrap();
+    }
+    list
+}
+
+fn starts(list: &Differences) -> Vec<u32> {
+    list.iter().map(|one| one.older_serial()).collect()
+}
+
+/// Four differences of 144 octets and the SOA twice are 720 octets. A whole answer of 720 keeps
+/// all four, and one of 719 drops the oldest.
+#[test]
+fn the_list_keeps_what_a_whole_answer_holds_and_drops_the_oldest_past_it() {
+    let kept = through(list(1, 720), &[1, 2, 3, 4, 5]);
+    assert_eq!((starts(&kept), kept.octets()), (vec![1, 2, 3, 4], 576));
+    let dropped = through(list(1, 719), &[1, 2, 3, 4, 5]);
+    assert_eq!((starts(&dropped), dropped.octets()), (vec![2, 3, 4], 432));
+}
+
+/// The list keeps 1,000 differences: the 1,001st drops the first.
+#[test]
+fn the_list_keeps_a_thousand_differences() {
+    let serials: Vec<u32> = (1..=1_002).collect();
+    let full = through(list(1, usize::MAX), &serials[..1_001]);
+    assert_eq!((full.len(), starts(&full)[0]), (1_000, 1));
+    let past = through(list(1, usize::MAX), &serials);
+    assert_eq!((past.len(), starts(&past)[0]), (1_000, 2));
+}
+
+/// A difference that alone passes the room is refused with the octets of the whole answer after
+/// it, and one octet more of room takes it. An added record moves the whole answer as much as
+/// the difference, so it fits where the two SOA records fit: 2 * 72 + 171 against 288 + 27.
+#[test]
+fn a_difference_past_the_room_is_refused_with_the_octets_after_it() {
+    assert_eq!(
+        list(1, 287).with_difference(step(1, 2), digest()),
+        Err(Unfit::Bound { whole_octets: 287 })
+    );
+    assert_eq!(
+        list(1, 288)
+            .with_difference(step(1, 2), digest())
+            .unwrap()
+            .len(),
+        1
+    );
+    let grows = || Difference::new(soa(1), soa(2), Vec::new(), vec![address()]).unwrap();
+    assert_eq!(
+        list(1, 287).with_difference(grows(), digest()),
+        Err(Unfit::Bound { whole_octets: 314 })
+    );
+    let grown = list(1, 288).with_difference(grows(), digest()).unwrap();
+    assert_eq!((grown.len(), grown.whole_octets()), (1, 315));
+    let shrinks = Difference::new(soa(2), soa(3), vec![address()], Vec::new()).unwrap();
+    // A deletion lowers the whole answer as it grows the difference, so it counts twice.
+    assert_eq!(
+        grown.with_difference(shrinks, digest()),
+        Err(Unfit::Bound { whole_octets: 288 })
+    );
+}
+
+/// The whole answer of a zone of its SOA, the NS of its apex and the address of `ns`: the SOA
+/// twice, 144, `@ NS ns` 35 (the apex 11, the fixed 10, `ns.home.arpa` 14), and `ns A` 28. A
+/// stopped zone holds no SOA, and has no list.
+#[test]
+fn the_empty_list_of_a_zone_counts_its_whole_answer() {
+    let zone = crate::Zone::read(
+        crate::ZoneId::new("home-arpa").unwrap(),
+        name("home.arpa"),
+        "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
+    )
+    .unwrap();
+    let empty = Differences::empty(&zone, digest()).unwrap();
+    assert_eq!((empty.whole_octets(), empty.len()), (207, 0));
+    assert_eq!(empty.soa(), zone.soa_record().unwrap());
+    let stopped = zone.with_stopped(std::sync::Arc::from("damaged"));
+    assert_eq!(Differences::empty(&stopped, digest()), None);
+}
+
+/// An MNAME ten octets longer moves the whole answer by twenty, because it sends the SOA twice.
+#[test]
+fn a_longer_mname_moves_the_whole_answer_twice() {
+    let longer = Difference::new(
+        soa(1),
+        soa_named(2, "ns0123456789.home.arpa"),
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    let moved = list(1, 10_000).with_difference(longer, digest()).unwrap();
+    assert_eq!(moved.whole_octets(), 10_020);
+}
+
+/// `since` finds each start of the list, across the wrap of 2^32, and no other serial: not the
+/// serial of the zone, not one that no difference starts at, and not one half the circle away.
+#[test]
+fn since_finds_each_start_across_the_wrap_and_nothing_else() {
+    let wrapped = through(
+        list(0xFFFF_FFF0, usize::MAX),
+        &[0xFFFF_FFF0, 0xFFFF_FFFA, 5, 20],
+    );
+    let from = |serial| wrapped.since(serial).map(|list| list.len());
+    assert_eq!(
+        [from(0xFFFF_FFF0), from(0xFFFF_FFFA), from(5)],
+        [Some(3), Some(2), Some(1)]
+    );
+    assert_eq!(wrapped.since(5).unwrap()[0].older_serial(), 5);
+    for serial in [20, 6, 0, 0xFFFF_FFF1, 0x8000_0005, 0x7FFF_FFF0] {
+        assert_eq!(from(serial), None, "{serial:#x}");
+    }
+    assert_eq!(list(1, usize::MAX).since(1), None, "an empty list");
+}
+
+/// Two steps of 2^30 make half the circle, and the oldest goes. The control, a second step one
+/// shorter, keeps both.
+#[test]
+fn a_list_stays_inside_half_the_circle() {
+    let half = through(list(0, usize::MAX), &[0, 1 << 30, 1 << 31]);
+    assert_eq!(starts(&half), vec![1 << 30]);
+    let under = through(list(0, usize::MAX), &[0, 1 << 30, (1 << 31) - 1]);
+    assert_eq!(starts(&under), vec![0, 1 << 30]);
+    let round = through(
+        list(0, usize::MAX),
+        &[0, 1 << 30, 1 << 31, (1 << 31) + (1 << 30)],
+    );
+    assert_eq!(starts(&round), vec![1 << 31]);
+}
+
+/// A difference must start at the SOA of the list in its exact form: an MNAME in another case
+/// alone is refused, which `Record ==` would let through.
+#[test]
+fn a_difference_that_does_not_start_at_the_soa_is_refused() {
+    let other =
+        Difference::new(soa_named(1, "NS.home.arpa"), soa(2), Vec::new(), Vec::new()).unwrap();
+    assert_eq!(
+        soa_named(1, "NS.home.arpa"),
+        soa(1),
+        "Record == folds the case"
+    );
+    assert_eq!(
+        list(1, usize::MAX).with_difference(other, digest()),
+        Err(Unfit::Unchained)
+    );
+    assert!(
+        list(1, usize::MAX)
+            .with_difference(step(1, 2), digest())
+            .is_ok()
+    );
+}
+
+/// The memory of a list, part by part: an empty list is its own size, the two counts of the `Arc`
+/// that a set holds it in, and the name of its SOA, 11 octets, with the data of the SOA. Each
+/// difference adds its pointer, the two counts of its own `Arc` and its memory, exactly. A longer
+/// name in a difference shows in it.
+#[test]
+fn the_memory_of_a_list_counts_each_part() {
+    let counts = 2 * size_of::<usize>();
+    let empty = list(1, usize::MAX);
+    assert_eq!(
+        empty.heap_size(),
+        size_of::<Differences>() + counts + 11 + soa(1).rdata.heap_size()
+    );
+    let slot = size_of::<Arc<Difference>>() + counts;
+    let one = through(list(1, usize::MAX), &[1, 2]);
+    let two = through(list(1, usize::MAX), &[1, 2, 3]);
+    assert_eq!(
+        one.heap_size() - empty.heap_size(),
+        slot + step(1, 2).heap_size()
+    );
+    assert_eq!(
+        two.heap_size() - one.heap_size(),
+        slot + step(2, 3).heap_size()
+    );
+    let short = Difference::new(soa(2), soa(3), Vec::new(), vec![address()]).unwrap();
+    let long_name = Record::new(
+        name(&format!("{}.home.arpa", "b".repeat(61))),
+        Class::IN,
+        Ttl::new(300).unwrap(),
+        RData::A([192, 0, 2, 2].into()),
+    );
+    let long = Difference::new(soa(2), soa(3), Vec::new(), vec![long_name]).unwrap();
+    let with_short = one.with_difference(short, digest()).unwrap();
+    let with_long = one.with_difference(long, digest()).unwrap();
+    assert!(with_long.heap_size() >= with_short.heap_size() + 60);
+}
