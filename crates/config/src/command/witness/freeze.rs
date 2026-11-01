@@ -26,6 +26,24 @@ pub(in crate::command) enum FreezeDoubt {
     Unread,
     /// Its journal is gone, and the ledger or the running revision knows that it had one.
     Gone,
+    /// The journal that it reads was made by a cut or a remake that did not read the journal that
+    /// it replaced, or by one of an older build, which said nothing: `journal` is the cut or the
+    /// remake.
+    Replaced { journal: [u8; 16], by: ReplacedBy },
+}
+
+/// What made the journal of a [`FreezeDoubt::Replaced`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) enum ReplacedBy {
+    /// A cut that did not read what it dropped.
+    Cut,
+    /// A remake that did not read the journal that it replaced.
+    Remake,
+    /// A cut or a remake of an older build, which recorded nothing of what it read.
+    OlderBuild,
+    /// A journal that the ledger does not hold, or a read of the ledger that failed, as the words
+    /// say.
+    Unknown(String),
 }
 
 /// What the start found of the freeze state of the zones (ADR-309).
@@ -43,6 +61,20 @@ impl FreezeDoubt {
         match self {
             Self::Unread => "unread",
             Self::Gone => "gone",
+            Self::Replaced { by, .. } => match by {
+                ReplacedBy::Cut => "cut",
+                ReplacedBy::Remake => "remake",
+                ReplacedBy::OlderBuild => "older-build",
+                ReplacedBy::Unknown(_) => "unknown",
+            },
+        }
+    }
+
+    /// The journal of the doubt, in hex, where it names one.
+    fn journal(&self) -> Option<String> {
+        match self {
+            Self::Replaced { journal, .. } => Some(super::super::remake::hex(journal)),
+            Self::Unread | Self::Gone => None,
         }
     }
 
@@ -61,6 +93,29 @@ impl FreezeDoubt {
                  freeze. Stop the server, and state the freeze state of the zone with `{state}`, \
                  or restore a backup"
             ),
+            Self::Replaced { journal, by } => {
+                let journal = super::super::remake::hex(journal);
+                let made = match by {
+                    ReplacedBy::Cut => String::from(
+                        "was made by a cut that did not read the journal that it replaced to its \
+                         end",
+                    ),
+                    ReplacedBy::Remake => String::from(
+                        "was made by a remake that did not read the journal that it replaced to \
+                         its end",
+                    ),
+                    ReplacedBy::OlderBuild => String::from(
+                        "was made by a cut or a remake of an older build, which did not record \
+                         what it read",
+                    ),
+                    ReplacedBy::Unknown(why) => format!("cannot say how it was made: {why}"),
+                };
+                format!(
+                    "{STOP_FREEZE_UNCERTAIN}: journal {journal} of zone {id} {made}, so a freeze \
+                     can be lost. Stop the server, and state the freeze state of the zone with \
+                     `{state}`"
+                )
+            }
         }
     }
 }
@@ -88,21 +143,95 @@ impl ConfigManager {
                 continue;
             }
             let way_out = doubt.reason(&id);
+            let journal = doubt.journal().unwrap_or_default();
             match stops {
                 true => tracing::error!(
                     zone = %id,
+                    journal,
                     cause = doubt.cause(),
                     %way_out,
                     "a zone serves nothing: its freeze state is not certain"
                 ),
                 false => tracing::debug!(
                     zone = %id,
+                    journal,
                     cause = doubt.cause(),
                     "the freeze state of a zone is not certain, and no serial witness is held"
                 ),
             }
             held.read.insert(id.clone());
             held.doubts.insert(id, doubt);
+        }
+    }
+
+    /// The doubt that the ledger gives the journal `current` of zone `id`, which reads it whole
+    /// (ADR-309): back from `current` over each cut, to the journal that began its numbering, a
+    /// first journal or a remake. A cut or a remake whose writer did not record `read` or `held`
+    /// is a doubt, and so is one of an older build, which recorded nothing, a journal that the
+    /// ledger does not hold, a row that names another zone, and a read of the ledger that fails.
+    /// A row from before migration 5 names no zone. The caller read the header of `current`, which
+    /// names the zone, so its row may name none. A row behind it that names none is a doubt, since
+    /// nothing says whose history it holds (R-W122-001). A first journal holds its own history whole, so it ends the walk with no doubt.
+    pub(in crate::command) fn replacement_doubt(
+        &self,
+        id: &zone::ZoneId,
+        current: [u8; 16],
+    ) -> Option<FreezeDoubt> {
+        let unknown = |journal: [u8; 16], why: String| {
+            Some(FreezeDoubt::Replaced {
+                journal,
+                by: ReplacedBy::Unknown(why),
+            })
+        };
+        let mut journal = current;
+        let mut seen = BTreeSet::new();
+        loop {
+            if !seen.insert(journal) {
+                return unknown(
+                    journal,
+                    String::from("the links of the ledger close a circle"),
+                );
+            }
+            let row = match self.control.journal(journal) {
+                Ok(Some(row)) => row,
+                Ok(None) => return unknown(journal, String::from("the ledger holds no row of it")),
+                Err(error) => return unknown(journal, error.to_string()),
+            };
+            // A row of another zone holds nothing of the history of this one (R-W12-002), and a
+            // row behind the current journal that names no zone may be one (R-W122-001).
+            match row.zone.as_deref() {
+                Some(zone) if zone != id.as_str() => {
+                    return unknown(
+                        journal,
+                        format!("the ledger holds it as a journal of zone {zone}"),
+                    );
+                }
+                None if journal != current => {
+                    return unknown(journal, String::from("its row of the ledger names no zone"));
+                }
+                Some(_) | None => {}
+            }
+            let replacement = match self.control.replacement(journal) {
+                Ok(replacement) => replacement,
+                Err(error) => return unknown(journal, error.to_string()),
+            };
+            let (cut, from) = match replacement {
+                None => return None,
+                Some(state::Replacement::Remake { .. }) => (false, None),
+                Some(state::Replacement::Cut { from, .. }) => (true, Some(from)),
+            };
+            let by = match (row.freeze_read, cut) {
+                (Some(state::FreezeRead::Read | state::FreezeRead::Held), _) => None,
+                (Some(state::FreezeRead::Unread), true) => Some(ReplacedBy::Cut),
+                (Some(state::FreezeRead::Unread), false) => Some(ReplacedBy::Remake),
+                (None, _) => Some(ReplacedBy::OlderBuild),
+            };
+            if let Some(by) = by {
+                return Some(FreezeDoubt::Replaced { journal, by });
+            }
+            // A remake begins a numbering of its own, and a cut keeps the frames of the journal
+            // that it cut, so the walk goes on to that journal.
+            journal = from?;
         }
     }
 

@@ -283,11 +283,13 @@ fn a_stop_of_every_zone_holds_the_move() {
 }
 
 /// A damaged tail stops the zone for its journal. A cut of the journal to its base, and a remake,
-/// with the server stopped, each bring the zone back to its files, behind its row, and the next
-/// start moves it once: past the row at 2, to 3. A start after that moves nothing. The control is
-/// the start before the damage, which judges `Same`.
+/// with the server stopped, each bring the zone back to its files, behind its row. Neither read
+/// what the damage hid, so the next two starts stop the zone with `freeze-uncertain`, and neither
+/// moves it nor writes a frame or a row (task 12e, ADR-309): no `SerialMove` and no cut lifts the
+/// doubt. Task 16 brings back the move of task 8e, after a statement of the freeze state. The
+/// control is the start before the damage, which judges `Same`.
 #[test]
-fn a_cut_and_a_remake_before_the_start_each_lead_to_one_move() {
+fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
     for remake in [false, true] {
         let (dir, manager, _live) = waiting();
         manager.run_serial_moves(NOW + 150);
@@ -331,10 +333,25 @@ fn a_cut_and_a_remake_before_the_start_each_lead_to_one_move() {
             }
         }
         drop(manager);
-        let (serial, journal, _) = after_a_start(&dir, NOW + 300);
-        assert_eq!((serial, journal), (3, vec![(1, 3)]), "remake {remake}");
-        let (serial, journal, _) = after_a_start(&dir, NOW + 400);
-        assert_eq!((serial, journal), (3, vec![(1, 3)]), "remake {remake}");
+        let journal = lab_transactions(&dir);
+        let rows = rows_of(&dir);
+        for now in [NOW + 300, NOW + 400] {
+            let (manager, live, _witness, replayed) = started(&dir, now, |_| {});
+            replayed.unwrap();
+            assert_eq!(manager.run_serial_moves(now + 10), Vec::new());
+            let stop = stop_in(&live, "lab-test").unwrap().unwrap();
+            let by = if remake { "a remake" } else { "a cut" };
+            assert!(
+                stop.starts_with(crate::command::witness::STOP_FREEZE_UNCERTAIN)
+                    && stop.contains(&format!(
+                        "of zone lab-test was made by {by} that did not read"
+                    )),
+                "{stop}"
+            );
+            drop(manager);
+            assert_eq!(lab_transactions(&dir), journal, "remake {remake}");
+            assert_eq!(rows_of(&dir), rows, "remake {remake}");
+        }
     }
 }
 
@@ -420,8 +437,8 @@ fn owing_example() -> (tempfile::TempDir, ConfigManager, Arc<Live>, u32) {
     owing_example_cut(false)
 }
 
-/// [`owing_example`], where `cut` cuts the journal of the zone back to its base with the server
-/// stopped, after a damaged tail, so the journal holds no frame.
+/// [`owing_example`], where `cut` checkpoints the zone with the server stopped, so its journal
+/// holds no frame past its files.
 fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>, u32) {
     let (dir, manager, _live) = serving();
     manager
@@ -432,28 +449,21 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
     replayed.unwrap();
     drop(manager);
     if cut {
-        let path = example_journal(&dir);
-        let mut bytes = std::fs::read(&path).unwrap();
-        bytes.extend_from_slice(&[0xff; 64]);
-        std::fs::write(&path, &bytes).unwrap();
-        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-        let id = crate::command::tests::id("journal-command");
-        let origin = tadoru_core::ChangeOrigin::Api {
-            user: "operator".into(),
-        };
-        let journal_command = state::JournalCommand {
-            id: &id,
-            origin: &origin,
-            summary: "zone journal command example-test",
-            now: NOW + 50,
-        };
-        let crate::command::CutDecision::Cut(cut) = manager
-            .decide_cut(&super::waits::example(), Some(0))
+        // A checkpoint by hand with the server stopped: the files then hold every transaction of
+        // the journal, which holds no frame past them. A cut to the base left the same journal
+        // until task 12e, which reads a cut that did not read what it dropped as a doubt of the
+        // freeze state of the zone (ADR-309), so the start would stop the zone.
+        let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
-        else {
-            panic!("a cut");
-        };
-        manager.make_cut(cut, &journal_command).unwrap();
+            .with_live(Arc::new(Live::starting()));
+        manager.recover(NOW + 50).unwrap();
+        manager
+            .checkpoint_with_server_stopped(
+                &super::waits::example(),
+                crate::command::tests::by_hand(),
+                NOW + 50,
+            )
+            .unwrap();
     }
     let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
     let mut ahead = row(&store.read_all().unwrap(), "example.test")
