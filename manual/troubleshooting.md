@@ -2402,6 +2402,27 @@ After a restore of the query log, a held cursor can read as from another log. Th
 starts again from the newest rows, and some rows that the console showed come again. Start again
 without a cursor after a restore.
 
+## The query log refuses a filter
+
+`GET /api/queries` answers 400 with the type `/problems/bad-request` where a filter does not
+read. The `detail` names the filter and what it takes. For example, `source=cached` is refused,
+and the detail lists `cache, stale, synthesized, forwarded, recursed, local, blocked`. These are
+refused:
+
+- A value that the filter does not take, such as `rcode=SERVFAILED`, `qtype=AAAAA`, a code above
+  4095 or `failure=yes`. `failure` and `subtree` take `true` or `false` alone.
+- An empty value, such as `rcode=`, `group=` or `rcode=SERVFAIL,`, which ends in an empty one.
+- More than 16 values in one filter.
+- A `name` with letters outside ASCII, such as `name=münchen.de`. Send the `xn--` form of the
+  name, such as `xn--mnchen-3ya.de`, which is how the log holds it.
+- `subtree` without `name`. `subtree` says whether the names under `name` match too.
+- `name=.` with `subtree=true`. The root covers every name, so leave both out to read every
+  row.
+
+A filter that reads but finds no row is not refused. A row written with a privacy setting off
+holds no value for that filter: with `store_names` off, `name` finds no new row. Older rows keep
+their values until a redaction clears them.
+
 ## The command line refuses
 
 Three commands are refused while the server runs: `restore`, `blocklist import` and `acme

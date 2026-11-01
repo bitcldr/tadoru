@@ -2605,6 +2605,15 @@ Role: any role.
 | query | `from` | integer | no | From this moment, in milliseconds since the Unix epoch. Left out, it means the oldest row the log still holds. |
 | query | `to` | integer | no | To this moment, in milliseconds since the Unix epoch. Left out, there is no upper end, so a row of the current second, or one with an `at` ahead of the clock of this server, comes too. |
 | query | `client` | string | no | One client's address. Leave it out for every client. |
+| query | `name` | string | no | One name, in any case: the log holds each name in lower case. Letters outside ASCII are refused: send the `xn--` form of the name. With `store_names` off, a new row holds no name, and this does not find it. |
+| query | `subtree` | boolean | no | With `name`: `true` finds the names under it too, on a boundary of labels. `false` by default. Not without `name`, and not with the root. |
+| query | `qtype` | array of string | no | Record types by name, such as `AAAA` or `TYPE65`, or by number, separated by commas: any of them matches. 16 at most. |
+| query | `rcode` | array of string | no | Response codes by name, such as `SERVFAIL` or `RCODE23`, or by number up to 4095, separated by commas: any of them matches. 16 at most. |
+| query | `failure` | boolean | no | `true` finds the failed answers: a query, not blocked, with a code other than NOERROR and NXDOMAIN. `false` finds every other row. |
+| query | `source` | array of [`QuerySource`](#schema-querysource) | no | Sources, separated by commas: any of them matches. `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`. 16 at most. |
+| query | `policy` | array of [`QueryPolicy`](#schema-querypolicy) | no | Policies, separated by commas: any of them matches. `applied`, `bypassed`, `disabled` or `group-off`. 16 at most. |
+| query | `group` | string | no | One group, as `client_group` names it. A row of a build before that column has none, and neither has a new row written with `store_clients` off, so this does not find them. |
+| query | `client_name` | string | no | One client, as `client_name` names it. A new row written with `store_clients` off has none, so this does not find it. |
 | query | `limit` | integer | no | How many rows at most, newest first, from 1 to 1000. A thousand by default. 0 reads as 1, and more than 1000 as 1000. The answer says the number it used in `limit`. |
 | query | `before` | string | no | Walk on to older rows: the `before` of the answer before, sent back as it came. It holds the place that the walk reached and the newest row it can give, so a row written since is left to `after`, and each row comes once. Not with `after`. |
 | query | `after` | string | no | Read the rows written since: the `after` of the answer before, sent back as it came. A row that the server wrote late comes here whatever its `at`. Not with `before`. |
@@ -2612,7 +2621,7 @@ Role: any role.
 | Answer | Body | Means |
 | --- | --- | --- |
 | 200 | [`Queries`](#schema-queries) as `application/json` | The rows, newest first |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range or a client this cannot read, a cursor that is not one of this server (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range or a filter this cannot read, with what the filter takes, `subtree` without `name` or with the root, a cursor that is not one of this server (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
@@ -4381,6 +4390,22 @@ One row of the query log, as the API answers it.
 | `source` | string | yes | `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`. |
 | `upstream` | string | no | Which upstream answered. Always absent today: the reply does not carry which address gave it, and reporting that is an open task in the query log's own design. |
 | `via` | string | no | The machine that relayed the query, where a load balancer or a proxy named the client in `client`. Absent for a query that came from its client, for a row written with `store_clients` off, and for a row an older build wrote. |
+
+<a id="schema-querypolicy"></a>
+
+### QueryPolicy
+
+A word of `policy`: whether the blocking policy ran for a query.
+
+One of `applied`, `bypassed`, `disabled`, `group-off`.
+
+<a id="schema-querysource"></a>
+
+### QuerySource
+
+A word of `source`: where an answer came from.
+
+One of `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local`, `blocked`.
 
 <a id="schema-rank"></a>
 
