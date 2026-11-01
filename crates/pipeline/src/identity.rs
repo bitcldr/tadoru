@@ -104,6 +104,9 @@ impl AnswerIdentity {
             stubs,
             stub_rules,
             zone_query_from: _,
+            // Who may transfer a zone, as `zone_query_from` says who may ask it. No cached answer
+            // depends on it (`12-zone-replication/02-axfr.md`).
+            zone_transfer: _,
             built_in_zones: _,
             dnssec,
             negative_anchors: _,

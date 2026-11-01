@@ -961,7 +961,8 @@ create` makes primary zones alone. [The API](api.md) has the request, and
 
 ## What this build does not do
 
-- No zone transfers, in or out. A query of type AXFR or IXFR is refused.
+- No zone transfers, in or out. A query of type AXFR or IXFR is refused, with Extended DNS Error
+  18 (Prohibited) over a connection where it carries an OPT record.
 - No secondary zones. `kind` takes `primary` or `stub`.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
   trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).

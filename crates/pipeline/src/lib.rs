@@ -21,6 +21,7 @@ pub mod rate;
 pub mod scoped;
 mod search;
 pub mod telemetry;
+mod transfer;
 mod update;
 
 pub use update::{
@@ -66,6 +67,7 @@ pub use gate::ConnectionGate;
 pub use search::{
     Bypass, Decision, Search, SearchAsk, SearchClient, SearchMatch, SearchRule, Searched,
 };
+pub use transfer::{Transfer, TransferKind};
 
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone)]
@@ -256,6 +258,29 @@ pub enum Response {
     /// that reached a connection whose gate drains (`08-encrypted-transports/07-proxy-protocol.md`).
     /// Over HTTP/2 the stream gets a reset, and a datagram is dropped.
     Close,
+}
+
+/// What a stream transport does with a query: write one message, as [`DnsService::handle`]
+/// answers, or write the messages of a zone transfer (`12-zone-replication/02-axfr.md`, ADR-193).
+///
+/// A separate type rather than a variant of [`Response`], so a transport that never carries a
+/// transfer never matches one.
+#[derive(Debug)]
+pub enum Streamed {
+    /// One message, or none, exactly as `handle` answers. The bytes are in the buffer.
+    Once(Response),
+    /// A transfer. The transport writes each message that [`Transfer::messages`] gives, in order,
+    /// and the buffer holds nothing.
+    Transfer(Transfer),
+}
+
+/// Which entry point a query came through. Only a stream entry can carry a transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// [`DnsService::handle`]: one message.
+    Single,
+    /// [`DnsService::handle_stream`]: one message, or the messages of a transfer.
+    Stream,
 }
 
 /// The pipeline.
@@ -563,6 +588,11 @@ pub struct Settings {
     /// client gets REFUSED for the names of such a zone. The zones that this build serves itself
     /// answer everybody. The default holds every address.
     pub zone_query_from: Vec<dns_proto::IpNet>,
+    /// Who can transfer a zone whose `zone.toml` names no `[[transfer.allow]]` of its own, from
+    /// `[[zones.transfer.allow]]` of `server.toml` (`12-zone-replication/02-axfr.md`, ADR-190). A
+    /// zone that names rules of its own carries them in its `Overrides`, and they replace these
+    /// whole. No rule by default, so no client can transfer any zone, loopback included.
+    pub zone_transfer: zone::TransferRules,
     /// The zones this build serves itself, alone: [`zone::Zones::new`] of no zone, under the
     /// `local_zones` of the revision. [`Settings::zones`] leaves out a built-in zone whose apex a
     /// zone of an operator holds, and a client outside `query_from` of that zone is answered from
@@ -875,6 +905,7 @@ impl Default for Settings {
                 .iter()
                 .filter_map(|range| dns_proto::IpNet::parse(range))
                 .collect(),
+            zone_transfer: zone::TransferRules::default(),
             built_in_zones: Arc::default(),
             dnssec: None,
             negative_anchors: tadoru_core::NegativeAnchors::default(),
@@ -5277,7 +5308,43 @@ impl DnsService {
     ///
     /// Writes the response into `out` and returns [`Response::Answered`], or
     /// writes nothing and returns [`Response::Drop`].
+    ///
+    /// A zone transfer is never answered here: every transfer through this entry point is
+    /// refused, whatever its transport (`12-zone-replication/02-axfr.md`). A stream transport
+    /// calls [`DnsService::handle_stream`].
     pub async fn handle(&self, query: &[u8], ctx: QueryContext, out: &mut Vec<u8>) -> Response {
+        match self.answer(query, ctx, out, Entry::Single).await {
+            Streamed::Once(response) => response,
+            // Never reached: the transport check of a transfer refuses every one that comes through
+            // this entry point. Dropping it gives its places back.
+            Streamed::Transfer(transfer) => {
+                drop(transfer);
+                out.clear();
+                Response::Drop
+            }
+        }
+    }
+
+    /// Answer one query of a stream transport: one message, as [`DnsService::handle`] answers it,
+    /// or a zone transfer, whose messages the transport writes in order (ADR-193). A query that is
+    /// no transfer gets exactly the answer of `handle`.
+    pub async fn handle_stream(
+        &self,
+        query: &[u8],
+        ctx: QueryContext,
+        out: &mut Vec<u8>,
+    ) -> Streamed {
+        self.answer(query, ctx, out, Entry::Stream).await
+    }
+
+    /// The body of both entry points.
+    async fn answer(
+        &self,
+        query: &[u8],
+        ctx: QueryContext,
+        out: &mut Vec<u8>,
+        entry: Entry,
+    ) -> Streamed {
         let transport = ctx.transport.label();
 
         // The rate limit, before the bytes are parsed, so a flood of malformed packets costs a
@@ -5305,7 +5372,7 @@ impl DnsService {
                 client = %ctx.client,
                 "refused a query: its transport acted on a claim the policy no longer trusts"
             );
-            return Response::Close;
+            return Streamed::Once(Response::Close);
         }
 
         // The deadline of this query, from the policy captured above. A connection admits it
@@ -5317,7 +5384,7 @@ impl DnsService {
         let deadline = match &ctx.gate {
             Some(gate) => match gate.admit(policy.settings.deadline) {
                 Some(deadline) => deadline,
-                None => return Response::Close,
+                None => return Streamed::Once(Response::Close),
             },
             None => tokio::time::Instant::now() + policy.settings.deadline,
         };
@@ -5332,7 +5399,7 @@ impl DnsService {
             if let (Response::AnsweredThenClose, Some(gate)) = (response, &ctx.gate) {
                 gate.close();
             }
-            return response;
+            return Streamed::Once(response);
         }
 
         // An update goes its own way before the parse, which refuses the records of a deletion
@@ -5419,20 +5486,20 @@ impl DnsService {
             .increment(1);
             histogram!(telemetry::QUERY_DURATION, "transport" => transport)
                 .record(ctx.received_at.elapsed().as_secs_f64());
-            return Response::Answered;
+            return Streamed::Once(Response::Answered);
         }
 
         // Decode. A packet we cannot read gets no reply at all.
         let Ok(request) = Message::parse(query) else {
             counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
-            return Response::Drop;
+            return Streamed::Once(Response::Drop);
         };
 
         // A response is not a question. Answering one starts a loop between two
         // servers, so drop it.
         if request.flags.kind() == MessageKind::Response {
             counter!(telemetry::MALFORMED, "transport" => transport).increment(1);
-            return Response::Drop;
+            return Streamed::Once(Response::Drop);
         }
 
         counter!(
@@ -5506,8 +5573,23 @@ impl DnsService {
             subnet,
             held: &held,
         };
-        let (answer, applied) = match self.decide(&request, &ctx, &policy, asker, &held, recursion)
-        {
+        // A zone transfer is decided apart from every question about a name, in the place of the
+        // checks of `decide` that it shares (`12-zone-replication/02-axfr.md`).
+        let transferring = transfer::asks_transfer(&request);
+        let decided = match transferring {
+            true => match self.decide_transfer(&request, &ctx, &policy, entry) {
+                transfer::Decision::Answer(answer) => {
+                    (Some(*answer), state::telemetry::Policy::Applied)
+                }
+                transfer::Decision::Transfer(transfer) => {
+                    return Streamed::Transfer(
+                        self.admitted(transfer, &request, &ctx, &policy, asker),
+                    );
+                }
+            },
+            false => self.decide(&request, &ctx, &policy, asker, &held, recursion),
+        };
+        let (answer, applied) = match decided {
             (Some(answer), applied) => (answer, applied),
             (None, applied) => {
                 let answer = match tokio::time::timeout_at(
@@ -5563,7 +5645,7 @@ impl DnsService {
         // A resolution a rate limit refused. The client is past its limit, so it gets what a
         // query past the query limit gets, and no row: there is no answer to account for.
         if answer.limited {
-            return limited_response(query, &ctx, out);
+            return Streamed::Once(limited_response(query, &ctx, out));
         }
 
         // What the row needs from the answer, taken before the answer's records are
@@ -5650,7 +5732,9 @@ impl DnsService {
             // resolve for. Saying so is what tells a client it can ask us for names we do not
             // own, so a client outside the list reads a clear bit rather than an offer this
             // server refuses a moment later (`11-first-deploy-safety.md`).
-            .with_recursion_available(policy.offers_recursion() && recursion);
+            // An answer to a transfer is never recursive, so RA is 0 there whoever asks
+            // (RFC 5936 section 2.2.1).
+            .with_recursion_available(policy.offers_recursion() && recursion && !transferring);
 
         // Finalize. A message we cannot serialize is a bug on our side, so the
         // client gets SERVFAIL rather than silence.
@@ -5760,7 +5844,7 @@ impl DnsService {
             ));
         }
 
-        outcome
+        Streamed::Once(outcome)
     }
 
     /// The largest response this query can receive.
@@ -5797,32 +5881,8 @@ impl DnsService {
         held: &blocklist::Sources,
         recursion: bool,
     ) -> (Option<Answer<'a>>, state::telemetry::Policy) {
-        // An EDNS version we do not implement is answered with BADVERS and
-        // nothing else (RFC 6891 section 6.1.3). The response advertises
-        // version 0, which is the only one ever defined. Forwarding such a
-        // query would ask an upstream a question whose answer this server has
-        // no agreed way to return.
-        if request
-            .edns
-            .as_ref()
-            .is_some_and(|edns| edns.version > Edns::SUPPORTED_VERSION)
-        {
-            return (
-                Some(Answer::code(Rcode::BADVERS)),
-                state::telemetry::Policy::Applied,
-            );
-        }
-
-        // A client subnet option this server cannot read is FORMERR, and so is one whose SCOPE is
-        // not zero, which is the one value a query may carry (RFC 7871 section 6).
-        let subnet = request.edns.as_ref().and_then(|edns| edns.client_subnet());
-        if matches!(subnet, Some(Err(_)))
-            || matches!(subnet, Some(Ok(option)) if option.scope() != 0)
-        {
-            return (
-                Some(Answer::code(Rcode::FORMERR)),
-                state::telemetry::Policy::Applied,
-            );
+        if let Some(refusal) = edns_refusal(request) {
+            return (Some(refusal), state::telemetry::Policy::Applied);
         }
 
         // Exactly one question. Every major server refuses anything else,
@@ -5855,24 +5915,11 @@ impl DnsService {
             );
         }
 
-        // A transfer is refused, whatever the name is. This build serves none, so it declines the
-        // operation as policy, which is what REFUSED means (RFC 1035 section 4.1.1).
-        //
-        // [RFC 5936](https://datatracker.ietf.org/doc/html/rfc5936) section 2.2 recommends
-        // NotAuth(9) instead for a zone the server does not hold. One code for every name is the
-        // choice here, for two reasons. This server holds no transfer of any zone, so "ask the
-        // server that has it" is not the reason it says no. And two codes tell an unauthenticated
-        // client which zones exist, which one code does not. Phase 12 builds transfers, and that
-        // is where the two codes earn their difference.
-        //
-        // It sits with the other protocol refusals above rather than with the zone lookup below,
-        // because review walked the three places it was tried.
-        // Inside the zone lookup, a zone answered NOERROR with its SOA, which reads as "the zone
-        // is here and empty". Above that lookup, a name outside every zone was forwarded, which
-        // sends a transfer request to a forwarder that did not ask for one. Above the zones but
-        // below the blocking test, the canary name and a blocked name answered a transfer request
-        // with an address. A transfer is not a question about a name, so nothing about the name
-        // decides it.
+        // A transfer never reaches here: `answer` sends every AXFR and IXFR question that passed
+        // the checks above to `DnsService::decide_transfer`, ahead of the recursion list, the
+        // blocking test and the zones, because a transfer is not a question about a name
+        // (`12-zone-replication/02-axfr.md`). The refusal stays, so a path that skips that branch
+        // fails closed.
         if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
             return (
                 Some(Answer::code(Rcode::REFUSED)),
@@ -10607,6 +10654,31 @@ struct Deciding<'a> {
     /// The compiled sets this query is answered against, held for the whole query so a refresh
     /// cannot change them halfway (`02-atomic-list-compilation.md`).
     held: &'a blocklist::Sources,
+}
+
+/// The answer to a query whose OPT record this server cannot read, or `None` where it can. The
+/// first checks of [`DnsService::decide`], and of [`DnsService::decide_transfer`] as well.
+///
+/// An EDNS version we do not implement is answered with BADVERS and nothing else (RFC 6891
+/// section 6.1.3). The response advertises version 0, which is the only one ever defined.
+/// Forwarding such a query would ask an upstream a question whose answer this server has no agreed
+/// way to return.
+///
+/// A client subnet option this server cannot read is FORMERR, and so is one whose SCOPE is not
+/// zero, which is the one value a query may carry (RFC 7871 section 6).
+fn edns_refusal<'a>(request: &Message<'_>) -> Option<Answer<'a>> {
+    if request
+        .edns
+        .as_ref()
+        .is_some_and(|edns| edns.version > Edns::SUPPORTED_VERSION)
+    {
+        return Some(Answer::code(Rcode::BADVERS));
+    }
+    let subnet = request.edns.as_ref().and_then(|edns| edns.client_subnet());
+    if matches!(subnet, Some(Err(_))) || matches!(subnet, Some(Ok(option)) if option.scope() != 0) {
+        return Some(Answer::code(Rcode::FORMERR));
+    }
+    None
 }
 
 /// One answered query, as the log records it.
