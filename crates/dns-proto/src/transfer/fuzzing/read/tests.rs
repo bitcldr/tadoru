@@ -1,5 +1,5 @@
 use super::*;
-use crate::transfer::Pack;
+use crate::transfer::{Difference, Pack};
 use crate::{Class, Edns, Question, Rcode, Soa, Ttl};
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -136,7 +136,7 @@ fn read_seeds() -> Vec<(&'static str, Vec<u8>)> {
     after_end[0] = changed(&after_end[0], |message| {
         message.answers.push(a("x.example.com.", 1))
     });
-    vec![
+    let mut seeds = vec![
         ("axfr-in-many-messages", input(0, 0, [0; 3], &axfr)),
         (
             "axfr-in-one-message",
@@ -179,7 +179,216 @@ fn read_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("small-limits", input(0, 0, [6, 3, 2], &axfr)),
         ("ixfr-udp-truncated", input(2, 6, [0; 3], &[truncated])),
         ("tsig-in-the-answer", input(0, 0, [0; 3], &tsig)),
+    ];
+    seeds.extend(incremental_seeds());
+    seeds
+}
+
+fn www(last: u8) -> Record<'static> {
+    a("www.example.com.", last)
+}
+
+fn but(mut record: Record<'static>, change: impl FnOnce(&mut Record<'static>)) -> Record<'static> {
+    change(&mut record);
+    record
+}
+
+/// Two differences from 5 to 7, with `boundary` as the older SOA of the second one.
+fn two_changes(boundary: Record<'static>) -> Vec<Record<'static>> {
+    let mut records = vec![soa(7), soa(5), www(1), soa(6), www(2)];
+    records.extend([boundary, www(3), soa(7), www(4), soa(7)]);
+    records
+}
+
+/// The seeds of the incremental form, each named for the outcome it reaches.
+fn incremental_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let ixfr = |records: &[Record<'static>], aim: usize| packed(RecordType::IXFR, records, aim);
+    let whole = two_changes(soa(6));
+    let one = ixfr(&whole, 16_000);
+    let many = ixfr(&whole, 60);
+    let ttl = |record: Record<'static>| but(record, |record| record.ttl = Ttl::new(60).unwrap());
+    let capitals = |serial: u32| {
+        but(soa(serial), |record| {
+            if let RData::Soa(data) = &mut record.rdata {
+                data.mname = name("NS.EXAMPLE.COM.");
+            }
+        })
+    };
+    let owner_case = |serial: u32| but(soa(serial), |record| record.name = name("EXAMPLE.com."));
+    let mut by_owner = two_changes(owner_case(6));
+    by_owner[7] = owner_case(7);
+    by_owner[9] = owner_case(7);
+    let host = |text: &str| afsdb("www.example.com.", text);
+    let long_dnames = [
+        soa(7),
+        soa(6),
+        long_dname(b'a'),
+        long_dname(b'A'),
+        soa(7),
+        soa(7),
+    ];
+    let afsdb_copies = [
+        soa(7),
+        soa(6),
+        host("afs.example.net."),
+        host("AFS.Example.NET."),
+        soa(7),
+        host("db.example.net."),
+        soa(7),
+    ];
+    let start = u32::MAX - 1;
+    let mut wrap = vec![soa(3), soa(start), www(1), soa(1), soa(1)];
+    wrap.extend([www(2), soa(3), soa(3)]);
+    let top = (1 << 31) - 1;
+    let looping = [
+        soa(top),
+        soa(0),
+        soa(1 << 30),
+        soa(1 << 30),
+        soa((1 << 31) + (1 << 29)),
+    ];
+    let mut after = whole.clone();
+    after.push(www(9));
+    let mut empty = many.clone();
+    empty.insert(2, changed(&many[2], |message| message.answers.clear()));
+    let mut copy = ttl(www(1));
+    copy.name = name("WWW.example.com.");
+    let copies = [soa(7), soa(6), www(1), copy, soa(7), www(1), soa(7)];
+    vec![
+        ("ixfr-incremental", input(1, 5, [0; 3], &one)),
+        ("ixfr-incremental-many", input(1, 5, [0; 3], &many)),
+        (
+            "ixfr-condensed",
+            input(
+                1,
+                5,
+                [0; 3],
+                &ixfr(&[soa(7), soa(5), www(1), soa(7), www(2), soa(7)], 60),
+            ),
+        ),
+        ("ixfr-incremental-udp", input(2, 5, [0; 3], &one)),
+        (
+            "ixfr-incremental-udp-cut",
+            input(2, 5, [0; 3], &ixfr(&whole[..9], 16_000)),
+        ),
+        (
+            "ixfr-across-wrap",
+            input(1, start, [0; 3], &ixfr(&wrap, 16_000)),
+        ),
+        (
+            "ixfr-at-c-not-behind",
+            input(1, 7, [0; 3], &ixfr(&[soa(7), ttl(soa(7)), soa(7)], 16_000)),
+        ),
+        (
+            "ixfr-one-soa-at-c",
+            input(1, 7, [0; 3], &ixfr(&[soa(7), soa(7)], 16_000)),
+        ),
+        (
+            "ixfr-boundary-ttl",
+            input(1, 5, [0; 3], &ixfr(&two_changes(ttl(soa(6))), 16_000)),
+        ),
+        (
+            "ixfr-boundary-case",
+            input(1, 5, [0; 3], &ixfr(&two_changes(capitals(6)), 16_000)),
+        ),
+        (
+            "ixfr-past-z",
+            input(1, 5, [0; 3], &ixfr(&[soa(7), soa(5), soa(8)], 16_000)),
+        ),
+        ("ixfr-loop", input(1, 0, [0; 3], &ixfr(&looping, 16_000))),
+        (
+            "ixfr-newer-at-z-differs",
+            input(
+                1,
+                6,
+                [0; 3],
+                &ixfr(&[soa(7), soa(6), capitals(7), soa(7)], 16_000),
+            ),
+        ),
+        (
+            "ixfr-closing-differs",
+            input(
+                1,
+                6,
+                [0; 3],
+                &ixfr(&[soa(7), soa(6), soa(7), ttl(soa(7))], 16_000),
+            ),
+        ),
+        (
+            "ixfr-closes-early",
+            input(
+                1,
+                5,
+                [0; 3],
+                &ixfr(
+                    &whole[..5]
+                        .iter()
+                        .cloned()
+                        .chain([soa(7)])
+                        .collect::<Vec<_>>(),
+                    16_000,
+                ),
+            ),
+        ),
+        (
+            "ixfr-after-closing",
+            input(1, 5, [0; 3], &ixfr(&after, 16_000)),
+        ),
+        (
+            "ixfr-incremental-early-end",
+            input(1, 5, [0; 3], &many[..many.len() - 1]),
+        ),
+        (
+            "ixfr-incremental-empty-message",
+            input(1, 5, [0; 3], &empty),
+        ),
+        (
+            "ixfr-incremental-small-limits",
+            input(1, 5, [9, 0, 0], &one),
+        ),
+        (
+            "ixfr-copies-in-a-list",
+            input(1, 6, [0; 3], &ixfr(&copies, 16_000)),
+        ),
+        (
+            "ixfr-owner-case",
+            input(1, 5, [0; 3], &ixfr(&by_owner, 16_000)),
+        ),
+        (
+            "ixfr-afsdb-copies",
+            input(1, 6, [0; 3], &ixfr(&afsdb_copies, 16_000)),
+        ),
+        (
+            "ixfr-long-dname-case",
+            input(1, 6, [0; 3], &ixfr(&long_dnames, 16_000)),
+        ),
     ]
+}
+
+/// An opaque DNAME at `www.example.com.` whose data is a name of 257 octets of `letter`, which is no
+/// name, so the reader keeps it as it arrived.
+fn long_dname(letter: u8) -> Record<'static> {
+    let mut data = Vec::new();
+    for _ in 0..4 {
+        data.push(63);
+        data.extend(std::iter::repeat_n(letter, 63));
+    }
+    data.push(0);
+    let mut wire = Vec::new();
+    name("www.example.com.").write(&mut wire);
+    wire.extend_from_slice(&[0, 39, 0, 1, 0, 0, 1, 44]);
+    wire.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+    wire.extend_from_slice(&data);
+    Record::parse(&wire, 0).unwrap().0.into_owned()
+}
+
+/// An AFSDB record of `owner` (RFC 1183), which this crate holds as opaque data: a subtype, then
+/// the host `host`, whose case folds in the canonical form.
+fn afsdb(owner: &str, host: &str) -> Record<'static> {
+    let mut data = vec![0, 1];
+    name(host).write(&mut data);
+    let rdata = RData::Unknown(crate::UnknownRdata::new(RecordType::new(18), &data).unwrap());
+    Record::new(name(owner), Class::IN, Ttl::new(300).unwrap(), rdata).into_owned()
 }
 
 /// What the reader gave for a seed, and whether a frame trailed.
@@ -275,6 +484,47 @@ fn the_seeds_reach_each_form_and_each_end() {
     assert_eq!(error("ixfr-udp-truncated"), Some(TransferError::Truncated));
     let tsig = Some(TransferError::NotData(RecordType::new(250)));
     assert_eq!(error("tsig-in-the-answer"), tsig);
+    for label in [
+        "ixfr-incremental",
+        "ixfr-incremental-many",
+        "ixfr-condensed",
+        "ixfr-incremental-udp",
+        "ixfr-across-wrap",
+        "ixfr-copies-in-a-list",
+        "ixfr-owner-case",
+        "ixfr-afsdb-copies",
+        "ixfr-long-dname-case",
+    ] {
+        assert!(
+            matches!(seen(label).outcome, Ok(Transferred::Incremental { .. })),
+            "{label}: {:?}",
+            seen(label)
+        );
+    }
+    assert!(matches!(
+        seen("ixfr-one-soa-at-c").outcome,
+        Ok(Transferred::Whole { ref records, .. }) if records.is_empty()
+    ));
+    for (label, expected) in [
+        ("ixfr-incremental-udp-cut", TransferError::Unfinished),
+        ("ixfr-at-c-not-behind", TransferError::SerialOrder),
+        ("ixfr-boundary-ttl", TransferError::Sequence),
+        ("ixfr-boundary-case", TransferError::Sequence),
+        ("ixfr-past-z", TransferError::SerialOrder),
+        ("ixfr-loop", TransferError::SerialOrder),
+        ("ixfr-newer-at-z-differs", TransferError::SoaMismatch),
+        ("ixfr-closing-differs", TransferError::SoaMismatch),
+        ("ixfr-closes-early", TransferError::Sequence),
+        ("ixfr-after-closing", TransferError::AfterEnd),
+        ("ixfr-incremental-early-end", TransferError::Unfinished),
+        ("ixfr-incremental-empty-message", TransferError::Empty),
+        (
+            "ixfr-incremental-small-limits",
+            TransferError::TooLarge(Bound::Records),
+        ),
+    ] {
+        assert_eq!(error(label), Some(expected), "{label}");
+    }
     let trailing = seen("trailing-frame");
     assert!(
         trailing.trailing && trailing.outcome.is_ok(),
@@ -319,6 +569,59 @@ fn the_duplicate_check_of_the_target() {
         a("www.example.com.", 1),
         a("mail.example.com.", 1)
     ]));
+    assert!(twice(&[
+        afsdb("www.example.com.", "afs.example.net."),
+        afsdb("www.example.com.", "AFS.Example.NET.")
+    ]));
+    assert!(!twice(&[
+        afsdb("www.example.com.", "afs.example.net."),
+        afsdb("www.example.com.", "db.example.net.")
+    ]));
+}
+
+/// The layouts of the opaque types whose names fold, each walked by the target itself: the names
+/// fold, and the octets around them do not. A payload that does not follow its layout has none.
+#[test]
+fn the_target_folds_the_names_of_each_opaque_layout() {
+    let wire = |text: &str| {
+        let mut out = Vec::new();
+        name(text).write(&mut out);
+        out
+    };
+    let host = wire("AFS.Example.NET.");
+    let low = wire("afs.example.net.");
+    let with = |head: &[u8], names: &[&[u8]], tail: &[u8]| {
+        [head.to_vec(), names.concat(), tail.to_vec()].concat()
+    };
+    for rtype in [18, 21, 36] {
+        let data = with(b"\x00A", &[&host], b"");
+        assert_eq!(
+            folded(rtype, &data),
+            Some(with(b"\x00A", &[&low], b"")),
+            "{rtype}"
+        );
+    }
+    let px = with(b"\x00A", &[&host, &host], b"");
+    assert_eq!(folded(26, &px), Some(with(b"\x00A", &[&low, &low], b"")));
+    let sig = with(&[b'K'; 18], &[&host], b"SIG");
+    assert_eq!(folded(24, &sig), Some(with(&[b'K'; 18], &[&low], b"SIG")));
+    let nxt = with(b"", &[&host], b"\x40Z");
+    assert_eq!(folded(30, &nxt), Some(with(b"", &[&low], b"\x40Z")));
+    assert_eq!(folded(39, &host), Some(low.clone()));
+    let a6 = with(
+        &[64, b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H'],
+        &[&host],
+        b"",
+    );
+    let a6_low = with(
+        &[64, b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H'],
+        &[&low],
+        b"",
+    );
+    assert_eq!(folded(38, &a6), Some(a6_low));
+    assert_eq!(folded(38, &[0; 17]), Some(vec![0; 17]));
+    assert_eq!(folded(18, &with(b"\x00A", &[&host], b"X")), None);
+    assert_eq!(folded(1, &host), None);
 }
 
 /// `check_done` holds the question of each message on its own: one question of the apex, class IN
@@ -397,4 +700,144 @@ fn a_harness_that_feeds_one_more_frame_is_reported() {
         finished: false,
     };
     assert!(agrees(&input, &seen, &more).is_err());
+}
+
+/// `check_done` holds each rule of an incremental answer on its own. The control is the Done of the
+/// seed, which passes. A boundary that differs in its TTL, a difference left out, a list without one
+/// of its records, and a client other than the start of the first difference each fail.
+#[test]
+fn check_done_holds_each_incremental_rule() {
+    let (_, bytes) = read_seeds()
+        .into_iter()
+        .find(|(l, _)| *l == "ixfr-incremental")
+        .unwrap();
+    let input = Input::read(&bytes).unwrap();
+    let (seen, fed) = harness(&input);
+    let done = seen.outcome.unwrap();
+    assert_eq!(check_done(&input, &fed.frames, &done), Ok(()));
+    let difference = |older: Record<'static>, newer: Record<'static>, deleted, added| {
+        Difference::new(older, newer, deleted, added).unwrap()
+    };
+    let mut ttl6 = soa(6);
+    ttl6.ttl = Ttl::new(60).unwrap();
+    let forged = [
+        vec![
+            difference(soa(5), ttl6.clone(), vec![www(1)], vec![www(2)]),
+            difference(soa(6), soa(7), vec![www(3)], vec![www(4)]),
+        ],
+        vec![difference(soa(6), soa(7), vec![www(3)], vec![www(4)])],
+        vec![
+            difference(soa(5), soa(6), vec![www(1)], vec![www(2)]),
+            difference(soa(6), soa(7), vec![], vec![www(4)]),
+        ],
+    ];
+    for differences in forged {
+        let done = Transferred::Incremental {
+            soa: soa(7),
+            differences,
+        };
+        assert!(check_done(&input, &fed.frames, &done).is_err(), "{done:?}");
+    }
+    let shifted = Input {
+        mode: Mode::Ixfr {
+            serial: 4,
+            datagram: false,
+        },
+        ..input
+    };
+    assert!(check_done(&shifted, &fed.frames, &done).is_err());
+}
+
+/// The comparison with the model reads each record of each difference in its case. The control is
+/// what the reader gave; the same differences with one added record in capitals fail.
+#[test]
+fn a_reader_that_differs_in_the_case_of_a_difference_is_reported() {
+    let (_, bytes) = read_seeds()
+        .into_iter()
+        .find(|(l, _)| *l == "ixfr-incremental")
+        .unwrap();
+    let input = Input::read(&bytes).unwrap();
+    let (seen, fed) = harness(&input);
+    assert_eq!(agrees(&input, &seen, &fed), Ok(()));
+    let Ok(Transferred::Incremental { soa, differences }) = &seen.outcome else {
+        unreachable!()
+    };
+    let mut capitals = www(2);
+    capitals.name = name("WWW.EXAMPLE.COM.");
+    let first = &differences[0];
+    let changed = Difference::new(
+        first.older().clone(),
+        first.newer().clone(),
+        first.deleted().to_vec(),
+        vec![capitals],
+    )
+    .unwrap();
+    let wrong = Seen {
+        outcome: Ok(Transferred::Incremental {
+            soa: soa.clone(),
+            differences: vec![changed, differences[1].clone()],
+        }),
+        trailing: seen.trailing,
+    };
+    assert!(agrees(&input, &wrong, &fed).is_err());
+}
+
+/// A name of more than 255 octets is no name, so the target keeps data that holds one as it is, as
+/// the canonical form of the crate does, in a DNAME and in an A6 (R-IX2-001). Two such payloads that
+/// differ in case alone are then two records. The control is a name of exactly 255 octets, which
+/// folds, and whose copies in another case are one record.
+#[test]
+fn a_name_past_255_octets_does_not_fold() {
+    let name_of = |last: usize, letter: u8| {
+        let mut wire = Vec::new();
+        for len in [63, 63, 63, last] {
+            wire.push(u8::try_from(len).unwrap());
+            wire.extend(std::iter::repeat_n(letter, len));
+        }
+        wire.push(0);
+        wire
+    };
+    let (long, long_upper) = (name_of(63, b'a'), name_of(63, b'A'));
+    let (most, most_upper) = (name_of(61, b'a'), name_of(61, b'A'));
+    assert_eq!((long.len(), most.len()), (257, Name::MAX_WIRE));
+    assert_eq!(folded(39, &long_upper), None);
+    assert_eq!(folded(39, &most_upper), Some(most.clone()));
+    let a6 = |name: &[u8]| [&[64, 1, 2, 3, 4, 5, 6, 7, 8][..], name].concat();
+    assert_eq!(folded(38, &a6(&long_upper)), None);
+    assert_eq!(folded(38, &a6(&most_upper)), Some(a6(&most)));
+    // Records of the network: a DNAME whose data is no name stays opaque.
+    let record = |rtype: u16, data: &[u8]| {
+        let mut wire = Vec::new();
+        name("x.example.com.").write(&mut wire);
+        wire.extend_from_slice(&rtype.to_be_bytes());
+        wire.extend_from_slice(&[0, 1, 0, 0, 1, 44]);
+        wire.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+        wire.extend_from_slice(data);
+        Record::parse(&wire, 0).unwrap().0.into_owned()
+    };
+    for rtype in [39, 38] {
+        let wrap = |name: &[u8]| if rtype == 38 { a6(name) } else { name.to_vec() };
+        let (one, other) = (
+            record(rtype, &wrap(&long)),
+            record(rtype, &wrap(&long_upper)),
+        );
+        assert!(matches!(one.rdata, RData::Unknown(_)), "{rtype}");
+        assert!(!one_record(&one, &other), "{rtype} past 255");
+        let (one, other) = (
+            record(rtype, &wrap(&most)),
+            record(rtype, &wrap(&most_upper)),
+        );
+        assert!(one_record(&one, &other), "{rtype} at 255");
+    }
+}
+
+/// Through the reader, two opaque DNAME records whose data differ in case alone, and is no name
+/// because it passes 255 octets, stay two records of the deleted list, and the target agrees.
+#[test]
+fn copies_of_a_name_past_255_octets_stay_two_records() {
+    let Ok(Transferred::Incremental { differences, .. }) = seen("ixfr-long-dname-case").outcome
+    else {
+        unreachable!()
+    };
+    assert_eq!(differences[0].deleted().len(), 2);
 }
