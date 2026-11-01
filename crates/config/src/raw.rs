@@ -962,6 +962,10 @@ pub struct Zone {
     /// The networks whose clients get answers from this zone, in place of `query_from` of
     /// `[zones]`, up to 64 entries. On a primary alone.
     pub query_from: Option<Vec<String>>,
+    /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
+    /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary
+    /// alone. This release reads and checks the rules, and answers no transfer yet.
+    pub transfer: Option<ZoneTransfer>,
 }
 
 /// `[update]` of `zone.toml`: the rules of the update policy of a zone.
@@ -1222,10 +1226,9 @@ mod tests {
         };
         let mut out = vec![String::from("zones")];
         out.extend(settings(&example));
+        // The rules of `[[zones.transfer.allow]]` take the keys of a rule of `zone.toml`, which
+        // [`zones_keys`] names once for both files.
         out.push(String::from("transfer.allow"));
-        out.extend(settings(&TransferAllow {
-            from: Some(vec![String::from("192.0.2.53")]),
-        }));
         out
     }
 
@@ -1274,7 +1277,7 @@ mod tests {
     /// Every key a zone's `zone.toml` can carry.
     ///
     /// `name` and `kind`, `update`, the keys of one `[[update.allow]]` under it, the keys of
-    /// `[update.aging]`. The records
+    /// `[update.aging]`, and `transfer` with the keys of one `[[transfer.allow]]`. The records
     /// beside it are a master file rather than TOML, so no key of this list is about them.
     fn zones_keys() -> Vec<String> {
         let example = Zone {
@@ -1291,6 +1294,7 @@ mod tests {
             default_ttl: Some(3600),
             serial: Some(String::from("increment")),
             query_from: Some(vec![String::from("192.168.1.0/24")]),
+            transfer: Some(ZoneTransfer { allow: None }),
         };
         let rule = UpdateAllow {
             from: Some(vec![String::from("192.168.1.2")]),
@@ -1307,6 +1311,10 @@ mod tests {
         out.extend(settings(&rule));
         out.push(String::from("update.aging"));
         out.extend(settings(&aging));
+        out.push(String::from("transfer.allow"));
+        out.extend(settings(&TransferAllow {
+            from: Some(vec![String::from("192.0.2.53")]),
+        }));
         out
     }
 

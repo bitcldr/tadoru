@@ -855,7 +855,9 @@ pub fn stub_set_refused(root: &Path, error: &zone::StubSetError) -> ConfigError 
 /// The values of `zone.toml` that win over `[zones]` of `server.toml`, each checked as the table
 /// checks it (`09-authoritative-zones/08-zone-defaults.md`). A key that the file does not write
 /// leaves the table to decide. A stub takes none of them: it holds no records to add, moves no
-/// serial, and the recursion list already decides who resolves through it.
+/// serial, the recursion list already decides who resolves through it, and it has nothing to
+/// transfer. The rules of `[[transfer.allow]]` replace those of `[zones]` whole
+/// (`12-zone-replication/02-axfr.md`).
 pub fn overrides_of(
     raw: &raw::Zone,
     checked: &ZoneMeta,
@@ -866,6 +868,7 @@ pub fn overrides_of(
         ("default_ttl", raw.default_ttl.is_some()),
         ("serial", raw.serial.is_some()),
         ("query_from", raw.query_from.is_some()),
+        ("transfer", raw.transfer.is_some()),
     ] {
         if stub && set {
             return Err(ConfigError::invalid(
@@ -900,7 +903,8 @@ pub fn overrides_of(
         .as_deref()
         .map(|entries| crate::node::client_ranges(meta, "query_from", entries))
         .transpose()?;
-    Ok(zone::Overrides::new(default_ttl, serial, query_from))
+    let transfer = crate::transfer::rules_of(meta, "transfer.allow", raw.transfer.as_ref())?;
+    Ok(zone::Overrides::new(default_ttl, serial, query_from).with_transfer(transfer))
 }
 
 /// Check `zone.toml` on its own, and answer with what it says the zone is.
@@ -3676,6 +3680,18 @@ pub(crate) mod tests {
         assert_eq!(all.serial(), Some(zone::SerialScheme::Date));
         assert_eq!(all.query_from().map(<[_]>::len), Some(2));
         assert_eq!(read_meta("query_from = []\n").query_from(), Some(&[][..]));
+        // No table lets `[zones]` decide. A table, with rules or with none, names the rules of
+        // the zone, so `[transfer]` alone closes it as `allow = []` does (review AC-003).
+        assert_eq!(read_meta("").transfer(), None);
+        let one = read_meta("[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n");
+        assert_eq!(one.transfer().map(|rules| rules.rules().len()), Some(1));
+        for closed in ["[transfer]\nallow = []\n", "[transfer]\n"] {
+            assert_eq!(
+                read_meta(closed).transfer(),
+                Some(&zone::TransferRules::default()),
+                "{closed:?}"
+            );
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().join(DIR).join("home");
@@ -3727,6 +3743,21 @@ pub(crate) mod tests {
                 "kind = \"stub\"\ndefault_ttl = 60\n",
                 "default_ttl",
                 "a key of a primary zone",
+            ),
+            (
+                "kind = \"stub\"\n[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n",
+                "transfer",
+                "set kind = \"primary\"",
+            ),
+            (
+                "kind = \"stub\"\n[transfer]\nallow = []\n",
+                "transfer",
+                "a key of a primary zone",
+            ),
+            (
+                "[[transfer.allow]]\nfrom = [\"10.0.0.0/33\"]\n",
+                "transfer.allow[0].from",
+                "10.0.0.0/33",
             ),
         ] {
             let raw = meta_of(lines);

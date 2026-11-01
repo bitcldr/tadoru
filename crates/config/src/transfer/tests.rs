@@ -6,7 +6,14 @@ use zone::Requester;
 use crate::error::ConfigError;
 
 /// The two files that hold rules, with what comes before the rules and the name of a rule's table.
-const FILES: [(&str, &str, &str); 1] = [("server.toml", "", "zones.transfer.allow")];
+const FILES: [(&str, &str, &str); 2] = [
+    ("server.toml", "", "zones.transfer.allow"),
+    (
+        "zones/home/zone.toml",
+        "name = \"home.arpa\"\n",
+        "transfer.allow",
+    ),
+];
 
 /// The text of `file` with one rule per entry of `rules`, each the lines of its block.
 fn text(head: &str, table: &str, rules: &[String]) -> String {

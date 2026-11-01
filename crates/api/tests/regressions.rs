@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 29] = [
+const SEEDS: [Seed; 30] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
@@ -99,6 +99,7 @@ const SEEDS: [Seed; 29] = [
         r#"{"zones.transfer.allow": []}"#,
         Some(400),
     ),
+    seed("deferred-null", ZONE, r#"{"transfer": null}"#, Some(400)),
     seed(
         "null-in-list",
         NODE,
