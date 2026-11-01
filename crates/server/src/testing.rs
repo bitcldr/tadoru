@@ -176,6 +176,17 @@ impl Tally {
             })
     }
 
+    /// The value of the gauge `name`, which has no label.
+    pub(crate) fn unlabelled_gauge(&self, name: &str) -> f64 {
+        let gauges = match self.gauges.lock() {
+            Ok(gauges) => gauges,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        gauges.get(&format!("{name}{{}}")).map_or(0.0, |gauge| {
+            f64::from_bits(gauge.load(std::sync::atomic::Ordering::Relaxed))
+        })
+    }
+
     /// The counts of `name` whose labels `keep` takes, added up.
     fn sum(&self, name: &str, keep: impl Fn(&str) -> bool) -> u64 {
         let counts = match self.counts.lock() {
@@ -472,4 +483,92 @@ pub(crate) async fn moving_relay(
         }
     });
     (relay, moved)
+}
+
+/// What the code logs at the level of `info` and above on this thread, from [`logged`] until it
+/// drops. A test on a runtime of one thread sees the lines of every task of it.
+pub(crate) struct Logged {
+    kept: Kept,
+    _default: tracing::subscriber::DefaultGuard,
+}
+
+/// Somewhere to keep what was logged, so the test can read it.
+#[derive(Clone, Default)]
+struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Kept {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buffer);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// Keep what this thread logs until the value drops.
+pub(crate) fn logged() -> Logged {
+    // A second dispatcher alive for the whole test binary. With one dispatcher registered,
+    // `tracing` reads the interest of a callsite that it meets for the first time from the
+    // default of the thread that meets it, so another test thread with no subscriber could
+    // make a callsite of this test read as never wanted. With two, every dispatcher alive
+    // counts (`crates/config/src/zones.rs` does the same).
+    static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+    });
+    std::sync::LazyLock::force(&SECOND);
+    let kept = Kept::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(kept.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .finish();
+    Logged {
+        kept,
+        _default: tracing::subscriber::set_default(subscriber),
+    }
+}
+
+impl Logged {
+    /// The reason of each `cut a zone transfer` line so far, in order.
+    pub(crate) fn cuts(&self) -> Vec<String> {
+        self.lines("cut a zone transfer")
+            .iter()
+            .filter_map(|line| {
+                let reason = line.split("reason=").nth(1)?;
+                let reason = reason.split_whitespace().next()?;
+                Some(reason.trim_matches('"').to_owned())
+            })
+            .collect()
+    }
+
+    /// How many `sent a zone transfer` lines were logged so far.
+    pub(crate) fn sent(&self) -> usize {
+        self.lines("sent a zone transfer").len()
+    }
+
+    fn lines(&self, message: &str) -> Vec<String> {
+        let kept = self
+            .kept
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        String::from_utf8_lossy(&kept)
+            .lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_owned)
+            .collect()
+    }
 }

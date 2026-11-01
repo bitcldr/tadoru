@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use metrics::{counter, gauge};
 use pipeline::telemetry;
-use pipeline::{DnsService, PeerAddress, QueryContext, Response, Streamed, Transport};
+use pipeline::{CutReason, DnsService, PeerAddress, QueryContext, Response, Streamed, Transport};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -706,25 +706,6 @@ async fn serve_connection<S, C, F>(
     // Set by the first timeout this connection counts, whichever half it fires in.
     let counted = std::sync::Arc::new(AtomicBool::new(false));
 
-    // The writer gives its half back when it ends in order, which is what the close needs. A
-    // writer that failed gives nothing back, and the connection is dropped.
-    //
-    // The writer lives in a set of its own, so a cancelled connection aborts it. A detached task
-    // kept the socket for up to the write timeout after the admission gave its permits back.
-    // Found by review.
-    let mut write_side = tokio::task::JoinSet::new();
-    let (writer_closing, writer_counted) = (
-        std::sync::Arc::clone(&closing),
-        std::sync::Arc::clone(&counted),
-    );
-    write_side.spawn(write_answers(
-        pending,
-        writer,
-        (client, transport),
-        writer_closing,
-        writer_counted,
-    ));
-
     // The one point of admission for the queries of this connection. `handle` admits each query
     // through it, and closes it on a claim the policy no longer trusts or on an answer that ends
     // the connection (`08-encrypted-transports/07-proxy-protocol.md`).
@@ -737,6 +718,21 @@ async fn serve_connection<S, C, F>(
     let streams = std::sync::Arc::new(transfer::Streams::new(
         std::sync::Arc::clone(&gate),
         std::sync::Arc::clone(&closing),
+    ));
+
+    // The writer gives its half back when it ends in order, which is what the close needs. A
+    // writer that failed gives nothing back, and the connection is dropped.
+    //
+    // The writer lives in a set of its own, so a cancelled connection aborts it. A detached task
+    // kept the socket for up to the write timeout after the admission gave its permits back.
+    // Found by review.
+    let mut write_side = tokio::task::JoinSet::new();
+    write_side.spawn(write_answers(
+        pending,
+        writer,
+        (client, transport),
+        std::sync::Arc::clone(&streams),
+        std::sync::Arc::clone(&counted),
     ));
 
     // The count of the zone transfers in flight, which turns the idle timer off. The timer is a
@@ -757,6 +753,7 @@ async fn serve_connection<S, C, F>(
             break;
         }
         if service.expects_proxy_header(client.ip()) != relayed.proxy_header {
+            streams.end_as(CutReason::Drain);
             gate.close();
             break;
         }
@@ -772,7 +769,12 @@ async fn serve_connection<S, C, F>(
             loop {
                 let quiet = *streaming.borrow_and_update() == 0;
                 tokio::select! {
-                    read = &mut read => break read,
+                    read = &mut read => {
+                        if read.is_err() {
+                            streams.end_as(CutReason::PeerClosed);
+                        }
+                        break read;
+                    }
                     () = &mut idle, if quiet => {
                         Timeout::Idle.count_first(transport, &counted);
                         break Err(io::ErrorKind::TimedOut.into());
@@ -818,7 +820,10 @@ async fn serve_connection<S, C, F>(
         tokio::select! {
             read = tokio::time::timeout(READ_TIMEOUT, reader.read_exact(&mut query)) => match read {
                 Ok(Ok(_)) => {}
-                Ok(Err(_)) => break,
+                Ok(Err(_)) => {
+                    streams.end_as(CutReason::PeerClosed);
+                    break;
+                }
                 Err(_) => {
                     Timeout::Read.count_first(transport, &counted);
                     break;
@@ -876,6 +881,7 @@ async fn serve_connection<S, C, F>(
                 // what was queued before it and closes the socket
                 // (`05-recursive-resolver/07-rate-limiting.md`).
                 Response::AnsweredThenClose => {
+                    streams.end_as(CutReason::Drain);
                     slot.send(Outgoing::answer(answer, true));
                     closing.notify_one();
                 }
@@ -884,7 +890,10 @@ async fn serve_connection<S, C, F>(
                 Response::Drop => {}
                 // A claim the running policy no longer trusts, or a gate that drains: no answer,
                 // and the reader stops (`08-encrypted-transports/07-proxy-protocol.md`).
-                Response::Close => closing.notify_one(),
+                Response::Close => {
+                    streams.end_as(CutReason::Drain);
+                    closing.notify_one();
+                }
             }
         });
 
@@ -912,6 +921,9 @@ async fn serve_connection<S, C, F>(
     // answer: the writer ends after it, and the drain ends with the writer, so the queries behind
     // it are cancelled as before, and the refusal itself is never cut. Found by review.
     if gate.is_draining() {
+        // Every zone transfer of the connection ends now, with its terminator where a slot frees.
+        streams.end_as(CutReason::Drain);
+        streams.drain();
         let bound = drain_bound(gate.close(), tokio::time::Instant::now(), half_closed);
         let mut ended = None;
         let _ = tokio::time::timeout_at(bound, async {
@@ -1034,7 +1046,7 @@ async fn write_answers<W: AsyncWrite + Unpin>(
     mut pending: mpsc::Receiver<Outgoing>,
     mut writer: W,
     (client, transport): (PeerAddress, Transport),
-    closing: Arc<tokio::sync::Notify>,
+    streams: Arc<transfer::Streams>,
     counted: Arc<AtomicBool>,
 ) -> Option<W> {
     while let Some(mut item) = pending.recv().await {
@@ -1074,15 +1086,17 @@ async fn write_answers<W: AsyncWrite + Unpin>(
             // A peer that reset or closed the connection: everything else it asked is
             // cancelled now, rather than at the next read.
             Ok(Err(_)) => {
-                closing.notify_one();
+                streams.end_as(CutReason::PeerClosed);
+                streams.wake();
                 return None;
             }
             Err(_) => {
                 debug!(%client, "closing a connection that stopped reading");
                 Timeout::Write.count_first(transport, &counted);
+                streams.end_as(CutReason::PeerStoppedReading);
                 // The reader may wait in a read with a longer timeout than this one, and the
                 // connection is over. The socket closes now, not when that read ends.
-                closing.notify_one();
+                streams.wake();
                 return None;
             }
         }
