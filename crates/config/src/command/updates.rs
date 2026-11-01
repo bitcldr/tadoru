@@ -4405,6 +4405,24 @@ impl ConfigManager {
         self.control
             .record_in_place(header.id.octets())
             .map_err(|error| failed(&error))?;
+        // A head of the zone names the journal that the remake replaced. The zone that serves
+        // holds every transaction of the new journal, which holds none, so the head moves to its
+        // start. Otherwise `bound` reads the new journal as one that is lost or differs, as it did
+        // after the wake of an owed move (ADR-300, task 11f).
+        if let Some(Head::At { .. }) = self.head(id) {
+            self.set_head(
+                id,
+                Head::At {
+                    place: JournalPlace {
+                        journal: header.id.octets(),
+                        sequence: header.base,
+                    },
+                    history: history_start(&header),
+                    revision,
+                    header_base: header.base,
+                },
+            );
+        }
         tracing::warn!(zone = %id, "made the missing journal of the zone again as a remake");
         Ok(())
     }
