@@ -1,6 +1,7 @@
-//! The order of the steps of a start that task 9b of `09-authoritative-zones/07-zone-types.md` and
-//! task L2c of `10-dynamic-updates-later.md` place: the recovery settles what the last run left,
-//! the pass over the config root follows, the replay publishes the revision, then the prunes run one batch of each arm, the ledger
+//! The order of the steps of a start that task 9b of `09-authoritative-zones/07-zone-types.md`,
+//! task L2c of `10-dynamic-updates-later.md` and task 12b of `12-zone-replication/01-serial-witness.md`
+//! place: the recovery settles what the last run left, the pass over the config root follows, the
+//! replay publishes the revision, the moves of the serial witness run, then the prunes run one batch of each arm, the ledger
 //! among them, then the updates are answered, then the timer of the checkpoints starts. The start
 //! names each step in a line at debug of target `tadoru::start`, and this test reads their order
 //! from a real start of the binary (review F9-008).
@@ -15,10 +16,11 @@ use std::process::{Command, Stdio};
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The steps, in the order the start must reach them.
-const STEPS: [&str; 6] = [
+const STEPS: [&str; 7] = [
     "recovered",
     "reconciled",
     "published",
+    "moved",
     "pruned",
     "updates",
     "timer",
