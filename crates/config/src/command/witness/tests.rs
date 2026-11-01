@@ -921,3 +921,29 @@ mod rollbacks;
 mod thaws;
 mod waits;
 mod writers;
+
+/// The rows that the manager holds keep the mark of a spent history where W stays, as the store
+/// keeps it, and drop it where W moves (ADR-308, WG-A02). The control: the row without a mark
+/// takes none.
+#[test]
+fn a_held_row_keeps_its_mark_where_its_serial_stays() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    let apex = wire("example.test");
+    let mut witness = manager.witness_lock();
+    let held = witness.as_mut().unwrap();
+    let written = held.rows.get(&apex).unwrap().clone();
+    held.take_written(&written);
+    assert_eq!(held.rows.get(&apex).unwrap().spent_at, None);
+    held.rows.get_mut(&apex).unwrap().spent_at = Some(NOW);
+    held.take_written(&written);
+    assert_eq!(held.rows.get(&apex).unwrap().spent_at, Some(NOW));
+    let moved = WitnessRow {
+        serial: written.serial + 1,
+        ..written
+    };
+    held.take_written(&moved);
+    assert_eq!(held.rows.get(&apex).unwrap().spent_at, None);
+}

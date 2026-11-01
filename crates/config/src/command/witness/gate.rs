@@ -145,6 +145,7 @@ pub(in crate::command) fn served_row(
     let serial = zone.soa().serial;
     let expire = Some(zone.soa().expire);
     WitnessRow {
+        spent_at: None,
         apex: apex_of(zone),
         first: old.map_or(serial, |old| old.first),
         serial,
@@ -345,7 +346,7 @@ impl ConfigManager {
                 })
             })?;
             for row in &gate.writes {
-                held.rows.insert(row.apex.clone(), row.clone());
+                held.take_written(row);
             }
         }
         for (id, wait) in &gate.waits {

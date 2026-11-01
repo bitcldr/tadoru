@@ -1031,7 +1031,7 @@ the health report names with the way out.
 | Reason                | Case                                                        | Way out                                         |
 | --------------------- | ----------------------------------------------------------- | ----------------------------------------------- |
 | `witness`             | A move waits for its `SerialMove`                           | None needed: it lifts as the move lands          |
-| `witness-bound`       | A serial, or the serial of a move, at or past 2^31 from the first serial | `tadoru zone witness reset <apex>` with the server stopped, on purpose |
+| `witness-bound`       | A serial, or the serial of a move, at or past 2^31 from the first serial. Or a journal writer that found the history spent, which the mark `spent_at` of the row keeps across a restart from task 11g2 (ADR-308) | `tadoru zone witness reset <apex>` with the server stopped, on purpose |
 | `witness-fenced`      | A restore onto a node with no witness of its own            | `accept` or `raise`, with the server stopped    |
 | `witness-history-lost`| The witness was lost, and the apex has no row               | `raise <apex> <serial>`, or `accept` for a zone that serves now |
 | `freeze-uncertain`    | "The freeze" above                                          | `tadoru zone journal settle-freeze`, with the server stopped, or a restore of a backup |
@@ -1046,6 +1046,41 @@ the serial to write. A rollback and a restore are the way out of a bad revision,
 refuses them, as today. Their zone stops instead, and the log says how to move the serial by hand.
 Where `$INCLUDE` splits the text, a rollback and a restore write the export with the moved serial,
 with a warning, as the rollback does today.
+
+### A spent history (decided on 2026-11-01)
+
+A journal writer needs a serial one step past W. Where W is F + 2^31 - 1, the last serial inside
+the bound, no such serial exists, and the writer refuses the change and stops the zone with
+`witness-bound` (task 11d). A row at that serial is a legal place to serve, so at a restart the
+zone equals its row and would serve again. The row therefore keeps a mark of its own, `spent_at`,
+from migration 4 of `serials.sqlite` (ADR-308):
+
+| Write                       | The mark                                                                |
+| --------------------------- | ----------------------------------------------------------------------- |
+| `spend`, by a writer        | Set, where W plus 1 passes the bound. Refused on a row with room and on an apex with no row. A second one keeps the first time |
+| `serve`, `accept`           | Kept where W stays. A write that moves W drops it                         |
+| `raise`                     | Never reaches it: no W ahead keeps W plus 1 inside the bound             |
+| `reset` with a zone         | Cleared: F becomes W, and the history has room again                      |
+| `reset` with no zone        | Deleted with the row                                                      |
+| `import`, by a restore      | A local mark stays. A mark of the copy comes by the rule below            |
+
+The merge never changes a mark that the local file holds, whatever W wins. A mark of the copy
+comes only where the local row has none, and the merged W is the last serial inside the bound
+from the F of the merged row. The rule is the same for a new apex, one F or two, an equal W, a
+copy ahead, and a store with a lost history or not. A mark of a copy lies at the last serial from
+its own F, so across two F it never comes: the row is `Fenced`, and the zone stops for the fence.
+The preview of a restore shows the mark of each merged row. An archive from before migration 4
+holds no mark. A build before migration 4 refuses to open the file.
+
+The column has a CHECK of 0 or more, in a `STRICT` table. A value that does not read as an integer
+all the same reads as a mark at time 0, with a warning, and the file reads.
+
+Task 11g1 builds the store. With task 11g2, a writer that finds no next serial writes `spend`
+before it publishes its stop, and the start stops the apex of each row with a mark, whichever zone
+serves it, until `tadoru zone witness reset <apex>` with the server stopped. A mark on a row with
+room, which only a hand edit of the file makes, then reads as spent, with a warning, and moves no
+file aside. Until task 11g2, nothing writes the mark, and the stop lasts until the process ends,
+as task 11d built it.
 
 ### A hand edit that keeps the serial (decided on 2026-10-28)
 
@@ -1322,6 +1357,8 @@ Task 6 built the merge in `state`, and settled these points:
 | After the flip of a thaw, before its frame                | The thaw that the running generation records | The start appends the thaw, and judges `Same` (R-W10-006) |
 | A rollback that stopped its zone, then a restart          | The files that the rollback put back, the row | The start judges the zone against the row alone, and serves or moves it |
 | Before the mark of a first start                          | A file with no mark                         | The start reconciles the file, and writes the mark |
+| A writer that finds the history spent, before its mark (task 11g2) | The row at its last serial, no mark | The zone serves. The next change stops it again, and writes the mark |
+| The same, after its mark (task 11g2)                      | The mark `spent_at`                         | The zone stops with `witness-bound` until a reset (ADR-308) |
 
 No crash leaves a zone that serves a serial behind its row. A crash can only make one extra serial,
 never a lost one, and a crash of a `SerialMove` makes none.
@@ -2147,14 +2184,41 @@ sees. Its line says so with "(ADR-194)".
         the move and the zone that serves its serial. An update does not meet the case: a start
         gives no head to a zone whose journal holds no frame past its files, and a journal with
         such a frame reads as lost where it goes, so nothing is made again.
-- [ ] 11g. `state` and `config`: the stop of a spent history across a restart (needs a decision:
-      the durable mark of a spent history). 11d stops the zone for as long as the process runs, by
-      its apex, and the durable mark keys by the apex too (R-W11-001). A
-      row at F + 2^31 - 1 judges `Same` at the start, and task 10f holds that such a zone serves
-      after a restart. So the stop of ADR-194 Decision 1 needs a mark of its own in
-      `serials.sqlite`: a migration, its transitions, its merge and its row in
-      `docs/00-project/05-storage-layout.md`. Until then a restart serves the last serial, which
-      lies inside the bound, and the next change stops the zone again (W11-002).
+- [ ] 11g. `state` and `config`: the stop of a spent history across a restart (ADR-308). The
+      maintainer decided on 2026-11-01: a mark of its own in `serials.sqlite`. The plan pass of
+      Codex (WS-P01, WS-P05, WS-P08) split it into 11g1 and 11g2.
+- [x] 11g1. `state`: migration 4, the column `spent_at` of `witness`, and the write `Spend`.
+      - `WitnessRow` gains the mark, with a CHECK of 0 or more in the `STRICT` table. A value that
+        does not read as an integer reads as a mark at time 0, with a warning. `Spend` sets the
+        mark only where W plus 1 passes the bound, and a second one keeps the first time. A write
+        that keeps W keeps it, a write that moves W drops it, `Reset` clears it, and `Forget`
+        deletes it with the row. A merge never changes a local mark, and takes a mark of the copy
+        only where the local row has none and the merged W is the last serial from the F of the
+        merged row. `MergedRow` shows the mark, so a preview can name it.
+      - The row of `serials.sqlite` in `docs/00-project/05-storage-layout.md`. ADR-308 in the log.
+      - Tests: `Spend` on a row with room, on an apex with no row, in an audited command and on a
+        row past the bound is refused, and a fenced row at its last serial takes it, with its
+        control. A reopened store keeps the mark. `serve` and `accept` keep it, `raise` is refused
+        at the bound, `reset` clears it, and a reset with no zone deletes it. A mark on a row with
+        room reads as it stands, and a move of W drops it. The merge: a new apex, one F ahead and
+        at an equal W, two F each side, a lost history, a local mark that never changes, and a
+        copy from before migration 4, each with the preview equal to what the merge stores. An
+        older build refuses the new schema, and leaves the mark. In `config`, the rows held keep
+        the mark where W stays, and the store marks exactly where `Witnessed::thaw_to` gives
+        `Exhausted`, over the edges of the circle.
+- [ ] 11g2. `config` and `tadoru`: a writer writes the mark, and the start stops its apex from it.
+      - The writer sends `Spend` before it publishes the stop. A failed write keeps the stop in
+        memory, logs the line of a failed write, and reads the rows back. `open_witness` stops
+        each apex with a mark with `witness-bound`, and warns once for each apex whose marked row
+        has room or whose mark did not read. The start logs the line of 12a for each stop. The
+        preview of `tadoru restore` names each merged row with a mark, from `MergedRow::spent`.
+      - Tests: an update that meets a spent history stops the zone, a restart keeps it stopped,
+        and so does a zone made again at the apex under another id. `reset` with the server
+        stopped, then a start: the zone serves, and the next update lands. A failed write of the
+        mark stops the zone until the end of the process, and the start after it serves. A write
+        that commits and then fails reads the mark back. A marked row with room stops its zone
+        with a warning. A preview of a restore names a marked row. The control: a thaw to the last
+        serial serves after a restart (10f).
 - [ ] 12. `config` and `tadoru`: the start and the freeze (ADR-194).
       - The order of the start: the settle of the audit rows, the replay, the adoption of the edits
         that wait, the serve gate, then the moves.

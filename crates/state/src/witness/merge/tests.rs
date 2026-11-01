@@ -77,7 +77,7 @@ fn put(dir: &tempfile::TempDir, rows: &[WitnessRow]) {
             .execute(
                 &format!(
                     "INSERT INTO witness ({COLUMNS})
-                     VALUES (?1, 'x.', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+                     VALUES (?1, 'x.', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
                 ),
                 params![
                     row.apex,
@@ -89,6 +89,7 @@ fn put(dir: &tempfile::TempDir, rows: &[WitnessRow]) {
                     row.zone_id,
                     row.served_at,
                     row.max_expire,
+                    row.spent_at,
                 ],
             )
             .unwrap();
@@ -323,6 +324,7 @@ fn two_first_serials_past_the_bound_keep_the_serial_of_the_witness() {
             local: Some(served("a.test", 100, 200).content()),
             archive: served("a.test", 100 + HALF, 100 + HALF).content(),
             merged: row("a.test", 100, 200, 1, WitnessState::Fenced).content(),
+            spent: None,
         }
     );
     // Past the bound from the local F: 1000 is behind the local W, so the next serial passes it.
@@ -1186,3 +1188,4 @@ fn a_second_merge_changes_nothing() {
 }
 
 mod expire;
+mod spent;
