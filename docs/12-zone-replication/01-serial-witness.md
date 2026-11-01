@@ -2289,10 +2289,16 @@ sees. Its line says so with "(ADR-194)".
         control ahead of its row; a frozen zone behind its row that stays stopped through the moves
         of its start until its bump, with its control at its row; a tick of the timer that moves a
         zone left waiting; and the step `moved` in `tadoru/tests/start_order.rs`.
-- [ ] 12c. `state`: migration 19 of `control.sqlite`, the field `freeze_read` of the row of a journal
+- [x] 12c. `state`: migration 19 of `control.sqlite`, the field `freeze_read` of the row of a journal
       that a cut or a remake makes (ADR-309). Each writer records `unread` until task 12f.
       - Tests: a ledger of migration 18 keeps its journals with no reading, each reading is kept as
         it is written, and the ledger refuses a reading that it does not know.
+      - What it built. `state::FreezeRead` (`Read`, `Unread`, `Held`) is an argument of
+        `ControlStore::record_replacement` and `record_journal_command`, so every writer of a cut
+        or a remake states one, and `JournalRow::freeze_read` reads it back, `None` for a first
+        journal and for a row from before the migration. A text that the column holds and the type
+        does not know reads as `StoreError::Unreadable`. The column is `TEXT` with a check of its
+        three words. `docs/00-project/05-storage-layout.md` names it.
 - [ ] 12d. `config`: `freeze-uncertain` for a journal that does not read and a journal that is gone.
       The start always finds the doubt of each zone, and stops a zone with the witness held alone
       (D3). The stop lasts until the process ends, by the zone id, through a delete and a make

@@ -532,6 +532,7 @@ impl ConfigManager {
                     from: cut.from,
                     at: cut.at,
                 },
+                state::FreezeRead::Unread,
             )
             .map_err(|error| Work::Cut.uncertain(zone, &error))?;
         self.put_in_place(Work::Cut, zone, journal, last)?;

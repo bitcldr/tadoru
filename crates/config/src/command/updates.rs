@@ -4399,6 +4399,7 @@ impl ConfigManager {
                 state::Replacement::Remake {
                     from: Some(current),
                 },
+                state::FreezeRead::Unread,
             )
             .map_err(|error| failed(&error))?;
         Journal::place(&zones_dir, id).map_err(|error| failed(&error))?;
@@ -6321,6 +6322,7 @@ pub(super) mod tests {
                             state::Replacement::Remake {
                                 from: Some(first.octets()),
                             },
+                            state::FreezeRead::Unread,
                         )
                         .unwrap();
                     Journal::write_new(&zones, &remake).unwrap();
@@ -9017,6 +9019,7 @@ pub(super) mod tests {
                         header.base_checksum,
                         revision,
                         state::Replacement::Cut { from: old, at: 1 },
+                        state::FreezeRead::Unread,
                     )
                     .unwrap();
             }
@@ -14914,6 +14917,7 @@ pub(super) mod tests {
                     from: origin,
                     at: frozen.sequence,
                 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         rewrite_journal(
@@ -14938,6 +14942,7 @@ pub(super) mod tests {
                 [0; 32],
                 revision,
                 state::Replacement::Remake { from: Some(cut) },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         assert!(
@@ -17038,6 +17043,7 @@ pub(super) mod tests {
                 [0; 32],
                 revision,
                 remake,
+                state::FreezeRead::Unread,
             )
             .unwrap();
         if in_place {
@@ -17106,6 +17112,7 @@ pub(super) mod tests {
                     from: first.octets(),
                     at: 1,
                 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
@@ -17210,6 +17217,7 @@ pub(super) mod tests {
                     from: first.octets(),
                     at: 2,
                 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
@@ -17347,6 +17355,7 @@ pub(super) mod tests {
                     from: first.octets(),
                     at: 1,
                 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
@@ -17565,6 +17574,7 @@ pub(super) mod tests {
                 state::Replacement::Remake {
                     from: Some(first.octets()),
                 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
@@ -17656,6 +17666,7 @@ pub(super) mod tests {
                     state::Replacement::Remake {
                         from: Some(first.octets()),
                     },
+                    state::FreezeRead::Unread,
                 )
                 .unwrap();
             std::fs::remove_file(journal(&dir)).unwrap();
@@ -18750,6 +18761,7 @@ pub(super) mod tests {
                 [0; 32],
                 revision,
                 state::Replacement::Cut { from: first, at: 2 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
@@ -19001,6 +19013,7 @@ pub(super) mod tests {
                     from: first.octets(),
                     at: 2,
                 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
@@ -19195,6 +19208,7 @@ pub(super) mod tests {
                         state::Replacement::Remake {
                             from: Some(a.octets()),
                         },
+                        state::FreezeRead::Unread,
                     )
                     .unwrap();
             } else {
@@ -19702,6 +19716,7 @@ pub(super) mod tests {
                 state::Replacement::Remake {
                     from: Some(header.id.octets()),
                 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         manager
@@ -20391,6 +20406,7 @@ pub(super) mod tests {
                     [0; 32],
                     revision,
                     state::Replacement::Cut { from: first, at },
+                    state::FreezeRead::Unread,
                 )
                 .unwrap();
             std::fs::remove_file(journal(&dir)).unwrap();
@@ -27199,6 +27215,7 @@ pub(super) mod tests {
                     [0; 32],
                     99,
                     state::Replacement::Cut { from: first, at },
+                    state::FreezeRead::Unread,
                 )
                 .unwrap();
             manager.control.record_in_place(second.octets()).unwrap();
@@ -27216,6 +27233,7 @@ pub(super) mod tests {
                             from: second.octets(),
                             at: 1,
                         },
+                        state::FreezeRead::Unread,
                     )
                     .unwrap();
                 manager.control.record_in_place(third).unwrap();

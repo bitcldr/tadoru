@@ -271,6 +271,14 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 19 {
+        connection
+            .execute_batch(
+                "ALTER TABLE journals DROP COLUMN freeze_read;
+                 DELETE FROM schema_version WHERE version = 19;",
+            )
+            .unwrap();
+    }
     if version < 18 {
         connection
             .execute_batch(&format!(
@@ -620,7 +628,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 18,
+                found: 19,
                 known: 13,
                 ..
             })
