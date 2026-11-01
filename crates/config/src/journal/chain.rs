@@ -757,13 +757,21 @@ mod tests {
             at: 5,
         };
         store
-            .record_replacement([2; 16], ZONE, 2, [2; 32], 1, cut)
+            .record_replacement([2; 16], ZONE, 2, [2; 32], 1, cut, state::FreezeRead::Unread)
             .unwrap();
         let remake = state::Replacement::Remake {
             from: Some([2; 16]),
         };
         store
-            .record_replacement([3; 16], ZONE, 0, [0; 32], 1, remake)
+            .record_replacement(
+                [3; 16],
+                ZONE,
+                0,
+                [0; 32],
+                1,
+                remake,
+                state::FreezeRead::Unread,
+            )
             .unwrap();
         store
             .record_journal([9; 16], "b-test", 0, [0; 32], 1)

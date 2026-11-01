@@ -36,8 +36,8 @@ pub use auth::{
     Token, TokenKind,
 };
 pub use control::{
-    AcmeAction, AcmeEntry, AcmeTxt, Attempt, ControlStore, HeldAdd, JournalCommand, JournalPlace,
-    JournalRow, LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS,
+    AcmeAction, AcmeEntry, AcmeTxt, Attempt, ControlStore, FreezeRead, HeldAdd, JournalCommand,
+    JournalPlace, JournalRow, LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS,
     LEDGER_MARGIN_SECONDS, LedgerCounts, LedgerFrame, MAX_AUDIT_ROWS, MAX_CHANGES_BYTES,
     MAX_GENERATION_BYTES, MAX_TEXT, Outcome, Recorded, Replacement, ZoneJournal,
 };

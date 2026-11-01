@@ -770,6 +770,7 @@ impl ConfigManager {
                 [0; 32],
                 remake.revision,
                 state::Replacement::Remake { from: remake.from },
+                state::FreezeRead::Unread,
             )
             .map_err(|error| Work::Remake.uncertain(zone, &error))?;
         self.put_in_place(Work::Remake, zone, journal, last)?;

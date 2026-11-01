@@ -2237,6 +2237,7 @@ pub(super) mod tests {
                     [0; 32],
                     revision,
                     state::Replacement::Cut { from, at },
+                    state::FreezeRead::Unread,
                 )
                 .unwrap();
         };
@@ -2320,6 +2321,7 @@ pub(super) mod tests {
                 [0; 32],
                 revision,
                 state::Replacement::Remake { from: Some(first) },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         let behind = kept_n(&manager, 1, (first, 0));
@@ -5080,6 +5082,7 @@ pub(super) mod tests {
                     from: first,
                     at: base,
                 },
+                state::FreezeRead::Unread,
             )
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
