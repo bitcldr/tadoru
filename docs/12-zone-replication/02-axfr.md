@@ -733,6 +733,19 @@ DNS over TLS runs the same loop. The pipeline refuses a transfer there, so the l
 meets one until `06-xfr-over-tls-quic.md` opens it. Its connections take `Transfers::Refused` as
 plain TCP does until transfers open, so one gate holds both.
 
+**The switch that keeps transfers closed (decided on 2026-11-01).** The rules of a zone reach the
+pipeline from `zone.toml` already (`config::zones::overrides_of`), and `Policy::may_transfer` reads
+them before `Settings::zone_transfer`. So the TCP loop would answer a transfer as soon as it called
+`handle_stream`, before the serial witness lands. The queue and the life of a transfer land before
+the witness, so the profile of a connection names which entry point it calls: `Transfers::Refused`
+calls `handle`, and runs the loop of today, its cancel at an end of file included, and
+`Transfers::Streamed` calls `handle_stream`, and runs the four parts above. `plain()` and the
+profile of DNS over TLS give `Refused`, and the tests of the stream build a profile with
+`Streamed`. The task that opens transfers turns `plain()` to `Streamed`. DNS over TLS keeps
+`Refused`, today's path, until `06-xfr-over-tls-quic.md`. So until that task, no answer, no line of
+the log and no metric changes, and the drain at a half-close of ordinary queries waits with the
+transfers. The maintainer chose both on 2026-11-01.
+
 ### Limits and timeouts (decided on 2026-10-28)
 
 | Constant                   | Value                        | Crate       | Why                                                        |
@@ -936,15 +949,39 @@ it. `manual/query-log.md` says so.
 there is no rule. The schema of the read holds it, from the types of `config::raw`, so
 `manual/api.md` is generated again and nothing is written by hand. No route is new.
 
-A `PATCH` does not write the rules yet. The writer of blocks (ADR-092) reads an array of tables at
-the top of a file alone, and the rules are an array inside a table. `PATCH /api/zones/{id}` takes no
-array of tables at all. So `config::rules::deferred_arrays_of` names `zones.transfer.allow` of
-`server.toml` and `transfer.allow` of `zone.toml`, the body of `PATCH /api/server` leaves out
-`zones.transfer`, and a list of rules sent to either route is refused with 400. Until the task that
-writes them, an operator changes the rules in the file or with `tadoru config edit`, and
-`PUT /api/server` takes the whole of `server.toml`. `GET /api/zones/{id}` answers `ZoneRow`, which
-holds no key of `zone.toml`, so it does not answer the rules of a zone. That task covers the
-transfer part of the API criterion of the phase.
+A `PATCH` does not write the rules yet. The writer of blocks (ADR-092) reads an array of tables
+inside a table, by its dotted name: `config::rules::arrays_of` names `zones.transfer.allow` of
+`server.toml` and `transfer.allow` of `zone.toml`, and the blocks go after every key of `[zones]`,
+at the end of the file where the file holds none. But `config::rules::deferred_arrays_of` still
+names both, so the body of `PATCH /api/server` leaves out `zones.transfer`, and a list of rules sent
+to either route is refused with 400. The task that opens the routes takes that list out. Until it
+lands, an operator changes the rules in the file or with `tadoru config edit`, and
+`PUT /api/server` takes the whole of `server.toml`.
+
+The rules of a zone say three things: rules of its own, a `[transfer]` table with no rule, which
+closes the zone, and no `[transfer]` table, which gives it the rules of `[zones]`. A `PATCH` says
+them with a list of rules, an empty list and `null` (ADR-310, decided on 2026-11-01):
+
+| The file holds              | A list of rules  | `[]`                       | `null`                     |
+| --------------------------- | ---------------- | -------------------------- | -------------------------- |
+| No `[transfer]`             | The blocks       | `[transfer]`, closed       | No change                  |
+| `[transfer]` alone          | The blocks, at the end of the file | No change | The table goes          |
+| `[transfer]`, `allow = []`  | The line goes, and the blocks go at the end of the file | No change | The table goes |
+| Blocks                      | The blocks, by place | `[transfer]` where the first block stood, closed | The blocks and any `[transfer]` header go |
+| An inline table or an inline list of rules | Refused: send the whole file | Refused | Refused |
+| A stub zone, with no `[transfer]` | Refused by the check: a key of a primary | Refused by the check: a key of a primary | No change |
+
+Where the file holds no block, new blocks go at the end of the file, below any table that follows
+`[transfer]`. A stub zone takes no rules: an empty list writes `[transfer]`, which the check of the
+revision refuses with the message of a key of a primary zone, and `null` changes nothing.
+
+In `server.toml` an empty list and `null` both take the blocks out, as ADR-092 point 5, because no
+rule is the default there. An equal list keeps the text, compared on the checked rules, so no table
+and a table with no rule are not equal.
+
+`GET /api/zones/{id}` answers `ZoneRow`, which holds no key of `zone.toml`, so it does not answer
+the rules of a zone. A later task adds them (decided on 2026-11-01). The task that opens the routes
+covers the write half of the transfer part of the API criterion of the phase.
 
 **Manual pages.**
 
@@ -1104,6 +1141,17 @@ describes:
 - **The transports of a transfer.** Plain TCP alone. DNS over TLS and DNS over QUIC wait for
   `06-xfr-over-tls-quic.md`.
 
+On 2026-11-01 the maintainer let three tasks of this file run before `01-serial-witness.md` is done:
+the `PATCH` of the rules, the queue of a transfer and its life. No transfer opens before the task
+that opens transfers. The maintainer decided four more questions with them:
+
+- **An empty list and `null` in the rules of a zone.** An empty list closes the zone, and `null`
+  gives it back the rules of `[zones]` (ADR-310).
+- **The drain at a half-close of ordinary queries.** It waits behind the switch of "The stream on
+  TCP" with the transfers, so nothing changes before the task that opens transfers.
+- **DNS over TLS.** It keeps today's path until `06-xfr-over-tls-quic.md`.
+- **The rules of a zone in `GET /api/zones/{id}`.** A later task.
+
 ## Tasks
 
 Each task is one commit of about 400 changed lines, tests included, in this order. The tasks need
@@ -1262,14 +1310,26 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         after the publication (review AC-005).
       - Tests: one log line per new revision and none for an update, two writers of one revision,
         and a writer held behind another.
+- [ ] `config`: the writer of blocks reads an array of tables under a table (`command/blocks.rs`).
+      Split from the task of the `PATCH` on 2026-11-01. The API still refuses the two names.
+      - The dotted name in `ArrayOfTables`, the parent tables, `Same::Zone` and
+        `rules::Emptied`. In `zone.toml` an empty list keeps a `[transfer]` table, so the zone
+        stays closed, and a `null` takes it out (ADR-310).
+      - Tests: the blocks go after every key of `[zones]`, wherever `[zones]` stands, keep the
+        comments above each block by place, and an equal list keeps the text. An empty list and a
+        `null` from each state of `[transfer]`, read back as closed or as the rules of `[zones]`.
+        Seeds of `setting_write` for both names.
 - [ ] `config` and `api`: `PATCH /api/server` takes `zones.transfer.allow`, and `PATCH
-      /api/zones/{id}` takes `transfer.allow`, as `[[...]]` blocks (ADR-092).
-      - The writer of blocks reads an array of tables under a table (`command/blocks.rs`), and the
-        names move from `deferred_arrays_of` to `arrays_of`. The body schema gains
-        `zones.transfer.allow`, and the refusal "it takes no tables" goes for them.
-      - A `null` takes the whole `[transfer]` table out, since a table with no rule closes a zone.
-      - Tests: a `PATCH` writes the blocks after every key of `[zones]`, keeps the comments above
-        each block by place, and an equal list keeps the text.
+      /api/zones/{id}` takes `transfer.allow`, as `[[...]]` blocks (ADR-092, ADR-310).
+      - `deferred_arrays_of`, the refusal "a PATCH does not change yet" and `holds_deferred` go.
+        The body schema of `PATCH /api/server` gains `zones.transfer.allow`.
+      - `manual/configuration.md`, `manual/troubleshooting.md`, `manual/api.md`.
+      - Tests: a `PATCH` of each route with rules, `[]` and `null`, read back; a stub zone and 17
+        rules get 422; an equal list with no key spends no revision. The fuzz target
+        `settings_body`.
+- [ ] `api`: `GET /api/zones/{id}` answers the rules of `[[transfer.allow]]` of the zone, `null`
+      where it takes those of `[zones]`, and an empty list where it is closed (decided on
+      2026-11-01).
 - [x] `pipeline`: the decision for AXFR, first part: who may transfer. Split in five on
       2026-10-31, after the plan pass of Codex (AP-001 to AP-004).
       - `DnsService::handle_stream`, `Streamed`, and `Transfer` with the kind `Axfr`, with
@@ -1506,4 +1566,4 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
 - `08-encrypted-transports/07-proxy-protocol.md` - the gate of a connection and the bound of a
   drain.
 - ADR-007, ADR-035, ADR-068, ADR-070, ADR-071, ADR-092, ADR-095 Decision 12, ADR-190 to ADR-194,
-  ADR-196, ADR-303 and ADR-306.
+  ADR-196, ADR-303, ADR-306 and ADR-310.
