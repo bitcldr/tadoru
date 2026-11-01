@@ -40,9 +40,6 @@ export type Settled = Exclude<SaveOutcome, { kind: "aborted" }>
 
 export type AfterSave = FormState & {
   refusal: Refusal | null
-  // The form reads its file again: after saved, so the server stays the
-  // source of truth, and after conflict, so the merge runs.
-  readAgain: boolean
   notices: Notice[]
 }
 
@@ -86,7 +83,7 @@ export function afterSave(
   // same body after an applied save would get the replay of the first one.
   const draft: Draft = { ...state.draft, pending: pendingAfter(outcome, sent) }
   delete draft.checked
-  const known = { ...state, draft, unknown: false, refusal: null, readAgain: false, notices: [] }
+  const known = { ...state, draft, unknown: false, refusal: null, notices: [] }
   switch (outcome.kind) {
     case "saved":
       return {
@@ -94,7 +91,6 @@ export function afterSave(
         conflicts: [],
         unknown: false,
         refusal: null,
-        readAgain: true,
         notices: [
           { kind: "saved", phrase: savedPhrase(outcome.revision), revision: outcome.revision },
           ...stillStoredNotices(outcome.stillStored),
@@ -105,10 +101,11 @@ export function afterSave(
       const field = outcome.replay ? null : fieldOfProblem(file, outcome.problem)
       return { ...known, refusal: { field: field?.key ?? null, problem: outcome.problem } }
     }
+    // The save marks the file stale (saveChange of features/settings/reads.ts).
+    // The read runs the merge, and its toast says that another change came
+    // first.
     case "conflict":
-      // The read runs the merge, and its toast says that another change came
-      // first.
-      return { ...known, readAgain: true }
+      return known
     case "unknown":
       return { ...known, unknown: true, notices: [{ kind: "failed", problem: outcome.problem }] }
     case "failed":

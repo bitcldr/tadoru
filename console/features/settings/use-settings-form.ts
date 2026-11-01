@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -6,28 +6,14 @@ import { useApi } from "@/contexts/api"
 import { useUnsaved } from "@/contexts/unsaved"
 import { nodeSaved } from "@/hooks/use-node-name"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import type { Result } from "@/lib/api/client"
 import { readRevisions, type Revision } from "@/lib/api/revisions"
-import {
-  type Applied,
-  changeBlocking,
-  changeNodeSettings,
-  changeServerSettings,
-  type CheckedChange,
-  checkBlocking,
-  checkNodeSettings,
-  checkServerSettings,
-  type Guard,
-  type Settings,
-  type SettingsBody,
-  settingsQuery,
-} from "@/lib/api/settings"
+import { type Settings, settingsQuery } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
 import { type Panel, panelOf } from "@/lib/polling/panel"
 import { type Choice, type Conflict, editConflict, pickValue, waiting } from "@/lib/drafts/conflicts"
 import { editInDraft, hiddenKeys, settleDraft } from "@/features/settings/blocking"
-import { changesOf, type Changes, type Draft } from "@/lib/drafts/draft"
+import { changesOf, type Changes, type Draft, type Pending } from "@/lib/drafts/draft"
 import { type Field, fieldsOf, type SettingsFile } from "@/lib/drafts/fields"
 import { headerPhrase } from "@/features/settings/header"
 import {
@@ -41,24 +27,12 @@ import {
   dropCheck,
   NO_CHECK,
 } from "@/lib/drafts/check"
-import { takeRead } from "@/features/settings/reads"
+import { checkChange, saveChange, takeRead } from "@/features/settings/reads"
 import { changeCount } from "@/lib/drafts/form"
 import { afterSave, type Refusal, saveRequest } from "@/lib/drafts/outcome"
 import { NO_RULES, rulesOf, withRules } from "@/lib/drafts/rules"
-import { sendGuarded } from "@/lib/drafts/save"
+import type { SaveOutcome } from "@/lib/drafts/save"
 import type { Answer, Input } from "@/lib/drafts/values"
-
-const CHANGES: Record<SettingsFile, (body: SettingsBody, guard: Guard) => Promise<Result<Applied>>> = {
-  server: changeServerSettings,
-  node: changeNodeSettings,
-  blocking: changeBlocking,
-}
-
-const CHECKS: Record<SettingsFile, (body: SettingsBody, guard: Guard) => Promise<Result<CheckedChange>>> = {
-  server: checkServerSettings,
-  node: checkNodeSettings,
-  blocking: checkBlocking,
-}
 
 export type SettingsForm = {
   // The last read, for the loading state and the error state. A failed read
@@ -127,7 +101,6 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   const [draft, setDraft] = useState<Draft | null>(null)
   const [conflicts, setConflicts] = useState<readonly Conflict[]>([])
   const [merged, setMerged] = useState<readonly string[]>([])
-  const [saving, setSaving] = useState(false)
   const [refusal, setRefusal] = useState<Refusal | null>(null)
   const [unknown, setUnknown] = useState(false)
   const [run, setRun] = useState<CheckRun>(NO_CHECK)
@@ -138,6 +111,7 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
   // the revision alone.
   const [revisions, setRevisions] = useState<readonly Revision[]>([])
   const life = useUnmountSignal()
+  const { mutateAsync: sendCheck } = useMutation(checkChange(file))
 
   // The read and the save read the draft, the conflicts and the words when
   // their answer comes. Each write of the draft or the conflicts goes
@@ -183,10 +157,10 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
     const controller = new AbortController()
     checking.current = controller
     const { token, body, guard } = start.request
-    const result = await CHECKS[file](body, { ...guard, signal: checkSignal([life(), controller.signal]) })
+    const result = await sendCheck({ body, guard: { ...guard, signal: checkSignal([life(), controller.signal]) } })
     if (life().aborted) return
     putRun(afterCheck(latest.current.run, token, file, result))
-  }, [file, life, put, putRun])
+  }, [file, life, put, putRun, sendCheck])
 
   // Sets the line of a save with no answer now, for the next outcome.
   const putUnknown = useCallback((next: boolean) => {
@@ -320,10 +294,35 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
     if (next.refusal !== null) setRefusal(next.refusal)
   }, [putRun])
 
+  // The action of the toast after a save, which the page gives to save.
+  const shows = useRef<(revision: number) => ToastAction>(() => ({ label: "", onClick: () => undefined }))
+
+  // The state after the outcome of a save. The mutation runs it before it
+  // marks the file stale, so the read again lands on the draft of the save.
+  // afterSave of lib/drafts/outcome.ts holds the state after each outcome.
+  const settle = useCallback(
+    (outcome: SaveOutcome, sent: Pending) => {
+      if (outcome.kind === "aborted") return
+      const { draft: now, conflicts: picks, unknown: before, t: say } = latest.current
+      if (now === null) return
+      const after = afterSave(file, { draft: now, conflicts: picks, unknown: before }, sent, outcome, rules)
+      put(after.draft)
+      putConflicts(after.conflicts)
+      if (after.conflicts.length === 0) setMerged([])
+      putUnknown(after.unknown)
+      setRefusal(after.refusal)
+      notify(after.notices, say, shows.current)
+      // The sidebar shows the name of the node, which node.toml holds.
+      if (file === "node" && outcome.kind === "saved") nodeSaved()
+    },
+    [file, put, putConflicts, putUnknown, rules],
+  )
+  const saver = useMutation(saveChange(file))
+  const { mutateAsync: sendSave } = saver
+
   // The save of the form (ADR-023). The key stays on the draft until the
   // outcome is known or the body changes: a save after no answer sends the
-  // same key, so the change never applies twice. afterSave of
-  // lib/drafts/outcome.ts holds the state after each outcome.
+  // same key, so the change never applies twice.
   const save = useCallback(
     async (show: (revision: number) => ToastAction): Promise<void> => {
       const request = saveRequest(latest.current.draft, latest.current.conflicts)
@@ -334,34 +333,15 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
       }
       const { pending: sent, etag } = request
       put(request.draft)
-      setSaving(true)
       setRefusal(null)
       // The save gives its own answer, so the check goes, and the dialog
       // closes after the save.
       putRun(dropCheck(latest.current.run, false))
-      const change = CHANGES[file]
-      const outcome = await sendGuarded((guard) => change(sent.body, guard), etag, sent.key, { signal: life() })
-      if (outcome.kind === "aborted") return
-      setSaving(false)
-      const { draft: now, conflicts: picks, unknown: before, t: say } = latest.current
-      const after = afterSave(
-        file,
-        { draft: now ?? request.draft, conflicts: picks, unknown: before },
-        sent,
-        outcome,
-        rules,
-      )
-      put(after.draft)
-      putConflicts(after.conflicts)
-      if (after.conflicts.length === 0) setMerged([])
-      putUnknown(after.unknown)
-      setRefusal(after.refusal)
-      notify(after.notices, say, show)
-      // The sidebar shows the name of the node, which node.toml holds.
-      if (file === "node" && outcome.kind === "saved") nodeSaved()
-      if (after.readAgain) readAgain()
+      shows.current = show
+      // The function of the save never throws: each problem is an outcome.
+      await sendSave({ sent, etag, signal: life(), settle })
     },
-    [file, life, put, putConflicts, putRun, putUnknown, readAgain, rules],
+    [life, put, putRun, sendSave, settle],
   )
 
   return {
@@ -380,7 +360,7 @@ export function useSettingsForm(file: SettingsFile, scope?: readonly string[]): 
     edit,
     pick,
     discard,
-    saving,
+    saving: saver.isPending,
     save,
     refusal,
     unknown: unknown && draft !== null && draft.pending !== null,

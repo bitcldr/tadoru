@@ -375,6 +375,7 @@ whether the key matches exactly or as a prefix:
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Save of `server.toml`, `node.toml`, `blocking.toml` | invalidate `["settings", file]` exact, reset `["revisions", "list"]`, invalidate `["health"]`, invalidate `["blocking"]` prefix for `blocking.toml` |
 | Save of the devices (`clients`)                     | invalidate `["settings", "clients"]` exact, reset `["revisions", "list"]`                                                                           |
+| Save of a settings file that gets 409               | invalidate `["settings", file]` exact, so the merge runs on the new read                                                                            |
 | Rollback                                            | reset each infinite family, invalidate every other key except `["openapi"]` and `["session"]`                                                       |
 | Blocking switch                                     | set `["blocking", "state"]` from the answer                                                                                                         |
 | Blocking switch that fails                          | invalidate `["blocking", "state"]` exact, because the change stopped the read in flight                                                             |
@@ -404,11 +405,15 @@ of pages.
   visit, and a save sends it as it came. The tag stays opaque.
 - `Idempotency-Key` (ADR-023, ADR-038). The key belongs to the draft, not to TanStack Query.
   `keyFor`, `pendingAfter` and `recordsPendingAfter` stay. The variables of a mutation hold the
-  body, the tag and the key.
+  body, the tag and the key. The variables of the save of a settings form also hold the signal of
+  the page and the step that puts the outcome into the form.
 - Outcomes. The function of a save mutation returns the outcome union of today: `saved`,
   `refused`, `conflict`, `unknown`, `failed` or `aborted`. It never throws, because `sendGuarded`
   calls route functions that never throw. So `onSuccess` gets each outcome, and the hook runs
-  `afterSave` as now. Only a mutation with no outcome union, such as the add of a token, throws its
+  `afterSave` as now. The settings form gives that step in the variables of its save
+  (`saveChange` of `features/settings/reads.ts`). `onSuccess` runs it before the actions, so the
+  read again lands on the draft of the save. That save sets `gcTime: 0`, so the mutation leaves
+  the cache when it ends, and its variables keep no step or signal of a closed page. Only a mutation with no outcome union, such as the add of a token, throws its
   `Problem`.
 - Problem documents. A failed read throws its `Problem` into `query.error`. A failed change gives
   its `Problem` in its outcome, or throws it into `mutation.error`. `problemMessage` and
@@ -567,7 +572,7 @@ gives the new path of each file.
       page and the blocklists. (about 370)
 - [x] Move the reads of `useSettingsForm` for each file and each scope: the loading state of a page opened again, and the merge of a new answer under a draft, with its
       test. (about 320)
-- [ ] Move the save and the dry run of `useSettingsForm` onto mutations, with their tests. (about 300)
+- [x] Move the save and the dry run of `useSettingsForm` onto mutations, with their tests. (about 300)
 - [ ] Move the History page and the accounts: the revisions, the rollback, the accounts, their
       history, the tokens with `gcTime: 0`, and Your account. (about 420)
 - [ ] Move the zones list and the actions of a zone: add, remove, turn, freeze, thaw, import,
@@ -596,11 +601,14 @@ gives the new path of each file.
 - `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
 - `tests/features/query-log/reads.test.ts`: the older rows stay after a poll.
 - `tests/features/settings/reads.test.ts`: a new read under an edit keeps the edit and swaps the
-  base and the tag together.
+  base and the tag together. A saved save and a 409 read the file again after the form takes the
+  outcome. A refusal, a save with no answer, a 500, a closed page and a save after the end of the
+  session read nothing again. The dry run marks nothing.
 - The tests of the rules, such as `save.test.ts`, `key.test.ts`, `check.test.ts`, `paging.test.ts`
-  and `older-pages.test.ts`, stay and pass with no change. The one exception is `log.test.ts` of
-  the query log: its three tests of `applyPoll` moved to `reads.test.ts`, because the poll merges
-  through the cache of queries now.
+  and `older-pages.test.ts`, stay and pass with no change. Two exceptions: `log.test.ts` of
+  the query log, whose three tests of `applyPoll` moved to `reads.test.ts`, because the poll merges
+  through the cache of queries now; and `outcome.test.ts`, which no longer checks `readAgain`,
+  because `saveChange` reads the file again.
 - A source scan finds an import of `lib/api/gen/` outside `lib/api/`.
 - By hand, against a live server: each page shows its loading state on open. It does so again on its next
   open, and it shows a failed read with "Try again". "Read again" and a poll keep the last answer on the screen

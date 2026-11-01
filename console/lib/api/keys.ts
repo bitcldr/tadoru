@@ -73,6 +73,7 @@ export type Change =
   | { kind: "rollback" }
   | { kind: "blocking-switch"; state: unknown }
   | { kind: "blocking-switch-failed" }
+  | { kind: "settings-conflict"; file: SettingsFile }
   | { kind: "blocklists" }
   | { kind: "cache-flush" }
   | { kind: "log-clear" }
@@ -106,6 +107,10 @@ export function afterChange(change: Change): Action[] {
     // The change stopped the read in flight first, and the state on the server did not change.
     case "blocking-switch-failed":
       return [invalidate(keys.blockingState)]
+    // A save of a settings file met a newer revision (409 stale-revision). The read of the file
+    // runs the merge under the draft.
+    case "settings-conflict":
+      return [invalidate(keys.settings(change.file))]
     case "blocklists":
       return [invalidate(keys.blockingSources), invalidate(keys.health)]
     case "cache-flush":
