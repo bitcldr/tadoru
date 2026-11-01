@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use dns_proto::Rcode;
 use pipeline::{ConnectionGate, CutReason, Ended, Stop, Transfer};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::{Outgoing, WRITE_TIMEOUT};
@@ -29,11 +29,44 @@ pub(super) struct Streams {
     gate: Arc<ConnectionGate>,
     /// Wakes the reader of the connection, which then stops reading.
     closing: Arc<Notify>,
+    /// The transfers in flight on the connection. The idle timer of its reader is off while this
+    /// is above 0 (ADR-193 point 6).
+    count: watch::Sender<usize>,
+    /// The latest deadline of a transfer of the connection, which bounds a half-closed one.
+    latest: std::sync::Mutex<Option<Instant>>,
 }
 
 impl Streams {
-    pub(super) const fn new(gate: Arc<ConnectionGate>, closing: Arc<Notify>) -> Self {
-        Self { gate, closing }
+    pub(super) fn new(gate: Arc<ConnectionGate>, closing: Arc<Notify>) -> Self {
+        Self {
+            gate,
+            closing,
+            count: watch::Sender::new(0),
+            latest: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The latest deadline of a transfer that started on the connection, or `None` before the
+    /// first.
+    pub(super) fn latest(&self) -> Option<Instant> {
+        *self
+            .latest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Keep `deadline` where it is the latest deadline of a transfer of the connection.
+    fn started(&self, deadline: Instant) {
+        let mut latest = self
+            .latest
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *latest = Some(latest.map_or(deadline, |latest| latest.max(deadline)));
+    }
+
+    /// The count of the transfers in flight, which tells each change.
+    pub(super) fn count(&self) -> watch::Receiver<usize> {
+        self.count.subscribe()
     }
 
     /// End the connection as a drain does: no query is admitted again, the reader stops, and the
@@ -167,13 +200,16 @@ impl Queued {
 struct Streaming {
     transfer: Option<Transfer>,
     line: Arc<Line>,
+    /// Counts the transfer in flight on its connection, until it drops.
+    _counted: Counted,
 }
 
 impl Streaming {
-    fn new(transfer: Transfer) -> Self {
+    fn new(transfer: Transfer, streams: &Arc<Streams>) -> Self {
         Self {
             transfer: Some(transfer),
             line: Arc::default(),
+            _counted: Counted::new(streams),
         }
     }
 
@@ -194,6 +230,25 @@ impl Drop for Streaming {
     }
 }
 
+/// One transfer in the count of its connection: one more while it lives, one less as it drops,
+/// on every path, an abort included.
+struct Counted(Arc<Streams>);
+
+impl Counted {
+    fn new(streams: &Arc<Streams>) -> Self {
+        streams.count.send_modify(|count| *count += 1);
+        Self(Arc::clone(streams))
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0
+            .count
+            .send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
 /// Stream `transfer` into the channel of its connection. `slot` is the slot that the reader
 /// reserved for its query, which the first message takes.
 pub(super) async fn stream(
@@ -201,7 +256,8 @@ pub(super) async fn stream(
     slot: mpsc::OwnedPermit<Outgoing>,
     streams: Arc<Streams>,
 ) {
-    let streaming = Streaming::new(transfer);
+    streams.started(transfer.deadline());
+    let streaming = Streaming::new(transfer, &streams);
     let ended = match &streaming.transfer {
         Some(transfer) => run(transfer, &streaming.line, slot, &streams).await,
         None => return,
