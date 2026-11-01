@@ -275,6 +275,28 @@ fn more_records(more: usize) -> String {
     }
 }
 
+/// The most warnings about transfers that the log of one revision writes one by one.
+pub const LOGGED_WARNINGS: usize = 64;
+
+/// Log the warnings about the transfers of `snapshot`, at the level `warn`, each with its file
+/// (`02-axfr.md`). At most [`LOGGED_WARNINGS`], then one line that counts the rest, so a large set
+/// cannot fill the log at each revision (review AC-002). [`crate::Live::publish_after`] calls it
+/// once for each new revision, after the revision runs.
+pub fn log_warnings(snapshot: &crate::Snapshot) {
+    let found = warnings(snapshot.server.zone_defaults(), &snapshot.zones);
+    let rest = found.len().saturating_sub(LOGGED_WARNINGS);
+    for (path, warning) in found.into_iter().take(LOGGED_WARNINGS) {
+        tracing::warn!(path = %path.display(), "{warning}");
+    }
+    if rest > 0 {
+        tracing::warn!(
+            path = crate::server::FILE,
+            "{rest} more warnings about zone transfers are not logged one by one. Fix the ones \
+             above first"
+        );
+    }
+}
+
 /// The work that [`warnings`] did, for the test that bounds it: each list of `query_from` made
 /// into intervals, and each search of a network in such a list.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

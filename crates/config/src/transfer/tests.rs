@@ -886,6 +886,51 @@ mod warnings {
         );
     }
 
+    /// The log of a revision writes 64 warnings about transfers one by one, and one line for the
+    /// rest (review AC-002).
+    #[test]
+    fn the_log_of_a_revision_counts_what_it_does_not_name() {
+        let zones: Vec<Zone> = (0..70)
+            .map(|at| zone(&format!("z{at}"), &format!("z{at}.example"), "", None, None))
+            .collect();
+        let mut snapshot = crate::Snapshot::new(
+            2,
+            crate::Node::default(),
+            crate::Server::default(),
+            crate::Blocking::default(),
+            crate::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::new(set(zones)),
+        );
+        let raw: crate::raw::Server =
+            toml::from_str("[[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n").unwrap();
+        snapshot.server =
+            crate::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let logged = crate::zones::tests::logged(|| super::super::log_warnings(&snapshot));
+        assert_eq!(
+            logged
+                .matches("can be transferred by every address of IPv4")
+                .count(),
+            64,
+            "{logged}"
+        );
+        assert!(
+            logged.contains("6 more warnings about zone transfers are not logged one by one"),
+            "{logged}"
+        );
+        // The control: at the cap, no line counts a rest.
+        let logged = crate::zones::tests::logged(|| {
+            let mut fewer = snapshot.clone();
+            let zones: Vec<Zone> = (0..64)
+                .map(|at| zone(&format!("z{at}"), &format!("z{at}.example"), "", None, None))
+                .collect();
+            fewer.zones = std::sync::Arc::new(set(zones));
+            super::super::log_warnings(&fewer);
+        });
+        assert_eq!(logged.matches("every address of IPv4").count(), 64);
+        assert!(!logged.contains("more warnings"), "{logged}");
+    }
+
     /// The path of a warning about rules is the file that holds them.
     #[test]
     fn a_warning_names_the_file_of_its_rules() {

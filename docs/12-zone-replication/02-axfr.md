@@ -262,7 +262,12 @@ gives them as values, each with its file from the config root: `server.toml` or
 record. A zone keeps no file of a record, so a record of a file that `records.zone` includes is
 named by `records.zone` too (review AC-006).
 
-The log of the warnings is the next task.
+`Live::publish_after` logs them at the level `warn` once for each new revision, after the revision
+runs. It decides that the revision is new under the publishing lock, so two writers of one revision
+log once, and a writer held behind another logs after its own publication (review AC-005). The
+lines come after the lock, so the walk of the records holds back no other writer. A revision logs
+64 of them at most, and one more line counts the rest. An update of the zones alone,
+`publish_zones`, logs none again.
 
 | Case                                                                 | Warning                                                         |
 | -------------------------------------------------------------------- | --------------------------------------------------------------- |
@@ -1139,7 +1144,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - The edge of a message is the one of `Pack`. A record names `records.zone`, also where a file
         that it includes holds it (review AC-006).
       - Tests: each warning with its control, and the edge of a message by hand and by `Pack`.
-- [ ] `config`: the warnings in the log once per new revision, at most 64 and a line for the rest.
+- [x] `config`: the warnings in the log once per new revision, at most 64 and a line for the rest.
       - The decision that a revision is new is made under the publishing lock, and the lines come
         after the publication (review AC-005).
       - Tests: one log line per new revision and none for an update, two writers of one revision,
