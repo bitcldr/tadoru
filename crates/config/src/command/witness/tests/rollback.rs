@@ -320,12 +320,13 @@ fn a_rollback_over_another_apex_stops_the_zone_alone() {
 }
 
 /// A rollback whose text cannot take its new serial inside the bounds stops the zone, and lands.
-/// A stop of the row comes first, with its own way out: a fenced row and a row past the bound keep
-/// their stop, and the stop of the rollback does not replace it (WR-P08). The control: the bounds
-/// as they are move the zone.
+/// A stop of the row comes first, with its own way out: a fenced row, a row past the bound, an
+/// apex with no row in a lost history, and an apex whose row the seed of a first start owes keep
+/// their stop, and the stop of the rollback does not replace it (WR-P08, WR-A07). The control: the
+/// bounds as they are move the zone.
 #[test]
 fn a_rollback_whose_text_does_not_fit_stops_the_zone_after_the_stops_of_its_row() {
-    for case in ["fits", "unwritten", "fenced", "past"] {
+    for case in ["fits", "unwritten", "fenced", "past", "lost", "seed"] {
         let (_dir, manager, live) = running(1);
         let at_one = running_revision(&manager);
         generation(
@@ -339,6 +340,15 @@ fn a_rollback_whose_text_does_not_fit_stops_the_zone_after_the_stops_of_its_row(
             "past" => set_row(&manager, "lab.test", |row| {
                 row.serial = row.first.wrapping_add(1 << 31);
             }),
+            "lost" | "seed" => {
+                let mut witness = manager.witness_lock();
+                let held = witness.as_mut().unwrap();
+                held.rows.remove(&wire("lab.test"));
+                match case {
+                    "lost" => held.lost = true,
+                    _ => held.seed_owed = true,
+                }
+            }
             _ => {}
         }
         if case == "past" {
@@ -373,7 +383,9 @@ fn a_rollback_whose_text_does_not_fit_stops_the_zone_after_the_stops_of_its_row(
             }
             "unwritten" => "witness: the rollback cannot write serial 4",
             "fenced" => "witness-fenced: ",
-            _ => "witness-bound: ",
+            "past" => "witness-bound: ",
+            "lost" => "witness-history-lost: ",
+            _ => "witness: the start writes the row of lab.test",
         };
         assert!(
             stop.as_deref().is_some_and(|stop| stop.starts_with(starts)),
@@ -418,6 +430,109 @@ fn a_rollback_with_no_witness_held_leaves_the_judgment_to_the_next_start() {
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 4);
     drop(manager);
+}
+
+/// A zone whose row stops it keeps that stop through a rollback, and its text still moves past
+/// the serials that it served, 3, as with no witness: the running revision holds 4 (WR-A01). So
+/// the way out of the stop of its row, here a row that serves again at 3 as `accept` or `raise`
+/// writes it, and a restart, serve 4 and never 1. A zone beside it that its row does not stop
+/// moves to 4 in the same rollback. The control is the rollback of the same zone with no stop of
+/// its row, which serves 4 at once.
+#[test]
+fn a_zone_that_its_row_stops_keeps_the_stop_and_its_text_moves_past_what_it_served() {
+    for case in ["served", "fenced", "past", "lost"] {
+        let (dir, manager, live) = running(1);
+        add_zone(&manager, "oth", 1, NOW + 1);
+        let before = running_revision(&manager);
+        generation(
+            &manager,
+            "three",
+            Payload::Batch(vec![
+                replaced(records_at("lab.test", 3, 9)),
+                Payload::ReplaceFile {
+                    path: path_of("oth-test", "records.zone"),
+                    content: records_at("oth.test", 3, 9),
+                },
+            ]),
+            NOW + 10,
+        );
+        let served_row = row(&manager_rows(&manager), "lab.test").unwrap().clone();
+        {
+            let mut witness = manager.witness_lock();
+            let held = witness.as_mut().unwrap();
+            let lab = wire("lab.test");
+            match case {
+                "fenced" => {
+                    let fenced = WitnessRow {
+                        state: WitnessState::Fenced,
+                        ..served_row.clone()
+                    };
+                    held.store.write_row_as_is(&fenced).unwrap();
+                    held.rows.insert(lab, fenced);
+                }
+                "past" => {
+                    let past = WitnessRow {
+                        serial: served_row.first.wrapping_add(1 << 31),
+                        ..served_row.clone()
+                    };
+                    held.store.write_row_as_is(&past).unwrap();
+                    let rows = held.store.read_all().unwrap();
+                    held.rows = rows
+                        .rows
+                        .into_iter()
+                        .map(|row| (row.apex.clone(), row))
+                        .collect();
+                    held.past_bound = rows
+                        .past_bound
+                        .into_iter()
+                        .map(|row| (row.apex.clone(), row))
+                        .collect();
+                }
+                "lost" => {
+                    held.rows.remove(&lab);
+                    held.lost = true;
+                }
+                _ => {}
+            }
+        }
+        generation(&manager, "back", Payload::Rollback { to: before }, NOW + 20);
+        assert_eq!(served(&live, "oth-test").0, 4, "{case}");
+        assert_eq!(stop_in(&live, "oth-test"), Some(None), "{case}");
+        assert!(
+            root_records(&dir).contains("(4 3600"),
+            "{case}: the running revision holds 4"
+        );
+        let stop = stop_in(&live, "lab-test").unwrap();
+        let starts = match case {
+            "served" => {
+                assert_eq!(stop, None);
+                assert_eq!(served(&live, "lab-test").0, 4);
+                continue;
+            }
+            "fenced" => "witness-fenced: ",
+            "past" => "witness-bound: ",
+            _ => "witness-history-lost: ",
+        };
+        assert!(
+            stop.as_deref().is_some_and(|stop| stop.starts_with(starts)),
+            "{case}: {stop:?}"
+        );
+        // The way out: the row of the apex serves again at 3.
+        manager
+            .witness_lock()
+            .as_ref()
+            .unwrap()
+            .store
+            .write_row_as_is(&served_row)
+            .unwrap();
+        drop((manager, live));
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        assert_eq!(stop_in(&live, "lab-test"), Some(None), "{case}");
+        assert_eq!(served(&live, "lab-test").0, 4, "{case}");
+        assert_eq!(manager.run_serial_moves(NOW + 150), [], "{case}");
+        drop(manager);
+    }
 }
 
 /// A rollback past a row near the bound from its first serial moves to the row plus 1 where the
@@ -466,6 +581,60 @@ fn a_rollback_past_a_row_near_its_bound_moves_to_the_row_plus_one() {
         );
         assert_eq!(stop_in(&live, "lab-test"), Some(None), "{first}");
         assert_eq!(served(&live, "lab-test").0, moved, "{first}");
+    }
+}
+
+/// A zone that a rollback stops while a wait of the witness holds it gets the stop of the
+/// rollback, which lasts until the process ends: the wait no longer hides it (WR-A04). Once the
+/// wait is gone, a later generation still holds the zone stopped. The control: the same rollback
+/// with no wait stops the zone the same way.
+#[test]
+fn a_stop_of_a_rollback_comes_before_a_wait_of_its_zone() {
+    for waits in [true, false] {
+        let (_dir, manager, live) = running(1);
+        let at_one = running_revision(&manager);
+        generation(
+            &manager,
+            "three",
+            replaced(records_at("lab.test", 3, 9)),
+            NOW + 10,
+        );
+        if waits {
+            let zones = std::sync::Arc::clone(&live.load().zones);
+            let mut witness = manager.witness_lock();
+            witness.as_mut().unwrap().waits.insert(
+                super::waits::lab(),
+                super::super::gate::Wait {
+                    kind: super::super::gate::WaitKind::Failed,
+                    reason: std::sync::Arc::from("witness: a test holds the zone"),
+                    zones,
+                    head: None,
+                    revision: running_revision(&manager),
+                    replayed: None,
+                },
+            );
+        }
+        rollback_bounds((u64::MAX, 1), || {
+            generation(&manager, "back", Payload::Rollback { to: at_one }, NOW + 20);
+        });
+        let expected = "witness: the rollback cannot write serial 4";
+        assert!(lab_stop(&live).starts_with(expected), "{waits}");
+        manager
+            .witness_lock()
+            .as_mut()
+            .unwrap()
+            .waits
+            .remove(&super::waits::lab());
+        generation(
+            &manager,
+            "note",
+            Payload::CreateFile {
+                path: std::path::PathBuf::from("notes/a.md"),
+                content: String::from("a note\n"),
+            },
+            NOW + 30,
+        );
+        assert!(lab_stop(&live).starts_with(expected), "{waits}");
     }
 }
 

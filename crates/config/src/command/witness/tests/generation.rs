@@ -936,6 +936,139 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
     }
 }
 
+/// The first adoption of a root whose text cannot take its moved serial inside the bound of the
+/// set stops the zone until the process ends, since a serial never refuses a restore. The stop
+/// names the bound and the restart, whose start moves the serial past the row of 10 where the
+/// zone is not ahead of it (WR-A06). The control: the bounds as they are move the text to 11.
+#[test]
+fn an_adoption_whose_text_does_not_fit_stops_the_zone_with_the_restart() {
+    for low in [true, false] {
+        let (dir, manager) = crate::command::tests::manager();
+        let zone = dir.path().join("config/zones/lab-test");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(
+            zone.join("zone.toml"),
+            "name = \"lab.test\"\nkind = \"primary\"\n",
+        )
+        .unwrap();
+        std::fs::write(zone.join("records.zone"), records_at("lab.test", 1, 7)).unwrap();
+        manager.open_witness(NOW).unwrap();
+        {
+            let mut witness = manager.witness_lock();
+            let held = witness.as_mut().unwrap();
+            let ahead = WitnessRow {
+                apex: wire("lab.test"),
+                first: 10,
+                serial: 10,
+                digest: Some([7; 32]),
+                digest_version: zone::ContentDigest::VERSION,
+                state: WitnessState::Served,
+                zone_id: Some(String::from("lab-test")),
+                served_at: NOW,
+                max_expire: Some(604_800),
+            };
+            held.store
+                .record(&[state::WitnessWrite::Serve(ahead.clone())])
+                .unwrap();
+            held.rows.insert(ahead.apex.clone(), ahead);
+            held.seed_owed = false;
+        }
+        let bounds = match low {
+            true => (None, Some(1)),
+            false => (None, None),
+        };
+        assert_eq!(lowered(bounds, || manager.adopt(NOW).unwrap()), Some(1));
+        let stop = manager
+            .stopped
+            .lock()
+            .unwrap()
+            .get(&super::waits::lab())
+            .map(|reason| reason.to_string());
+        match low {
+            true => {
+                let stop = stop.expect("the zone is stopped");
+                assert!(
+                    stop.starts_with("witness: the records of zone lab-test at serial 1")
+                        && stop.contains("octets in total, so the zone serves nothing")
+                        && stop.contains("Restart the server")
+                        && stop.contains("past 10 where it is not ahead of it")
+                        && !stop.contains("Make it smaller"),
+                    "{stop}"
+                );
+            }
+            false => {
+                assert_eq!(stop, None);
+                assert_eq!(
+                    row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
+                    Some(11)
+                );
+            }
+        }
+        drop((manager, dir));
+    }
+}
+
+/// A thaw whose thawed zone would serve behind the serial that its apex served is refused, and the
+/// zone stays frozen, until task 10 moves a thaw in its one frame. The control: the same thaw with
+/// the row where the freeze left it lands, and writes the row of the thawed serial.
+#[test]
+fn a_thaw_that_would_need_a_move_is_refused() {
+    for raised in [true, false] {
+        let (dir, manager, live) = running(1);
+        let id = super::waits::lab();
+        manager
+            .freeze(
+                &id,
+                crate::command::tests::id("freeze"),
+                crate::command::tests::by_hand(),
+                NOW + 10,
+            )
+            .unwrap();
+        std::fs::write(
+            dir.path().join("config/zones/lab-test/records.zone"),
+            records_at("lab.test", 3, 9),
+        )
+        .unwrap();
+        if raised {
+            let mut witness = manager.witness_lock();
+            let held = witness.as_mut().unwrap();
+            let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
+            ahead.serial = 5;
+            held.store
+                .record(&[state::WitnessWrite::Import(ahead.clone())])
+                .unwrap();
+            held.rows.insert(ahead.apex.clone(), ahead);
+        }
+        let thawed = manager.thaw(
+            &id,
+            crate::command::tests::id("thaw"),
+            crate::command::tests::by_hand(),
+            NOW + 20,
+            crate::command::ThawSerial::AsWritten,
+        );
+        match raised {
+            true => {
+                let refusal = thawed.unwrap_err().to_string();
+                assert!(
+                    refusal.contains("such as 6")
+                        && refusal.contains("tadoru zone thaw lab-test --serial-bump")
+                        && !refusal.contains("restart"),
+                    "{refusal}"
+                );
+                assert_eq!(served(&live, "lab-test").0, 1);
+            }
+            false => {
+                thawed.unwrap();
+                assert_eq!(served(&live, "lab-test").0, 3);
+                assert_eq!(
+                    row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
+                    Some(3)
+                );
+            }
+        }
+    }
+}
+
 /// Lower the bound of a file and of the set that the moves of this thread meet, for `run`.
 fn lowered<T>(bounds: (Option<u64>, Option<u64>), run: impl FnOnce() -> T) -> T {
     super::super::generation::LOWERED.with(|lowered| lowered.set(bounds));
