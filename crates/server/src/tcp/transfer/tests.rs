@@ -1160,6 +1160,7 @@ async fn dns_over_tls_refuses_a_transfer_and_goes_on() {
             transport,
             idle_timeout: Duration::from_secs(30),
             close: |stream: DuplexStream| async move { drop(stream) },
+            transfers: crate::tcp::Transfers::Streamed,
         };
         let task = tokio::spawn(serve_connection(
             server,
@@ -1500,4 +1501,61 @@ fn a_drain_during_a_half_close_keeps_the_half_close_bound() {
         crate::tcp::drain_bound(soon, now, Some(half_closed)),
         now + Duration::from_secs(15)
     );
+}
+
+/// The listener of [`crate::tcp::serve_bound`], which the binary runs for plain TCP, refuses a
+/// transfer that the rules allow: REFUSED with Extended DNS Error 18, and the connection goes on.
+/// The control is the same service on a connection of `plain()`, which streams the zone. So no rule
+/// of a file opens a transfer until the binary opens the serial witness (ADR-191).
+#[tokio::test]
+async fn the_listener_of_the_binary_refuses_a_transfer_that_the_rules_allow() {
+    let service = open(&texts(20), &["127.0.0.1", "192.0.2.1"]);
+    // With an OPT record, so a refusal can carry its Extended DNS Error.
+    let mut query = asked(0x1601, RecordType::AXFR);
+    query[11] = 1;
+    query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
+
+    let (mut client, task) = connected(service.clone(), 64 * 1024);
+    write_message(&mut client, &query).await.unwrap();
+    let mut read = vec![read_message(&mut client).await.unwrap()];
+    while read_back(0x1601, &read) == Err(TransferError::Unfinished) {
+        read.push(read_message(&mut client).await.unwrap());
+    }
+    assert_eq!(
+        whole(read_back(0x1601, &read)),
+        Ok(records_of(20)),
+        "the control"
+    );
+    drop(client);
+    task.await.unwrap();
+
+    let bound = crate::tcp::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = bound.address();
+    let serving = tokio::spawn(crate::tcp::serve_bound(bound, service, 1232));
+    let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    write_message(&mut stream, &query).await.unwrap();
+    let refused = read_message(&mut stream).await.unwrap();
+    let refused = Message::parse(&refused).unwrap();
+    assert_eq!(refused.id, 0x1601);
+    assert_eq!(refused.rcode(), Rcode::REFUSED);
+    assert!(refused.answers.is_empty(), "a record of the zone");
+    let codes: Vec<u16> = refused
+        .edns
+        .as_ref()
+        .map(|edns| {
+            edns.extended_errors()
+                .filter_map(Result::ok)
+                .map(|error| error.code().value())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(codes, [18]);
+    // The connection answers the next query.
+    write_message(&mut stream, &asked(0x1602, RecordType::A))
+        .await
+        .unwrap();
+    let answer = read_message(&mut stream).await.unwrap();
+    let answer = Message::parse(&answer).unwrap();
+    assert_eq!((answer.id, answer.rcode()), (0x1602, Rcode::NOERROR));
+    serving.abort();
 }
