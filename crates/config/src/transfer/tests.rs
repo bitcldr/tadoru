@@ -217,3 +217,279 @@ fn the_server_settings_answer_the_rules() {
     let none = serde_json::to_value(crate::raw::Server::from(&read(""))).unwrap();
     assert_eq!(none["zones"]["transfer"], serde_json::Value::Null);
 }
+
+mod warnings {
+    use std::path::PathBuf;
+
+    use dns_proto::{IpNet, Name};
+    use zone::{Overrides, TransferRule, TransferRules, Zone, ZoneId, Zones};
+
+    use super::super::{Coverage, Family, TransferWarning, warnings};
+    use crate::zone_defaults::ZoneDefaults;
+
+    pub(super) fn nets(list: &[&str]) -> Vec<IpNet> {
+        list.iter()
+            .map(|text| IpNet::parse(text).unwrap())
+            .collect()
+    }
+
+    pub(super) fn rules(each: &[&[&str]]) -> TransferRules {
+        TransferRules::new(
+            each.iter()
+                .map(|from| TransferRule::new(nets(from)).unwrap())
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    /// The `[zones]` table with `query_from` and the rules `each`.
+    pub(super) fn defaults(query_from: &[&str], each: &[&[&str]]) -> ZoneDefaults {
+        let quoted = |list: &[&str]| {
+            let quoted: Vec<String> = list.iter().map(|net| format!("\"{net}\"")).collect();
+            format!("[{}]", quoted.join(", "))
+        };
+        let mut text = format!("[zones]\nquery_from = {}\n", quoted(query_from));
+        for from in each {
+            text.push_str(&format!(
+                "[[zones.transfer.allow]]\nfrom = {}\n",
+                quoted(from)
+            ));
+        }
+        let raw: crate::raw::Server = toml::from_str(&text).unwrap();
+        crate::Server::validate(raw, std::path::Path::new("server.toml"))
+            .unwrap()
+            .zone_defaults()
+            .clone()
+    }
+
+    /// The zone `id` at `apex`, with `lines` after its SOA and NS, its own `query_from` and its
+    /// own rules where given.
+    pub(super) fn zone(
+        id: &str,
+        apex: &str,
+        lines: &str,
+        query_from: Option<&[&str]>,
+        own: Option<&[&[&str]]>,
+    ) -> Zone {
+        let text = format!(
+            "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.example.\n{lines}"
+        );
+        Zone::read(
+            ZoneId::new(id).unwrap(),
+            Name::from_text(apex).unwrap(),
+            &text,
+        )
+        .unwrap()
+        .with_overrides(
+            Overrides::new(None, None, query_from.map(nets)).with_transfer(own.map(rules)),
+        )
+    }
+
+    pub(super) fn set(zones: Vec<Zone>) -> Zones {
+        Zones::new(zones, zone::Served::Upstream).unwrap()
+    }
+
+    pub(super) fn warned(defaults: &ZoneDefaults, zones: &Zones) -> Vec<TransferWarning> {
+        warnings(defaults, zones)
+            .into_iter()
+            .map(|(_, warning)| warning)
+            .collect()
+    }
+
+    fn id(text: &str) -> ZoneId {
+        ZoneId::new(text).unwrap()
+    }
+
+    const EVERY: &[&str] = &["0.0.0.0/0", "::/0"];
+
+    /// The rules of a zone, together, reach a whole family: in one rule or across rules, as the
+    /// rules are OR'd. Each control is one step short of the family, or of the floor.
+    #[test]
+    fn a_rule_open_to_a_whole_family_warns() {
+        let of = |each: &[&[&str]]| {
+            warned(
+                &defaults(EVERY, each),
+                &set(vec![zone("home", "home.example", "", None, None)]),
+            )
+        };
+        let whole = |family| TransferWarning::WholeFamily {
+            id: id("home"),
+            family,
+        };
+        let wide = |net: &str, family| TransferWarning::WideNetwork {
+            id: id("home"),
+            network: IpNet::parse(net).unwrap(),
+            family,
+        };
+        assert_eq!(of(&[&["0.0.0.0/1", "128.0.0.0/1"]]), [whole(Family::V4)]);
+        assert_eq!(
+            of(&[&["0.0.0.0/1"], &["128.0.0.0/1"]]),
+            [whole(Family::V4)],
+            "the union of two rules"
+        );
+        assert_eq!(of(&[&["::/0"]]), [whole(Family::V6)]);
+        assert_eq!(of(&[&["::/1"], &["8000::/1"]]), [whole(Family::V6)]);
+        assert_eq!(
+            of(&[&["0.0.0.0/1"]]),
+            [wide("0.0.0.0/1", Family::V4)],
+            "half a family"
+        );
+        assert_eq!(of(&[&["10.0.0.0/7"]]), [wide("10.0.0.0/7", Family::V4)]);
+        assert_eq!(of(&[&["10.0.0.0/8"]]), [], "a /8 is the floor");
+        assert_eq!(of(&[&["2000::/15"]]), [wide("2000::/15", Family::V6)]);
+        assert_eq!(of(&[&["2001::/16"]]), [], "a /16 is the floor");
+        assert_eq!(
+            of(&[&["0.0.0.0/0", "2000::/15"]]),
+            [whole(Family::V4), wide("2000::/15", Family::V6)]
+        );
+        assert_eq!(
+            whole(Family::V4).to_string(),
+            "zone home can be transferred by every address of IPv4"
+        );
+        assert_eq!(
+            wide("2000::/15", Family::V6).to_string(),
+            "zone home can be transferred by 2000::/15, a network wider than a /16 of IPv6"
+        );
+    }
+
+    /// A zone that no rule reaches warns nothing: one closed by `allow = []` under open rules of
+    /// `[zones]`, a zone turned off, and the zones that this build serves itself (review AC-009).
+    /// The control is the same zone open.
+    #[test]
+    fn a_zone_reached_by_no_rule_warns_nothing() {
+        let open = defaults(EVERY, &[&["0.0.0.0/0"]]);
+        let closed: &[&[&str]] = &[];
+        assert_eq!(
+            warned(
+                &open,
+                &set(vec![zone("home", "home.example", "", None, Some(closed))])
+            ),
+            []
+        );
+        assert_eq!(
+            warned(
+                &open,
+                &set(vec![zone("home", "home.example", "", None, None)])
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            warned(
+                &open,
+                &set(vec![
+                    zone("home", "home.example", "", None, None).with_enabled(false)
+                ])
+            ),
+            []
+        );
+        let built_in = Zones::new(Vec::new(), zone::Served::Locally).unwrap();
+        assert!(
+            built_in.iter().next().is_some(),
+            "the set holds zones of its own"
+        );
+        assert_eq!(warned(&open, &built_in), []);
+    }
+
+    /// A seeded generator, so a failure names a case that runs again.
+    pub(super) struct Draw(u64);
+
+    impl Draw {
+        pub(super) fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+
+        /// A network of a small window of a family: the low or the high end of IPv4 or of IPv6,
+        /// with a prefix that keeps it inside the 64 addresses of the window.
+        fn net(&mut self, window: usize) -> IpNet {
+            let (six, high) = (window & 1 == 1, window & 2 == 2);
+            let host = self.below(7) as u32;
+            let offset = (self.below(64) as u128 >> host) << host;
+            let (width, top) = match six {
+                false => (32, u128::from(u32::MAX)),
+                true => (128, u128::MAX),
+            };
+            let base = match high {
+                false => 0,
+                true => top - 63,
+            };
+            let first = base + offset;
+            let address = match six {
+                false => std::net::IpAddr::V4(std::net::Ipv4Addr::from(first as u32)),
+                true => std::net::IpAddr::V6(std::net::Ipv6Addr::from(first)),
+            };
+            IpNet::new(address, (width - host) as u8).unwrap()
+        }
+    }
+
+    /// `Coverage::holds` answers the question of `IpNet::union_covers` for one network, in both
+    /// families and at both ends of each, on 20,000 drawn lists. Some cases only two ranges or more
+    /// cover, and the test counts them, so the union is under test.
+    #[test]
+    fn coverage_holds_what_union_covers_holds() {
+        let mut draw = Draw(0x9e37_79b9_7f4a_7c15);
+        let mut joined = 0;
+        for _ in 0..20_000 {
+            let window = draw.below(4) as usize;
+            let count = draw.below(6) as usize;
+            let mut list: Vec<IpNet> = (0..count).map(|_| draw.net(window)).collect();
+            // Now and then a range of the other family, which holds nothing of this one.
+            if draw.below(4) == 0 {
+                list.push(draw.net(window ^ 1));
+            }
+            let net = draw.net(window);
+            let coverage = Coverage::of(&list);
+            let union = IpNet::union_covers(&list, &[net]);
+            assert_eq!(coverage.holds(&net), union, "{list:?} and {net}");
+            if union
+                && !list
+                    .iter()
+                    .any(|outer| IpNet::union_covers(&[*outer], &[net]))
+            {
+                joined += 1;
+            }
+        }
+        assert!(joined > 50, "only {joined} cases need a union");
+        // The ends of each family.
+        let every = Coverage::of(&nets(EVERY));
+        for net in [
+            "255.255.255.255",
+            "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "0.0.0.0",
+            "::",
+        ] {
+            assert!(every.holds(&IpNet::parse(net).unwrap()), "{net}");
+        }
+    }
+
+    /// The path of a warning about rules is the file that holds them.
+    #[test]
+    fn a_warning_names_the_file_of_its_rules() {
+        let open: &[&[&str]] = &[&["0.0.0.0/0"]];
+        let paths: Vec<PathBuf> = warnings(
+            &defaults(EVERY, open),
+            &set(vec![
+                zone("home", "home.example", "", None, None),
+                zone("own", "own.example", "", None, Some(open)),
+            ]),
+        )
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("server.toml"),
+                PathBuf::from("zones/own/zone.toml")
+            ]
+        );
+    }
+}
