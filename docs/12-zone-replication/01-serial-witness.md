@@ -1979,7 +1979,7 @@ sees. Its line says so with "(ADR-194)".
       over a stop of the rollback. A zone that its row stops keeps that stop, its text moves past what it served, and
       after the way out it serves past it. A stop of the rollback outlasts a wait. An adoption whose text does not
       fit stops with the restart.
-- [ ] 10b. `config`: the crashes of a rollback that counts from the row. Tests: a crash before the rows, before the
+- [x] 10b. `config`: the crashes of a rollback that counts from the row. Tests: a crash before the rows, before the
       flip and after it ends with one move. A staged rollback that the start cannot finish moves once more. A failed
       write of the rows, before and after its commit, refuses the rollback and stops nothing. A zone that a rollback
       stopped is judged by the next start, and never serves the serial put back.
