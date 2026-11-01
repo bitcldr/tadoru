@@ -60,6 +60,11 @@ pub const FILE: &str = "serials.sqlite";
 /// (ADR-177).
 pub const MAX_WITNESS_ROWS: usize = 100_000;
 
+/// The time that a mark of a spent history reads as where its column does not read as an integer
+/// (ADR-308). The mark stands, so the zone stops, and the row reads, so no other apex loses its
+/// history. No write uses this time: a writer marks at the time of its process.
+pub const UNREAD_SPENT_AT: i64 = 0;
+
 /// Every migration, in order. Append only; never edit one that has shipped.
 const MIGRATIONS: &[Migration] = &[
     Migration {
@@ -109,6 +114,15 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 3,
         statements: quarantine::MIGRATION_3,
+    },
+    // The mark of a history that a journal writer found spent (ADR-308).
+    Migration {
+        version: 4,
+        statements: "
+        -- Seconds since 1970 when a journal writer found no next serial inside the bound, or
+        -- NULL. Only a write of the kind `spend` sets it, and a reset clears it.
+        ALTER TABLE witness ADD COLUMN spent_at INTEGER CHECK (spent_at IS NULL OR spent_at >= 0);
+    ",
     },
 ];
 
@@ -173,6 +187,13 @@ pub struct WitnessRow {
     /// the stored value and the value of a write. A serve carries the EXPIRE of the SOA that it
     /// serves (ADR-195).
     pub max_expire: Option<u32>,
+    /// When a journal writer found the history of the apex spent, in seconds since 1970: no
+    /// serial lies one step past W inside the bound (ADR-308). The store keeps it: a write of
+    /// `serve`, `accept` or `raise` keeps the stored mark where W stays and drops it where W
+    /// moves, whatever the row of the write says. Only a [`WitnessWrite::Spend`] sets it, a
+    /// [`WitnessWrite::Import`] carries it with its W, and a reset clears it. A row with a mark
+    /// and room for a next serial is one that only a hand edit makes.
+    pub spent_at: Option<i64>,
 }
 
 /// A stored row whose W lies at or past the bound from its F. No write makes one, so it is
@@ -250,6 +271,10 @@ pub enum WitnessWrite {
     /// stays, so a zone made again at the apex still waits for the deadline (IXC-001, ADR-177). An
     /// audited command writes it.
     Forget { apex: Vec<u8> },
+    /// A journal writer found no serial one step past W inside the bound, at `at` (ADR-308): the
+    /// mark of a spent history. Only a row whose W plus 1 passes the bound takes it, and a mark
+    /// that stands keeps its first time.
+    Spend { apex: Vec<u8>, at: i64 },
 }
 
 impl WitnessWrite {
@@ -260,6 +285,7 @@ impl WitnessWrite {
             Self::Accept { .. } => "accept",
             Self::Raise { .. } => "raise",
             Self::Reset { .. } | Self::Forget { .. } => "reset",
+            Self::Spend { .. } => "spend",
         }
     }
 
@@ -267,7 +293,7 @@ impl WitnessWrite {
     /// a writer or a restore.
     fn command_kind(&self) -> Option<WitnessCommandKind> {
         match self {
-            Self::Serve(_) | Self::Import(_) => None,
+            Self::Serve(_) | Self::Import(_) | Self::Spend { .. } => None,
             Self::Accept { .. } => Some(WitnessCommandKind::Accept),
             Self::Raise { .. } => Some(WitnessCommandKind::Raise),
             Self::Reset { .. } | Self::Forget { .. } => Some(WitnessCommandKind::Reset),
@@ -280,7 +306,11 @@ impl WitnessWrite {
             Self::Accept { stated_expire, .. } | Self::Raise { stated_expire, .. } => {
                 *stated_expire
             }
-            Self::Serve(_) | Self::Import(_) | Self::Reset { .. } | Self::Forget { .. } => None,
+            Self::Serve(_)
+            | Self::Import(_)
+            | Self::Reset { .. }
+            | Self::Forget { .. }
+            | Self::Spend { .. } => None,
         }
     }
 
@@ -290,7 +320,7 @@ impl WitnessWrite {
             | Self::Import(row)
             | Self::Accept { row, .. }
             | Self::Raise { row, .. } => &row.apex,
-            Self::Reset { apex } | Self::Forget { apex } => apex,
+            Self::Reset { apex } | Self::Forget { apex } | Self::Spend { apex, .. } => apex,
         }
     }
 }
@@ -430,6 +460,13 @@ impl SerialWitness {
                 ));
             }
             let row = row.map_err(|error| StoreError::failed("reading the witness", &error))??;
+            if row.spent_at == Some(UNREAD_SPENT_AT) {
+                tracing::warn!(
+                    apex = apex_text(&row.apex).unwrap_or_default(),
+                    "the mark of a spent history in the serial witness does not read as a time, \
+                     so it reads as a mark: the zone of the apex stops until a reset"
+                );
+            }
             if is_inside_bound(row.serial, row.first) {
                 read.rows.push(row);
             } else {
@@ -706,8 +743,8 @@ impl SerialWitness {
     }
 }
 
-const COLUMNS: &str =
-    "apex, name, first, serial, digest, digest_version, state, zone_id, served_at, max_expire";
+const COLUMNS: &str = "apex, name, first, serial, digest, digest_version, state, zone_id, \
+                       served_at, max_expire, spent_at";
 
 /// Whether `new` is ahead of `old` by RFC 1982 section 3.2, as `zone::is_ahead` reads it.
 fn is_ahead(new: u32, old: u32) -> bool {
@@ -776,6 +813,8 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<WitnessRow, Stor
                 .map(u32::try_from)
                 .transpose()
                 .map_err(|_| unreadable("an EXPIRE out of range"))?,
+            // A mark that does not read is still a mark (ADR-308).
+            spent_at: row.get(10).unwrap_or(Some(UNREAD_SPENT_AT)),
             apex: apex.clone(),
         })
     })();
@@ -881,18 +920,22 @@ fn apply(
                 .as_ref()
                 .and_then(|old| old.max_expire)
                 .max(new.max_expire);
+            let spent_at = spent_mark(old.as_ref(), new, write);
             match &old {
                 // A write that changes no serial, digest, version or state writes nothing else,
                 // so the time and the zone of the row stay as they were (RSA-004).
                 Some(old) if content(old) == content(new) => {
-                    if max_expire != old.max_expire {
+                    if (max_expire, spent_at) != (old.max_expire, old.spent_at) {
                         transaction
                             .execute(
-                                "UPDATE witness SET max_expire = ?1 WHERE apex = ?2",
-                                params![max_expire, new.apex],
+                                "UPDATE witness SET max_expire = ?1, spent_at = ?2 WHERE apex = ?3",
+                                params![max_expire, spent_at, new.apex],
                             )
                             .map_err(|error| {
-                                StoreError::failed("raising the EXPIRE of the witness", &error)
+                                StoreError::failed(
+                                    "updating the EXPIRE or the mark of the witness",
+                                    &error,
+                                )
                             })?;
                     }
                 }
@@ -900,6 +943,7 @@ fn apply(
                     transaction,
                     &WitnessRow {
                         max_expire,
+                        spent_at,
                         ..new.clone()
                     },
                 )?,
@@ -912,7 +956,8 @@ fn apply(
             }
             transaction
                 .execute(
-                    "UPDATE witness SET first = serial, state = 'served' WHERE apex = ?1",
+                    "UPDATE witness SET first = serial, state = 'served', spent_at = NULL
+                     WHERE apex = ?1",
                     params![apex],
                 )
                 .map_err(|error| StoreError::failed("resetting a row of the witness", &error))?;
@@ -927,7 +972,61 @@ fn apply(
                 .map_err(|error| StoreError::failed("dropping a row of the witness", &error))?;
             Ok(false)
         }
+        WitnessWrite::Spend { apex, at } => {
+            let Some(old) = old.map(inside_bound).transpose()? else {
+                return Err(refused("the witness holds no row of the apex"));
+            };
+            if !is_spent(&old) {
+                return Err(refused(
+                    "a serial one step past the last serial served lies inside 2^31 from the \
+                     first serial, so the history is not spent",
+                ));
+            }
+            if old.spent_at.is_none() {
+                transaction
+                    .execute(
+                        "UPDATE witness SET spent_at = ?1 WHERE apex = ?2",
+                        params![at, apex],
+                    )
+                    .map_err(|error| {
+                        StoreError::failed("marking a spent history in the witness", &error)
+                    })?;
+            }
+            Ok(false)
+        }
     }
+}
+
+/// Whether W plus 1 of `row` passes the bound from its F, so no next serial is left (ADR-308).
+fn is_spent(row: &WitnessRow) -> bool {
+    !is_inside_bound(row.serial.wrapping_add(1), row.first)
+}
+
+/// The mark of a spent history that a write of `new` over `old` leaves (ADR-308). A write of a
+/// writer or a command keeps the stored mark where W stays, and drops it where W moves: only a
+/// row with room moves. An import never changes a mark that the store holds, and takes the mark
+/// of the copy only where the row has none and W is the last serial from the F of the row
+/// ([`merged_mark`]).
+fn spent_mark(old: Option<&WitnessRow>, new: &WitnessRow, write: &WitnessWrite) -> Option<i64> {
+    match write {
+        WitnessWrite::Import(_) => merged_mark(old.and_then(|old| old.spent_at), new.spent_at, new),
+        _ => old
+            .filter(|old| old.serial == new.serial)
+            .and_then(|old| old.spent_at),
+    }
+}
+
+/// The mark of the row `merged` that a restore writes, where the local row holds `local` and the
+/// copy `copy` (ADR-308). The local mark stays as it is, whatever W
+/// wins: a merge never changes it. The mark of the copy comes only where the local row has none,
+/// and the W of `merged` is the last serial inside the bound from the F of `merged`. The same
+/// rule holds for a new apex, one F or two, an equal W, and a copy ahead.
+pub(super) fn merged_mark(
+    local: Option<i64>,
+    copy: Option<i64>,
+    merged: &WitnessRow,
+) -> Option<i64> {
+    local.or(copy.filter(|_| is_spent(merged)))
 }
 
 /// The rule of a `serve` write of `new` over `old`.
@@ -1145,10 +1244,10 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
         .execute(
             &format!(
                 "INSERT INTO witness ({COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (apex) DO UPDATE SET name = ?2, first = ?3, serial = ?4, digest = ?5,
                    digest_version = ?6, state = ?7, zone_id = ?8, served_at = ?9,
-                   max_expire = ?10"
+                   max_expire = ?10, spent_at = ?11"
             ),
             params![
                 row.apex,
@@ -1161,6 +1260,7 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
                 row.zone_id,
                 row.served_at,
                 row.max_expire,
+                row.spent_at,
             ],
         )
         .map(|_| ())
@@ -1174,3 +1274,7 @@ mod tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod command_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod spent_tests;
