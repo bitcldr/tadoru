@@ -610,8 +610,17 @@ connection keep their place.
    first message of the transfer in that slot.
 2. For each later message, the task reserves a slot under the deadline of the transfer, with
    `timeout_at(deadline, reserve)`. The wait for a slot counts against the 10 minutes.
-3. Each item of a transfer carries the cancel token of that transfer. The writer skips an item whose
-   token fired, and never writes half of an item.
+3. Each item of a transfer carries the cancel token of that transfer: the state of its line, which
+   the task and the writer share. The writer skips an item of a line that was cancelled, and never
+   writes half of an item. It takes the last message of a transfer by a compare and swap on the
+   line, so a transfer cannot be cancelled once the write of its closing SOA began, and is
+   cancelled whole where that write did not begin. The take and every cancel are each one compare
+   and swap away from the live state, so whichever comes first decides. A take that wins writes
+   the message whole, and the cancel that loses lets it. A cancel that wins, at the deadline, makes
+   the writer skip the message, and the task queues the terminator. A writer that meets the last
+   message past the deadline cancels the line itself, by the same compare and swap. The cancel
+   keeps its reason in the line, so the first reason is the one logged (reviews AS-002 and
+   R-AS2-001).
 4. The writer writes each item under the write timeout of 10 seconds, as today. A peer that stops
    reading misses it, and the connection closes.
 5. Other queries on the connection are answered between the messages of a transfer. Their answers
@@ -619,11 +628,18 @@ connection keep their place.
 
 **The end of a transfer.** Every end path either queues its terminator or closes the connection:
 
-- The last message is sent: the transfer ends, and gives its places back.
+- The last message has left the writer: the transfer ends as sent, and gives its places back. The
+  last item carries a one-shot that the writer tells after the write. Until the writer takes that
+  item, it can wait behind other answers, and the deadline still cuts the transfer. Once the writer
+  took it, the write ends it, under `WRITE_TIMEOUT`: sent, or cut where the write fails. So a
+  transfer that counts as sent reached the peer whole.
 - The deadline passes, or `Stop::Oversized` or `Stop::Octets` stops it: the task fires its token, so the writer drops the
-  messages that it still queues. Then the task reserves one slot within `WRITE_TIMEOUT` and queues
-  the SERVFAIL terminator. Where no slot frees in that time, it closes the connection. So a client
-  never waits on an ID that nothing ends.
+  messages that it still queues. Then the task queues the SERVFAIL terminator: in the slot of the
+  query where no message spent it, else in a slot that frees within `WRITE_TIMEOUT`. Where none
+  frees in that time, it closes the connection: it closes the gate and wakes the reader, so the
+  connection drops at the hard bound of the drain. So a client never waits on an ID that nothing
+  ends. The deadline has a check of its own before each message, because a wait for a slot that is
+  ready at once never sees it.
 - The gate drains: before each message, the task reads the gate. On a drain it ends as at the
   deadline, with the terminator or a close, inside the bound of the drain.
 - The connection closes, or a write fails: every transfer of the connection is cancelled.
@@ -1257,24 +1273,36 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - Required test (review AZ-007): start a transfer, publish an update that moves the serial,
         then drain it. Both SOAs and every record come from the old `Arc<Zone>`, and the next
         transfer sends the new one.
-- [ ] `server`: the queue of a transfer.
+- [x] `server`: the queue of a transfer.
       - The first message in the slot of the query, a slot for each later one under the deadline,
-        at most 8 queued, and the cancel token on each item.
+        at most 8 queued, and the cancel token on each item. A transfer is sent once its last
+        message left the writer, and the deadline cuts it until the writer takes that message.
+      - The end paths: the terminator in a slot within `WRITE_TIMEOUT`, or a close.
       - Tests on a duplex stream, with `Reader` as the check: two transfers and a plain query on one
         connection each get their own ID, and the plain query is answered between two messages.
-- [ ] `server`: the life of a transfer.
+        At most 8 queued. A cancelled item is skipped, and an item whose write began goes out
+        whole. A record too large ends with one SERVFAIL, and the connection goes on. No free slot
+        for the terminator closes the connection.
+- [ ] `server`: the reader of a connection that carries a transfer. Split from the life of a
+      transfer on 2026-10-31, by its size.
       - The pinned read of the length, the idle timer that the count of transfers holds, the drain
-        at a half-close, and the end paths: the terminator or a close.
-      - The check of the gate before each message.
+        at a half-close, and the cancel at a reset or a failed write.
       - Tests: a transfer of 30 seconds outlives the idle timeout. A prefix sent in two parts across
-        an idle tick during a transfer is read whole.
+        a wake during a transfer is read whole.
       - Tests: after `SHUT_WR`, an AXFR and an ordinary query both get their answers. A reset
-        cancels both.
+        cancels both, and so does a failed write.
+- [ ] `server`: the end of a transfer.
+      - The check of the gate before each message, a watcher that checks the trust in the relay
+        each second while a transfer streams, whatever the reader waits on, the wake of a blocked
+        transfer at a drain, and the reason of each cut (review AS-001 to AS-003).
       - Tests: under a paused clock, a transfer with a full queue at its deadline ends with one
-        SERVFAIL, or with a close where no slot frees. A peer that stops reading is closed after 10
-        seconds with its places back.
+        SERVFAIL. A last message that waits behind other answers is cut at the deadline and at a
+        drain, and never counts as sent. A peer that stops reading is closed after 10 seconds with
+        its places back.
       - Test: a revision that withdraws the trust in the relay ends the transfer within
-        `WRITE_TIMEOUT`, and its places come back. DNS over TLS gets REFUSED.
+        `WRITE_TIMEOUT`, and its places come back, while the reader waits for a slot, holds part
+        of a body, or reads the end of the file. A drain set before a wait is seen. DNS over TLS
+        gets REFUSED.
 - [ ] `tadoru`: `Settings::zone_transfer` from the checked configuration, which opens transfers.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
         `manual/query-log.md` and `manual/rfcs.md`.
