@@ -125,6 +125,13 @@ fn seeds() -> Vec<Seed> {
     let source = "[{ id = \"ads\", url = \"https://lists.example/ads.txt\", format = \"abp\" }]";
     let kept = "#: why\nmax_retries = 4 # mine\n";
     let zone_ttl = format!("{ZONE}default_ttl = 600\n");
+    let rule = "[{ from = [\"192.0.2.53\"] }]";
+    let zone_dotted = format!("{ZONE}transfer.allow = []\n");
+    let zone_closed = format!("{ZONE}\n# closed\n[transfer]\nallow = [] # nobody\n");
+    let zone_inline = format!("{ZONE}transfer = {{ allow = [] }}\n");
+    let zone_rules = format!(
+        "{ZONE}\n# the secondary\n[transfer]\n\n[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n"
+    );
     vec![
         gives("server-set", 0, server, "max_retries", Some("4")),
         gives(
@@ -157,6 +164,52 @@ fn seeds() -> Vec<Seed> {
         gives("zone-set", 3, ZONE, "default_ttl", Some("600")),
         gives("zone-unset", 3, &zone_ttl, "default_ttl", None),
         refused("zone-unset-unknown", 3, ZONE, "no_such_key"),
+        gives(
+            "server-set-zone-transfers",
+            0,
+            server,
+            "zones.transfer.allow",
+            Some(rule),
+        ),
+        gives("zone-set-transfers", 3, ZONE, "transfer.allow", Some(rule)),
+        gives(
+            "zone-close-transfers",
+            3,
+            &zone_rules,
+            "transfer.allow",
+            Some("[]"),
+        ),
+        gives(
+            "zone-unset-transfers",
+            3,
+            &zone_rules,
+            "transfer.allow",
+            None,
+        ),
+        gives(
+            "zone-close-dotted",
+            3,
+            &zone_dotted,
+            "transfer.allow",
+            Some("[]"),
+        ),
+        gives("zone-unset-dotted", 3, &zone_dotted, "transfer.allow", None),
+        gives(
+            "zone-set-dotted",
+            3,
+            &zone_dotted,
+            "transfer.allow",
+            Some(rule),
+        ),
+        gives("zone-unset-closed", 3, &zone_closed, "transfer.allow", None),
+        gives(
+            "zone-set-closed",
+            3,
+            &zone_closed,
+            "transfer.allow",
+            Some(rule),
+        ),
+        refused("zone-unset-inline", 3, &zone_inline, "transfer.allow"),
     ]
 }
 

@@ -6,28 +6,33 @@
 //! n-th block of the file stood, so the comment lines above it stay, and the lines inside it go. A
 //! list equal to the one of the file after the check keeps the file as it is.
 //! `docs/10-web-console/03-settings-forms.md` says why.
+//!
+//! An array inside a table, such as `[[transfer.allow]]` of `zone.toml`, goes by its dotted name.
+//! Where its table means something with no entry in it, an empty list keeps that table and an
+//! `Unset` takes it out (ADR-310).
 
 use std::path::Path;
 
 use super::CommandError;
 use crate::error::ConfigError;
-use crate::rules::{ArrayOfTables, Same, arrays_of};
+use crate::rules::{ArrayOfTables, Emptied, Same, arrays_of};
 
 /// The array of tables that `setting` names in the file at `path`, if it names one. The setting is
-/// read as a TOML key, so `"forward"` in quotes names it too.
+/// read as a TOML key path, so `"forward"` in quotes names it too, and `"zones".transfer.allow`
+/// names `zones.transfer.allow`.
 pub(super) fn array_of(path: &Path, setting: &str) -> Option<&'static ArrayOfTables> {
     let keys = toml_edit::Key::parse(setting).ok()?;
-    let [key] = keys.as_slice() else {
-        return None;
-    };
-    arrays_of(path)
-        .iter()
-        .find(|array| array.setting == key.get())
+    arrays_of(path).iter().find(|array| {
+        keys.iter()
+            .map(toml_edit::Key::get)
+            .eq(array.setting.split('.'))
+    })
 }
 
 /// The text of a file with every block of `array` replaced by the entries of `value`, a TOML list
-/// of tables, or taken out where `value` is `None` or an empty list. Where the entries check to
-/// those of the file, the text comes back as it is.
+/// of tables, or taken out where `value` is `None` or an empty list, with the table that holds the
+/// array as [`ArrayOfTables::emptied`] says. Where the entries check to those of the file, the text
+/// comes back as it is.
 pub(super) fn replace_blocks(
     file: &Path,
     text: &str,
@@ -68,6 +73,17 @@ fn same_tables(file: &Path, old: &str, new: &str, array: &ArrayOfTables) -> bool
                 _ => false,
             }
         }
+        Same::Zone(same) => {
+            let checked = |text: &str| {
+                let raw = toml::from_str::<crate::raw::Zone>(text).ok()?;
+                let meta = crate::zones::validate_meta(&raw, file).ok()?;
+                crate::zones::overrides_of(&raw, &meta, file).ok()
+            };
+            match (checked(old), checked(new)) {
+                (Some(old), Some(new)) => same(&old, &new),
+                _ => false,
+            }
+        }
         Same::Clients(same) => {
             let checked = |text: &str| {
                 toml::from_str::<crate::raw::Clients>(text)
@@ -94,13 +110,20 @@ struct Place {
 /// check. The keys of each block come in the order of the rules of its table, and a key at the
 /// default of its rule is left out, unless the block at the same place of the file wrote it. A key
 /// that no rule names is refused.
+///
+/// An array inside a table, such as `zones.transfer.allow`, is found under the tables that its
+/// dotted name walks, each of which the file writes as a table: a header or dotted keys. An
+/// `allow = []` written as a value goes where a block takes its place, and so does the header of
+/// the table that holds the array where [`Emptied::KeepsTable`] takes it out.
 fn blocks_in_text(
     file: &Path,
-    text: &str,
+    original: &str,
     array: &ArrayOfTables,
     value: Option<&str>,
 ) -> Result<String, CommandError> {
     let setting = array.setting;
+    let path: Vec<&str> = setting.split('.').collect();
+    let (name, parents) = path.split_last().unwrap_or((&setting, &[]));
     let refused = |why: &str| -> CommandError { ConfigError::invalid(file, setting, why).into() };
     let entries = match value {
         None => Vec::new(),
@@ -130,23 +153,77 @@ fn blocks_in_text(
             .into());
         }
     }
-    let document = toml_edit::Document::parse(text)
-        .map_err(|error| ConfigError::invalid(file, "content", error.to_string()))?;
-    let old: Vec<&toml_edit::Table> = match document.as_table().get(setting) {
+    let not_blocks = || {
+        refused(&format!(
+            "is written in this file as something other than [[{setting}]] blocks, so it is not \
+             replaced here. Send the whole file"
+        ))
+    };
+    let parse = |text: &str| {
+        toml_edit::Document::parse(text.to_string()).map_err(|error| {
+            CommandError::from(ConfigError::invalid(file, "content", error.to_string()))
+        })
+    };
+
+    // The lines that go before the blocks are placed: an `allow = []` that blocks or an `Unset`
+    // replace, and the header of the table that holds the array where an `Unset` takes it out.
+    let keeps_table = array.emptied == Emptied::KeepsTable;
+    let first = parse(original)?;
+    let holder = holder_of(first.as_table(), parents).map_err(|()| not_blocks())?;
+    let mut cuts = Vec::new();
+    // Whether the table that holds the array keeps a header or a dotted key of its own.
+    let mut held = false;
+    if let Some(holder) = holder {
+        match holder.get(name) {
+            None | Some(toml_edit::Item::ArrayOfTables(_)) => {}
+            // An inline `forward = []` and an empty list sent hold the same nothing. Under a
+            // table, the line gives way to the blocks, as `allow = []` of `[transfer]` does; at
+            // the top of a file it is refused below, as it was before arrays under a table.
+            Some(toml_edit::Item::Value(toml_edit::Value::Array(inline))) if inline.is_empty() => {
+                if entries.is_empty() && (value.is_some() || !keeps_table) {
+                    return Ok(original.to_string());
+                }
+                if parents.is_empty() {
+                    return Err(not_blocks());
+                }
+                cuts.push(
+                    inline
+                        .span()
+                        .and_then(|span| line_of(original, span, Before::Key))
+                        .ok_or_else(not_blocks)?,
+                );
+            }
+            Some(_) => return Err(not_blocks()),
+        }
+        held = !parents.is_empty() && !holder.is_implicit() && !holder.is_dotted();
+        if held && keeps_table && value.is_none() {
+            cuts.push(
+                holder
+                    .span()
+                    .and_then(|span| line_of(original, span, Before::Blanks))
+                    .ok_or_else(not_blocks)?,
+            );
+            held = false;
+        }
+    }
+    let mut prepared = String::with_capacity(original.len());
+    let mut at = 0;
+    cuts.sort_by_key(|cut| cut.start);
+    for cut in &cuts {
+        prepared.push_str(&original[at..cut.start.max(at)]);
+        at = at.max(cut.end);
+    }
+    prepared.push_str(&original[at..]);
+    let text = prepared.as_str();
+
+    let document = parse(text)?;
+    let old: Vec<&toml_edit::Table> = match holder_of(document.as_table(), parents)
+        .map_err(|()| not_blocks())?
+        .and_then(|holder| holder.get(name))
+    {
         None => Vec::new(),
         Some(toml_edit::Item::ArrayOfTables(blocks)) => blocks.iter().collect(),
-        // An inline `forward = []` and an empty list sent hold the same nothing.
-        Some(toml_edit::Item::Value(toml_edit::Value::Array(inline)))
-            if inline.is_empty() && entries.is_empty() =>
-        {
-            return Ok(text.to_string());
-        }
-        Some(_) => {
-            return Err(refused(&format!(
-                "is written in this file as something other than [[{setting}]] blocks, so it is \
-                 not replaced here. Send the whole file"
-            )));
-        }
+        Some(_) => return Err(not_blocks()),
     };
     let places = old
         .iter()
@@ -159,11 +236,16 @@ fn blocks_in_text(
             ))
         })?;
     let line_end = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let blocks: Vec<String> = entries
+    let mut blocks: Vec<String> = entries
         .iter()
         .enumerate()
         .map(|(at, entry)| block_of(array, entry, old.get(at).copied(), line_end))
         .collect();
+    // An empty list of an array whose table means something keeps that table: where the file holds
+    // no header of it, its header goes where the first block stood, or at the end.
+    if keeps_table && value.is_some() && blocks.is_empty() && !held {
+        blocks.push(format!("[{}]{line_end}", header(parents)));
+    }
 
     // New blocks past the old ones go after the last of them where a table follows it, and at the
     // end of the file where none does, so a comment below the last block stays below the blocks.
@@ -206,16 +288,36 @@ fn blocks_in_text(
     }
 
     // What is written reads as the old file with this one setting holding the blocks, and holds
-    // every other value as it was.
+    // every other value as it was. A table that holds nothing but the array reads as no table on
+    // either side, so the header that an empty list keeps or an `Unset` takes out is the setting's.
     let written = |text: &str| toml::from_str::<toml::Table>(text).ok();
-    let wanted = written(&blocks.concat()).and_then(|mut table| table.remove(setting));
-    let (Some(mut before), Some(mut after)) = (written(text), written(&changed)) else {
+    let wanted = written(&blocks.concat()).and_then(|mut table| take(&mut table, &path));
+    let (Some(mut before), Some(mut after)) = (written(original), written(&changed)) else {
         return Err(refused(
             "could not be written as blocks, and the file is left as it is",
         ));
     };
-    before.remove(setting);
-    let same = match (after.remove(setting), wanted) {
+    // An array whose table means something leaves that table after an empty list, and no table
+    // after an `Unset`, where a key of another table under it would keep it (ADR-310).
+    if keeps_table {
+        let holds = |table: &toml::Table| {
+            let mut at = table;
+            parents.iter().all(|part| match at.get(*part) {
+                Some(toml::Value::Table(inner)) => {
+                    at = inner;
+                    true
+                }
+                _ => false,
+            })
+        };
+        if holds(&after) != value.is_some() {
+            return Err(refused(
+                "could not be written as blocks, and the file is left as it is",
+            ));
+        }
+    }
+    take(&mut before, &path);
+    let same = match (take(&mut after, &path), wanted) {
         (Some(left), Some(right)) => same_toml(&left, &right),
         (left, right) => left.is_none() && right.is_none(),
     };
@@ -225,6 +327,84 @@ fn blocks_in_text(
         ));
     }
     Ok(changed)
+}
+
+/// The table under `table` that the keys of `parents` walk to, `None` where the file holds no such
+/// table, and `Err` where one of them is written as a value, an inline table included.
+fn holder_of<'d>(
+    mut table: &'d toml_edit::Table,
+    parents: &[&str],
+) -> Result<Option<&'d toml_edit::Table>, ()> {
+    for part in parents {
+        match table.get(part) {
+            None => return Ok(None),
+            Some(toml_edit::Item::Table(inner)) => table = inner,
+            Some(_) => return Err(()),
+        }
+    }
+    Ok(Some(table))
+}
+
+/// The header of a table by its keys, each written as a key of TOML, as `zones.transfer`.
+fn header(keys: &[&str]) -> String {
+    let parts: Vec<String> = keys
+        .iter()
+        .map(|key| toml_edit::Key::new(*key).display_repr().to_string())
+        .collect();
+    parts.join(".")
+}
+
+/// What stands before a span on its first line, which [`line_of`] checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// A header: nothing but blanks.
+    Blanks,
+    /// A value: its key and `=`, which the parse of the document put there.
+    Key,
+}
+
+/// The whole lines that `span` stands on, its line end included, where only a comment follows it
+/// on its last line, and on its first line nothing but blanks precedes a header. A header and a
+/// key with its value each have their lines to themselves, which the check says rather than
+/// trusts. A byte order mark at the start of the text stays out of the lines, as in `place_of`.
+fn line_of(
+    text: &str,
+    span: std::ops::Range<usize>,
+    before: Before,
+) -> Option<std::ops::Range<usize>> {
+    let mut start = text.get(..span.start)?.rfind('\n').map_or(0, |at| at + 1);
+    if start == 0 && text.starts_with('\u{feff}') {
+        start = '\u{feff}'.len_utf8();
+    }
+    if before == Before::Blanks
+        && !text
+            .get(start..span.start)?
+            .chars()
+            .all(|c| c == ' ' || c == '\t')
+    {
+        return None;
+    }
+    let end = text
+        .get(span.end..)?
+        .find('\n')
+        .map_or(text.len(), |at| span.end + at + 1);
+    let rest = text.get(span.end..end)?.trim();
+    (rest.is_empty() || rest.starts_with('#')).then_some(start..end)
+}
+
+/// Take the value at the keys of `path` out of `table`, and every table on the way that it leaves
+/// with nothing in it.
+fn take(table: &mut toml::Table, path: &[&str]) -> Option<toml::Value> {
+    let (first, rest) = path.split_first()?;
+    if rest.is_empty() {
+        return table.remove(*first);
+    }
+    let inner = table.get_mut(*first)?.as_table_mut()?;
+    let taken = take(inner, rest);
+    if inner.is_empty() {
+        table.remove(*first);
+    }
+    taken
 }
 
 /// Whether two values are the same, where a NaN is the same as a NaN: the text keeps the
@@ -333,8 +513,8 @@ fn block_of(
     old: Option<&toml_edit::Table>,
     line_end: &str,
 ) -> String {
-    let header = toml_edit::Key::new(array.setting);
-    let mut block = format!("[[{}]]{line_end}", header.display_repr());
+    let keys: Vec<&str> = array.setting.split('.').collect();
+    let mut block = format!("[[{}]]{line_end}", header(&keys));
     let mut line = |key: &str, value: &toml_edit::Value| {
         let mut value = value.clone();
         value.decor_mut().clear();
@@ -366,6 +546,10 @@ fn same_value(value: &toml_edit::Value, default: &str) -> bool {
     bare.decor_mut().clear();
     read(&bare.to_string()).is_some_and(|value| read(default) == Some(value))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod transfer_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
