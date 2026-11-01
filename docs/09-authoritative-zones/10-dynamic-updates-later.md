@@ -591,10 +591,16 @@ the design of each stays in `05-dynamic-updates.md`.
       an ACME add and a record change of the API are not. Also a refresh alone that a restart
       replays, a crash after its append, a held clock, `Unavailable`, and a zone at its cap that
       takes a refresh.
+      A change of times alone keeps its serial, and its digest leaves out the time of aging
+      (ADR-156), so the serial witness judges it `Same` and writes no row (task 11 of
+      [The Serial Witness](../12-zone-replication/01-serial-witness.md), W11-001).
       (Parked with A6a.)
 - [ ] Aging, A6b: the sweep as a writer of the journal, of origin `aging`, its change computed
       before its row, no row for an empty sweep, all or nothing with the checks across files, and an
-      id of 128 random bits. Tests: each crash point and each injected failure.
+      id of 128 random bits. Tests: each crash point and each injected failure. The sweep counts
+      from the serial witness, and writes its row before its append, through `judge_writer` and
+      `write_writer_row` of task 11 of
+      [The Serial Witness](../12-zone-replication/01-serial-witness.md).
       (Parked with A6a. Open for the maintainer when it comes back: a timed wildcard A that answers
       for the NS target of the apex, where the target has no records of its own, is not protected
       from the sweep, because ADR-156 point 8 protects only the records at the owner of a target.)

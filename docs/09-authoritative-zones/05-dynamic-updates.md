@@ -367,6 +367,9 @@ comment `;refreshed=<time>` after the record (ADR-069).
    (ADR-067). A stub inside a primary zone must still sit at or below a cut (`07-zone-types.md`). Each ACME challenge owner must
    still be writable (`09-acme-dns01.md`). A change that breaks one is REFUSED. The command applier
    runs one command at a time, so no other change moves the set between the check and the append.
+   Where the process holds the serial witness, the serial counts from the row of the apex, and
+   an SOA that the update sends is judged too. The row is written and synced right before step 4
+   ([The Serial Witness](../12-zone-replication/01-serial-witness.md), task 11).
 4. It appends one transaction to the journal and calls `fsync`.
 5. It publishes the new zone to the query path, and records the outcome of the command.
 6. The code goes back over the channel, and `pipeline` writes the response.

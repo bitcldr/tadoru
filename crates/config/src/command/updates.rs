@@ -1703,15 +1703,12 @@ impl ConfigManager {
         // active generation (`08-zone-defaults.md`), read per update, so a generation that changes
         // either counts from the next update on. The replay reads the serials that each
         // transaction recorded, and never a scheme.
+        let scheme = before
+            .overrides()
+            .serial()
+            .unwrap_or_else(|| published.server.zone_defaults().serial());
         let applied = before
-            .update(
-                update,
-                before
-                    .overrides()
-                    .serial()
-                    .unwrap_or_else(|| published.server.zone_defaults().serial()),
-                at,
-            )
+            .update(update, scheme, at)
             .map_err(UpdateFailed::from_update)?;
         if applied.change.is_empty() {
             self.control
@@ -1719,6 +1716,12 @@ impl ConfigManager {
                 .map_err(super::CommandError::from)?;
             return Ok(UpdateDone::Unchanged);
         }
+        // Where the process holds the serial witness, the serial counts from the row of the apex,
+        // and an SOA that the update sends is judged too (ADR-194 Decision 7). Before the room and
+        // the checks, so both count the serial that the zone serves.
+        let (applied, written) = self
+            .judge_writer(before, applied, scheme, (serial_at, now))
+            .map_err(UpdateFailed::failed)?;
         let serial_before = before.soa().serial;
         let serial_after = applied.zone.soa().serial;
 
@@ -1758,6 +1761,16 @@ impl ConfigManager {
             Bound::Journal(journal) => journal,
             Bound::None => self.made_journal(id, published.revision)?,
         };
+        // The row of the witness is the last write before the append (ADR-194 Decision 5). A
+        // failed row refuses the update, and nothing else is written for it.
+        if let super::witness::Written::Row { row, .. } = &written {
+            self.write_writer_row(id, row).map_err(|error| {
+                UpdateFailed::failed(format!(
+                    "the serial witness of zone {id} could not be written, so the update is not \
+                     in the zone, and the zone keeps serial {serial_before}: {error}"
+                ))
+            })?;
+        }
         // The place the journal holds before this append. Where the append fails, the head of the
         // zone keeps it.
         let held = JournalPlace {
@@ -1785,6 +1798,13 @@ impl ConfigManager {
             (place, history),
             carried,
         );
+        if let super::witness::Written::Row {
+            moved: Some((witness, reason)),
+            ..
+        } = &written
+        {
+            super::witness::log_moved(before, serial_after, *witness, *reason);
+        }
         // The transaction is synced and the zone is published, so the update is made. It answers
         // NOERROR, as RFC 2136 asks of a change that happened, only where the ledger witnesses
         // that an answer depended on it: the outcome with its place, or else the place alone as
