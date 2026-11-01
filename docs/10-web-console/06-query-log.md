@@ -479,10 +479,21 @@ hedge. It is not one packet. Inside one exchange, the client can send the questi
 after a truncated datagram, or without an OPT record after FORMERR. One `Exchange` returns for all
 of them. `queries` says how many queries the exchange charged, so a step with 2 tells a reader
 that a second send happened. Which second send it was is not recorded. A record of each packet needs
-`UpstreamClient` to report each send, and nothing reads that detail today.
+`UpstreamClient` to report each send, and nothing reads that detail today. `protocol` is the
+transport that carried the last query of the exchange: a truncated datagram asked again over TCP is
+one step with `tcp` and 2 queries. A stream whose query never left keeps the transport of the
+datagram.
+
+An exchange is a step where a query left, a reply came, or the server cost the exchange its wait
+before a query could leave: a connect that timed out, a handshake that failed, a certificate that was
+refused. A stream or an encrypted transport counts a query as sent only once its connection is up,
+so without this rule those waits would not show. A shortage of this machine sends nothing and waits
+for nothing, so it is no step: no socket left, a busy connection, an upstream known to be down, the
+bound of queries before the first query, a socket error before anything left.
 
 `Outcome` says what the reply was to the resolver. `Code` is a failure code, such as SERVFAIL or
-REFUSED. `Unusable` is a reply that the rules of the reader refused, such as a lame referral.
+REFUSED. `Unusable` is a reply that the rules of the reader refused, such as a lame referral, a
+stream reply with TC, or a truncated datagram whose stream the bound of queries withheld.
 `Timeout` is no reply in time, and `Failed` is a connection that failed. `Lost` is the half of a
 hedge that the walk did not read: it was dropped while it waited, or its reply came after the other
 half won. A walk never reads the data of such a reply, so no step says what it held. A half that
@@ -511,6 +522,10 @@ their calls, and only the callers that write a row pass a real path:
 | `Iteration::resolve_unjudged` | `resolve_unjudged_traced`    |
 | `stub::StubWalk::resolve`     | `StubWalk::resolve_traced`   |
 
+`Resolution::resolve_before` and `Resolution::resolve_spending` have one caller each outside the
+tests, `DnsService::forward` and `Iteration::ask_forwarders`, so they take `path: &mut Path`
+themselves and have no traced twin. Until those callers trace, they pass `Path::off()`.
+
 A nested resolution records into a child path. `Path::nested()` makes the child, and
 `Path::absorb(child, purpose)` appends its steps to the parent. Each step of the child whose
 purpose is `Answer` takes the purpose of the call: `Lookup` or `Chain`. A step with another purpose
@@ -536,7 +551,7 @@ The steps come from the places that hold each fact today:
   `Walk` into the path of the caller at its end, on an error too. A walk that waits for a chain
   question that another walk asks records no step for it, because it sent nothing.
 - **Stub servers by forwarders.** `Iteration::ask_forwarders` resolves the address of a stub server
-  through `Resolution`. It calls `resolve_traced` with a child of the path of its `Walk`, and
+  through `Resolution`. It calls `resolve_spending` with a child of the path of its `Walk`, and
   absorbs it as `Lookup`.
 - **The chain of a forwarding route.** In `pipeline`, `DnsService::forward` holds the path of the
   query and passes it to `resolve_traced`. The chase that follows asks each chain question through
@@ -697,7 +712,7 @@ what it adds too.
 - [x] The filters in `api`: their parsing, and `failure`. (#340)
 - [x] `resolver::path`: `Path`, `Step`, `Outcome` and `Purpose`, with `Path::off`, `nested` and `absorb`, and
       `MAX_STEPS` over a path and its children together.
-- [ ] `Resolution::resolve_traced` with the steps of the forwarding mode and the check of a resting upstream as
+- [x] `Resolution::resolve_traced` with the steps of the forwarding mode and the check of a resting upstream as
       `probe`. `resolve` calls it with `Path::off()`, and `resolve_before` and `resolve_spending` take a path.
 - [ ] `DnsService::forward` passes the path of the query, and the chase passes a child through `ask_chain` and
       `ask_unjudged`, absorbed as `Chain`. The answer of a chase across two routes joins both paths.

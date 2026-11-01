@@ -8823,7 +8823,13 @@ impl Forwarder {
         let resolved = match until {
             Some(until) => {
                 self.resolution
-                    .resolve_before(request, &self.upstreams, &self.health, until)
+                    .resolve_before(
+                        request,
+                        &self.upstreams,
+                        &self.health,
+                        until,
+                        &mut resolver::Path::off(),
+                    )
                     .await
             }
             None => {
