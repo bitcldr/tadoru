@@ -981,38 +981,66 @@ A task that needs an ADR says so.
       - A property test with a seeded generator: random lists of differences go through `Pack` and
         back through `Reader`. Its control is a broken writer that drops one deleted record, and the
         property must catch it. Hand-written broken streams stand beside it.
-- [ ] 5. `zone`: `Zone::difference`, `Owners`, `DifferenceError`, the limit of the walk, and
-      `testing::apply_strict` (ADR-195).
-      - Tests: a deleted record, an added one, a new lifetime, a new case of an owner, a record turned
-        on and off, a time of aging changed alone, a cut made, a cut removed, and glue. Each has its
-        control. A walk past the limit stops with `TooLarge`.
-      - A property test over random changes from `Zone::update`, through `apply_strict`:
-        `Owners::Of` the owners of the change equals `Owners::All`. Applied to the set before, the
-        difference gives the set after. Its control counts a time of aging as an add, and
+- [ ] 5a. `zone`: `Zone::difference`, `Owners`, `DifferenceError` and the limit of the walk
+      (ADR-195).
+      - Tests: a deleted record, an added one, a new lifetime, a new case of an owner, a record
+        turned on and off, a time of aging changed alone, a cut made, a cut removed, and glue.
+        Each has its control. A walk of exactly the limit gives the difference, and one octet
+        less stops with `TooLarge`. Another apex, a serial not ahead and a stopped version each
+        refuse, with a control.
+      - The walk allocates no record before it knows that the difference fits the limit, and it
+        charges each index that it builds against the limit. A set of about 100,000 records with
+        one change, a large addition near the limit and a block of 1,000 retimed records near the
+        limit stay inside the bound, by the peak measure of `tests/support/peak.rs` (IX2P-003 of
+        the plan pass, R-IX5-001 of its review).
+- [ ] 5b. `zone`: `testing::apply_strict` behind the feature `test-support`, and the property
+      test of `Zone::difference` (ADR-195).
+      - Tests: each refusal of `apply_strict` with its control.
+      - A property test over random changes from `Zone::update` and `Zone::edit`, cuts made and
+        removed and records turned on and off included, through `apply_strict`: `Owners::Of` the
+        owners of the change equals `Owners::All`, octet for octet. Applied to the set before,
+        the difference gives the set after. Its control counts a time of aging as an add, and
         `apply_strict` must refuse it.
 - [ ] 6. `zone`: `Differences`, its bounds, `since` and `heap_size` (ADR-195).
       - Tests: the oldest difference drops past the octets of a whole answer and past 1,000. A
-        difference larger than the room leaves the list empty. A change of MNAME moves
+        difference larger than the room gives `Unfit::Bound`, with the octets of the whole answer
+        after it. A change of MNAME moves
         `whole_octets` by twice its change. `since` finds each start and no other serial, across the
-        wrap of 2^32.
-- [ ] 7a. `zone`: `Zones::with_published`, `Publish`, `Fresh` and the rules of precedence
+        wrap of 2^32. A list whose serials would pass half the circle drops its oldest difference.
+      - The octet bound holds at the exact cost of the list, and one octet less drops the oldest
+        difference (IX2P-005 of the plan pass).
+- [ ] 7a1. `zone`: the lists beside the zones in `Zones`, and what each setter does to them
       (ADR-195).
-      - Each rule in order. The other setters drop the list, and `with_frozen` keeps it. A zone that
-        leaves the set takes its list.
-      - Tests: each rule with its control, through `apply_strict`. A `Fresh(Move)` onto a zone that
-        served still empties the list.
+      - `with_zone`, `with_zones`, `with_zones_from` and `with_stopped` drop the list of each zone
+        that they replace or stop, and keep the others. `with_frozen` keeps them all.
+        `Zones::new`, `Zones::unchecked` and `UncheckedZones::check` start with none.
+        `Zones::differences` reads one.
+      - Tests: each setter with its control.
+- [ ] 7a2. `zone`: `Zones::with_published`, `Published`, `Publish`, `Fresh` and the rules of
+      precedence (ADR-195, ADR-311).
+      - Each rule in order, through `apply_strict`, each with its control. A `Fresh(Move)` onto a
+        zone that served still empties the list. The digest of the zone after is computed, not
+        taken from the caller, so a stale digest at the same SOA empties the list (IX2P-001 of
+        the plan pass). A publish that names one zone twice is refused whole (IX2P-002). A
+        difference past the room of the list leaves the list empty, with the reason `bound`.
+      - A seeded run of publishes and setters keeps every list beside a zone that serves, at its
+        SOA and digest.
 - [ ] 7b. `zone`: the total budget and its ordered set of list sizes (ADR-195).
       - The set kept in step at each change of a list, and the eviction of the oldest differences of
         the largest list, with one rebuild per list that it touches.
+      - The budget counts the indexes of the lists too: the table of the map, the nodes of the
+        ordered set and the ids (IX2P-004 of the plan pass).
       - Tests: two zones over the budget lose from the larger one first. After every publish of a
         seeded run, the set equals the sizes of the lists, and the sum stays under the budget.
+        The count of the indexes is held to the peak measure of `tests/support/peak.rs`.
 - [ ] 8. `zone`: the fuzz target `zone_differences`.
       - Its input is a zone and a run of changes. It applies each change with `Zone::update` and
         publishes it with `with_published`, and holds the transferable set of each version. For each
         start of the list, `apply_strict` of the differences from it gives the set of the zone.
       - Seeds from `cargo test -p zone seeds`. A 60-second smoke run.
-        `01-wire-format-and-transports/08-fuzzing.md` lists the target, and Zeus adds it to
-        `AGENTS.md` outside the commit.
+        `01-wire-format-and-transports/08-fuzzing.md` lists the target, and `ci.yml` and
+        `nightly-fuzz.yml` run it, in the same commit. Zeus adds it to `AGENTS.md`, which git does
+        not track (IX2P-006 of the plan pass).
 - [ ] 9. `config`: the `Publish` of the journal path and of the start (ADR-195).
       - The publish of the command applier after the append of a journal command, with the owners
         of its frames. The serve gate at the start, `Fresh(Start)`.
@@ -1098,9 +1126,12 @@ A task that needs an ADR says so.
         generation, on zones of 1,000, 10,000 and 100,000 records. How long a generation holds the
         lock of the publish with it.
       - `heap_size` of a full list against the count of the allocator, for each zone.
-      - The worst case of the eviction: 10,000 zones whose lists hold small differences up to the
+      - The worst case of the eviction: 200 zones whose lists hold small differences up to the
         budget, then one publish of one difference of 16 MiB. The time of that publish and of the
         lock that it holds, against a publish that evicts nothing.
+- [ ] 19a. The benchmark of the eviction in task 19 runs on 200 real zones, the most that
+      `MAX_ZONES` allows. The 10,000 zones that this line first named cannot be built. A
+      benchmark of the ordered set alone can take more lists (the plan pass of tasks 5 to 8).
       - `docs/99-reference/benchmarks.md` records them with the commit hash.
 
 ## Testing
