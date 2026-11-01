@@ -96,24 +96,57 @@ impl Rcode {
     }
 }
 
+/// The codes that have a name in text. Every other code is written `RCODE` and its number.
+const NAMED: [(Rcode, &str); 12] = [
+    (Rcode::NOERROR, "NOERROR"),
+    (Rcode::FORMERR, "FORMERR"),
+    (Rcode::SERVFAIL, "SERVFAIL"),
+    (Rcode::NXDOMAIN, "NXDOMAIN"),
+    (Rcode::NOTIMP, "NOTIMP"),
+    (Rcode::REFUSED, "REFUSED"),
+    (Rcode::YXDOMAIN, "YXDOMAIN"),
+    (Rcode::YXRRSET, "YXRRSET"),
+    (Rcode::NXRRSET, "NXRRSET"),
+    (Rcode::NOTAUTH, "NOTAUTH"),
+    (Rcode::NOTZONE, "NOTZONE"),
+    (Rcode::BADVERS, "BADVERS"),
+];
+
+impl Rcode {
+    /// Read a code written as text, or `None` where the text is not a code.
+    ///
+    /// The names of [`NAMED`] in any case, and `RCODE` with a number up to [`Rcode::MAX`] for
+    /// any code, as [`Display`](fmt::Display) writes an unnamed one. So every text that
+    /// `Display` writes reads back to its code, and `RCODE3` reads as NXDOMAIN.
+    ///
+    /// `None` rather than an error, as [`RecordType::parse`](crate::RecordType::parse) answers:
+    /// the caller reads a request or a file, and has a better message to give.
+    pub fn parse(text: &str) -> Option<Self> {
+        for (rcode, name) in NAMED {
+            if text.eq_ignore_ascii_case(name) {
+                return Some(rcode);
+            }
+        }
+        let (head, digits) = text.split_at_checked(5)?;
+        if !head.eq_ignore_ascii_case("RCODE") {
+            return None;
+        }
+        // `u16::from_str` takes a leading `+`, and `RCODE+1` is not a code.
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok().and_then(Self::new)
+    }
+}
+
 impl fmt::Display for Rcode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match *self {
-            Self::NOERROR => "NOERROR",
-            Self::FORMERR => "FORMERR",
-            Self::SERVFAIL => "SERVFAIL",
-            Self::NXDOMAIN => "NXDOMAIN",
-            Self::NOTIMP => "NOTIMP",
-            Self::REFUSED => "REFUSED",
-            Self::YXDOMAIN => "YXDOMAIN",
-            Self::YXRRSET => "YXRRSET",
-            Self::NXRRSET => "NXRRSET",
-            Self::NOTAUTH => "NOTAUTH",
-            Self::NOTZONE => "NOTZONE",
-            Self::BADVERS => "BADVERS",
-            Self(other) => return write!(f, "RCODE{other}"),
-        };
-        f.write_str(name)
+        for (rcode, name) in NAMED {
+            if *self == rcode {
+                return f.write_str(name);
+            }
+        }
+        write!(f, "RCODE{}", self.0)
     }
 }
 
@@ -215,5 +248,49 @@ mod tests {
             Rcode::new(3999).expect("inside twelve bits").to_string(),
             "RCODE3999"
         );
+    }
+
+    /// `parse` reads every text that `Display` writes, for every code of the twelve bits, so
+    /// the two cannot drift. Break: leave a name out of `parse`, and its code fails here.
+    #[test]
+    fn parse_reads_every_code_that_display_writes() {
+        for raw in 0..=Rcode::MAX {
+            let rcode = Rcode::new(raw).expect("inside twelve bits");
+            let text = rcode.to_string();
+            assert_eq!(Rcode::parse(&text), Some(rcode), "{text}");
+            assert_eq!(
+                Rcode::parse(&text.to_ascii_lowercase()),
+                Some(rcode),
+                "{text}"
+            );
+            // The number form reads for a named code too.
+            assert_eq!(Rcode::parse(&format!("RCODE{raw}")), Some(rcode), "{raw}");
+        }
+        assert_eq!(Rcode::parse("ServFail"), Some(Rcode::SERVFAIL));
+        assert_eq!(Rcode::parse("RCODE23").map(Rcode::value), Some(23));
+    }
+
+    #[test]
+    fn parse_refuses_text_that_is_not_a_code() {
+        for text in [
+            "",
+            "RCODE",
+            "RCODE4096",
+            "RCODE65536",
+            "RCODE99999999999999999999",
+            "RCODE+1",
+            "RCODE-1",
+            "RCODE 1",
+            " NOERROR",
+            "NOERROR ",
+            "NOERR",
+            "SERVFAILED",
+            "TYPE1",
+            "2",
+            "RCODÉ1",
+            "\u{1f600}",
+        ] {
+            assert_eq!(Rcode::parse(text), None, "{text:?}");
+        }
     }
 }
