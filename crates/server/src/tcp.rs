@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use metrics::{counter, gauge};
 use pipeline::telemetry;
-use pipeline::{DnsService, PeerAddress, QueryContext, Response, Transport};
+use pipeline::{DnsService, PeerAddress, QueryContext, Response, Streamed, Transport};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -56,6 +56,29 @@ pub const MAX_CONNECTIONS: usize = 1000;
 /// stops reading, and TCP then stops the peer from sending. That is the
 /// backpressure: no queue grows without bound.
 const MAX_IN_FLIGHT: usize = 100;
+
+mod transfer;
+
+/// One message for the writer of a connection.
+struct Outgoing {
+    message: Vec<u8>,
+    /// The last answer the connection sends: the writer closes after it.
+    last: bool,
+    /// The zone transfer the message belongs to, or `None` for an ordinary answer and for the
+    /// terminator of a transfer (`12-zone-replication/02-axfr.md`).
+    transfer: Option<transfer::Queued>,
+}
+
+impl Outgoing {
+    /// An ordinary answer.
+    const fn answer(message: Vec<u8>, last: bool) -> Self {
+        Self {
+            message,
+            last,
+            transfer: None,
+        }
+    }
+}
 
 /// A timeout that ends a connection, which `dns_tcp_timeouts_total` counts under its `kind`.
 ///
@@ -659,11 +682,11 @@ async fn serve_connection<S, C, F>(
         idle_timeout,
         close,
     } = profile;
-    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (mut reader, writer) = tokio::io::split(stream);
     // Each answer says whether it is the last this connection sends. A refusal for a client over
     // its rate limit is, and the writer closes after it, so an answer that finished later is not
     // sent after the refusal. Found by review.
-    let (responses, mut pending) = mpsc::channel::<(Vec<u8>, bool)>(MAX_IN_FLIGHT);
+    let (responses, pending) = mpsc::channel::<Outgoing>(MAX_IN_FLIGHT);
 
     // Every query for this connection runs inside this set. Dropping the set
     // cancels them, so work cannot outlive the connection that asked for it and
@@ -688,45 +711,13 @@ async fn serve_connection<S, C, F>(
         std::sync::Arc::clone(&closing),
         std::sync::Arc::clone(&counted),
     );
-    write_side.spawn(async move {
-        while let Some((answer, last)) = pending.recv().await {
-            let Some(framed) = frame(&answer) else {
-                // The pipeline keeps every message inside the wire limit, so
-                // this cannot happen. Closing is still safer than sending a
-                // length that means something else.
-                warn!(%client, len = answer.len(), "response too long to frame");
-                return None;
-            };
-            // The whole answer goes out under one deadline, so a peer cannot
-            // hold the connection by reading half of it.
-            //
-            // The flush shares that deadline. A TLS stream takes the whole answer into its own
-            // buffer and writes what the socket accepts, so a write that returns can leave
-            // ciphertext behind when the socket is full. Nothing drives that buffer out until the
-            // next write, so without the flush an answer waits for the next query, or for the
-            // close 30 seconds later. Review found it. A plain socket flushes nothing, so the
-            // call costs it a return (`08-encrypted-transports/01-dot.md`).
-            let sent = tokio::time::timeout(WRITE_TIMEOUT, async {
-                writer.write_all(&framed).await?;
-                writer.flush().await
-            })
-            .await;
-            match sent {
-                Ok(Ok(())) if last => break,
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return None,
-                Err(_) => {
-                    debug!(%client, "closing a connection that stopped reading");
-                    Timeout::Write.count_first(transport, &writer_counted);
-                    // The reader may wait in a read with a longer timeout than this one, and the
-                    // connection is over. The socket closes now, not when that read ends.
-                    writer_closing.notify_one();
-                    return None;
-                }
-            }
-        }
-        Some(writer)
-    });
+    write_side.spawn(write_answers(
+        pending,
+        writer,
+        (client, transport),
+        writer_closing,
+        writer_counted,
+    ));
 
     // The one point of admission for the queries of this connection. `handle` admits each query
     // through it, and closes it on a claim the policy no longer trusts or on an answer that ends
@@ -736,6 +727,11 @@ async fn serve_connection<S, C, F>(
     // than a flag of the query that closed it, so the reader cannot leave on the closed gate before
     // that query sets the flag. Found by review.
     let gate = std::sync::Arc::new(pipeline::ConnectionGate::default());
+    // What the zone transfers of this connection share with this loop.
+    let streams = std::sync::Arc::new(transfer::Streams::new(
+        std::sync::Arc::clone(&gate),
+        std::sync::Arc::clone(&closing),
+    ));
 
     loop {
         // The check before each read, from the policy that runs now. It saves the read of a query
@@ -795,6 +791,7 @@ async fn serve_connection<S, C, F>(
         let service = service.clone();
         let closing = std::sync::Arc::clone(&closing);
         let gate = std::sync::Arc::clone(&gate);
+        let streams = std::sync::Arc::clone(&streams);
         queries.spawn(async move {
             let mut context = QueryContext {
                 client,
@@ -820,18 +817,27 @@ async fn serve_connection<S, C, F>(
 
             let mut answer = Vec::new();
             let outcome = service
-                .handle(&query, context, &mut answer)
+                .handle_stream(&query, context, &mut answer)
                 .instrument(trace_span!("query", %client, transport = transport.label()))
                 .await;
+            let outcome = match outcome {
+                Streamed::Once(outcome) => outcome,
+                // A zone transfer streams in this task, its first message in the slot of its
+                // query (`12-zone-replication/02-axfr.md`).
+                Streamed::Transfer(started) => {
+                    transfer::stream(started, slot, streams).await;
+                    return;
+                }
+            };
             match outcome {
                 Response::Answered => {
-                    slot.send((answer, false));
+                    slot.send(Outgoing::answer(answer, false));
                 }
                 // The refusal goes out as the last answer, and the reader stops. The writer sends
                 // what was queued before it and closes the socket
                 // (`05-recursive-resolver/07-rate-limiting.md`).
                 Response::AnsweredThenClose => {
-                    slot.send((answer, true));
+                    slot.send(Outgoing::answer(answer, true));
                     closing.notify_one();
                 }
                 // A dropped slot frees the capacity without sending anything, which is what
@@ -897,6 +903,67 @@ async fn serve_connection<S, C, F>(
     if let Some(Ok(Some(writer))) = write_side.join_next().await {
         close(reader.unsplit(writer)).await;
     }
+}
+
+/// The writer of a connection: each answer in the channel goes out whole, in the order it was
+/// queued, under one deadline. Gives its half of the stream back where it ends in order, and
+/// `None` where it failed.
+///
+/// An item of a zone transfer that ended early is skipped. The check runs before the write, so a
+/// transfer that ends during a write never cuts it: no item goes out in part.
+async fn write_answers<W: AsyncWrite + Unpin>(
+    mut pending: mpsc::Receiver<Outgoing>,
+    mut writer: W,
+    (client, transport): (PeerAddress, Transport),
+    closing: Arc<tokio::sync::Notify>,
+    counted: Arc<AtomicBool>,
+) -> Option<W> {
+    while let Some(mut item) = pending.recv().await {
+        if item.transfer.as_ref().is_some_and(|queued| !queued.take()) {
+            continue;
+        }
+        let Some(framed) = frame(&item.message) else {
+            // The pipeline keeps every message inside the wire limit, so
+            // this cannot happen. Closing is still safer than sending a
+            // length that means something else.
+            warn!(%client, len = item.message.len(), "response too long to frame");
+            return None;
+        };
+        // The whole answer goes out under one deadline, so a peer cannot
+        // hold the connection by reading half of it.
+        //
+        // The flush shares that deadline. A TLS stream takes the whole answer into its own
+        // buffer and writes what the socket accepts, so a write that returns can leave
+        // ciphertext behind when the socket is full. Nothing drives that buffer out until the
+        // next write, so without the flush an answer waits for the next query, or for the
+        // close 30 seconds later. Review found it. A plain socket flushes nothing, so the
+        // call costs it a return (`08-encrypted-transports/01-dot.md`).
+        let sent = tokio::time::timeout(WRITE_TIMEOUT, async {
+            writer.write_all(&framed).await?;
+            writer.flush().await
+        })
+        .await;
+        match sent {
+            Ok(Ok(())) => {
+                if let Some(queued) = &mut item.transfer {
+                    queued.written();
+                }
+                if item.last {
+                    break;
+                }
+            }
+            Ok(Err(_)) => return None,
+            Err(_) => {
+                debug!(%client, "closing a connection that stopped reading");
+                Timeout::Write.count_first(transport, &counted);
+                // The reader may wait in a read with a longer timeout than this one, and the
+                // connection is over. The socket closes now, not when that read ends.
+                closing.notify_one();
+                return None;
+            }
+        }
+    }
+    Some(writer)
 }
 
 /// One message with its two-octet length in front (RFC 1035 section 4.2.2), ready for one
