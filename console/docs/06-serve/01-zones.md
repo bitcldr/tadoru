@@ -236,7 +236,7 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 | ns          A       3600    192.168.1.2                                    |
 | printer     A       300     192.168.1.40                         Off       |
 | ...                                                                        |
-| 1–20 of 230                                         [< Previous] [Next >]  |
+| 1–10 of 230          Rows per page [10 v]          [< Previous] [Next >]  |
 | Changes on pages [3] [5]                                                   |
 |                                          [Load the next 1000 records]      |
 +----------------------------------------------------------------------------+
@@ -254,9 +254,14 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 - An off record shows "Off" in gray at the end of its row, and its text in `muted-foreground`.
 - On a phone, each record stacks in two lines: the owner and the type, then the TTL and the data.
   The data wraps, and the page does not scroll sideways.
-- The table shows 20 records a page, the same at every width. It pages over the records that the
-  page loaded, as the next section says. The maintainer asked for pages in place of one long
-  table that scrolls in its own box, on 2026-10-31.
+- The table shows 10 records a page, the same at every width. "Rows per page" by the pager picks 10,
+  20, 50 or 100 (`PAGE_SIZES`). The choice stays in the state of the page of the zone, through "Read
+  again" and a save, and goes when the user leaves the page: web storage holds only the theme
+  (`01-architecture.md`). After a new size, the page that holds the first record of the old page
+  shows (`pageOfRecord`), so that record stays on the page that shows. The table pages over the
+  records that the page loaded, as the next section says. The maintainer asked for pages in place of
+  one long table that scrolls in its own box, on 2026-10-31, and for 10 records a page and the
+  choice of the size on 2026-11-01.
 - "Download zone file" saves the text of `exportZone` as `home.arpa.zone`, the name without its
   final dot.
 
@@ -274,21 +279,23 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
   sends at most 1000 lines, and only the last page is short. When the next page loads, the line
   about a restart goes.
 
-The table shows the loaded records 20 at a time. A page of the table is a slice of the loaded
-lines, not a read of the route. The draft needs every loaded line. With them, it drops a stale edit
-and finds a set that no record keeps (`RecordsRead`). So the route keeps its pages of 1000, and one
-page of the route fills 20 pages of the table. `features/zones/record-pages.ts` holds the rules:
+The table shows the loaded records 10 at a time, or the size that the user picked. A page of the
+table is a slice of the loaded lines, not a read of the route. The draft needs every loaded line.
+With them, it drops a stale edit and finds a set that no record keeps (`RecordsRead`). So the route
+keeps its pages of 1000, and one page of the route fills 100 pages of 10 records.
+`features/zones/record-pages.ts` holds the rules:
 
-- `pagePlace(index, total)` gives the first and the last record of the page and the count of
+- `pagePlace(index, total, size)` gives the first and the last record of the page and the count of
   pages. A page past the end is the last page. This is only a defence. The table goes back to the
   first page because it mounts again on each new read. "Read again" and a save give the records a
   new key, and a 409 empties the list and shows the loading state. So a moved version starts again
   from the first page, as `paging.ts` does. A load of the next 1000 records keeps the page.
-- `pagerShows(total, more)`: for more than one page of records, or for more records on the server,
-  a line shows under the table. It says "1–20 of 230", or "1–20 of 1000 loaded" while the server
-  holds more (`placePhrase`). It has "Previous" and "Next". `pageMoves(place)` gives the page of
-  each button. For a button that cannot go, it gives `null`, and the button is disabled.
-- `changedPages(lines, edits, shown)` gives each other page that holds a record that the draft
+- `pagerShows(total, more)`: for more than 10 records, or for more records on the server, a line
+  shows under the table. So "Rows per page" stays after the user picks a larger size. It says
+  "1–10 of 230", or "1–10 of 1000 loaded" while the server holds more (`placePhrase`). It has
+  "Previous" and "Next". `pageMoves(place)` gives the page of each button. For a button that cannot
+  go, it gives `null`, and the button is disabled.
+- `changedPages(lines, edits, shown, size)` gives each other page that holds a record that the draft
   changes. A line under the pager says "Changes on pages", with a button for each page number. So
   each change of the draft stays one click away. A new TTL is not in it, because "New TTLs" lists
   each one with its own "Undo".
@@ -577,6 +584,7 @@ the feature fills it. Another page of one object can use the same slot.
 | `zones.pages.changed_one`      | Changes on page                                                                                                                                       |
 | `zones.pages.changed`          | Changes on pages                                                                                                                                      |
 | `zones.pages.goTo`             | Go to page {{page}}                                                                                                                                   |
+| `zones.pages.size`             | Rows per page                                                                                                                                         |
 | `zones.off`                    | Off                                                                                                                                                   |
 | `zones.owner`                  | Name                                                                                                                                                  |
 | `zones.type`                   | Type                                                                                                                                                  |
@@ -727,6 +735,8 @@ the feature fills it. Another page of one object can use the same slot.
 - [x] Name the zone in the breadcrumb of the top bar, as "Serve > Zones > home.arpa", with Zones
       as a link back to the list: `contexts/crumb.tsx` and `topCrumbs` in `lib/navigation.ts`,
       with their tests. The maintainer asked for it on 2026-11-01.
+- [x] Show 10 records a page, with "Rows per page" to pick 10, 20, 50 or 100. The maintainer
+      asked for it on 2026-11-01.
 
 ## Testing
 
@@ -765,8 +775,9 @@ the feature fills it. Another page of one object can use the same slot.
   `view.test.ts`: each role, a stub, a frozen zone and `enabled`.
 - `tests/features/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
-- `tests/features/zones/record-pages.test.ts`: 20 records a page. The first and the last page of 92
-  records, a page past the end and before the start, and no records. More records keep the page.
+- `tests/features/zones/record-pages.test.ts`: 10 records a page, and the sizes 10, 20, 50 and 100.
+  The first and the last page of 92 records, a page past the end and before the start, and no
+  records. A new size keeps the first record of the page on the page that shows. More records keep the page.
   When the pager shows. Where "Previous" and "Next" can go. The place with and without "loaded".
   `changedPages` in order, once each, without the page that shows.
 - `tests/features/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no
