@@ -13,7 +13,7 @@ use state::{WitnessRow, WitnessWrite};
 use zone::MoveReason;
 
 use super::super::ConfigManager;
-use super::gate::served_row;
+use super::gate::{BoundLine, served_row};
 use super::thaw::{ThawCause, ThawJudged};
 use super::{STOP_WAITS, apex_of};
 
@@ -171,7 +171,10 @@ impl ConfigManager {
                 match stop {
                     // The history of the apex is spent: the stop holds the apex, whichever zone
                     // serves it, and not this zone id (R-W11-001).
-                    zone::ThawStop::Exhausted => self.spend(id, &applied.zone, &reason),
+                    zone::ThawStop::Exhausted => {
+                        self.spend(id, &applied.zone, &reason);
+                        BoundLine::new(before, first, witness).log();
+                    }
                     zone::ThawStop::OutOfReach => self.stop_zone(id, &reason),
                 }
                 Err(reason)

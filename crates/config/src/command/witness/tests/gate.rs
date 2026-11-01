@@ -110,6 +110,9 @@ fn an_ahead_zone_writes_its_row_and_a_failed_write_refuses_the_start() {
 /// `witness-bound`, and writes no row. The row first moves ahead to 2^30, so the candidate is
 /// ahead of it. The control: one serial less, the last inside the bound, serves and takes its
 /// row.
+///
+/// The stop logs the line of a stop at the bound with its fields (task 12a): the first serial 1 and
+/// the candidate 2^31 + 1. The control logs no such line.
 #[test]
 fn a_candidate_past_the_bound_stops_its_zone() {
     for (serial, stops) in [(2_147_483_649, true), (2_147_483_648, false)] {
@@ -127,13 +130,27 @@ fn a_candidate_past_the_bound_stops_its_zone() {
         offline(&dir, NOW + 100, |manager| {
             edit(manager, serial, 9, NOW + 100)
         });
-        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        let (dispatch, logs) = crate::zones::tests::capture();
+        let (manager, live, _witness, replayed) =
+            tracing::dispatcher::with_default(&dispatch, || started(&dir, NOW + 100, |_| {}));
         let replayed = replayed.unwrap();
         let stop = stop_in(&live, "lab-test").unwrap();
         drop(manager);
         let held = row(&rows_of(&dir), "lab.test").map(|row| row.serial);
+        let lines = super::bound_lines(&logs());
+        assert_eq!(lines.len(), usize::from(stops), "{lines:?}");
         match stops {
             true => {
+                super::holds_fields(
+                    &lines[0],
+                    &[
+                        "zone=lab-test",
+                        "apex=lab.test.",
+                        "first=1",
+                        "serial=2147483649",
+                        "way_out=stop the server, and run `tadoru zone witness reset lab.test.`",
+                    ],
+                );
                 assert!(
                     stop.as_deref().is_some_and(|reason| reason
                         .starts_with("witness-bound: zone lab-test serves serial 2147483649")),

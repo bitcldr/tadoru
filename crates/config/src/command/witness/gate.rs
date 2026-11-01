@@ -73,6 +73,8 @@ pub(in crate::command) struct StartGate {
     /// The zones that a candidate past the bound stops, with the reason, for as long as the
     /// process runs, as the other stops of the start.
     pub(in crate::command) stops: Vec<(zone::ZoneId, String)>,
+    /// The line of each stop of `stops` at the bound.
+    bound: Vec<BoundLine>,
 }
 
 impl Wait {
@@ -179,7 +181,63 @@ enum Gated {
     Serve,
     Write(WitnessRow),
     Wait(Wait),
-    Stop(String),
+    Stop(String, Option<BoundLine>),
+}
+
+/// The line that a stop at the bound logs, with its fields (task 12a of `01-serial-witness.md`,
+/// "What an operator sees"): the zone, its apex, the first serial of the apex, and the serial that
+/// reaches the bound. The start, a rollback, a journal writer and a `SerialMove` that stop a zone
+/// at the bound each log it, beside the line that every stop logs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) struct BoundLine {
+    pub(in crate::command) zone: zone::ZoneId,
+    pub(in crate::command) apex: String,
+    pub(in crate::command) first: u32,
+    pub(in crate::command) serial: u32,
+}
+
+impl BoundLine {
+    /// The line of `zone`, whose serial `serial` reaches the bound from the first serial `first`.
+    pub(in crate::command) fn new(zone: &zone::Zone, first: u32, serial: u32) -> Self {
+        Self {
+            zone: zone.id().clone(),
+            apex: zone.apex().to_string(),
+            first,
+            serial,
+        }
+    }
+
+    /// The line of `zone`, whose judgment against `row` stops at the bound: the serial is the
+    /// candidate of the zone where it lies at or past 2^31 from the first serial, and else the
+    /// serial of the row, which lies at the end of the history, so no move past it has room.
+    pub(in crate::command) fn of(zone: &zone::Zone, row: Option<&WitnessRow>) -> Self {
+        let candidate = zone.soa().serial;
+        let Some(row) = row else {
+            return Self::new(zone, candidate, candidate);
+        };
+        let serial = match candidate.wrapping_sub(row.first) >= 1 << 31 {
+            true => candidate,
+            false => row.serial,
+        };
+        Self::new(zone, row.first, serial)
+    }
+
+    /// Log the line.
+    pub(in crate::command) fn log(&self) {
+        let way_out = format!(
+            "stop the server, and run `tadoru zone witness reset {}` to start the history of the \
+             apex again on purpose",
+            self.apex
+        );
+        tracing::error!(
+            zone = %self.zone,
+            apex = %self.apex,
+            first = self.first,
+            serial = self.serial,
+            %way_out,
+            "a zone serves nothing: its serial reaches half the serial space past its first serial"
+        );
+    }
 }
 
 impl Held {
@@ -255,7 +313,10 @@ impl Held {
                     replayed: None,
                 })
             }
-            Judgment::Stop(stop) => Gated::Stop(self.stop_text(zone, row, stop)),
+            Judgment::Stop(stop) => Gated::Stop(
+                self.stop_text(zone, row, stop),
+                (stop == WitnessStop::Bound).then(|| BoundLine::of(zone, row)),
+            ),
         }
     }
 }
@@ -310,7 +371,10 @@ impl ConfigManager {
                     }
                 }
                 Gated::Wait(wait) => gate.waits.push((id.clone(), wait)),
-                Gated::Stop(reason) => gate.stops.push((id.clone(), reason)),
+                Gated::Stop(reason, line) => {
+                    gate.stops.push((id.clone(), reason));
+                    gate.bound.extend(line);
+                }
             }
         }
         gate
@@ -354,11 +418,14 @@ impl ConfigManager {
             held.waits.insert(id.clone(), wait.clone());
         }
         for (id, reason) in &gate.stops {
-            tracing::error!(
-                zone = %id,
-                %reason,
-                "a zone serves nothing: its serial reaches half the serial space past its first serial"
-            );
+            match gate.bound.iter().find(|line| line.zone == *id) {
+                Some(line) => line.log(),
+                None => tracing::error!(
+                    zone = %id,
+                    %reason,
+                    "a zone serves nothing: its serial cannot move past the serial it served"
+                ),
+            }
         }
         Ok(())
     }
