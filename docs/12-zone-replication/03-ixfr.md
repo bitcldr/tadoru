@@ -193,10 +193,15 @@ pub struct Differences {
     digest: ContentDigest,      // the digest of the zone (`01-serial-witness.md`)
     whole_octets: usize,        // the octets of the records of a whole answer
     octets: usize,              // the octets of the records of every difference
+    span: u64,                  // the sum of the steps of the list, from each older serial to its newer one
     heap: usize,                // the memory of the list, by `heap_size`
-    list: VecDeque<Arc<Difference>>,
+    list: Box<[Arc<Difference>]>,
 }
 ```
+
+The list is a boxed slice, not a `VecDeque` as the plan first had it. Each change builds a new
+list anyway, because the set of zones before it still shares the old one, so a `VecDeque` gains
+nothing. A boxed slice holds exactly its length, so `heap_size` counts it exactly.
 
 - `Difference::new` is the one way to make a difference. It gives a `transfer::SequenceError`, in
   this order: a record that is not an SOA as `older` or `newer` (`NotSoa`), an SOA of a class other
@@ -578,6 +583,16 @@ The list of each zone keeps the newest differences that fit two bounds:
   and by the change of the SOA record, which it counts twice. A new MNAME or RNAME changes it.
 - **Count.** At most `MAX_DIFFERENCES`, 1,000, the count of transactions of a checkpoint (ADR-070).
   A secondary that missed more changes takes the whole zone.
+- **The arc.** The steps of the list, each from its older serial to its newer one, add up to less
+  than 2^31. So the older serials climb on an arc shorter than half the circle, and the binary
+  search of `since` is sound, whatever the witness holds. The plan of the task added it, so the
+  type holds its own rule (ADR-011).
+
+A small zone holds no difference. A difference fits only where the records of the zone before,
+apart from its SOA, hold at least two SOA records, and twice the octets that it deletes. So a zone
+of an SOA, one NS record and one A record sends the whole zone for every IXFR, with the reason
+`bound`. The tests of later tasks use zones with enough records, and `manual/zones.md` says so
+(task 16).
 
 The lists of all zones share one total budget, `DIFFERENCES_BUDGET`, a fixed 64 MiB by `heap_size`.
 That is the memory that the lists hold, which wire octets do not show: each record holds its name
@@ -1053,7 +1068,7 @@ A task that needs an ADR says so.
         owners of the change equals `Owners::All`, octet for octet. Applied to the set before,
         the difference gives the set after. Its control counts a time of aging as an add, and
         `apply_strict` must refuse it.
-- [ ] 6. `zone`: `Differences`, its bounds, `since` and `heap_size` (ADR-195).
+- [x] 6. `zone`: `Differences`, its bounds, `since` and `heap_size` (ADR-195).
       - Tests: the oldest difference drops past the octets of a whole answer and past 1,000. A
         difference larger than the room gives `Unfit::Bound`, with the octets of the whole answer
         after it. A change of MNAME moves

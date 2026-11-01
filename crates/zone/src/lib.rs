@@ -38,6 +38,7 @@
 
 mod civil;
 mod difference;
+mod differences;
 mod digest;
 mod document;
 mod edit;
@@ -62,6 +63,7 @@ mod update;
 mod witness;
 
 pub use difference::{DifferenceError, Owners};
+pub use differences::{Differences, MAX_DIFFERENCES};
 pub use digest::ContentDigest;
 pub use document::{Document, Rewrite};
 #[cfg(fuzzing)]
