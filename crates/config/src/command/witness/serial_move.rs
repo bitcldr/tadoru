@@ -456,10 +456,7 @@ impl ConfigManager {
         held.store
             .record(&[WitnessWrite::Serve(row.clone())])
             .map_err(|error| error.to_string())?;
-        let kept = held.rows.get(&row.apex).and_then(|old| old.max_expire);
-        let mut row = row.clone();
-        row.max_expire = row.max_expire.max(kept);
-        held.rows.insert(row.apex.clone(), row);
+        held.take_written(row);
         Ok(())
     }
 

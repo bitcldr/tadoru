@@ -140,8 +140,8 @@ fn a_rollback_that_puts_back_an_apex_counts_from_its_row() {
 
 /// A rollback counts past every zone that serves its apex now, whatever its id (W10-001). Zone
 /// `a-test` served `example.test` at 40 and 41, and moved to `away.test`. Zone `example-test` then
-/// served `example.test` at 42 and took an update to 43. Until task 11 an update writes no row, so
-/// the row stays at 42. The rollback to the revision where `a-test` served 41 removes
+/// served `example.test` at 42 and took an update to 43, which the row holds as well (task 11). The
+/// rollback to the revision where `a-test` served 41 removes
 /// `example-test`, and `a-test` serves 44: past the 43 that the apex served under another id. The
 /// control: with no update, the apex served 42, and `a-test` serves 43.
 #[test]
@@ -233,32 +233,28 @@ fn a_rollback_counts_past_every_zone_that_serves_its_apex() {
 }
 
 /// A rollback after a delete of a zone that kept its journal counts from the row alone, not from
-/// that journal (R-W102-001). The journal names the id of the zone and not which zone of that id
-/// wrote it, so it does not tell which apex its serials belong to. `example.test` took an update to
-/// 2, which an update of this build writes into no row. The zone is deleted, its journal stays, and
-/// the rollback to its revision at 1 serves 1 again: the limit before task 11 that ADR-304 and case
-/// B of `08-zone-defaults.md` name. Where the row holds 2, as the update writes it from task 11 on
-/// (the test writes it by hand), the gate moves the zone past it to 3, with no `SerialMove`.
+/// that journal (R-W102-001), and the row holds the serial of each update (task 11, R-W10-001).
+/// The journal names the id of the zone and not which zone of that id wrote it, so it does not
+/// tell which apex its serials belong to. `example.test` takes an update to 2, which the update
+/// writes into its row. The zone is deleted, its journal stays, and the rollback to its revision
+/// at 1 moves the zone past the row to 3, with no `SerialMove`. The control: with no update, the
+/// row holds 1, and the rollback serves 1, the content that the apex served at 1.
 #[test]
 fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
-    for ahead in [true, false] {
+    for updated in [true, false] {
         let (dir, manager, _live) = serving();
         drop(manager);
         let (manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
         replayed.unwrap();
         let with_zone = current(&manager);
-        manager
-            .submit_update(command("u1", add("a", 1)), NOW + 10)
-            .unwrap();
-        if ahead {
-            let mut witness = manager.witness_lock();
-            let held = witness.as_mut().unwrap();
-            let mut row = held.rows.get(&wire("example.test")).unwrap().clone();
-            row.serial = 2;
-            held.store
-                .record(&[state::WitnessWrite::Import(row.clone())])
+        if updated {
+            manager
+                .submit_update(command("u1", add("a", 1)), NOW + 10)
                 .unwrap();
-            held.rows.insert(row.apex.clone(), row);
+            assert_eq!(
+                row(&manager_rows(&manager), "example.test").map(|row| row.serial),
+                Some(2)
+            );
         }
         let gone = |name: &str| Payload::DeleteFile {
             path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
@@ -269,11 +265,12 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
             Payload::Batch(vec![gone("zone.toml"), gone("records.zone")]),
             NOW + 20,
         );
-        assert!(
+        assert_eq!(
             state_root(&dir)
                 .join("zones/example-test")
                 .join(crate::journal::FILE)
-                .exists()
+                .exists(),
+            updated
         );
         generation(
             &manager,
@@ -281,9 +278,13 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
             Payload::Rollback { to: with_zone },
             NOW + 30,
         );
-        let expected = if ahead { 3 } else { 1 };
+        let expected = if updated { 3 } else { 1 };
         assert_eq!(stop_in(&live, "example-test"), Some(None));
-        assert_eq!(served(&live, "example-test").0, expected, "ahead: {ahead}");
+        assert_eq!(
+            served(&live, "example-test").0,
+            expected,
+            "updated: {updated}"
+        );
         assert_eq!(
             row(&manager_rows(&manager), "example.test").map(|row| row.serial),
             Some(expected)

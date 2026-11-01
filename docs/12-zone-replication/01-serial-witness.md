@@ -1333,6 +1333,7 @@ never a lost one, and a crash of a `SerialMove` makes none.
 | warn  | `a zone has used most of its serial space`                       | zone, apex, first, serial, left            |
 | error | `the serial witness is lost, and every zone with no row stops`   | path, way out                              |
 | warn  | `made the serial witness, and the zones start their history now` | path, zones                                |
+| error | `a write of the serial witness failed, so the change of a zone is refused` | zone, serial, error, read_back      |
 
 The reason of a move is `behind`, `same-serial-other-records`, `undefined` or `digest-version`. The
 warning of a spent arc fires where less than an eighth of the arc is left.
@@ -2064,7 +2065,7 @@ sees. Its line says so with "(ADR-194)".
         `UpdateError::Unreplayable` at the SOA. Tests: a move of an add, of a sent SOA, of a change
         with no SOA and of a record turned off, each with the replay of its frame, the refusal of a
         serial behind, and a property over a seeded sample of targets.
-- [ ] 11b. `config`: the update counts from the row, and writes it before its append.
+- [x] 11b. `config`: the update counts from the row, and writes it before its append.
       - `judge_writer` takes the rule of a thaw with the head at the serial of the zone before. A
         change that keeps its serial judges `Same` (W11-001). `write_writer_row` writes the row
         last before the append, and reads the rows back where the write fails.
@@ -2074,6 +2075,18 @@ sees. Its line says so with "(ADR-194)".
         `Same`, with an update that changes a record as its control. A property of the writer's
         serial. The test of a kept journal in `witness/tests/rollbacks.rs` serves 3 with no row
         written by hand (R-W102-001), the case of one zone of R-W10-001.
+      - What it built. `witness/writer.rs`: `judge_writer` runs right after `Zone::update` in
+        `apply_update`, before the room and the checks, so both count the serial that the zone
+        serves. The update of an ACME record takes the same path. `AsWritten` gives the row of the
+        candidate, or `Same` where the row holds it already, which writes nothing. `Move` moves
+        the change with `Applied::with_serial`. A refusal is `UpdateFailed::Failed`, SERVFAIL.
+        `write_writer_row` writes the row after `made_journal` and right before the append. A
+        failed write reads every row back (`Held::reload`), and where that read fails, the zone
+        stops until the process ends, as `write_generation_rows` does with the same helper. The
+        line of a move comes after the publish. No client sends an SOA through the policy today,
+        because a rule by address never covers the SOA of the apex, and A3b, which ages a client
+        update, is parked. So the tests of a sent SOA and of a change of times alone judge the
+        change itself.
 - [ ] 11c. `config`: the change of records and the ACME record count from the row.
       - The judgment after the engine, and the row between step 13 and step 14, so a failed row is a
         `503` that keeps nothing. An ACME record takes the path of an update.
@@ -2129,6 +2142,10 @@ sees. Its line says so with "(ADR-194)".
       - The call of the binary that task 7 left lands with this task and with task 17: the start
         opens the witness, and its text goes into `manual/troubleshooting.md` and
         `manual/install.md`.
+      - The manual text of the journal writers of task 11 lands with that call too: in
+        `manual/troubleshooting.md`, the SERVFAIL of an update and the `503` `unavailable` of a
+        change of records whose row of the witness cannot be written, and a zone that a change
+        stops with `witness-bound` where its history has no next serial.
       - Each with the server stopped, the protocol of the audit, the reserve of `applied`, and
         `manual/cli.md`.
       - Tests: delete the file, `raise` one apex, and the other zones still answer SERVFAIL. The

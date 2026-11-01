@@ -1,0 +1,205 @@
+//! The serial witness of the journal writers (ADR-194 Decision 7,
+//! `docs/12-zone-replication/01-serial-witness.md`, "Every writer of a serial", task 11).
+//!
+//! An update, the record of an ACME challenge and a change of records count their serial from the
+//! row of their apex, not from the serial of the zone before. Each judges the zone that its change
+//! builds right after its engine, before anything counts the change, and writes the row last
+//! before its append. A journal transaction goes one frame from its head, as a thaw goes from the
+//! frozen head, so a writer takes the judgment of a thaw with its head at the serial of the zone
+//! before. A change that keeps that serial changes the times of aging alone, which the digest
+//! leaves out: it serves no new content, so it is `Same`, and writes no row (W11-001, ADR-156).
+
+use state::{WitnessRow, WitnessWrite};
+use zone::MoveReason;
+
+use super::super::ConfigManager;
+use super::gate::served_row;
+use super::thaw::{ThawCause, ThawJudged};
+use super::{STOP_WAITS, apex_of};
+
+/// What the serial witness says of the change of a journal writer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) enum Written {
+    /// The process holds no witness, or the witness does not cover the zone: the rules of phase 09.
+    Unjudged,
+    /// The change serves no new content under a serial that the row holds: a change of the times
+    /// of aging alone, or the content of the row at its serial. No row is written.
+    Same,
+    /// The change serves with `row`, which the writer writes last before its append. Where its
+    /// serial moved past the row, `moved` holds the serial of the row and the reason, for the line
+    /// of the log after the publish.
+    Row {
+        row: WitnessRow,
+        moved: Option<(u32, MoveReason)>,
+    },
+}
+
+impl ConfigManager {
+    /// The judgment of `applied`, the change of a journal writer of the zone `before`, by
+    /// `scheme` at the time of the serial `serial_at`, with `now` for the row. Gives the change to
+    /// write, moved past the row where the row needs it ([`zone::Applied::with_serial`]), and what
+    /// the witness writes. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// The reason of a change that no serial can take: no next serial inside the bound, a row out
+    /// of reach of one frame, a stop of the witness at the apex, a change that keeps its serial
+    /// with other content, or a move that does not replay.
+    pub(in crate::command) fn judge_writer(
+        &self,
+        before: &zone::Zone,
+        applied: zone::Applied,
+        scheme: zone::SerialScheme,
+        (serial_at, now): (i64, i64),
+    ) -> Result<(zone::Applied, Written), String> {
+        let (held, row) = {
+            let witness = self.witness_lock();
+            match witness.as_ref() {
+                None => (false, None),
+                Some(held) => (true, held.rows.get(&apex_of(&applied.zone)).cloned()),
+            }
+        };
+        if !held {
+            return Ok((applied, Written::Unjudged));
+        }
+        let id = before.id();
+        let from = before.soa().serial;
+        // The replay takes an equal serial only for a change of times alone (ADR-156 point 3),
+        // which the digest leaves out: the content served stays (W11-001).
+        if applied.zone.soa().serial == from {
+            if applied.zone.digest() == before.digest() {
+                return Ok((applied, Written::Same));
+            }
+            return Err(format!(
+                "the change of zone {id} keeps serial {from} and changes its records, which is a \
+                 defect of this server"
+            ));
+        }
+        let serial = applied.zone.soa().serial;
+        let unreplayable = |error: zone::UpdateError| error.to_string();
+        match self.judge_thaw(&applied.zone, false, from, scheme, serial_at) {
+            ThawJudged::Unjudged => Ok((applied, Written::Unjudged)),
+            ThawJudged::Held { reason } => Err(reason),
+            ThawJudged::AsWritten => {
+                let written = served_row(&applied.zone, row.as_ref(), now);
+                let same = row.as_ref().is_some_and(|row| {
+                    row.serial == written.serial
+                        && row.digest == written.digest
+                        && row.digest_version == written.digest_version
+                        && row.state == written.state
+                });
+                match same {
+                    true => Ok((applied, Written::Same)),
+                    false => Ok((
+                        applied,
+                        Written::Row {
+                            row: written,
+                            moved: None,
+                        },
+                    )),
+                }
+            }
+            ThawJudged::Move { to, witness, cause } => {
+                let moved = applied.with_serial(before, to).map_err(unreplayable)?;
+                let written = served_row(&moved.zone, row.as_ref(), now);
+                let moved_past = match cause {
+                    ThawCause::Row(reason) => Some((witness.unwrap_or(serial), reason)),
+                    ThawCause::Bound { .. } | ThawCause::Head => None,
+                };
+                Ok((
+                    moved,
+                    Written::Row {
+                        row: written,
+                        moved: moved_past,
+                    },
+                ))
+            }
+            ThawJudged::Stopped {
+                stop,
+                first,
+                witness,
+            } => Err(self.writer_stop(before, stop, (first, witness))),
+        }
+    }
+
+    /// The reason of a writer of the zone `before` that no serial serves in one frame, for
+    /// `stop`, with the first serial and the serial of the row.
+    fn writer_stop(
+        &self,
+        before: &zone::Zone,
+        stop: zone::ThawStop,
+        (first, witness): (u32, u32),
+    ) -> String {
+        let (id, apex, serial) = (before.id(), before.apex(), before.soa().serial);
+        match stop {
+            zone::ThawStop::Exhausted => format!(
+                "{}: zone {id} serves serial {serial}, and the serial witness holds the first \
+                 serial {first} and the serial {witness} for {apex}: no next serial lies inside \
+                 2^31 from the first serial, so the zone takes no change. Stop the server, and \
+                 run `tadoru zone witness reset {apex}` to start its history again on purpose",
+                super::STOP_BOUND
+            ),
+            zone::ThawStop::OutOfReach => format!(
+                "{STOP_WAITS}: the serial witness holds serial {witness} for {apex}, too far past \
+                 serial {serial} of zone {id} for one change to pass it, so the zone takes no \
+                 change in this process. Restart the server: the start moves the serial past the \
+                 row"
+            ),
+        }
+    }
+
+    /// Write `row`, the row of the change of zone `id`, last before its append, and sync. A write
+    /// that fails can be on the disk all the same, so the rows read back from the store, and the
+    /// next writer counts from what the store holds. Where they do not read back, the zone stops
+    /// until the process ends, as for a generation.
+    ///
+    /// # Errors
+    ///
+    /// The failed write.
+    pub(in crate::command) fn write_writer_row(
+        &self,
+        id: &zone::ZoneId,
+        row: &WitnessRow,
+    ) -> Result<(), String> {
+        let mut witness = self.witness_lock();
+        let Some(held) = witness.as_mut() else {
+            return Err(String::from("the serial witness is not open"));
+        };
+        let Err(error) = held.store.record(&[WitnessWrite::Serve(row.clone())]) else {
+            held.take_written(row);
+            return Ok(());
+        };
+        let reloaded = held.reload();
+        drop(witness);
+        tracing::error!(
+            zone = %id,
+            serial = row.serial,
+            %error,
+            read_back = reloaded.is_ok(),
+            "a write of the serial witness failed, so the change of a zone is refused"
+        );
+        if let Err(read) = reloaded {
+            self.stop_zone(id, &super::unread_reason(&read));
+        }
+        Err(error.to_string())
+    }
+}
+
+/// The line of the log of a journal writer of the zone `before` whose serial moved to `to`, past
+/// the serial `witness` of its row, for `reason`. It comes once the change is published.
+pub(in crate::command) fn log_moved(
+    before: &zone::Zone,
+    to: u32,
+    witness: u32,
+    reason: MoveReason,
+) {
+    tracing::warn!(
+        zone = %before.id(),
+        apex = %before.apex(),
+        from = before.soa().serial,
+        to,
+        witness,
+        reason = super::gate::reason_word(reason),
+        "moved the serial of a zone past the serial it served"
+    );
+}
