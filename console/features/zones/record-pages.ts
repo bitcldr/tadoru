@@ -7,7 +7,7 @@ import type { Phrase } from "../../lib/phrase.ts"
 
 // The records on one page of the table. A route page of 1000 records is 20
 // pages of the table.
-export const RECORDS_SHOWN = 50
+export const RECORDS_SHOWN = 20
 
 // The page that the table shows. `start` is the index of its first record,
 // and `end` is one past its last.
@@ -38,7 +38,7 @@ export function pageMoves(place: PagePlace): { previous: number | null; next: nu
   }
 }
 
-// "51–100 of 230", or "1–50 of 1000 loaded" while the server holds more.
+// "21–40 of 230", or "1–20 of 1000 loaded" while the server holds more.
 export function placePhrase(place: PagePlace, more: boolean): Phrase {
   const values = { first: place.total === 0 ? 0 : place.start + 1, last: place.end, total: place.total }
   return { key: more ? "zones.pages.placeMore" : "zones.pages.place", values }
