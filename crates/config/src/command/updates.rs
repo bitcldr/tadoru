@@ -2089,10 +2089,17 @@ impl ConfigManager {
             }
             match self.replay_one(&zones_dir, served, recorded, revision, reader) {
                 Ok(one) => {
-                    if one.gone && reader == ReadFor::Start {
-                        replayed
-                            .doubts
-                            .push((id.clone(), super::witness::FreezeDoubt::Gone));
+                    if reader == ReadFor::Start {
+                        // A journal that is gone, or one that a cut or a remake made and did not
+                        // read what it replaced (ADR-309).
+                        let doubt = match (one.gone, one.journal) {
+                            (true, _) => Some(super::witness::FreezeDoubt::Gone),
+                            (false, Some(journal)) => self.replacement_doubt(&id, journal),
+                            (false, None) => None,
+                        };
+                        if let Some(doubt) = doubt {
+                            replayed.doubts.push((id.clone(), doubt));
+                        }
                     }
                     if let Some(reason) = one.at_files {
                         tracing::warn!(
@@ -3356,6 +3363,7 @@ impl ConfigManager {
             }
             return Ok(OneReplay {
                 frozen,
+                journal: Some(reading.header.id.octets()),
                 ..OneReplay::at_files(
                     "the revision lists the zone as unmarked, so nothing says which transactions \
                      its files hold",
@@ -3482,6 +3490,7 @@ impl ConfigManager {
                     }
                     return Ok(OneReplay {
                         frozen,
+                        journal: Some(journal_id),
                         ..OneReplay::at_files(
                             "the ledger does not say that the journal was made while this \
                              revision was served, so nothing says which transactions its files \
@@ -3582,6 +3591,7 @@ impl ConfigManager {
             frozen,
             raised,
             gone: false,
+            journal: Some(journal_id),
         })
     }
 
@@ -5091,6 +5101,8 @@ pub(super) struct OneReplay {
     /// The journal of the zone is missing while the zone serves its files, and the ledger or the
     /// revision knows that it had one, so a freeze in it can be lost (ADR-309).
     gone: bool,
+    /// The id of the journal that the reading read whole, whose writer the ledger says (ADR-309).
+    journal: Option<[u8; 16]>,
 }
 
 impl OneReplay {
