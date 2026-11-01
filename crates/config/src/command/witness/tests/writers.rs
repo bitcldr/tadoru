@@ -178,7 +178,12 @@ fn an_update_that_sends_a_serial_behind_the_row_gets_the_next_one() {
             .unwrap();
         let expected = if ahead { 4 } else { 2 };
         assert_eq!(moved.zone.soa().serial, expected, "ahead: {ahead}");
-        let moved_past = ahead.then_some((3, zone::MoveReason::Behind));
+        let moved_past = ahead.then(|| crate::command::witness::writer::Moved {
+            apex: dns_proto::Name::from_text("example.test").unwrap(),
+            from: 1,
+            witness: 3,
+            reason: zone::MoveReason::Behind,
+        });
         assert_eq!(
             written,
             Written::Row {
@@ -358,4 +363,173 @@ fn the_serial_of_a_writer_passes_its_row_in_one_frame() {
         }
     }
     assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
+}
+
+/// The answer of `manager` to the change of records `sent` at `now`.
+fn answer(
+    manager: &ConfigManager,
+    sent: &crate::command::record_change::RecordSubmission,
+    now: i64,
+) -> crate::command::record_submit::RecordChangeAnswer {
+    match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+        crate::command::record_submit::RecordChangeOutcome::Answered(answer) => answer,
+        crate::command::record_submit::RecordChangeOutcome::Abandoned => panic!("abandoned"),
+    }
+}
+
+/// A change of records counts past a row that is ahead of its head, and a failed row keeps
+/// nothing. A write of the row that commits and fails gives change `k1` a `503`, with no rule and
+/// a detail that names the witness, and leaves the row at 2, which nothing served: the zone serves
+/// 1, and no change is in the journal. Change `k2`, with one more record, then lands at 3. `k1`
+/// sent again is answered as a change of its own, since nothing was kept of it. The control: a
+/// write that fails before its commit leaves the row at 1, and `k2` lands at 2.
+#[cfg(debug_assertions)]
+#[test]
+fn a_change_of_records_counts_past_a_row_ahead_of_its_head() {
+    use crate::command::record_submit::RecordChangeAnswer;
+    use crate::command::record_submit::tests::{adds, landed, submission, submission_of};
+    let serial_of = |answer: &RecordChangeAnswer| match answer {
+        RecordChangeAnswer::Stored(stored) => {
+            serde_json::from_slice::<serde_json::Value>(&stored.body).unwrap()["serial"].clone()
+        }
+        other => panic!("{other:?}"),
+    };
+    for committed in [true, false] {
+        let (dir, manager, live) = example();
+        let first = submission("example-test", "k1", None, "op");
+        fail_next(&manager, committed);
+        match answer(&manager, &first, NOW + 10) {
+            RecordChangeAnswer::Again {
+                status: 503,
+                rule: None,
+                detail,
+                retry_after: None,
+                command: None,
+            } => assert!(
+                detail.starts_with(
+                    "the serial witness of zone example-test could not be written, so the \
+                     change is not in the zone, and nothing is kept"
+                ),
+                "{detail}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(served(&live, "example-test").0, 1);
+        assert_eq!(changes(&dir), []);
+        let ahead = if committed { 2 } else { 1 };
+        assert_eq!(row_serial(&manager), Some(ahead), "committed: {committed}");
+        let second = submission_of("example-test", "k2", None, "op", adds(2));
+        let landed_second = answer(&manager, &second, NOW + 20);
+        assert!(landed(&landed_second), "{landed_second:?}");
+        let expected = ahead + 1;
+        assert_eq!(serial_of(&landed_second), expected);
+        assert_eq!(served(&live, "example-test").0, expected);
+        assert_eq!(row_serial(&manager), Some(expected));
+        assert_eq!(changes(&dir), [(1, expected)], "committed: {committed}");
+        // `k2` holds the record of `k1`, so `k1` sent again changes nothing: a `200` of its own,
+        // not the `503`, which kept nothing.
+        match answer(&manager, &first, NOW + 30) {
+            RecordChangeAnswer::Stored(stored) => {
+                let body: serde_json::Value = serde_json::from_slice(&stored.body).unwrap();
+                assert_eq!(
+                    (stored.status, body["result"].as_str()),
+                    (200, Some("unchanged"))
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// `example-test` with an order of `example.test` by dns-01 on the node, after a start.
+fn acme_example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+    let (dir, manager, _live) = serving();
+    generation(
+        &manager,
+        "acme-node",
+        Payload::ReplaceFile {
+            path: std::path::PathBuf::from(crate::node::FILE),
+            content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                      acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n"
+                .into(),
+        },
+        150,
+    );
+    drop(manager);
+    let (manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    (dir, manager, live)
+}
+
+/// The value of a challenge.
+const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+
+/// Whether `live` serves a TXT record at the owner of the challenge of `example.test`.
+fn serves_challenge(live: &Live) -> bool {
+    let owner = dns_proto::Name::from_text("_acme-challenge.example.test").unwrap();
+    live.load()
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "example-test")
+        .is_some_and(|zone| zone.holds().any(|record| record.name == owner))
+}
+
+/// The record of an ACME challenge takes the path of an update, so it counts past a row that is
+/// ahead of its head: after an update whose row committed and failed, the row is at 2, and the add
+/// serves at 3. The control: after an update whose row failed before its commit, the add serves at
+/// 2.
+#[cfg(debug_assertions)]
+#[test]
+fn an_acme_record_counts_past_a_row_ahead_of_its_head() {
+    use crate::command::acme::{AcmeOutcome, AcmeRecord, acme_id};
+    for committed in [true, false] {
+        let (_dir, manager, live) = acme_example();
+        fail_next(&manager, committed);
+        manager
+            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .unwrap_err();
+        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+        assert_eq!(
+            manager.submit_acme_record(record, acme_id(), NOW + 20),
+            AcmeOutcome::Applied
+        );
+        assert!(serves_challenge(&live));
+        let expected = if committed { 3 } else { 2 };
+        assert_eq!(
+            served(&live, "example-test").0,
+            expected,
+            "committed: {committed}"
+        );
+        assert_eq!(row_serial(&manager), Some(expected));
+    }
+}
+
+/// A failed row refuses the record of an ACME challenge for a retry, before its append: the
+/// record is not served, and its add is failed. The control: the next order, with no failure,
+/// puts the record in.
+#[cfg(debug_assertions)]
+#[test]
+fn a_failed_row_refuses_an_acme_record_for_a_retry() {
+    use crate::command::acme::{AcmeOutcome, AcmeRecord, acme_id};
+    let (_dir, manager, live) = acme_example();
+    fail_next(&manager, false);
+    let first = acme_id();
+    let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+    match manager.submit_acme_record(record, first.clone(), NOW + 10) {
+        AcmeOutcome::RefusedRetry(reason) => {
+            assert!(reason.contains("serial witness"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!serves_challenge(&live));
+    assert_eq!(served(&live, "example-test").0, 1);
+    let row = manager.control.get(&first).unwrap().unwrap();
+    assert_eq!(row.state, tadoru_core::CommandState::Failed);
+    let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+    assert_eq!(
+        manager.submit_acme_record(record, acme_id(), NOW + 20),
+        AcmeOutcome::Applied
+    );
+    assert!(serves_challenge(&live));
+    assert_eq!(served(&live, "example-test").0, 2);
 }
