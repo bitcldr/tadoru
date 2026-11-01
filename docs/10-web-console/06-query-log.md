@@ -353,9 +353,17 @@ The index that the walk uses:
 
 `name` wins over `client`, because a name is rarer than an address on a home network. The other
 filters apply inside the walk, in SQL, and the check of `subtree` in Rust after it. The walk reads
-in steps of 4096 rows. A step finds its lower end with a read of the index alone, and then reads the
+in steps of 4096 rows at most. The first step reads `limit + 1` rows, and 64 at least, and each step
+after it is twice the one before. So a page that every row matches reads about its own rows. A step
+finds its lower end with a read of the index alone, and then reads the
 matching rows between the two ends. A `LIMIT` alone cannot bound the rows that SQLite reads, and a
 progress handler that stops a statement cannot say where it stopped.
+
+The read of the index alone counts every row along the index, those above the ceiling of the
+walk too, because the step reads them. Where a walk stops at the bound, its cursor is the last row
+that it read, whether that row matched or not. The newer read steps along the primary key in the
+same way. In `state`, the filters are one `Filter`, and `Reader::filtered` takes it in the place of
+the client of `Reader::page`.
 
 The bound keeps a viewer from holding the read connection for a month of rows. The read runs on a
 blocking thread, as today, so the writer is not held either way.
@@ -656,7 +664,7 @@ what it adds too.
       for each filter with every value bound, and `Reader::filtered`.
 - [x] The filter of the name in `state`: `NameFilter::exact` and `NameFilter::subtree`, folded to lower
       case, and the check of `subtree` with `Name::is_subdomain_of` after the SQL.
-- [ ] The bounded walk of the filters in `state`: steps over the index of the design table, 65,536 rows
+- [x] The bounded walk of the filters in `state`: steps over the index of the design table, 65,536 rows
       read at most for a page, and the cursor where the bound stops.
 - [ ] The filters in `api`: their parsing, `Rcode::parse` in `dns-proto` with a test over every code
       that `Display` writes, and `failure`. (#340)
