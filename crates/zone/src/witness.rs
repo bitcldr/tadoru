@@ -181,6 +181,73 @@ impl crate::Zone {
     }
 }
 
+impl crate::Applied {
+    /// This change of the zone `before`, with the serial after it at `serial`: the serial that the
+    /// serial witness gives a journal writer, which counts from the row of its apex rather than
+    /// from the serial of the zone before (ADR-194 Decision 7).
+    ///
+    /// The change removes the SOA of `before`, and adds the SOA that it adds, with its fields and
+    /// its lifetime as the change wrote them, at `serial`. A change that held no SOA gets both,
+    /// with the fields of `before`. Every other record, the records turned off and the times stay.
+    /// The zone after is the change replayed onto `before`, as the start replays its frame. A
+    /// `serial` equal to the serial after the change gives the change as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::UpdateError::Unreplayable`] at the SOA of the apex, where `serial` is not ahead of
+    /// the serial of `before`, or where the moved change does not replay onto `before`. The start
+    /// could not replay such a frame.
+    pub fn with_serial(
+        self,
+        before: &crate::Zone,
+        serial: u32,
+    ) -> Result<Self, crate::UpdateError> {
+        if serial == self.zone.soa.serial {
+            return Ok(self);
+        }
+        let refused = || crate::UpdateError::Unreplayable {
+            name: before.apex.clone(),
+            rtype: dns_proto::RecordType::SOA,
+        };
+        if !is_ahead(serial, before.soa.serial) {
+            return Err(refused());
+        }
+        let soa_of = |zone: &crate::Zone, serial: u32| {
+            dns_proto::Record::new(
+                zone.apex.clone(),
+                dns_proto::Class::IN,
+                zone.soa_ttl,
+                dns_proto::RData::Soa(dns_proto::Soa {
+                    serial,
+                    ..zone.soa.clone()
+                }),
+            )
+        };
+        let is_soa = |record: &dns_proto::Record<'static>| {
+            record.record_type() == dns_proto::RecordType::SOA
+        };
+        let crate::Applied { zone, mut change } = self;
+        if !change.removed.iter().any(is_soa) {
+            change.removed.insert(0, soa_of(before, before.soa.serial));
+        }
+        let moved_soa = soa_of(&zone, serial);
+        match change.added.iter_mut().find(|record| is_soa(record)) {
+            Some(held) => *held = moved_soa,
+            None => change.added.insert(0, moved_soa),
+        }
+        let transaction = crate::journal::Transaction::change(
+            1,
+            (before.soa.serial, serial),
+            0,
+            [0; 16],
+            &change,
+        )
+        .map_err(|_| refused())?;
+        let zone = before.replay(&transaction).map_err(|_| refused())?;
+        Ok(Self { zone, change })
+    }
+}
+
 /// The longest step of a journal move: the largest distance that RFC 1982 reads as ahead.
 const LONGEST_STEP: u64 = (1 << 31) - 1;
 
@@ -954,5 +1021,253 @@ mod tests {
             short_fails > 1_000,
             "a first step of one fails: {short_fails}"
         );
+    }
+
+    /// The SOA record of `home(serial)` with other fields: a lifetime of `ttl` and a refresh of
+    /// `refresh`.
+    fn soa_record(serial: u32, ttl: u32, refresh: u32) -> dns_proto::Record<'static> {
+        dns_proto::Record::new(
+            dns_proto::Name::from_text("home.arpa").unwrap(),
+            dns_proto::Class::IN,
+            dns_proto::Ttl::new(ttl).unwrap(),
+            dns_proto::RData::Soa(dns_proto::Soa {
+                serial,
+                refresh,
+                ..home(serial).soa().clone()
+            }),
+        )
+    }
+
+    /// The A record of `owner` in `home.arpa` with a lifetime of 60.
+    fn a_record(owner: &str, last: u8) -> dns_proto::Record<'static> {
+        dns_proto::Record::new(
+            dns_proto::Name::from_text(&format!("{owner}.home.arpa")).unwrap(),
+            dns_proto::Class::IN,
+            dns_proto::Ttl::new(60).unwrap(),
+            dns_proto::RData::A(std::net::Ipv4Addr::new(192, 0, 2, last)),
+        )
+    }
+
+    /// The change `change` of `before`, as a writer of the journal holds it: the zone after is its
+    /// replay. The serial after is that of the SOA it adds, or the serial of `before`.
+    fn applied(before: &crate::Zone, change: crate::Change) -> crate::Applied {
+        let after = change
+            .added
+            .iter()
+            .find_map(|record| match &record.rdata {
+                dns_proto::RData::Soa(soa) => Some(soa.serial),
+                _ => None,
+            })
+            .unwrap_or(before.soa().serial);
+        let transaction = crate::journal::Transaction::change(
+            1,
+            (before.soa().serial, after),
+            0,
+            [0; 16],
+            &change,
+        )
+        .unwrap();
+        crate::Applied {
+            zone: before.replay(&transaction).unwrap(),
+            change,
+        }
+    }
+
+    /// The zone that the frame of `moved` gives where the start replays it onto `before`.
+    fn replayed(before: &crate::Zone, moved: &crate::Applied) -> crate::Zone {
+        let transaction = crate::journal::Transaction::change(
+            9,
+            (before.soa().serial, moved.zone.soa().serial),
+            1_791_374_400,
+            [7; 16],
+            &moved.change,
+        )
+        .unwrap();
+        before.replay(&transaction).unwrap()
+    }
+
+    /// An update of `home.arpa` at 10 adds `nas` and moves the serial to 11. Moved to 15, it
+    /// serves 15 with `nas`, as the file at 15 with `nas` does, and the frame of its change
+    /// replays to the same zone. The change removes the SOA at 10 and adds it at 15. The control:
+    /// a move to its own serial, 11, gives the change as it was.
+    #[test]
+    fn a_change_takes_the_serial_of_its_move_and_replays() {
+        let before = home(10);
+        let change = crate::Change {
+            removed: vec![soa_record(10, 900, 3600)],
+            added: vec![soa_record(11, 900, 3600), a_record("nas", 5)],
+            ..crate::Change::default()
+        };
+        let moved = applied(&before, change.clone())
+            .with_serial(&before, 15)
+            .unwrap();
+        assert_eq!(moved.zone.soa().serial, 15);
+        let file = crate::Zone::read(
+            crate::ZoneId::new("home-arpa").unwrap(),
+            dns_proto::Name::from_text("home.arpa").unwrap(),
+            "$TTL 300\n@ 900 IN SOA ns admin 15 3600 600 604800 300\n@ IN NS ns\n\
+             ns IN A 192.0.2.1\nwww 60 IN A 192.0.2.80\nnas 60 IN A 192.0.2.5\n",
+        )
+        .unwrap();
+        assert_eq!(moved.zone.digest(), file.digest());
+        assert_eq!(moved.change.removed, [soa_record(10, 900, 3600)]);
+        assert_eq!(
+            moved.change.added,
+            [soa_record(15, 900, 3600), a_record("nas", 5)]
+        );
+        assert_eq!(replayed(&before, &moved).digest(), moved.zone.digest());
+        let update = applied(&before, change.clone());
+        let digest = update.zone.digest();
+        let unmoved = update.with_serial(&before, 11).unwrap();
+        assert_eq!(unmoved.change, change);
+        assert_eq!(unmoved.zone.digest(), digest);
+    }
+
+    /// An update that sends its own SOA, with a refresh of 7200 and a lifetime of 1200 at serial 12,
+    /// keeps both under a move to 20. The control: the zone before holds a refresh of 3600 and a
+    /// lifetime of 900, so a move that took the fields of the zone before would serve those.
+    #[test]
+    fn a_sent_soa_keeps_its_fields_under_a_moved_serial() {
+        let before = home(10);
+        let update = applied(
+            &before,
+            crate::Change {
+                removed: vec![soa_record(10, 900, 3600)],
+                added: vec![soa_record(12, 1200, 7200)],
+                ..crate::Change::default()
+            },
+        );
+        let moved = update.with_serial(&before, 20).unwrap();
+        assert_eq!(moved.change.added, [soa_record(20, 1200, 7200)]);
+        assert_eq!(moved.zone.soa().refresh, 7200);
+        assert_eq!(before.soa().refresh, 3600);
+        assert_eq!(replayed(&before, &moved).digest(), moved.zone.digest());
+    }
+
+    /// A change that holds no SOA gains the SOA of the zone before in its removals and the moved
+    /// SOA in its adds, and serves the file at the moved serial. The control: a change that holds
+    /// the SOA keeps one removal of it (`a_change_takes_the_serial_of_its_move_and_replays`).
+    #[test]
+    fn a_change_with_no_soa_gains_one_when_its_serial_moves() {
+        let before = home(10);
+        let unchanged = crate::Applied {
+            zone: before.clone(),
+            change: crate::Change::default(),
+        };
+        let moved = unchanged.with_serial(&before, 11).unwrap();
+        assert_eq!(moved.change.removed, [soa_record(10, 900, 3600)]);
+        assert_eq!(moved.change.added, [soa_record(11, 900, 3600)]);
+        assert_eq!(moved.zone.digest(), home(11).digest());
+        assert_eq!(replayed(&before, &moved).digest(), moved.zone.digest());
+    }
+
+    /// A serial that is not ahead of the zone before cannot replay: 9, and 10 + 2^31, are
+    /// `Unreplayable` at the SOA of the apex. The control: 10 + 2^31 - 1 is ahead, and is taken.
+    #[test]
+    fn a_move_that_is_not_ahead_of_the_zone_before_is_unreplayable() {
+        let before = home(10);
+        let update = || {
+            applied(
+                &before,
+                crate::Change {
+                    removed: vec![soa_record(10, 900, 3600)],
+                    added: vec![soa_record(11, 900, 3600)],
+                    ..crate::Change::default()
+                },
+            )
+        };
+        for serial in [9, 10 + HALF] {
+            match update().with_serial(&before, serial) {
+                Err(crate::UpdateError::Unreplayable { name, rtype }) => {
+                    assert_eq!(name, dns_proto::Name::from_text("home.arpa").unwrap());
+                    assert_eq!(rtype, dns_proto::RecordType::SOA);
+                }
+                other => panic!("{serial}: {other:?}"),
+            }
+        }
+        let last = update().with_serial(&before, 10 + HALF - 1).unwrap();
+        assert_eq!(last.zone.soa().serial, 10 + HALF - 1);
+    }
+
+    /// A change that turns `www` off keeps it in its records turned off through a move. The
+    /// control: the same change unmoved turns it off too, at its own serial.
+    #[test]
+    fn a_record_turned_off_stays_off_through_a_move() {
+        let before = home(10);
+        let update = applied(
+            &before,
+            crate::Change {
+                removed: vec![soa_record(10, 900, 3600), a_record("www", 80)],
+                added: vec![soa_record(11, 900, 3600)],
+                off_added: vec![a_record("www", 80)],
+                ..crate::Change::default()
+            },
+        );
+        assert_eq!(update.zone.turned_off(), [a_record("www", 80)]);
+        let moved = update.with_serial(&before, 13).unwrap();
+        assert_eq!(moved.change.off_added, [a_record("www", 80)]);
+        assert_eq!(moved.zone.turned_off(), [a_record("www", 80)]);
+        assert_eq!(moved.zone.soa().serial, 13);
+        assert_eq!(replayed(&before, &moved).digest(), moved.zone.digest());
+    }
+
+    /// Over a seeded sample of targets, near the zone before and near one step from it, for an
+    /// add, a delete and a sent SOA: a target ahead of the zone before is served by the moved zone,
+    /// and the frame of the moved change replays to it; any other target is refused. Each side
+    /// turns up.
+    #[test]
+    fn every_move_of_a_change_replays_to_the_moved_zone() {
+        let before = home(4_294_967_290);
+        let c = before.soa().serial;
+        let soa = |serial| soa_record(serial, 900, 3600);
+        let changes = [
+            crate::Change {
+                removed: vec![soa(c)],
+                added: vec![soa(c.wrapping_add(1)), a_record("nas", 5)],
+                ..crate::Change::default()
+            },
+            crate::Change {
+                removed: vec![soa(c), a_record("www", 80)],
+                added: vec![soa(c.wrapping_add(1))],
+                ..crate::Change::default()
+            },
+            crate::Change {
+                removed: vec![soa(c)],
+                added: vec![soa_record(c.wrapping_add(3), 1200, 7200)],
+                ..crate::Change::default()
+            },
+        ];
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut draw = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut counts = [0usize; 2];
+        for _ in 0..600 {
+            let near = (draw() % 4) as u32;
+            let target = match draw() % 4 {
+                0 => (draw() >> 32) as u32,
+                1 => c.wrapping_add(near),
+                2 => c.wrapping_add(HALF - 2).wrapping_add(near),
+                _ => c.wrapping_sub(near),
+            };
+            for change in &changes {
+                match applied(&before, change.clone()).with_serial(&before, target) {
+                    Ok(moved) => {
+                        assert!(is_ahead(target, c), "{target}");
+                        assert_eq!(moved.zone.soa().serial, target);
+                        assert_eq!(replayed(&before, &moved).digest(), moved.zone.digest());
+                        counts[0] += 1;
+                    }
+                    Err(_) => {
+                        assert!(!is_ahead(target, c), "{target}");
+                        counts[1] += 1;
+                    }
+                }
+            }
+        }
+        assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
     }
 }
