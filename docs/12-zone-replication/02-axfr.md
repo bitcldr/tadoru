@@ -616,11 +616,12 @@ connection keep their place.
    line, so a transfer cannot be cancelled once the write of its closing SOA began, and is
    cancelled whole where that write did not begin. The take and every cancel are each one compare
    and swap away from the live state, so whichever comes first decides. A take that wins writes
-   the message whole, and the cancel that loses lets it. A cancel that wins, at the deadline, makes
-   the writer skip the message, and the task queues the terminator. A writer that meets the last
-   message past the deadline cancels the line itself, by the same compare and swap. The cancel
-   keeps its reason in the line, so the first reason is the one logged (reviews AS-002 and
-   R-AS2-001).
+   the message whole, and the cancel that loses lets it. A cancel that wins, at the deadline or a
+   drain, makes the writer skip the message, and the task queues the terminator. A drain cancels
+   the line of each transfer of its connection at once, by that compare and swap. A writer that
+   meets the last message past the deadline, or with a gate that drains before the drain ran,
+   cancels the line itself, the same way. The cancel keeps its reason in the line, so the first
+   reason is the one logged (reviews AS-002 and R-AS2-001).
 4. The writer writes each item under the write timeout of 10 seconds, as today. A peer that stops
    reading misses it, and the connection closes.
 5. Other queries on the connection are answered between the messages of a transfer. Their answers
@@ -630,7 +631,7 @@ connection keep their place.
 
 - The last message has left the writer: the transfer ends as sent, and gives its places back. The
   last item carries a one-shot that the writer tells after the write. Until the writer takes that
-  item, it can wait behind other answers, and the deadline still cuts the transfer. Once the writer
+  item, it can wait behind other answers, and the deadline and a drain still cut the transfer. Once the writer
   took it, the write ends it, under `WRITE_TIMEOUT`: sent, or cut where the write fails. So a
   transfer that counts as sent reached the peer whole.
 - The deadline passes, or `Stop::Oversized` or `Stop::Octets` stops it: the task fires its token, so the writer drops the
@@ -653,6 +654,27 @@ admission at the top of `handle_stream`. It takes no second admission. So it nev
 `latest` deadline of the gate, and the bound of a drain stays as that file states it. A gate that is
 draining before the decision answers `Response::Close`, as it does for any query. A drain that
 starts during the transfer ends it at the next message, as above.
+
+The connection holds a drain notice beside its gate, a `tokio::sync::watch` value that keeps
+`true` once set, with no receiver needed (`send_replace`, review AS-003). The drain path sets it,
+whatever closed the gate. A transfer reads the gate and the notice before each message, and waits
+on the notice beside each wait for a place or a slot, and beside the wait for its last message. So
+a transfer whose queue is full ends at once, rather than when a place frees, and a last message
+that waits behind other answers is cut at a drain as at the deadline (review AS-002). The drain
+also cancels the line of each transfer of the connection at once, by the compare and swap that
+the take of a last message makes, so a writer that has not taken a last message yet never sends
+it after the drain.
+
+The reason of each cut comes from where the end began. The transfer names its own: `time-limit`,
+`oversized`, `octets`, and `drain` where it saw the gate or the notice. An end that the transfer
+does not see takes the reason of the connection, the first word of these:
+
+| Where the end began                                                           | Reason                 |
+| ----------------------------------------------------------------------------- | ---------------------- |
+| The write timeout of the writer                                               | `peer-stopped-reading` |
+| A write that fails, a read that fails, an end of file inside a message        | `peer-closed`          |
+| A closed gate: a claim no longer trusted, a client over its rate limit, the check before a read, the drain path | `drain` |
+| No word: a retired listener, the end of the process                           | `peer-closed`          |
 
 **The idle timer and the end of file.** The reader loop becomes a small state machine:
 
@@ -865,7 +887,11 @@ axfr @server example.com` prints it, with the Extended DNS Error where dig sent 
 | debug | `refused a zone transfer at a limit`        | zone, client, limit                                        |
 
 The reason of a cut is one of `peer-closed`, `peer-stopped-reading`, `time-limit`, `drain`,
-`oversized` and `octets`. A refusal is a debug line, because a stranger can send one per packet. Its counter
+`oversized` and `octets`. `peer-closed` also covers a connection that this server closed with no
+word, at a retired listener or at the end of the process. The table of "The gate" says which end
+gives which reason. The `records` of a cut, the octets of the hour and `dns_transfer_bytes_total`
+count each message as the stream gives it, so a cut counts up to 10 messages that it skipped:
+the queued 8, the one that waits for a place, and the one packed ahead. A refusal is a debug line, because a stranger can send one per packet. Its counter
 carries the volume. The warnings of the check of a revision are the five of "The warnings of a
 revision".
 
@@ -1307,18 +1333,26 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         cancels an ordinary query in flight, and a failed write cancels a transfer and a query.
         A half-close in front of a task that never ends closes by its hard bound, and so does one
         whose writer holds answers for a slow client.
-- [ ] `server`: the end of a transfer.
-      - The check of the gate before each message, a watcher that checks the trust in the relay
-        each second while a transfer streams, whatever the reader waits on, the wake of a blocked
-        transfer at a drain, and the reason of each cut (review AS-001 to AS-003).
+- [x] `server`: the end of a transfer. Split in two on 2026-10-31, after the plan pass of Codex
+      (AS-001 to AS-003).
+      - The check of the gate and of a drain notice before each message, the wake of a blocked
+        transfer at a drain, the last message cut at the deadline or a drain until the writer
+        takes it, and the reason of each cut.
       - Tests: under a paused clock, a transfer with a full queue at its deadline ends with one
         SERVFAIL. A last message that waits behind other answers is cut at the deadline and at a
-        drain, and never counts as sent. A peer that stops reading is closed after 10 seconds with
-        its places back.
+        drain, and never counts as sent, whether the writer or the task meets it first. The end
+        and the take of a last message are one step, in either order. A cut keeps the reason of
+        its first cancel, and keeps its own reason when its connection ends during its
+        terminator. A peer that stops
+        reading is closed after 10 seconds with its places back. A drain set before a wait is
+        seen. DNS over TLS gets REFUSED.
+- [ ] `server`: the watch of the trust in the relay while a transfer streams.
+      - A watcher of the connection checks the trust each second while a transfer streams,
+        whatever the reader waits on (review AS-001).
       - Test: a revision that withdraws the trust in the relay ends the transfer within
-        `WRITE_TIMEOUT`, and its places come back, while the reader waits for a slot, holds part
-        of a body, or reads the end of the file. A drain set before a wait is seen. DNS over TLS
-        gets REFUSED.
+        `WRITE_TIMEOUT`, and its places come back, while the reader waits for a length, waits for
+        a slot, holds part of a body, or read the end of the file before the transfer counted
+        itself. Each beside a control that finishes.
 - [ ] `tadoru`: `Settings::zone_transfer` from the checked configuration, which opens transfers.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
         `manual/query-log.md` and `manual/rfcs.md`.
