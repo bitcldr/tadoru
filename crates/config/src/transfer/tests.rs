@@ -224,7 +224,7 @@ mod warnings {
     use dns_proto::{IpNet, Name};
     use zone::{Overrides, TransferRule, TransferRules, Zone, ZoneId, Zones};
 
-    use super::super::{Coverage, Family, TransferWarning, warnings};
+    use super::super::{Coverage, Family, Listed, TransferWarning, Work, warnings_with};
     use crate::zone_defaults::ZoneDefaults;
 
     pub(super) fn nets(list: &[&str]) -> Vec<IpNet> {
@@ -291,7 +291,7 @@ mod warnings {
     }
 
     pub(super) fn warned(defaults: &ZoneDefaults, zones: &Zones) -> Vec<TransferWarning> {
-        warnings(defaults, zones)
+        warnings_with(defaults, zones, &mut Work::default())
             .into_iter()
             .map(|(_, warning)| warning)
             .collect()
@@ -299,6 +299,13 @@ mod warnings {
 
     fn id(text: &str) -> ZoneId {
         ZoneId::new(text).unwrap()
+    }
+
+    fn listed(list: &[&str]) -> Listed<IpNet> {
+        Listed {
+            shown: nets(list),
+            more: 0,
+        }
     }
 
     const EVERY: &[&str] = &["0.0.0.0/0", "::/0"];
@@ -353,6 +360,54 @@ mod warnings {
         );
     }
 
+    /// A network of a rule that the `query_from` of the zone does not hold whole warns, in each
+    /// family. Two ranges that meet hold a network that neither holds alone. A zone with no list of
+    /// its own is held to the list of `[zones]`.
+    #[test]
+    fn a_rule_past_query_from_warns() {
+        let of = |rule: &[&str], list: &[&str]| {
+            warned(
+                &defaults(EVERY, &[rule]),
+                &set(vec![zone("home", "home.example", "", Some(list), None)]),
+            )
+        };
+        let past = |list: &[&str]| TransferWarning::PastQueryFrom {
+            id: id("home"),
+            networks: listed(list),
+        };
+        assert_eq!(
+            of(&["10.0.0.0/8"], &["10.0.0.0/16"]),
+            [past(&["10.0.0.0/8"])]
+        );
+        assert_eq!(of(&["10.0.0.0/8"], &["10.0.0.0/8"]), []);
+        assert_eq!(of(&["10.0.0.0/8"], &["10.0.0.0/9", "10.128.0.0/9"]), []);
+        assert_eq!(
+            of(&["10.0.0.0/8"], &["10.0.0.0/9", "10.129.0.0/16"]),
+            [past(&["10.0.0.0/8"])]
+        );
+        assert_eq!(
+            of(&["2001:db8::/32"], &["2001:db8::/33"]),
+            [past(&["2001:db8::/32"])]
+        );
+        assert_eq!(
+            of(&["2001:db8::/32"], &["2001:db8::/33", "2001:db8:8000::/33"]),
+            []
+        );
+        // An address of one family is never held by a range of the other.
+        assert_eq!(of(&["192.0.2.53"], &["::/0"]), [past(&["192.0.2.53"])]);
+
+        // The list of `[zones]` decides for a zone that names none.
+        let inherited = warned(
+            &defaults(&["10.0.0.0/16"], &[&["10.0.0.0/8"]]),
+            &set(vec![zone("home", "home.example", "", None, None)]),
+        );
+        assert_eq!(inherited, [past(&["10.0.0.0/8"])]);
+        assert_eq!(
+            past(&["10.0.0.0/8"]).to_string(),
+            "zone home transfers to 10.0.0.0/8, and query_from refuses part of it"
+        );
+    }
+
     /// A zone that no rule reaches warns nothing: one closed by `allow = []` under open rules of
     /// `[zones]`, a zone turned off, and the zones that this build serves itself (review AC-009).
     /// The control is the same zone open.
@@ -390,6 +445,31 @@ mod warnings {
             "the set holds zones of its own"
         );
         assert_eq!(warned(&open, &built_in), []);
+    }
+
+    /// A long list names eight and counts the rest.
+    #[test]
+    fn a_long_list_names_eight_and_counts_the_rest() {
+        let ten: Vec<String> = (0..10).map(|at| format!("10.{at}.0.0/16")).collect();
+        let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+        let warnings = warned(
+            &defaults(EVERY, &[&ten]),
+            &set(vec![zone(
+                "home",
+                "home.example",
+                "",
+                Some(&["192.0.2.0/24"]),
+                None,
+            )]),
+        );
+        assert_eq!(
+            warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            [
+                "zone home transfers to 10.0.0.0/16, 10.1.0.0/16, 10.2.0.0/16, 10.3.0.0/16, \
+              10.4.0.0/16, 10.5.0.0/16, 10.6.0.0/16, 10.7.0.0/16 and 2 more, and query_from \
+              refuses part of each"
+            ]
+        );
     }
 
     /// A seeded generator, so a failure names a case that runs again.
@@ -474,12 +554,13 @@ mod warnings {
     #[test]
     fn a_warning_names_the_file_of_its_rules() {
         let open: &[&[&str]] = &[&["0.0.0.0/0"]];
-        let paths: Vec<PathBuf> = warnings(
+        let paths: Vec<PathBuf> = warnings_with(
             &defaults(EVERY, open),
             &set(vec![
                 zone("home", "home.example", "", None, None),
                 zone("own", "own.example", "", None, Some(open)),
             ]),
+            &mut Work::default(),
         )
         .into_iter()
         .map(|(path, _)| path)

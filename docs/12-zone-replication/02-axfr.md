@@ -264,6 +264,7 @@ way, as `config` reads a revision.
 | -------------------------------------------------------------------- | --------------------------------------------------------------- |
 | The networks of the rules of a zone, together, hold a whole family | zone `<id>` can be transferred by every address of IPv4 (or IPv6) |
 | Else, a network of IPv4 shorter than `/8`, or of IPv6 shorter than `/16` | zone `<id>` can be transferred by `<range>`, a network wider than a /8 of IPv4 (a /16 of IPv6) |
+| Networks of the rules that the `query_from` of the zone does not cover whole | zone `<id>` transfers to `<ranges>`, and query_from refuses part of it (part of each) |
 | A zone with an ANAME that a rule reaches                             | zone `<id>` holds an ANAME, and no transfer carries it          |
 | A record of a zone that a rule reaches, which fits no message on its own | zone `<id>` holds a `<type>` record at `<owner>` too large for a transfer |
 
@@ -271,7 +272,7 @@ The rules are OR'd, so the reach of a zone is the union of the networks of all i
 first two rows warn once per family. `05-tsig.md` decides what a rule with a key reaches, and tests
 the family warning with keyed rules.
 
-The warning of `query_from` is the next task.
+A list names 8 ranges at most and counts the rest, as "10.0.0.0/16, ... and 2 more".
 
 "Covers whole" is a set question over prefixes: the union of the networks of `query_from` holds
 every address of the network of the rule. It is the question of
@@ -1109,7 +1110,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         `IpNet::union_covers` by a property test (review AC-001).
       - Tests: each warning with its control, in both families. A union of `0.0.0.0/1` and
         `128.0.0.0/1` warns. A zone of the server's own warns nothing.
-- [ ] `config`: the warning of a rule past the `query_from` of its zone.
+- [x] `config`: the warning of a rule past the `query_from` of its zone.
       - Each `query_from` of the set becomes intervals once.
       - Tests: each warning with its control, in both families. `10.0.0.0/8` against a
         `query_from` of `10.0.0.0/16` warns, and a list names 8 ranges and counts the rest.
