@@ -343,6 +343,9 @@ seconds.
 | `dns_malformed_packets_total`    | counter   | `transport`           | Packets that do not read. A query gets no answer, and an update gets the header alone |
 | `dns_truncated_responses_total`  | counter   |                       | Answers too large for UDP, sent with the TC bit                 |
 | `dns_refused_total`              | counter   | `reason`              | Queries the server refuses to serve: `recursion` for a client outside `allow_recursion`, `zone` for a client outside `query_from`, `rebinding` for an answer that points at a private address, and `transfer` for a zone transfer refused, or answered NOTAUTH |
+| `dns_transfers_total`            | counter   | `kind`, `outcome`     | Zone transfers, by `axfr` or `ixfr`, and by `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a stopped zone |
+| `dns_transfers_in_flight`        | gauge     |                       | Zone transfers that stream now |
+| `dns_transfer_bytes_total`       | counter   |                       | The octets of every message of every zone transfer |
 | `dns_rate_limited_total`         | counter   | `limit`, `scope`      | Queries a rate limit dropped. Over UDP they get no answer, so this is the only record |
 | `dns_capacity_refused_total`     | counter   |                       | Queries answered SERVFAIL because the server already ran as many resolutions as it allows |
 | `dns_resolutions_in_flight`      | gauge     |                       | Resolutions that run now                                        |
