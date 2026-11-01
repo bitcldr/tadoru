@@ -716,7 +716,7 @@ hold.
 | A hand edit, `tadoru config edit` or `apply`    | A generation       | The serial that the operator wrote, with a warning where the records change and the serial stays | Judged. A move rewrites the SOA line of the staged `records.zone` |
 | `PATCH /api/zones/{id}`, `POST /api/zones`, an import | A generation | The serial of the text, or `serial.next(0, now)` for a new zone | Judged, and moved in the staged text           |
 | `tadoru zone thaw`, with or without `--serial-bump` | A generation    | Against the serial of the freeze                            | Against the row, in one step from the frozen head ("The thaw") |
-| A rollback (`command/rollback.rs`)               | A generation       | Past the serials of the live zone, the running files and the journal, case A | The row joins the serials that the apex put back serves under any id, and each of the three cases that cannot choose a serial becomes a stop (ADR-304). Case B closes in part: an update of a zone deleted since waits for task 11, and a restore for task 17 |
+| A rollback (`command/rollback.rs`)               | A generation       | Past the serials of the live zone, the running files and the journal, case A | The row joins the serials that the apex put back serves under any id, and each of the three cases that cannot choose a serial becomes a stop (ADR-304). Case B closes, but for a restore, which is task 17 |
 | A checkpoint, quiet or by hand                   | A generation       | None: the file takes the head                               | `Same`, and no row is written                       |
 | The revision of a restore                        | A generation, offline | The serials of the archive                               | Judged against the merged witness, and moved in its text |
 | `tadoru zone journal cut` and `remake`           | The journal, offline | Back to the cut, or to the files                         | Nothing offline. The next start judges, and moves, or stops ("The freeze") |
@@ -2129,10 +2129,13 @@ sees. Its line says so with "(ADR-194)".
         and digest, and whose row lies ahead of it (`MovePast` with the reason `Behind`), keeps its
         row and lands. Before this task no row was ever ahead of its zone, because an update wrote
         no row, so the checkpoint met no such zone.
-- [ ] 11e. `config`: a rollback counts past the update of a zone deleted since (R-W10-001).
+- [x] 11e. `config`: a rollback counts past the update of a zone deleted since (R-W10-001).
       - Test: zone B serves an apex and takes an update, B is deleted, and a rollback puts back zone
         A at that apex. A serves past the serial of B's update, which the row now holds. Case B of
         `08-zone-defaults.md` closes, but for the zones of a restore, which are task 17.
+      - What it built. The test `a_rollback_counts_past_the_update_of_a_zone_deleted_since` holds
+        it, with no update as its control. The doc of `rollback.rs` and the case B text of
+        `08-zone-defaults.md` say that the update counts through its row.
 - [ ] 11f. `config`: the remake of a missing journal moves the head of its zone.
       - After an owed wake, a move that makes a missing journal again (ADR-079) stopped its zone
         with "the journal ... is lost or differs": the head named the journal that a cut left, and

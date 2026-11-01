@@ -29,9 +29,9 @@
 //! the id of the zone that serves it now (W10-001), and the row is one of them. Where the row is
 //! ahead of each, or equal, it speaks for every serial that the apex served: the serial put back
 //! stays, and the serve gate of the generation moves it past the row, once. Where a served serial
-//! is ahead of the row, as the serial of an update before the journal writers count from the row
-//! (task 11), the rollback counts past them all. An update of a zone deleted since served a serial
-//! that nothing here holds until task 11 writes its row: the journal that such a zone kept names
+//! is ahead of the row, such as the SOA of the files of a zone that a stop holds, the rollback
+//! counts past them all. An update writes its serial into the row (task 11), so an update of a
+//! zone deleted since, of any id, counts through the row. The journal that such a zone kept names
 //! its id alone, not which zone of that id wrote it, so it does not count (R-W102-001).
 
 use std::collections::BTreeSet;
