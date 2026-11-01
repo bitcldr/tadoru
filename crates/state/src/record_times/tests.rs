@@ -1,0 +1,362 @@
+use super::*;
+
+fn timed(ttl: u32, off: bool, at: u64) -> Timed {
+    Timed::new(ttl, off, at).unwrap()
+}
+
+fn point(n: u8) -> TimesPoint {
+    TimesPoint {
+        version: [n; 16],
+        revision: u64::from(n),
+        record: [n; 32],
+        files: [n.wrapping_add(1); 32],
+        head: match n % 2 {
+            0 => TimesHead::Files,
+            _ => TimesHead::Journal {
+                id: [n; 16],
+                sequence: u64::from(n) * 7,
+            },
+        },
+    }
+}
+
+fn start(root: &Path) -> TimesStart {
+    RecordTimes::open_at_start(root).unwrap()
+}
+
+/// A store with two zones: `a` with two rows, `b` with one.
+fn written(root: &Path) -> BTreeMap<String, ZoneTimes> {
+    let store = start(root).store;
+    let a = [
+        ([1; 32], timed(300, false, 10)),
+        ([2; 32], timed(0, true, 20)),
+    ];
+    store
+        .write("a", TimesWrite::Whole { rows: &a }, &point(1))
+        .unwrap();
+    let b = [([3; 32], timed(MAX_TTL, false, MAX_TIME))];
+    store
+        .write("b", TimesWrite::Whole { rows: &b }, &point(2))
+        .unwrap();
+    store.read_all().unwrap()
+}
+
+fn raw(root: &Path) -> Connection {
+    Connection::open(root.join(FILE)).unwrap()
+}
+
+/// Run `case` on the store of `root` with the checks of its schema and its keys off.
+fn unchecked(root: &Path, case: &str) {
+    let connection = raw(root);
+    connection
+        .execute_batch("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF;")
+        .unwrap();
+    connection.execute_batch(case).unwrap();
+}
+
+/// The schema refuses each value that the read refuses, so only a damaged page holds one.
+/// Breaks: drop a `CHECK` or `STRICT` from the migration.
+#[test]
+fn the_schema_refuses_each_value_that_the_read_refuses() {
+    let cases = [
+        "UPDATE times SET digest = zeroblob(31) WHERE zone = 'b'",
+        "UPDATE times SET ttl = 2147483648",
+        "UPDATE times SET ttl = -1",
+        "UPDATE times SET off = 2",
+        "UPDATE times SET at = 0",
+        "UPDATE times SET at = 253402300800",
+        "UPDATE times SET at = 'soon'",
+        "UPDATE points SET journal = zeroblob(15) WHERE zone = 'a'",
+        "UPDATE points SET journal = NULL WHERE zone = 'a'",
+        "UPDATE points SET revision = -1",
+        "UPDATE points SET sequence = -1",
+        "UPDATE points SET version = 'v'",
+        "UPDATE points SET record = zeroblob(31)",
+        "UPDATE points SET files = zeroblob(33)",
+        "UPDATE points SET zone = 'A-Zone' WHERE zone = 'b'",
+        "UPDATE points SET zone = '' WHERE zone = 'b'",
+        "INSERT INTO times (zone, digest, ttl, off, at) VALUES ('c', zeroblob(32), 1, 0, 1)",
+    ];
+    for case in cases {
+        let root = tempfile::tempdir().unwrap();
+        written(root.path());
+        let connection = raw(root.path());
+        connection
+            .execute_batch("PRAGMA foreign_keys = ON")
+            .unwrap();
+        assert!(connection.execute_batch(case).is_err(), "{case}");
+    }
+}
+
+/// Rows and points read back as written, by a delta, a whole write, a move of points and a
+/// delete. Breaks: drop the delete of `deleted`, or the cascade of the rows of a zone.
+#[test]
+fn a_write_reads_back_at_the_next_start() {
+    let root = tempfile::tempdir().unwrap();
+    let mut expected = written(root.path());
+    let store = start(root.path()).store;
+    let set = [([4; 32], timed(60, false, 30))];
+    store
+        .write(
+            "a",
+            TimesWrite::Delta {
+                set: &set,
+                deleted: &[[2; 32]],
+            },
+            &point(3),
+        )
+        .unwrap();
+    store.move_points(&["a", "c"], 9, [9; 32]).unwrap();
+    store.delete_zone("b").unwrap();
+    drop(store);
+    let a = expected.get_mut("a").unwrap();
+    a.rows.remove(&[2; 32]);
+    a.rows.insert([4; 32], timed(60, false, 30));
+    a.point = TimesPoint {
+        revision: 9,
+        record: [9; 32],
+        ..point(3)
+    };
+    expected.remove("b");
+    let again = start(root.path());
+    assert_eq!(again.found, TimesFound::Read);
+    assert_eq!(again.zones, expected);
+}
+
+/// A write that a column cannot hold is refused with nothing written.
+#[test]
+fn a_write_out_of_range_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path()).store;
+    let rows = [([1; 32], timed(1, false, 1))];
+    let write = TimesWrite::Whole { rows: &rows };
+    assert!(store.write("Not-A-Zone", write, &point(1)).is_err());
+    let far = TimesPoint {
+        revision: u64::MAX,
+        ..point(1)
+    };
+    assert!(store.write("a", write, &far).is_err());
+    assert!(store.read_all().unwrap().is_empty());
+    assert_eq!(Timed::new(MAX_TTL + 1, false, 1), None);
+    assert_eq!(Timed::new(1, false, 0), None);
+    assert_eq!(Timed::new(1, false, MAX_TIME + 1), None);
+}
+
+/// Each value that the checks refuse makes the whole store damaged, and no row comes from it. The
+/// values go in with the checks of the schema off, as a damaged page holds them. Breaks: drop any
+/// one check of `point_of`, `row_of` or `read_whole`.
+#[test]
+fn a_value_that_fails_a_check_damages_the_whole_store() {
+    let cases = [
+        "UPDATE times SET digest = zeroblob(31) WHERE zone = 'b'",
+        "UPDATE times SET ttl = 2147483648",
+        "UPDATE times SET off = 2",
+        "UPDATE times SET at = 0",
+        "UPDATE times SET at = 253402300800",
+        "UPDATE points SET journal = zeroblob(15) WHERE zone = 'a'",
+        "UPDATE points SET journal = NULL WHERE zone = 'a'",
+        "UPDATE points SET revision = -1",
+        "PRAGMA foreign_keys = OFF; UPDATE points SET zone = 'A-Zone' WHERE zone = 'b'",
+        "PRAGMA foreign_keys = OFF; DELETE FROM points WHERE zone = 'a'",
+        "INSERT INTO schema_version (version) VALUES (2)",
+        "DROP TABLE schema_version",
+        "PRAGMA application_id = 7",
+    ];
+    for (n, case) in cases.iter().enumerate() {
+        let root = tempfile::tempdir().unwrap();
+        written(root.path());
+        unchecked(root.path(), case);
+        let refused = RecordTimes::open_at_start(root.path()).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("the store of the times of records is damaged"),
+            "case {n}: {case}: {refused}"
+        );
+    }
+}
+
+/// A file that is no database, and a store whose pages fail the quick check, give no row.
+#[test]
+fn a_file_that_does_not_read_is_damage() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join(FILE),
+        b"no database at all, not even close",
+    )
+    .unwrap();
+    let refused = RecordTimes::open_at_start(root.path()).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("the store of the times of records is damaged")
+    );
+
+    let root = tempfile::tempdir().unwrap();
+    let rows: Vec<([u8; 32], Timed)> = (0..2000u32)
+        .map(|n| {
+            (
+                blake3::hash(&n.to_le_bytes()).into(),
+                timed(n, false, 1 + u64::from(n)),
+            )
+        })
+        .collect();
+    start(root.path())
+        .store
+        .write("a", TimesWrite::Whole { rows: &rows }, &point(1))
+        .unwrap();
+    let path = root.path().join(FILE);
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.len() > 4096 * 4);
+    bytes[4096 * 2..4096 * 3].fill(0x5a);
+    std::fs::write(&path, bytes).unwrap();
+    let refused = RecordTimes::open_at_start(root.path()).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("the store of the times of records is damaged")
+    );
+}
+
+/// A store that does not read for a cause outside the file, here its permissions, is a failure of
+/// the read and not damage, and it keeps its bytes. Breaks: read every error of the open as damage.
+#[test]
+fn a_store_that_cannot_be_opened_stays_in_place() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    written(root.path());
+    let path = root.path().join(FILE);
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = RecordTimes::open_at_start(root.path());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let refused = refused.unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("reading the store of the times of records")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(start(root.path()).found, TimesFound::Read);
+}
+
+/// A run of writes in a seeded order gives the rows of the final set, read back by a start.
+/// Breaks: let a whole write keep a row of the zone, or a delta set a row of another zone.
+#[test]
+fn a_run_of_writes_gives_the_rows_of_the_final_set() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path()).store;
+    let mut model: BTreeMap<String, ZoneTimes> = BTreeMap::new();
+    for _ in 0..400 {
+        let zone = ["a", "b", "c"][usize::try_from(next(3)).unwrap()];
+        let p = point(u8::try_from(next(5)).unwrap());
+        let rows: Vec<([u8; 32], Timed)> = (0..next(4))
+            .map(|_| {
+                let digest = [u8::try_from(next(8)).unwrap(); 32];
+                (
+                    digest,
+                    timed(u32::try_from(next(3)).unwrap(), next(2) == 1, 1 + next(9)),
+                )
+            })
+            .collect();
+        let deleted: Vec<[u8; 32]> = (0..next(3))
+            .map(|_| [u8::try_from(next(8)).unwrap(); 32])
+            .collect();
+        match next(5) {
+            1 => {
+                store.delete_zone(zone).unwrap();
+                model.remove(zone);
+            }
+            2 => {
+                // A zone with no point stays with none.
+                store.move_points(&[zone], 4, [4; 32]).unwrap();
+                if let Some(times) = model.get_mut(zone) {
+                    times.point.revision = 4;
+                    times.point.record = [4; 32];
+                }
+            }
+            whole => {
+                let entry = model.entry(zone.to_owned()).or_insert_with(|| ZoneTimes {
+                    point: p,
+                    rows: HashMap::new(),
+                });
+                let write = match whole {
+                    0 => {
+                        entry.rows.clear();
+                        TimesWrite::Whole { rows: &rows }
+                    }
+                    _ => {
+                        for digest in &deleted {
+                            entry.rows.remove(digest);
+                        }
+                        TimesWrite::Delta {
+                            set: &rows,
+                            deleted: &deleted,
+                        }
+                    }
+                };
+                store.write(zone, write, &p).unwrap();
+                entry.rows.extend(rows.iter().copied());
+                entry.point = p;
+            }
+        }
+    }
+    drop(store);
+    let again = start(root.path());
+    assert_eq!(again.found, TimesFound::Read);
+    assert_eq!(again.zones, model);
+}
+
+/// Bytes of the file changed at seeded places, as a damaged disk leaves them: each start answers,
+/// never panics, and gives only rows that pass the checks of their types.
+#[test]
+fn a_start_over_damaged_bytes_never_panics() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    for _ in 0..40 {
+        let root = tempfile::tempdir().unwrap();
+        written(root.path());
+        let path = root.path().join(FILE);
+        let mut bytes = std::fs::read(&path).unwrap();
+        for _ in 0..8 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let at = usize::try_from(seed % u64::try_from(bytes.len()).unwrap()).unwrap();
+            bytes[at] ^= u8::try_from(seed >> 56).unwrap() | 1;
+        }
+        std::fs::write(&path, bytes).unwrap();
+        let Ok(again) = RecordTimes::open_at_start(root.path()) else {
+            continue;
+        };
+        // A store that reads gives what the checks let through: at most the two zones and three
+        // rows written, each a value of its range. A flip inside a value that keeps every rule can
+        // change it, as in every SQLite store of this server. Any other start gives no row.
+        match again.found {
+            TimesFound::Read => {
+                assert!(again.zones.len() <= 2);
+                assert!(
+                    again
+                        .zones
+                        .values()
+                        .map(|times| times.rows.len())
+                        .sum::<usize>()
+                        <= 3
+                );
+                for (zone, times) in &again.zones {
+                    assert!(valid_zone(zone));
+                    for timed in times.rows.values() {
+                        assert!(Timed::new(timed.ttl(), timed.off(), timed.at()).is_some());
+                    }
+                }
+            }
+            _ => assert!(again.zones.is_empty()),
+        }
+    }
+}

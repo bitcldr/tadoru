@@ -27,13 +27,10 @@ pub(crate) enum Durability {
     /// allocation is a generation directory nothing knows about, a lost lease
     /// is two machines told to use one address.
     Flush,
-    #[allow(
-        dead_code,
-        reason = "the query log is the only user, and it is 11-query-log.md"
-    )]
-    /// Let the operating system decide when. For the query log, where a lost
-    /// row after a power failure costs a line in a log and the volume makes
-    /// flushing on every batch expensive.
+    /// Let the operating system decide when. For the times of records, which are
+    /// derived and which the next start mends or drops (ADR-307), and for the query
+    /// log, where a lost row after a power failure costs a line in a log and the
+    /// volume makes flushing on every batch expensive.
     Relaxed,
 }
 
