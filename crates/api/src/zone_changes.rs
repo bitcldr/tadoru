@@ -1898,6 +1898,71 @@ mod tests {
         serde_json::from_str(&body).unwrap()
     }
 
+    /// Submit `path` with `content` as a change of the configuration, as a person who edits the file.
+    fn written(manager: &config::ConfigManager, id: &str, path: &str, content: &str) {
+        manager
+            .submit(
+                config::Command {
+                    id: config::CommandId::new(id).unwrap(),
+                    origin: tadoru_core::ChangeOrigin::Api {
+                        user: "tester".into(),
+                    },
+                    revision: None,
+                    payload: config::Payload::ReplaceFile {
+                        path: std::path::PathBuf::from(path),
+                        content: content.to_string(),
+                    },
+                },
+                400,
+            )
+            .unwrap();
+    }
+
+    /// `PATCH /api/server` refuses the rules of transfers and their table with 400, whatever the
+    /// value, and the blocks of the file stay byte for byte with their comments (review R-AC-001).
+    /// A key of `[zones]` beside them is the control: it is written, and the blocks stay too.
+    #[tokio::test]
+    async fn a_patch_of_the_server_leaves_the_rules_of_transfers_alone() {
+        let (_dir, router, manager) = four_zones_as(Role::Operator);
+        let rules =
+            "# the secondary in the rack\n[[zones.transfer.allow]]\nfrom = [\"192.0.2.53\"]\n";
+        let text = format!("[zones]\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n\n{rules}");
+        written(&manager, "rules", "server.toml", &text);
+        let file = manager.roots().config.path.join("server.toml");
+        let before = manager.generations().current().unwrap();
+        let server = |body: &str| {
+            send(
+                "PATCH",
+                "/api/server",
+                &[("content-type", "application/json")],
+                body,
+            )
+        };
+        for body in [
+            r#"{"zones.transfer.allow": []}"#,
+            r#"{"zones.transfer.allow": null}"#,
+            r#"{"zones.transfer.allow": [{"from": ["198.51.100.1"]}]}"#,
+            r#"{"zones.transfer": null}"#,
+            r#"{"\"zones\".transfer.allow": []}"#,
+            r#"{"zones.transfer.allow": [], "max_retries": 4}"#,
+        ] {
+            let (status, _, answer) = call(&router, server(body)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+            assert!(
+                answer.contains("which a PATCH does not change yet"),
+                "{answer}"
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "{body}");
+        }
+        assert_eq!(manager.generations().current().unwrap(), before);
+        let (status, _, answer) =
+            call(&router, server(r#"{"zones.query_from": ["0.0.0.0/0"]}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert_ne!(after, text, "the control is written");
+        assert!(after.ends_with(&format!("\n{rules}")), "{after}");
+    }
+
     /// A change of `zone.toml` lands as one revision: a static zone turned off, and a zone with an
     /// update policy whose lifetime moves, which takes the change because its apex stays.
     #[tokio::test]

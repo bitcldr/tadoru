@@ -11,8 +11,8 @@ use serde_json::{Map, Value};
 /// Fills each property of the components of the files from its rule.
 ///
 /// The reads, `Server`, `ZoneDefaults`, `Node`, `Forward`, `NegativeTrustAnchor`, `Blocking`,
-/// `BlockingSource`, `BlockingEntry`, `BlockingRegex`, `Clients`, `ClientsClient` and
-/// `ClientsGroup`, get the limits and `default`. The bodies, `ServerPatch`, `NodePatch`,
+/// `BlockingSource`, `BlockingEntry`, `BlockingRegex`, `Clients`, `ClientsClient`,
+/// `ClientsGroup`, `ZoneTransfer` and `TransferAllow`, get the limits and `default`. The bodies, `ServerPatch`, `NodePatch`,
 /// `BlockingPatch` and `ClientsPatch`, get the limits alone: in a body, a key that is left out
 /// means "leave it alone", not "the default". The entries of a list keep their defaults in a body
 /// too, because a list replaces every block, so a key that an entry leaves out takes its default.
@@ -59,9 +59,10 @@ impl utoipa::Modify for SettingRules {
         );
         let zones = server.get("zones").cloned().unwrap_or_default();
         let zone_rules = config::zone_defaults::RULES;
+        let patch_zone_rules = patch_zone_rules();
         let client = config::raw::Client::RULES;
         let group = config::raw::Group::RULES;
-        let tables: [(&str, &[&[Rule]], Defaults); 16] = [
+        let tables: [(&str, &[&[Rule]], Defaults); 18] = [
             ("Server", &[config::Server::RULES], Defaults::Code(server)),
             ("ZoneDefaults", &[zone_rules], Defaults::Code(zones)),
             ("Forward", &[config::raw::Forward::RULES], Defaults::Rules),
@@ -73,8 +74,18 @@ impl utoipa::Modify for SettingRules {
             ("Node", &[config::Node::RULES], Defaults::Code(node)),
             (
                 "ServerPatch",
-                &[config::Server::RULES, zone_rules],
+                &[config::Server::RULES, &patch_zone_rules],
                 Defaults::None,
+            ),
+            (
+                "ZoneTransfer",
+                &[config::raw::ZoneTransfer::RULES],
+                Defaults::Rules,
+            ),
+            (
+                "TransferAllow",
+                &[config::raw::TransferAllow::RULES],
+                Defaults::Rules,
             ),
             ("NodePatch", &[config::Node::RULES], Defaults::None),
             ("BlockingPatch", &[config::Blocking::RULES], Defaults::None),
@@ -108,6 +119,28 @@ impl utoipa::Modify for SettingRules {
             debug_assert!(filled > 0, "no property of {name} took a rule");
         }
     }
+}
+
+/// Whether the key `setting` of `server.toml`, such as `zones.transfer`, is a table that holds a
+/// list of tables that no `PATCH` writes yet (`config::rules::deferred_arrays_of`). The body of
+/// `PATCH /api/server` leaves such a table out, as it takes no table.
+pub(crate) fn holds_deferred(setting: &str) -> bool {
+    config::rules::deferred_arrays_of(std::path::Path::new(config::server::FILE))
+        .iter()
+        .any(|name| {
+            name.strip_prefix(setting)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
+}
+
+/// The rules of `[zones]` that the body of `PATCH /api/server` holds: each but those of a table
+/// that [`holds_deferred`] names.
+fn patch_zone_rules() -> Vec<Rule> {
+    config::zone_defaults::RULES
+        .iter()
+        .filter(|rule| !holds_deferred(rule.setting))
+        .copied()
+        .collect()
 }
 
 /// Fill the properties of the component `name` from `rules`, and answer how many took a rule.
@@ -569,9 +602,9 @@ mod tests {
     }
 
     /// The components that take rules, with their tables, and whether they are reads.
-    fn components() -> [(&'static str, Vec<Rule>, bool); 15] {
+    fn components() -> [(&'static str, Vec<Rule>, bool); 17] {
         let zones = config::zone_defaults::RULES;
-        let patch = [config::Server::RULES, zones].concat();
+        let patch = [config::Server::RULES, &super::patch_zone_rules()].concat();
         [
             ("Server", config::Server::RULES.to_vec(), true),
             ("ZoneDefaults", zones.to_vec(), true),
@@ -592,6 +625,16 @@ mod tests {
             ("ClientsClient", config::raw::Client::RULES.to_vec(), true),
             ("ClientsGroup", config::raw::Group::RULES.to_vec(), true),
             ("ClientsPatch", config::clients::RULES.to_vec(), false),
+            (
+                "ZoneTransfer",
+                config::raw::ZoneTransfer::RULES.to_vec(),
+                true,
+            ),
+            (
+                "TransferAllow",
+                config::raw::TransferAllow::RULES.to_vec(),
+                true,
+            ),
         ]
     }
 
@@ -718,8 +761,18 @@ mod tests {
                 }
             }
             // A block or allow entry is a read with no default: its name is required, and its note
-            // is free text. So is a client, and the two lists of `clients.toml`.
-            if read && !["BlockingEntry", "Clients", "ClientsClient"].contains(&component) {
+            // is free text. So is a client, and the two lists of `clients.toml`. So are the rules
+            // of a transfer, whose one key is required.
+            if read
+                && ![
+                    "BlockingEntry",
+                    "Clients",
+                    "ClientsClient",
+                    "ZoneTransfer",
+                    "TransferAllow",
+                ]
+                .contains(&component)
+            {
                 let defaults = properties
                     .keys()
                     .filter(|key| node(&document, component, key).get("default").is_some())
@@ -834,6 +887,8 @@ mod tests {
             "ClientsClient" => config::raw::Client::schema(),
             "ClientsGroup" => config::raw::Group::schema(),
             "ClientsPatch" => ClientsPatch::schema(),
+            "ZoneTransfer" => config::raw::ZoneTransfer::schema(),
+            "TransferAllow" => config::raw::TransferAllow::schema(),
             _ => panic!("no type for {component}"),
         };
         serde_json::to_value(schema).unwrap()
@@ -864,6 +919,7 @@ mod tests {
         assert!(held("Blocking").is_empty());
         assert_eq!(held("ClientsClient"), ["name"]);
         assert_eq!(held("ClientsGroup"), ["name", "sources"]);
+        assert_eq!(held("TransferAllow"), ["from"]);
         assert!(held("Clients").is_empty());
     }
 

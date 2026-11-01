@@ -47,6 +47,8 @@ pub const RULES: &[Rule] = &[
         "zones.query_from",
         &[Limit::MostItems(crate::node::MAX_ALLOW_RECURSION)],
     ),
+    // A table: its rules are those of `raw::ZoneTransfer` (`crate::transfer`).
+    Rule::of("zones.transfer", &[]),
 ];
 
 /// The most addresses that a request gives for the name server of a new zone
@@ -68,6 +70,7 @@ pub struct ZoneDefaults {
     expire: u32,
     minimum: u32,
     query_from: Vec<dns_proto::IpNet>,
+    transfer: zone::TransferRules,
 }
 
 impl Default for ZoneDefaults {
@@ -86,6 +89,7 @@ impl Default for ZoneDefaults {
                 .iter()
                 .filter_map(|net| dns_proto::IpNet::parse(net))
                 .collect(),
+            transfer: zone::TransferRules::default(),
         }
     }
 }
@@ -126,6 +130,12 @@ impl ZoneDefaults {
     /// The networks whose clients get answers from a zone.
     pub fn query_from(&self) -> &[dns_proto::IpNet] {
         &self.query_from
+    }
+
+    /// Who can transfer a zone that names no rules of its own. No rule by default, which allows
+    /// nobody.
+    pub fn transfer(&self) -> &zone::TransferRules {
+        &self.transfer
     }
 
     /// Apply the defaults to what the file holds, and check every value. A setting is named as
@@ -196,6 +206,10 @@ impl ZoneDefaults {
             None => defaults.query_from,
             Some(entries) => crate::node::client_ranges(file, "zones.query_from", &entries)?,
         };
+        // No table and a table with no rule mean the same here: no rule.
+        let transfer =
+            crate::transfer::rules_of(file, "zones.transfer.allow", raw.transfer.as_ref())?
+                .unwrap_or_default();
         Ok(Self {
             default_ttl: lifetime(
                 "default_ttl",
@@ -212,6 +226,7 @@ impl ZoneDefaults {
             expire,
             minimum: lifetime("minimum", raw.minimum, defaults.minimum, LIFETIME)?,
             query_from,
+            transfer,
         })
     }
 
@@ -550,6 +565,20 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
             expire: Some(zones.expire),
             minimum: Some(zones.minimum),
             query_from: Some(zones.query_from.iter().map(ToString::to_string).collect()),
+            // None where no rule is written, so the default file names the rules in prose, and
+            // `GET /api/server` answers `null` for them.
+            transfer: (!zones.transfer.rules().is_empty()).then(|| raw::ZoneTransfer {
+                allow: Some(
+                    zones
+                        .transfer
+                        .rules()
+                        .iter()
+                        .map(|rule| raw::TransferAllow {
+                            from: Some(rule.networks().iter().map(ToString::to_string).collect()),
+                        })
+                        .collect(),
+                ),
+            }),
         }
     }
 }
