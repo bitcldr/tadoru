@@ -1,5 +1,7 @@
 # Incremental Zone Transfer (IXFR)
 
+Tracked in [#501](https://github.com/TadoruDNS/tadoru/issues/501).
+
 ## What
 
 This server answers an IXFR query with the changes since the serial of the client. That is an

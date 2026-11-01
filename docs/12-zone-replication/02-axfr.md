@@ -1,5 +1,7 @@
 # Full Zone Transfer (AXFR)
 
+Tracked in [#500](https://github.com/TadoruDNS/tadoru/issues/500).
+
 ## What
 
 This server sends a whole zone to another server that asks for it: a full zone transfer, AXFR
