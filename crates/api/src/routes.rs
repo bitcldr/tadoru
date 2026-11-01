@@ -4379,7 +4379,8 @@ pub struct Query {
 /// What a range query answered, and whether it is the whole answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Queries {
-    /// The rows, newest first.
+    /// The rows, newest first. One answer reads 65 536 rows of the log at most, so it can hold
+    /// fewer rows than `limit`, or none, and still carry `before`.
     pub rows: Vec<Query>,
     /// How many rows were dropped inside the interval asked for.
     ///
@@ -4387,7 +4388,8 @@ pub struct Queries {
     /// and no way to know is worse than one that says how many rows it lost.
     pub dropped_in_range: u64,
     /// Send this as `before` for the next older page. Absent where the walk reached `from`, and
-    /// in the answer of an `after` read, which keeps the `before` it had.
+    /// in the answer of an `after` read, which keeps the `before` it had. Present where the walk
+    /// stopped at the rows that one answer reads, with no row or a few.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "v1.1789137428125.99.130")]
     pub before: Option<String>,
@@ -4397,8 +4399,9 @@ pub struct Queries {
     #[schema(example = "v1.130")]
     pub after: String,
     /// Whether the log held no row past `after` at this read, so a poll with `after` has nothing
-    /// more to read yet. `false` means more rows wait: ask again with `after` at once. On a
-    /// `before` read, it says so of the `after` of the first page of the walk.
+    /// more to read yet. `false` means more rows wait: ask again with `after` at once. An `after`
+    /// read that stopped at the rows that one answer reads answers `false`, though it can hold no
+    /// row. On a `before` read, it says so of the `after` of the first page of the walk.
     pub caught_up: bool,
     /// The most rows that this answer holds, from 1 to 1000: the `limit` asked for, as the
     /// server read it.

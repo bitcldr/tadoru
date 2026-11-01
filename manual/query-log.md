@@ -185,6 +185,12 @@ reads the new filter from the place of the cursor. Send `before` or `after`, not
 After a restore of the query log, start again without a cursor. `unreadable` counts the rows that
 this build cannot read and passed over.
 
+One answer reads 65 536 rows of the log at most, whether they match or not. Where it stops there,
+it holds the rows that it found and a cursor at the place it reached. So an answer can hold fewer
+rows than `limit`, or none, and still carry `before`: send it back to go on. An `after` read that
+stops there answers `caught_up` as `false`, so ask again at once. A filter that few rows match,
+over a long range, takes a few answers.
+
 The answer says how many rows were dropped inside the range, so an incomplete answer says
 so rather than looking complete. A log with gaps and no way to know is worse than one that
 reports what it lost.
