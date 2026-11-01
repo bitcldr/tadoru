@@ -1249,6 +1249,30 @@ from = ["198.51.100.0/28"]
 - These rules cover every zone whose `zone.toml` names no rules of its own
   ([Transfers](#transfers-transferallow)).
 
+A client needs more than a rule. It must also be inside the `query_from` of the zone, and inside
+the `query_from` of each zone of yours below it, at a delegation or not. A transfer holds every
+record of the zone, the records below such a zone included, so a client that one of them refuses is
+refused the whole transfer. A zone that holds an ANAME is never transferred: no transfer carries an
+ANAME.
+
+The server warns of each of these as a revision starts to run, and refuses nothing. Each warning is
+one line at the level `warn`, with `path` set to the file to change, from the config root:
+`server.toml` or `zones/<zone-id>/zone.toml` for the rules, and `zones/<zone-id>/records.zone` for
+a record, also where a file that it includes holds the record.
+
+| What it means                                                       | Warning                                                                                 |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| The rules together hold the whole family                            | `zone home can be transferred by every address of IPv4`                                 |
+| One network holds more than a `/8` of IPv4, or a `/16` of IPv6      | `zone home can be transferred by 10.0.0.0/7, a network wider than a /8 of IPv4`         |
+| A client there is refused, because `query_from` leaves it out       | `zone home transfers to 10.0.0.0/8, and query_from refuses part of it`                  |
+| A zone below names the clients it refuses, and the ranges for each  | `zone home transfers to ranges that zones below it refuse in part, so the transfer ...` |
+| The zone is refused to every client                                 | `zone home holds an ANAME, and no transfer carries it`                                  |
+| No message holds the record, so a transfer ends with SERVFAIL there | `zone home holds a TXT record at big.home.arpa. too large for a transfer`               |
+
+A list names 8 ranges and counts the rest, and the warning of the zones below names 8 zones with 4
+ranges each. A revision logs 64 such warnings at most, and then one line that counts the rest. An
+update of a zone logs none again. The next revision logs what it still finds.
+
 `PATCH /api/server` does not change the rules yet. It refuses `zones.transfer.allow` and
 `zones.transfer` with 400, whatever their value: a list of rules, an empty list or `null`. Change them in the file, with `tadoru config edit`, or with `PUT /api/server`, which takes the
 whole text of `server.toml`. `GET /api/server` answers the rules as `zones.transfer.allow`, and

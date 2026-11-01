@@ -257,8 +257,12 @@ impl Live {
     pub fn publish_after(&self, snapshot: Snapshot, activate: impl FnOnce(&Snapshot)) {
         let revision = snapshot.revision;
         let held = self.hold();
+        // Under the lock, so two writers of one revision cannot both take it for new, and a writer
+        // held behind another decides after that one has published (review AC-005).
+        let new = self.load().revision != revision;
         activate(&snapshot);
-        self.current.store(Arc::new(snapshot));
+        let published = Arc::new(snapshot);
+        self.current.store(Arc::clone(&published));
         drop(held);
         // A send with no receivers is not a failure. Nothing has to be
         // reconciled on a server with no listeners to reconcile, and the
@@ -267,6 +271,13 @@ impl Live {
         // After the lock rather than inside it: whoever wakes up takes the same lock, and waking
         // them while it is held is a wake-up straight into a wait.
         let _ = self.changed.send(revision);
+        // What the transfers of a new revision do not do, once the revision runs: after the
+        // publication, so a line names a revision that serves, and outside the lock, so the walk of
+        // the records holds back no other writer (`12-zone-replication/02-axfr.md`). An update of
+        // the zones alone, `publish_zones`, logs nothing again.
+        if new {
+            crate::transfer::log_warnings(&published);
+        }
     }
 
     /// Make the query path use these zones, then put them in force here, in the snapshot that runs.
@@ -542,5 +553,121 @@ mod tests {
         let live = Live::new(snapshot(1));
         live.publish(snapshot(2));
         assert_eq!(live.revision(), 2);
+    }
+
+    /// A snapshot of `revision` whose one zone the rules of `[zones]` open to every address of
+    /// IPv4, which is one warning about transfers.
+    fn warned(revision: u64) -> Snapshot {
+        let raw: crate::raw::Server =
+            toml::from_str("[[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n").unwrap();
+        let mut snapshot = snapshot(revision);
+        snapshot.server = Server::validate(raw, std::path::Path::new(crate::server::FILE)).unwrap();
+        let zone = zone::Zone::read(
+            zone::ZoneId::new("home").unwrap(),
+            dns_proto::Name::from_text("home.example").unwrap(),
+            "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.example.\n",
+        )
+        .unwrap();
+        snapshot.zones = Arc::new(zone::Zones::new(vec![zone], zone::Served::Upstream).unwrap());
+        snapshot
+    }
+
+    const LINE: &str = "zone home can be transferred by every address of IPv4";
+
+    /// A new revision logs its warnings about transfers once it runs, with the file they are
+    /// about. The same revision again logs nothing, and nor does an update of its zones alone.
+    #[test]
+    fn a_revision_logs_the_warnings_of_its_transfers() {
+        let live = Live::new(snapshot(1));
+        let logged = crate::zones::tests::logged(|| live.publish(warned(2)));
+        assert_eq!(logged.matches(LINE).count(), 1, "{logged}");
+        assert!(
+            logged.contains("path") && logged.contains("server.toml"),
+            "{logged}"
+        );
+        let logged = crate::zones::tests::logged(|| {
+            live.publish(warned(2));
+            live.publish_zones(Arc::clone(&warned(2).zones), |_| {});
+        });
+        assert!(!logged.contains(LINE), "{logged}");
+        // The control: a revision with no rule logs nothing about transfers.
+        let logged = crate::zones::tests::logged(|| live.publish(snapshot(3)));
+        assert!(!logged.contains("transfer"), "{logged}");
+    }
+
+    /// Writers that publish one revision at once log its warnings once, because the one that
+    /// finds the revision new decides it under the publishing lock (review AC-005). They all wait
+    /// behind a holder of the lock first, so each asks while the old revision still runs.
+    #[test]
+    fn two_writers_of_one_revision_log_once() {
+        let (dispatch, read) = crate::zones::tests::capture();
+        let live = Arc::new(Live::new(snapshot(1)));
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let live = live.clone();
+            std::thread::spawn(move || {
+                live.while_current(|_| {
+                    held.send(()).unwrap();
+                    released.recv().unwrap();
+                });
+            })
+        };
+        holding.recv().unwrap();
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                let (live, dispatch) = (live.clone(), dispatch.clone());
+                std::thread::spawn(move || {
+                    tracing::dispatcher::with_default(&dispatch, || live.publish(warned(2)));
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        assert_eq!(live.revision(), 2);
+        assert_eq!(read().matches(LINE).count(), 1, "{}", read());
+    }
+
+    /// A writer held behind another, here one inside `while_current`, logs nothing until it has
+    /// published, and then logs once (review AC-005).
+    #[test]
+    fn a_writer_held_behind_another_logs_after_its_publication() {
+        let (dispatch, read) = crate::zones::tests::capture();
+        let live = Arc::new(Live::new(snapshot(1)));
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let live = live.clone();
+            std::thread::spawn(move || {
+                live.while_current(|_| {
+                    held.send(()).unwrap();
+                    released.recv().unwrap();
+                });
+            })
+        };
+        holding.recv().unwrap();
+        let writer = {
+            let (live, dispatch) = (live.clone(), dispatch.clone());
+            std::thread::spawn(move || {
+                tracing::dispatcher::with_default(&dispatch, || live.publish(warned(2)));
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(live.revision(), 1, "the writer waits for the lock");
+        assert!(
+            !read().contains(LINE),
+            "logged before its publication: {}",
+            read()
+        );
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        writer.join().unwrap();
+        assert_eq!(live.revision(), 2);
+        assert_eq!(read().matches(LINE).count(), 1, "{}", read());
     }
 }
