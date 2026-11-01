@@ -910,3 +910,280 @@ fn an_update_that_makes_a_missing_journal_again_records_held() {
         );
     }
 }
+
+/// The files of `example-test` in the configuration root of `dir`, as a batch that makes the zone
+/// again, and the batch that deletes it.
+fn example_files(dir: &tempfile::TempDir) -> (Payload, Payload) {
+    let file = |name: &str| std::path::PathBuf::from(format!("zones/example-test/{name}"));
+    let text =
+        |name: &str| std::fs::read_to_string(dir.path().join("config").join(file(name))).unwrap();
+    let make = Payload::Batch(vec![
+        Payload::CreateFile {
+            path: file("zone.toml"),
+            content: text("zone.toml"),
+        },
+        Payload::CreateFile {
+            path: file("records.zone"),
+            content: text("records.zone"),
+        },
+    ]);
+    let delete = Payload::Batch(vec![
+        Payload::DeleteFile {
+            path: file("records.zone"),
+        },
+        Payload::DeleteFile {
+            path: file("zone.toml"),
+        },
+    ]);
+    (make, delete)
+}
+
+/// A generation that makes a zone again under an id that the start did not read finds the doubt
+/// of its freeze state from its own reading (D9 of task 12): `example-test`, whose journal a remake
+/// of a damaged one made, is deleted with the server stopped, and its journal is kept. The start
+/// does not read it. A generation of the running server makes it again over that journal, and
+/// the zone stops with `freeze-uncertain`, writes no row, and stays stopped through the next
+/// generation. The control: the same zone over its first journal serves.
+#[test]
+fn a_zone_made_again_over_a_journal_that_a_remake_left_unread_stops() {
+    for remake in [true, false] {
+        let dir = seeded_pair();
+        if remake {
+            remade(&dir);
+        }
+        let (make, delete) = example_files(&dir);
+        offline(&dir, NOW + 60, |manager| {
+            generation(manager, "delete", delete, NOW + 60);
+        });
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        assert_eq!(stop_in(&live, "example-test"), None);
+        let rows = rows_of(&dir);
+        generation(&manager, "again", make, NOW + 110);
+        let stop = stop_in(&live, "example-test").unwrap();
+        match remake {
+            true => {
+                let stop = stop.unwrap();
+                assert!(
+                    stop.starts_with(STOP_FREEZE_UNCERTAIN) && stop.contains("by a remake"),
+                    "{stop}"
+                );
+                assert_eq!(rows_of(&dir), rows, "no row is written for it");
+                add_zone(&manager, "other", 5, NOW + 120);
+                assert!(
+                    stop_in(&live, "example-test")
+                        .flatten()
+                        .is_some_and(|stop| stop.starts_with(STOP_FREEZE_UNCERTAIN))
+                );
+            }
+            false => assert_eq!(stop, None),
+        }
+    }
+}
+
+/// An id that the start read keeps the answer of the start: `example-test` is read with no doubt,
+/// its journal goes while the server runs, and a generation that changes another file reads it
+/// missing. The zone serves on, since only this process wrote its journal since its start, and the
+/// next update makes the journal again as `held`. The control is the start with no witness of
+/// [`an_update_that_makes_a_missing_journal_again_records_held`], whose remake records `unread`.
+#[test]
+fn an_id_that_the_start_read_keeps_the_answer_of_the_start() {
+    let dir = seeded_pair();
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    std::fs::remove_file(example_journal(&dir)).unwrap();
+    add_zone(&manager, "other", 5, NOW + 110);
+    assert_eq!(stop_in(&live, "example-test"), Some(None));
+    manager
+        .submit_update(command("u2", add("b", 2)), NOW + 150)
+        .unwrap();
+    let current = manager
+        .control
+        .journals_of("example-test", &[])
+        .unwrap()
+        .last()
+        .unwrap()
+        .journal;
+    assert_eq!(reading_of(&dir, current), Some(state::FreezeRead::Held));
+}
+
+/// A generation that makes a zone again under an id that the start did not read, over a journal
+/// that the ledger knows and that is gone, stops it with `freeze-uncertain` (D9 of task 12). The
+/// control: the same zone made again with its journal in place serves.
+#[test]
+fn a_zone_made_again_over_a_journal_that_is_gone_stops() {
+    for gone in [true, false] {
+        let dir = seeded_pair();
+        let (make, delete) = example_files(&dir);
+        offline(&dir, NOW + 60, |manager| {
+            generation(manager, "delete", delete, NOW + 60);
+        });
+        if gone {
+            std::fs::remove_file(example_journal(&dir)).unwrap();
+        }
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        generation(&manager, "again", make, NOW + 110);
+        let stop = stop_in(&live, "example-test").unwrap();
+        assert_eq!(
+            stop.as_deref()
+                .is_some_and(|stop| stop.starts_with(STOP_FREEZE_UNCERTAIN)),
+            gone,
+            "{stop:?}"
+        );
+    }
+}
+
+/// The texts of `zone.toml` and `records.zone` of `example-test` in the configuration root of
+/// `dir`.
+fn example_texts(dir: &tempfile::TempDir) -> (String, String) {
+    let text = |name: &str| {
+        std::fs::read_to_string(
+            dir.path()
+                .join("config")
+                .join(format!("zones/example-test/{name}")),
+        )
+        .unwrap()
+    };
+    (text("zone.toml"), text("records.zone"))
+}
+
+/// A batch that writes `zone.toml` of `example-test` as `meta`, and `records.zone` as `records`
+/// where it is given, each made where `make` and else replaced.
+fn example_batch(make: bool, meta: String, records: Option<String>) -> Payload {
+    let file = |name: &str, content: String| {
+        let path = std::path::PathBuf::from(format!("zones/example-test/{name}"));
+        match make {
+            true => Payload::CreateFile { path, content },
+            false => Payload::ReplaceFile { path, content },
+        }
+    };
+    let mut files = vec![file("zone.toml", meta)];
+    files.extend(records.map(|records| file("records.zone", records)));
+    Payload::Batch(files)
+}
+
+/// A zone made again turned off keeps the doubt that its reading found, and stops with it once it
+/// is turned on (R-W12-001): `example-test`, whose journal a remake of a damaged one made, is
+/// deleted with the server stopped and its journal kept, and a generation of the running server
+/// makes it again with `enabled = false`. The gate judges no zone that is off, and the process
+/// keeps the reading with its doubt all the same. The generation that turns it on finds its id
+/// read and in doubt, so the zone stops with `freeze-uncertain`, and gets no row and no wait. The
+/// control: the same zone over its first journal serves once it is on.
+#[test]
+fn a_zone_made_again_turned_off_keeps_its_doubt_once_it_is_on() {
+    for remake in [true, false] {
+        let dir = seeded_pair();
+        if remake {
+            remade(&dir);
+        }
+        let (meta, records) = example_texts(&dir);
+        let (_, delete) = example_files(&dir);
+        offline(&dir, NOW + 60, |manager| {
+            generation(manager, "delete", delete, NOW + 60);
+        });
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        let rows = rows_of(&dir);
+        let off = format!("enabled = false\n{meta}");
+        generation(
+            &manager,
+            "off",
+            example_batch(true, off, Some(records)),
+            NOW + 110,
+        );
+        assert_eq!(
+            manager.freeze_doubt_of(&super::waits::example()).is_some(),
+            remake
+        );
+        generation(&manager, "on", example_batch(false, meta, None), NOW + 120);
+        let stop = stop_in(&live, "example-test").unwrap();
+        match remake {
+            true => {
+                let stop = stop.unwrap();
+                assert!(
+                    stop.starts_with(STOP_FREEZE_UNCERTAIN) && stop.contains("by a remake"),
+                    "{stop}"
+                );
+                assert_eq!(rows_of(&dir), rows, "no row is written for it");
+                assert_eq!(manager.witness_wait_of(&super::waits::example()), None);
+            }
+            false => assert_eq!(stop, None),
+        }
+    }
+}
+
+/// A zone made again over a kept journal that does not read keeps the doubt `unread`, though the
+/// gate judges no zone that its journal stops (R-W12-001): its tail is damaged with the server
+/// stopped, and a generation of the running server makes it again. The control: the same zone
+/// over its whole journal gets no doubt.
+#[test]
+fn a_zone_made_again_over_a_journal_that_does_not_read_keeps_its_doubt() {
+    for damaged in [true, false] {
+        let dir = seeded_pair();
+        let (make, delete) = example_files(&dir);
+        offline(&dir, NOW + 60, |manager| {
+            generation(manager, "delete", delete, NOW + 60);
+        });
+        if damaged {
+            let path = example_journal(&dir);
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes.extend_from_slice(&[0xff; 64]);
+            std::fs::write(&path, &bytes).unwrap();
+        }
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        generation(&manager, "again", make, NOW + 110);
+        let want = damaged.then_some(FreezeDoubt::Unread);
+        assert_eq!(manager.freeze_doubt_of(&super::waits::example()), want);
+        assert_eq!(
+            stop_in(&live, "example-test")
+                .flatten()
+                .is_some_and(|stop| stop.contains(STOP_FREEZE_UNCERTAIN)),
+            damaged
+        );
+    }
+}
+
+/// A process that holds no witness keeps the reading of a zone made again under a fresh id too
+/// (R-W12-001), so an update that makes its missing journal again records `held` where the
+/// reading found no doubt: `example-test` is deleted with the server stopped and made again by a
+/// generation of a process with no witness, a checkpoint binds its files, and its journal then
+/// goes while the server runs. The
+/// control: where a remake left the kept journal unread, the update records `unread`.
+#[test]
+fn a_process_with_no_witness_keeps_the_reading_of_a_fresh_zone() {
+    for remake in [false, true] {
+        let dir = seeded_pair();
+        if remake {
+            remade(&dir);
+        }
+        let (make, delete) = example_files(&dir);
+        offline(&dir, NOW + 60, |manager| {
+            generation(manager, "delete", delete, NOW + 60);
+        });
+        let (manager, live) = started_without_witness(&dir, NOW + 100);
+        generation(&manager, "again", make, NOW + 110);
+        assert_eq!(stop_in(&live, "example-test"), Some(None));
+        // The files of the zone made again hold an unknown part of its journal until a checkpoint
+        // binds them, and a journal of such a zone that goes is lost.
+        checkpointed(&manager);
+        std::fs::remove_file(example_journal(&dir)).unwrap();
+        manager
+            .submit_update(command("u2", add("b", 2)), NOW + 150)
+            .unwrap();
+        let current = manager
+            .control
+            .journals_of("example-test", &[])
+            .unwrap()
+            .last()
+            .unwrap()
+            .journal;
+        drop(manager);
+        let want = match remake {
+            false => state::FreezeRead::Held,
+            true => state::FreezeRead::Unread,
+        };
+        assert_eq!(reading_of(&dir, current), Some(want));
+    }
+}

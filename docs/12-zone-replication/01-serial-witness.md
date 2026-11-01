@@ -958,7 +958,8 @@ remake still run on such a zone with the server stopped, where phase 09 lets the
   synced, so nobody was told that it landed.
 - **A journal that is gone.** A zone whose journal is missing while it serves its files, because
   ADR-079 does not read it as lost, is in doubt where the zone has a chain whose current journal
-  took a place, or the running revision marks or lists it. Phase 09 served such a zone and made its
+  took a place, or the running revision marks or lists it, or the ledger records a journal of the
+  zone in place, as for a zone made again over the journal of its id. Phase 09 served such a zone and made its
   journal again at the next update. A zone that never had a journal is never in doubt, since a
   freeze makes the first journal.
 - **A cut or a remake.** For a journal that reads whole, the start walks the ledger back from it:
@@ -1432,9 +1433,11 @@ never a lost one, and a crash of a `SerialMove` makes none.
 | error | `the serial witness is lost, and every zone with no row stops`   | path, way out                              |
 | warn  | `made the serial witness, and the zones start their history now` | path, zones                                |
 | error | `a write of the serial witness failed, so the change of a zone is refused` | zone, serial, error, read_back      |
+| error | `a zone serves nothing: its freeze state is not certain`         | zone, journal, cause, way_out              |
 
 The reason of a move is `behind`, `same-serial-other-records`, `undefined` or `digest-version`. The
-warning of a spent arc fires where less than an eighth of the arc is left.
+cause of a freeze that is not certain is `unread`, `gone`, `cut`, `remake`, `older-build` or
+`unknown`. The warning of a spent arc fires where less than an eighth of the arc is left.
 
 **The health report.** It names each zone that the witness stops, with its reason and its way out.
 It names a zone with a lost journal the same way. It names a lost history.
@@ -2275,7 +2278,7 @@ sees. Its line says so with "(ADR-194)".
         that commits and then fails reads the mark back. A marked row with room stops its zone
         with a warning. A preview of a restore names a marked row. The control: a thaw to the last
         serial serves after a restart (10f).
-- [ ] 12. `config` and `tadoru`: the start and the freeze (ADR-194, ADR-309). The plan pass of
+- [x] 12. `config` and `tadoru`: the start and the freeze (ADR-194, ADR-309). The plan pass of
       Codex found nothing, and the maintainer took each decision of the plan (D1 to D13, with D4 as
       B: the statement of a freeze state stays in task 15). It split the task into 12a to 12g.
       - The order of the start: the settle of the audit rows, the replay, the adoption of the edits
@@ -2412,11 +2415,35 @@ sees. Its line says so with "(ADR-194)".
         whole: such a cut needs a zone stopped for a change of records, and a freeze refuses a zone
         whose change did not settle, so no writer of this build puts a mark among the frames that
         it drops. The rule holds that case alone.
-- [ ] 12g. `config`: a generation finds the doubt of a zone under an id that the start did not read
+- [x] 12g. `config`: a generation finds the doubt of a zone under an id that the start did not read
       (D9).
       - Tests: a zone made again over a kept journal that a remake left unread stops, and so does
         one over a kept journal that is gone. An id that the start read keeps the answer of the
         start.
+      - What it built. `replay_for_generation` reads the doubt of each zone under an id that the
+        process has not read (`GenerationReplay::fresh`), and `judge_generation` stops such a zone
+        in doubt before it judges it, for a dry run and a save alike. `hold_generation_gate` keeps
+        the doubts and the ids, as the start does, so the stop lasts and the command applier knows
+        the freeze state of the others. It keeps them for every zone under a fresh id, turned off,
+        stopped or held back too, and with no witness held: the review found a zone made again
+        turned off over an unread remake that served as certain once it was turned on, and a
+        process with no witness that made a missing journal again as `unread` (R-W12-001). A zone that nothing places against a journal, whose journal
+        the ledger records in place and that is gone, is in doubt: the reading of the start and of
+        a generation served it at its files as one that never had a journal. The judgment of a
+        generation reads every doubt before it takes the lock of the witness, as its comment asks
+        (12d read the doubts of the process under it). Tests: each of the two zones made again,
+        with the control of a first journal in place, and a generation after a journal that went
+        while the server runs, whose zone serves on and whose next update records `held`. A zone
+        made again turned off over an unread remake, then turned on, stops with no row and no wait,
+        and the control over a first journal serves. A zone made again over a damaged kept journal
+        keeps the doubt `unread`. A process with no witness makes the missing journal of a zone made
+        again as `held`, and as `unread` over an unread remake. Before
+        the call of the binary opens the witness, an update can make a first journal for a zone
+        whose journal went, and a later start then reads that zone as certain. Phase 09 does the
+        same, and no running server holds the witness before tasks 13, 15 and 17. The tests of a
+        kept frozen journal (tasks 9g and 10f) wrote its file with no row of the ledger, which is
+        now a doubt of the freeze state, so the helper records the journal in place as its writer
+        does.
 - [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
       (ADR-194).
       - The manual text that task 10 owes lands with the call of the binary, as D6 of task 10

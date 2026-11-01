@@ -1421,7 +1421,7 @@ fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
 }
 
 /// Write a journal of zone `id` under the state root of `dir` that ends in a freeze at `serial`,
-/// as a zone deleted while frozen leaves it, with no row of the ledger.
+/// as a zone deleted while frozen leaves it, with its row of the ledger in place.
 pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32) {
     let zones = state_root(dir).join(crate::zones::DIR).join(id);
     std::fs::create_dir_all(&zones).unwrap();
@@ -1438,6 +1438,11 @@ pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32
         .write(&mut bytes)
         .unwrap();
     std::fs::write(zones.join(crate::journal::FILE), bytes).unwrap();
+    // The ledger records the journal in place, as the writer of a first journal leaves it: a
+    // journal that the ledger does not hold is a doubt of the freeze state of its zone (ADR-309).
+    let control = ControlStore::open(&state_root(dir)).unwrap();
+    control.record_journal([4; 16], id, 0, [0; 32], 1).unwrap();
+    control.record_in_place([4; 16]).unwrap();
 }
 
 /// Put the row of `apex` at first and last serial `serial` into the witness that `manager` holds.

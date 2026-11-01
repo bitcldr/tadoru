@@ -236,6 +236,16 @@ impl ConfigManager {
     }
 
     /// Whether this process read the freeze state of zone `id`, at its start or in a generation,
+    /// with or without a doubt.
+    pub(in crate::command) fn freeze_state_read(&self, id: &zone::ZoneId) -> bool {
+        self.freeze_doubts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .read
+            .contains(id)
+    }
+
+    /// Whether this process read the freeze state of zone `id`, at its start or in a generation,
     /// and found no doubt: the command applier then makes a missing journal of the zone again as
     /// `held` (ADR-309 point 3).
     pub(in crate::command) fn freeze_state_held(&self, id: &zone::ZoneId) -> bool {
