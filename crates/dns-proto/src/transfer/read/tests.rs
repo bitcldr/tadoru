@@ -655,9 +655,10 @@ fn a_lone_soa_takes_its_form_from_the_serials() {
 }
 
 /// The record after the first SOA decides, and the first row that matches wins: the same SOA in
-/// full is a zone of one SOA; any other SOA of the apex, at the serial of the client or not, is
-/// `Sequence`; an SOA below the apex is `SoaMismatch` before any form; any other record begins
-/// the whole zone, even where the server is at the serial of the client.
+/// full is a zone of one SOA; an SOA of the apex at the serial of the client begins the incremental
+/// form, which waits here for its end; any other SOA of the apex is `Sequence`; an SOA below the
+/// apex is `SoaMismatch` before any form; any other record begins the whole zone, even where the
+/// server is at the serial of the client.
 #[test]
 fn the_record_after_the_first_soa_decides_the_form() {
     let first =
@@ -668,12 +669,11 @@ fn the_record_after_the_first_soa_decides_the_form() {
         records: Vec::new(),
     };
     assert_eq!(read_ixfr(6, false, one_soa), Some(Ok(empty)));
-    for second in [soa_at("example.com.", 6), soa_at("example.com.", 5)] {
-        assert_eq!(
-            read_ixfr(6, false, first(second)),
-            Some(Err(TransferError::Sequence))
-        );
-    }
+    assert_eq!(read_ixfr(6, false, first(soa_at("example.com.", 6))), None);
+    assert_eq!(
+        read_ixfr(6, false, first(soa_at("example.com.", 5))),
+        Some(Err(TransferError::Sequence))
+    );
     let below = first(soa_at("sub.example.com.", 6));
     assert_eq!(
         read_ixfr(6, false, below),
@@ -754,3 +754,5 @@ fn tc_over_udp_is_truncated_and_over_tcp_is_left_alone() {
         Some(Err(TransferError::Truncated))
     );
 }
+
+mod incremental;

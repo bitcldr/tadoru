@@ -157,7 +157,7 @@ fn read_seeds() -> Vec<(&'static str, Vec<u8>)> {
             "ixfr-udp-whole",
             input(2, 6, [0; 3], &packed(RecordType::IXFR, &zone(), 16_000)),
         ),
-        ("ixfr-second-soa", input(1, 6, [0; 3], &second_soa)),
+        ("ixfr-second-soa", input(1, 5, [0; 3], &second_soa)),
         ("empty-second-message", input(0, 0, [0; 3], &empty_second)),
         ("early-end", input(0, 0, [0; 3], &axfr[..axfr.len() - 1])),
         ("cut-frame", cut),

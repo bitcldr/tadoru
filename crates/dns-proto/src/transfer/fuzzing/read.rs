@@ -327,7 +327,7 @@ fn model_at(
                     records: Vec::new(),
                     first_copy: BTreeMap::new(),
                 },
-                Form::Deciding(soa) if record == soa => {
+                Form::Deciding(soa) if same_soa(&record, &soa) => {
                     done = true;
                     Form::Whole {
                         soa,
@@ -349,7 +349,7 @@ fn model_at(
                     records,
                     first_copy,
                 } if is_soa => {
-                    if record != soa {
+                    if !same_soa(&record, &soa) {
                         return Err(TransferError::SoaMismatch);
                     }
                     done = true;
@@ -400,6 +400,14 @@ fn model_at(
     }
     *ended = None;
     Err(TransferError::Unfinished)
+}
+
+/// Whether two SOA records are the same by the rule of the reader, written apart from it: the
+/// owner in any case, and every octet after the owner in full.
+fn same_soa(one: &Record<'_>, other: &Record<'_>) -> bool {
+    let after_owner = |record: &Record<'_>| in_full(record).split_off(record.name.wire().len());
+    one.name.wire().eq_ignore_ascii_case(other.name.wire())
+        && after_owner(one) == after_owner(other)
 }
 
 fn in_full(record: &Record<'_>) -> Vec<u8> {
@@ -490,7 +498,8 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
     let last = answers.last().ok_or("Done with no record")?;
     match done {
         Transferred::Whole { soa, records } => {
-            if in_full(opening) != in_full(soa) || **last != *soa || answers.len() < 2 {
+            let closing = same_soa(last, soa);
+            if in_full(opening) != in_full(soa) || !closing || answers.len() < 2 {
                 return Err("a whole zone that does not open and close with its SOA".to_owned());
             }
             if twice(records)
@@ -520,6 +529,11 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
             if answers.len() != 1 || messages.len() != 1 || !fits {
                 return Err(format!("{done:?} for the client serial {client}"));
             }
+        }
+        // The model reads the incremental form from task 4 of `03-ixfr.md`. Until then an answer in
+        // that form fails the target, so it never passes unchecked.
+        Transferred::Incremental { .. } => {
+            return Err("an incremental answer, which the model does not read yet".to_owned());
         }
     }
     Ok(())

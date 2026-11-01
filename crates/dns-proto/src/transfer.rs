@@ -36,3 +36,22 @@ fn identity(record: &Record<'_>) -> Box<[u8]> {
     }
     key.into_boxed_slice()
 }
+
+/// Whether two SOA records of one answer are one record in full: the same owner in any case, and
+/// the class, the TTL and the data octet for octet, every name of the data in its case. `Record ==`
+/// folds the case of the names of the data too (RFC 4343), so it cannot tell two SOA records apart
+/// that differ in the case of MNAME alone (IX-001 of the plan of `03-ixfr.md`). The owner is held
+/// to the apex already, which compares in any case, so its case decides nothing here (R-IXA-002).
+/// The reader compares every SOA that must be the same by this.
+fn same_in_full(one: &Record<'_>, other: &Record<'_>) -> bool {
+    let data = |record: &Record<'_>| {
+        let mut out = Vec::with_capacity(record.rdata.wire_len());
+        record.rdata.write(&mut out);
+        out
+    };
+    one.class == other.class
+        && one.ttl == other.ttl
+        && one.name == other.name
+        && one.record_type() == other.record_type()
+        && data(one) == data(other)
+}
