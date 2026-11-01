@@ -426,7 +426,9 @@ its own, apart from recursion:
   and IXFR query on TCP counts, a refusal included, so a probe of names costs its budget too.
 - **Octets.** A client address takes at most 1 GiB of transfer messages an hour. A transfer starts
   only where what is left of the hour holds one message of the largest size, 65,535 octets, so an
-  admitted transfer can give its first message (review R-APA-003).
+  admitted transfer that runs alone for its address can give its first message (review R-APA-003).
+  Two transfers of one address admitted at that edge share what is left, and the second can stop
+  at its first message (review R-AP2-001).
 - **Places.** 10 transfers at once on the server, and 2 at once for one address or for one prefix.
 
 A query past a limit gets SERVFAIL. The counters live in `DnsService`, beside `rates`, and not in
@@ -589,7 +591,12 @@ and `handle` asks it for no transfer.
 - the kind: `Axfr` or `IxfrWhole`
 
 `Transfer::messages(&self)` gives each message as whole wire bytes, from `Pack` over
-`Zone::transfer_order`. The iterator borrows the transfer, and the transfer lives in the task of the
+`Zone::transfer_order`. It charges each message to the octets of the hour of the client before it
+gives it, under the lock of the counts, so two transfers of one client share the bound. A message
+that does not fit gives `Stop::Octets` and is not charged, and a record that fits no message gives
+`Stop::Oversized`. A stop is the last item (ADR-306, AP-004). The terminator is not charged, so
+every stream can end. `Transfer::end(self, Ended)` writes the line of the end and the outcome, and a
+transfer dropped with no word ended as `peer-closed`. The iterator borrows the transfer, and the transfer lives in the task of the
 query, so nothing refers to itself. `Transfer::terminator(&self, rcode)` gives the one error message
 that ends a transfer early, with a copy of the question.
 
@@ -613,7 +620,7 @@ connection keep their place.
 **The end of a transfer.** Every end path either queues its terminator or closes the connection:
 
 - The last message is sent: the transfer ends, and gives its places back.
-- The deadline passes, or `Oversized` stops it: the task fires its token, so the writer drops the
+- The deadline passes, or `Stop::Oversized` or `Stop::Octets` stops it: the task fires its token, so the writer drops the
   messages that it still queues. Then the task reserves one slot within `WRITE_TIMEOUT` and queues
   the SERVFAIL terminator. Where no slot frees in that time, it closes the connection. So a client
   never waits on an ID that nothing ends.
@@ -827,8 +834,8 @@ axfr @server example.com` prints it, with the Extended DNS Error where dig sent 
 | debug | `refused a zone transfer`                   | name, client, reason                                       |
 | debug | `refused a zone transfer at a limit`        | zone, client, limit                                        |
 
-The reason of a cut is one of `peer-closed`, `peer-stopped-reading`, `time-limit`, `drain` and
-`oversized`. A refusal is a debug line, because a stranger can send one per packet. Its counter
+The reason of a cut is one of `peer-closed`, `peer-stopped-reading`, `time-limit`, `drain`,
+`oversized` and `octets`. A refusal is a debug line, because a stranger can send one per packet. Its counter
 carries the volume. The warnings of the check of a revision are the five of "The warnings of a
 revision".
 
@@ -1239,13 +1246,14 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         reset a counter. A client at the base of its prefix keeps two counts. A start that a full
         table refused does not count once there is room, a counted client keeps its prefix in a
         full table, and a version taken just before a reload is admitted beside a held one.
-- [ ] `pipeline`: the stream of a transfer.
+- [x] `pipeline`: the stream of a transfer.
       - `Transfer::terminator` and `Transfer::end`. The octets are a bound: each message is
         charged before it is given, and one that does not fit ends the stream (AP-004).
       - The three metrics and the log lines.
       - Tests: every stream reads back through `Reader` to the records of `Zone::transfer_order`.
         A stream larger than what is left of the octets ends with the stop `octets`, and an exact
-        fit is whole. A poll with `IxfrCurrent` at a full server gets its SOA.
+        fit is whole. A poll with an IXFR that is current gets its SOA from a server whose places
+        are full.
       - Required test (review AZ-007): start a transfer, publish an update that moves the serial,
         then drain it. Both SOAs and every record come from the old `Arc<Zone>`, and the next
         transfer sends the new one.
@@ -1383,4 +1391,4 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
 - `08-encrypted-transports/07-proxy-protocol.md` - the gate of a connection and the bound of a
   drain.
 - ADR-007, ADR-035, ADR-068, ADR-070, ADR-071, ADR-092, ADR-095 Decision 12, ADR-190 to ADR-194,
-  and ADR-196.
+  ADR-196, ADR-303 and ADR-306.

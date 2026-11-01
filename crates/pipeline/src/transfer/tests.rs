@@ -1238,3 +1238,329 @@ mod limits {
         assert_eq!(counts.starts_within(client, room), Err(Limit::Starts));
     }
 }
+
+/// The tests of the stream: what it sends, how it ends, and what it counts.
+mod stream {
+    use super::super::{Stop, TransferLimits};
+    use super::*;
+    use crate::{CutReason, Ended};
+
+    /// The text of `example.test` at `serial` with `extra` records of addresses, each at its own
+    /// name, so a stream takes several messages.
+    fn large(serial: u32, extra: usize) -> String {
+        let mut text = EXAMPLE.replace("( 7 ", &format!("( {serial} "));
+        for n in 0..extra {
+            text.push_str(&format!("host{n} IN A 10.{}.{}.1\n", n / 256, n % 256));
+        }
+        text
+    }
+
+    fn of(text: &str, limits: TransferLimits) -> DnsService {
+        service(
+            vec![zone_of("example.test.", text, None, None)],
+            rules(&[&["192.0.2.1"]]),
+        )
+        .with_transfer_limits(limits)
+    }
+
+    async fn transfer_of(service: &DnsService) -> Transfer {
+        transfer(ask(service, &axfr(), context("192.0.2.1", Transport::Tcp)).await)
+    }
+
+    /// A zone drawn from `seed`: up to 300 records of A, AAAA, TXT and MX, at owners in mixed case.
+    fn drawn(seed: u64) -> String {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut text = EXAMPLE.to_owned();
+        for n in 0..(next() % 300) {
+            let owner: String = format!("n{n}x")
+                .chars()
+                .map(|letter| match next() % 2 {
+                    0 => letter.to_ascii_uppercase(),
+                    _ => letter,
+                })
+                .collect();
+            let line = match next() % 4 {
+                0 => format!("{owner} IN A 10.0.{}.{}\n", next() % 256, next() % 256),
+                1 => format!("{owner} IN AAAA 2001:db8::{:x}\n", next() % 65_536),
+                2 => format!(
+                    "{owner} IN TXT \"{}\"\n",
+                    "t".repeat(usize::try_from(next() % 200).unwrap_or(1) + 1)
+                ),
+                _ => format!(
+                    "{owner} IN MX {} mail{}.example.test.\n",
+                    next() % 100,
+                    next() % 9
+                ),
+            };
+            text.push_str(&line);
+        }
+        text
+    }
+
+    /// Every stream of a drawn zone reads back through `Reader` to the records of
+    /// `Zone::transfer_order`, each owner in its own case. The control: the stream of one zone is
+    /// not the set of another.
+    #[tokio::test]
+    async fn every_stream_reads_back_to_its_zone() {
+        for seed in 1..=32 {
+            let service = of(&drawn(seed), super::roomy());
+            reads_whole(&transfer_of(&service).await);
+        }
+        let one = transfer_of(&of(&drawn(1), super::roomy())).await;
+        let other = transfer_of(&of(&drawn(2), super::roomy())).await;
+        let Transferred::Whole { records, .. } = read_back(&one, Mode::Axfr) else {
+            panic!("not a whole zone");
+        };
+        assert_ne!(sorted(&records), sorted(other.zone().transfer_order()));
+        let txt = transfer_of(&example()).await;
+        let Transferred::Whole { records, .. } = read_back(&txt, Mode::Axfr) else {
+            panic!("not a whole zone");
+        };
+        assert!(
+            records
+                .iter()
+                .any(|record| record.name.to_string() == "Www2.example.test.")
+        );
+    }
+
+    /// (AZ-007) A transfer sends the version it started with. An update that moves the serial and
+    /// adds a record lands after its first message, and the rest of the stream, both SOA records
+    /// included, comes from the old version. The next transfer sends the new one.
+    #[tokio::test]
+    async fn a_transfer_sends_the_version_it_started_with() {
+        let service = of(&large(1, 2_000), super::roomy());
+        let started = transfer_of(&service).await;
+        let mut messages = started.messages();
+        let first = messages.next().expect("a message").expect("no stop");
+        let added = format!("{}added IN A 192.0.2.99\n", large(2, 2_000));
+        service.reload_zones(
+            set(vec![zone_of("example.test.", &added, None, None)]),
+            None,
+        );
+        let mut reader = Reader::new(
+            started.id(),
+            started.zone().apex().clone(),
+            Mode::Axfr,
+            Limits {
+                records: 10_000,
+                messages: 1_000,
+                octets: 1 << 26,
+            },
+        );
+        let mut done = None;
+        for message in std::iter::once(Ok(first)).chain(messages) {
+            match reader
+                .read(&message.expect("no stop"))
+                .expect("a stream that reads")
+            {
+                Step::More(next) => reader = next,
+                Step::Done(whole) => {
+                    done = Some(whole);
+                    break;
+                }
+            }
+        }
+        let Some(Transferred::Whole { soa, records }) = done else {
+            panic!("the stream did not end whole");
+        };
+        let serial = |record: &Record<'_>| match &record.rdata {
+            RData::Soa(soa) => soa.serial,
+            _ => 0,
+        };
+        assert_eq!(serial(&soa), 1);
+        assert!(
+            !records
+                .iter()
+                .any(|record| record.name.to_string().starts_with("added"))
+        );
+        let next = transfer_of(&service).await;
+        let Transferred::Whole { soa, records } = read_back(&next, Mode::Axfr) else {
+            panic!("not a whole zone");
+        };
+        assert_eq!(serial(&soa), 2);
+        assert!(
+            records
+                .iter()
+                .any(|record| record.name.to_string().starts_with("added"))
+        );
+    }
+
+    /// The terminator is one SERVFAIL with the ID, QR set, AA and RA clear, the question and an OPT
+    /// record, and a reader that read part of the stream ends with that code.
+    #[tokio::test]
+    async fn the_terminator_ends_a_transfer_with_one_servfail() {
+        let started = transfer_of(&of(&large(1, 2_000), super::roomy())).await;
+        let end = started.terminator(Rcode::SERVFAIL);
+        let message = Message::parse(&end).expect("a message");
+        assert_eq!((message.id, message.rcode()), (0x4242, Rcode::SERVFAIL));
+        assert!(message.flags.kind() == dns_proto::MessageKind::Response);
+        assert!(!message.flags.authoritative() && !message.flags.recursion_available());
+        assert_eq!(message.questions[0].qtype, RecordType::AXFR);
+        assert!(message.edns.is_some() && message.answers.is_empty());
+        let reader = Reader::new(
+            started.id(),
+            started.zone().apex().clone(),
+            Mode::Axfr,
+            Limits {
+                records: 10_000,
+                messages: 1_000,
+                octets: 1 << 26,
+            },
+        );
+        let first = started
+            .messages()
+            .next()
+            .expect("a message")
+            .expect("no stop");
+        let Ok(Step::More(reader)) = reader.read(&first) else {
+            panic!("the first message does not read");
+        };
+        assert!(matches!(
+            reader.read(&end),
+            Err(dns_proto::transfer::TransferError::Rcode(Rcode::SERVFAIL))
+        ));
+    }
+
+    /// (AP-004) The octets of an hour are a bound. A stream of `n` octets with `n - 1` left gives the
+    /// messages that fit and then `Stop::Octets`, and charges no more than `n - 1`. With exactly `n`
+    /// left it gives the whole stream and no stop. The stream passes 65,535 octets, so both start
+    /// (R-APA-003).
+    #[tokio::test]
+    async fn the_octets_of_an_hour_bound_a_stream() {
+        // One zone, cloned, so every stream packs its records in one order.
+        let zone = zone_of("example.test.", &large(1, 6_000), None, None);
+        let with = |limits: TransferLimits| {
+            service(vec![zone.clone()], rules(&[&["192.0.2.1"]])).with_transfer_limits(limits)
+        };
+        let whole: Vec<Vec<u8>> = transfer_of(&with(super::roomy()))
+            .await
+            .messages()
+            .map(|message| message.expect("no stop"))
+            .collect();
+        assert!(whole.len() > 2);
+        let n: usize = whole.iter().map(Vec::len).sum();
+        assert!(n > 65_536, "{n}");
+        for (left, stops) in [(n - 1, true), (n, false)] {
+            let service = with(TransferLimits {
+                octets: u64::try_from(left).expect("a length"),
+                ..super::roomy()
+            });
+            let started = transfer_of(&service).await;
+            let given: Vec<Result<Vec<u8>, Stop>> = started.messages().collect();
+            assert_eq!(
+                matches!(given.last(), Some(Err(Stop::Octets))),
+                stops,
+                "{left}"
+            );
+            let sent: usize = given
+                .iter()
+                .filter_map(|message| message.as_ref().ok())
+                .map(Vec::len)
+                .sum();
+            assert!(sent <= left, "{sent} past {left}");
+            let charged = service
+                .transfers
+                .octets_of("192.0.2.1".parse().expect("an address"));
+            assert_eq!(charged, u64::try_from(sent).expect("a length"));
+        }
+    }
+
+    /// A record that fits no message stops the stream after the messages before it, once.
+    #[tokio::test]
+    async fn a_record_too_large_stops_the_stream() {
+        let strings = format!(
+            "{} \"{}\"",
+            vec![format!("\"{}\"", "x".repeat(255)); 255].join(" "),
+            "x".repeat(254)
+        );
+        let text = format!("{EXAMPLE}big IN TXT {strings}\n");
+        let started = transfer_of(&of(&text, super::roomy())).await;
+        let given: Vec<Result<Vec<u8>, Stop>> = started.messages().collect();
+        assert!(
+            matches!(given.last(), Some(Err(Stop::Oversized(_)))),
+            "{}",
+            given.len()
+        );
+        assert_eq!(given.iter().filter(|message| message.is_err()).count(), 1);
+        let small = transfer_of(&of(EXAMPLE, super::roomy())).await;
+        assert!(small.messages().all(|message| message.is_ok()));
+    }
+
+    /// Each transfer query counts once by its kind and its outcome: `sent` for a whole transfer and
+    /// for an IXFR that is current, `cut` for one that ended early or was dropped with no word,
+    /// `busy` past a limit and `failed` at a stopped zone. The octets of every message count, and
+    /// the places come back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_counts_of_a_transfer() {
+        let tally = crate::tests::browsing::Tally::default();
+        let service = of(
+            EXAMPLE,
+            TransferLimits {
+                transfers: 1,
+                ..super::roomy()
+            },
+        );
+        let id = zone::ZoneId::new("example-test").expect("an id");
+        let stopped = example().with_zones(Arc::new(
+            set(vec![zone_of("example.test.", EXAMPLE, None, None)])
+                .with_stopped(&[(id, Arc::from("a test"))]),
+        ));
+        let mut current = query("example.test.", RecordType::IXFR, true);
+        current
+            .authorities
+            .push(soa_at("example.test.", Class::IN, 7));
+        let mut octets = 0;
+        metrics::with_local_recorder(&tally, || {
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    let sent = transfer_of(&service).await;
+                    octets = sent
+                        .messages()
+                        .map(|message| message.expect("no stop").len())
+                        .sum();
+                    let busy = ask(&service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+                    assert_eq!(coded(&busy).0, Rcode::SERVFAIL);
+                    // A poll with an IXFR that is current takes no place, so a full server answers
+                    // it.
+                    let polled =
+                        ask(&service, &current, context("192.0.2.1", Transport::Tcp)).await;
+                    assert_eq!(single(&polled).0.answers.len(), 1);
+                    sent.end(Ended::Sent);
+                    transfer_of(&service)
+                        .await
+                        .end(Ended::Cut(CutReason::TimeLimit));
+                    drop(transfer_of(&service).await);
+                    let failed = ask(&stopped, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+                    assert_eq!(coded(&failed).0, Rcode::SERVFAIL);
+                });
+            });
+        });
+        let of = |kind: &str, outcome: &str| {
+            tally.labelled(
+                "dns_transfers_total",
+                &[("kind", kind), ("outcome", outcome)],
+            )
+        };
+        assert_eq!(
+            (
+                of("axfr", "sent"),
+                of("axfr", "cut"),
+                of("axfr", "busy"),
+                of("axfr", "failed"),
+                of("ixfr", "sent")
+            ),
+            (1, 2, 1, 1, 1)
+        );
+        assert_eq!(
+            tally.total("dns_transfer_bytes_total"),
+            u64::try_from(octets).expect("a length")
+        );
+        assert_eq!(service.transfers.holding(), (0, 0));
+    }
+}

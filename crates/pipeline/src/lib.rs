@@ -67,7 +67,7 @@ pub use gate::ConnectionGate;
 pub use search::{
     Bypass, Decision, Search, SearchAsk, SearchClient, SearchMatch, SearchRule, Searched,
 };
-pub use transfer::{Transfer, TransferKind};
+pub use transfer::{CutReason, Ended, Stop, Transfer, TransferKind};
 
 /// What a transport knows about a query before anything parses it.
 #[derive(Debug, Clone)]
@@ -35586,6 +35586,20 @@ mod tests {
                     .filter(|(key, _)| *key == name || key.starts_with(&labelled))
                     .map(|(_, count)| count.load(Ordering::Relaxed))
                     .sum()
+            }
+
+            /// The series of `name` with every label of `labels`, in the order the code records them.
+            pub(crate) fn labelled(&self, name: &str, labels: &[(&str, &str)]) -> u64 {
+                let labels: Vec<String> = labels
+                    .iter()
+                    .map(|(key, value)| format!("{key}={value}"))
+                    .collect();
+                let key = format!("{name}{{{}}}", labels.join(","));
+                self.counts
+                    .lock()
+                    .unwrap()
+                    .get(&key)
+                    .map_or(0, |count| count.load(Ordering::Relaxed))
             }
 
             pub(crate) fn of(&self, name: &str, label: Option<(&str, &str)>) -> u64 {

@@ -349,6 +349,7 @@ impl Transfers {
             version.holders += 1;
         }
         state.running += 1;
+        metrics::gauge!(crate::telemetry::TRANSFERS_IN_FLIGHT).increment(1.0);
         for key in keys {
             if let Some(count) = state.counts.get_mut(&key) {
                 count.places += 1;
@@ -395,12 +396,36 @@ impl Held {
     pub(crate) fn client(&self) -> IpAddr {
         self.client
     }
+
+    /// Charge `octets` of one message to the hour of the client at `now`, where they fit what is
+    /// left of it. Answers whether they did, and charges nothing where they do not.
+    pub(crate) fn charge(&self, octets: usize, now: Instant) -> bool {
+        let octets = u64::try_from(octets).unwrap_or(u64::MAX);
+        let limit = self.transfers.limits.octets;
+        let mut state = self.transfers.lock();
+        let Some(count) = state.counts.get_mut(&Key::Address(self.client)) else {
+            return false;
+        };
+        count.roll(now);
+        match count
+            .octets
+            .checked_add(octets)
+            .filter(|after| *after <= limit)
+        {
+            Some(after) => {
+                count.octets = after;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         let mut state = self.transfers.lock();
         state.running = state.running.saturating_sub(1);
+        metrics::gauge!(crate::telemetry::TRANSFERS_IN_FLIGHT).decrement(1.0);
         for key in Key::of(self.client) {
             if let Some(count) = state.counts.get_mut(&key) {
                 count.places = count.places.saturating_sub(1);

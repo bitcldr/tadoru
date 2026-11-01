@@ -8,9 +8,11 @@
 //! stream neither cuts it nor changes what it sends.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dns_proto::transfer::{Oversized, Pack};
+
 use dns_proto::{Edns, ExtendedError, InfoCode, Message, Opcode, Question, RecordType};
 use metrics::{counter, histogram};
 use state::telemetry::Source;
@@ -96,6 +98,66 @@ pub struct Transfer {
     gate: Option<Arc<ConnectionGate>>,
     /// The places of the transfer and the version it holds, which go back when it drops.
     held: Held,
+    /// When it was admitted, for the line of its end.
+    started: std::time::Instant,
+    /// The messages, records and octets that the stream gave, for the line of its end.
+    sent: [AtomicU64; 3],
+    /// [`Transfer::end`] ran, so the drop notes nothing more.
+    ended: bool,
+}
+
+/// Why the messages of a transfer stopped before the closing SOA. The transport then ends the
+/// transfer with [`Transfer::terminator`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stop {
+    /// A record that no message holds, even alone.
+    Oversized(Oversized),
+    /// The next message would pass the octets of the hour of the client (ADR-306).
+    Octets,
+}
+
+/// How a transfer ended, which the transport tells [`Transfer::end`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The last message went out.
+    Sent,
+    /// It ended before its last message.
+    Cut(CutReason),
+}
+
+/// Why a transfer ended before its last message, the label of its log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutReason {
+    /// The peer closed or reset the connection, or a write failed.
+    PeerClosed,
+    /// The peer read nothing for the write timeout.
+    PeerStoppedReading,
+    /// The 10 minutes of the transfer ran out.
+    TimeLimit,
+    /// The gate of the connection drains.
+    Drain,
+    /// A record fits no message.
+    Oversized,
+    /// The octets of the hour of the client ran out.
+    Octets,
+}
+
+impl CutReason {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PeerClosed => "peer-closed",
+            Self::PeerStoppedReading => "peer-stopped-reading",
+            Self::TimeLimit => "time-limit",
+            Self::Drain => "drain",
+            Self::Oversized => "oversized",
+            Self::Octets => "octets",
+        }
+    }
+}
+
+/// Count one transfer query that ended as `outcome` in `dns_transfers_total`.
+fn outcome(kind: &'static str, outcome: &'static str) {
+    counter!(telemetry::TRANSFERS, "kind" => kind, "outcome" => outcome).increment(1);
 }
 
 impl Transfer {
@@ -117,18 +179,26 @@ impl Transfer {
             deadline: tokio::time::Instant::now() + TRANSFER_TIME,
             gate: ctx.gate.clone(),
             held,
+            started: std::time::Instant::now(),
+            sent: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
+            ended: false,
         }
     }
 
     /// Each message of the transfer, whole and without the two-octet length of TCP, the first
     /// included: `Pack` over [`zone::Zone::transfer_order`] of the version that the decision took.
-    /// An `Oversized` record is the last item.
-    pub fn messages(&self) -> impl Iterator<Item = Result<Vec<u8>, Oversized>> + '_ {
+    ///
+    /// Each message is charged to the octets of the hour of the client before it is given, so the
+    /// limit is a bound, two transfers of one client together included (ADR-306). A message that
+    /// does not fit gives [`Stop::Octets`] and is not charged. A record that fits no message gives
+    /// [`Stop::Oversized`], and its warning names its owner and its type. A stop is the last item.
+    pub fn messages(&self) -> impl Iterator<Item = Result<Vec<u8>, Stop>> + '_ {
         let edns = self.dnssec_ok.map(|dnssec_ok| {
             let mut edns = Edns::new(self.payload_size);
             edns.dnssec_ok = dnssec_ok;
             edns
         });
+        let mut stopped = false;
         Pack::new(
             self.id,
             self.question.clone(),
@@ -137,6 +207,82 @@ impl Transfer {
             self.payload_size,
             self.zone.transfer_order(),
         )
+        .map_while(move |message| {
+            if stopped {
+                return None;
+            }
+            let given = match message {
+                Ok(message) => match self.held.charge(message.len(), std::time::Instant::now()) {
+                    true => {
+                        let records = message
+                            .get(6..8)
+                            .map_or(0, |count| u16::from_be_bytes([count[0], count[1]]));
+                        let len = u64::try_from(message.len()).unwrap_or(u64::MAX);
+                        for (sent, more) in self.sent.iter().zip([1, u64::from(records), len]) {
+                            sent.fetch_add(more, Ordering::Relaxed);
+                        }
+                        counter!(telemetry::TRANSFER_BYTES).increment(len);
+                        Ok(message)
+                    }
+                    false => Err(Stop::Octets),
+                },
+                Err(oversized) => {
+                    tracing::warn!(zone = %self.zone.id(), owner = %oversized.owner,
+                        rtype = %oversized.rtype, length = oversized.len,
+                        "a record is too large for a zone transfer");
+                    Err(Stop::Oversized(oversized))
+                }
+            };
+            stopped = given.is_err();
+            Some(given)
+        })
+    }
+
+    /// The one message that ends the transfer early with `rcode`: the ID, QR set, the question, AA
+    /// and RA clear, and an OPT record where the query carried one (RFC 5936 section 2.2). It is not
+    /// charged to the octets, so every stream can end.
+    pub fn terminator(&self, rcode: Rcode) -> Vec<u8> {
+        let mut query = Message::query(self.id, Opcode::QUERY, self.question.clone());
+        query.flags = query.flags.with_recursion_desired(self.recursion_desired);
+        query.edns = self.dnssec_ok.map(|dnssec_ok| {
+            let mut edns = Edns::new(self.payload_size);
+            edns.dnssec_ok = dnssec_ok;
+            edns
+        });
+        let mut message = Message::response_to(&query, self.payload_size);
+        message.set_rcode(rcode);
+        let mut out = Vec::new();
+        // A header, one question and an OPT record with no option always write.
+        let _ = message.write(&mut out);
+        out
+    }
+
+    /// Note how the transfer ended: its line, and `dns_transfers_total`. A transfer dropped with no
+    /// word ended as `peer-closed`, which is what a cancelled task of a connection is.
+    pub fn end(mut self, ended: Ended) {
+        self.note(ended);
+        self.ended = true;
+    }
+
+    fn note(&self, ended: Ended) {
+        let [messages, records, octets] = self
+            .sent
+            .each_ref()
+            .map(|sent| sent.load(Ordering::Relaxed));
+        let (zone, serial, client) = (self.zone.id(), self.zone.soa().serial, self.client());
+        match ended {
+            Ended::Sent => {
+                outcome(self.kind.label(), "sent");
+                tracing::info!(%zone, apex = %self.zone.apex(), serial, %client,
+                    kind = self.kind.label(), records, messages, octets,
+                    seconds = self.started.elapsed().as_secs_f64(), "sent a zone transfer");
+            }
+            Ended::Cut(reason) => {
+                outcome(self.kind.label(), "cut");
+                tracing::info!(%zone, serial, %client, reason = reason.label(), records,
+                    "cut a zone transfer");
+            }
+        }
     }
 
     /// The ID of the query, which every message carries.
@@ -166,6 +312,14 @@ impl Transfer {
     /// The version of the zone that the transfer sends.
     pub fn zone(&self) -> &Arc<zone::Zone> {
         &self.zone
+    }
+}
+
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.note(Ended::Cut(CutReason::PeerClosed));
+        }
     }
 }
 
@@ -267,6 +421,7 @@ impl DnsService {
         // with an ANAME stays refused (ADR-068): a secondary cannot read the ANAME, and the set
         // flattened from it changes with no new serial.
         if zone.stopped().is_some() {
+            outcome(kind_of(question.qtype), "failed");
             return Decision::answer(Answer::code(Rcode::SERVFAIL));
         }
         if !zone.anames().is_empty() {
@@ -282,6 +437,7 @@ impl DnsService {
         // 6. The limits. The starts first, which an IXFR that is current spends too, and then the
         // places, the octets and the versions of a transfer, which such an IXFR takes none of.
         let busy = |limit: Limit| {
+            outcome(kind_of(question.qtype), "busy");
             tracing::debug!(zone = %zone.id(), client = %requester.address(), limit = limit.label(),
                 "refused a zone transfer at a limit");
             Decision::answer(Answer::code(Rcode::SERVFAIL))
@@ -298,6 +454,7 @@ impl DnsService {
             RecordType::IXFR => {
                 let serial = zone.soa().serial;
                 if client_serial == serial || dns_proto::is_ahead(client_serial, serial) {
+                    outcome(TransferKind::IxfrWhole.label(), "sent");
                     return Decision::answer(current(zone));
                 }
                 TransferKind::IxfrWhole
@@ -354,6 +511,14 @@ impl DnsService {
             ));
         }
         transfer
+    }
+}
+
+/// The label of the kind of a query of `qtype`: `axfr`, or `ixfr`.
+fn kind_of(qtype: RecordType) -> &'static str {
+    match qtype {
+        RecordType::IXFR => TransferKind::IxfrWhole.label(),
+        _ => TransferKind::Axfr.label(),
     }
 }
 

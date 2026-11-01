@@ -86,6 +86,17 @@ pub const REFUSED_ZONE: &str = "zone";
 /// (`12-zone-replication/02-axfr.md`).
 pub const REFUSED_TRANSFER: &str = "transfer";
 
+/// Zone transfers, by `kind` (`axfr` or `ixfr`) and by `outcome`: `sent` whole, `cut` before their
+/// last message, `busy` past a limit, or `failed` at a stopped zone
+/// (`12-zone-replication/02-axfr.md`).
+pub const TRANSFERS: &str = "dns_transfers_total";
+
+/// Zone transfers that stream now. A gauge.
+pub const TRANSFERS_IN_FLIGHT: &str = "dns_transfers_in_flight";
+
+/// The octets of every message of every zone transfer.
+pub const TRANSFER_BYTES: &str = "dns_transfer_bytes_total";
+
 /// The reason label of [`REFUSED`] for an answer that leads a client into this network.
 ///
 /// Two shapes of the same protection, under one label. An answer that points at a private address,
