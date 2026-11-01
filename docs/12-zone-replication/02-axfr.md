@@ -336,7 +336,10 @@ The order of the checks:
       apex.
 4. The state of the zone, for a client that the zone allows.
 5. The descendants of the zone, for a client that the zone allows.
-6. The limits.
+6. The limits. Each transfer query on plain TCP records one start right after the check of the
+   transport, a FORMERR and a refusal included. The limit of the starts is enforced here, after
+   the descendants and before an IXFR is found current, so a code decided before it wins, and a
+   stranger never meets it (AP-001). The places, the octets, the versions and the budget follow.
 
 The codes:
 
@@ -421,12 +424,23 @@ its own, apart from recursion:
 - **Starts.** A client address starts at most 6 transfers a minute, and its prefix at most 12. The
   prefix is the `/24` of IPv4 or the `/56` of IPv6, as `pipeline::rate` counts prefixes. Every AXFR
   and IXFR query on TCP counts, a refusal included, so a probe of names costs its budget too.
-- **Octets.** A client address takes at most 1 GiB of transfer messages an hour.
+- **Octets.** A client address takes at most 1 GiB of transfer messages an hour. A transfer starts
+  only where what is left of the hour holds one message of the largest size, 65,535 octets, so an
+  admitted transfer can give its first message (review R-APA-003).
 - **Places.** 10 transfers at once on the server, and 2 at once for one address or for one prefix.
 
 A query past a limit gets SERVFAIL. The counters live in `DnsService`, beside `rates`, and not in
 the `Policy`, so a revision does not reset them. An IXFR answered with the SOA alone takes no
 place, and counts against the starts.
+
+The counts sit in one table, keyed by `Address(IpAddr)` and by `Prefix(IpAddr)`, so an address that
+is the first address of its own prefix keeps two counts. The table holds 4,096 keys at most. A full
+table drops each count that holds no place, whose minute is over and whose hour holds no octets.
+A prefix holds no octets, so it stays while a count of an address under it stays, and a client
+that the table counts keeps both of its counts (review R-APA-002). Where it is still full, a start
+goes unrecorded, and an allowed client with no count gets the SERVFAIL of a limit, `keys`
+(ADR-306). A start records the address and the prefix together or not at all, so a start that the
+table had no room for never counts against a later minute of its client (review R-AP-001).
 
 ### The snapshot
 
@@ -466,17 +480,26 @@ ratio of the charge to it. The charge is no marginal cost. A zone that `Zones::w
 shares its glue with the one before, and each version is still charged whole.
 
 The decision reads its cheap limits first: the starts, the places, and `Arc::ptr_eq` against the
-live version and the versions held. It calls `footprint` only where a version that no transfer
-holds yet would be retained, once, and keeps the number in the `Transfer`. The decision then
-admits a transfer only where both hold:
+versions held. It calls `footprint` only where a version that no transfer holds yet would be
+retained, once, and keeps the number with the version it holds. The decision then admits a
+transfer only where both hold:
 
-- The versions of the zone that running transfers hold, other than the live one, are fewer than 2.
-- The footprints of every version that running transfers hold and the live set does not, summed over
-  all zones, stay under `RETAINED_BUDGET`, 256 MiB.
+- The versions of the zone that running transfers hold, each once and this one included, are at
+  most 2. Each of them is retained once the live set moves past it. So where the live version is
+  held, its turn is reserved, and a live version that no transfer holds takes no room. A query
+  that took a version just before a reload published the next one is admitted beside one held
+  version (review R-AP-002).
+- The footprints of every version that running transfers hold, live or not, this one included,
+  summed over all zones, stay under `RETAINED_BUDGET`, 256 MiB.
 
-The live version costs nothing more, because the live set holds it already. A transfer past either
-bound gets SERVFAIL, as at a limit. The check compares versions with `Arc::ptr_eq`. The last
-transfer that holds a version takes it out of the sum as it drops.
+The budget reserves each version that a transfer holds, the live one included, from its first
+holder to its last (ADR-306, AP-003). A live version turns retained at the next reload, and a reload
+cannot be refused, so a sum of the retained versions alone could pass 256 MiB with no check. The sum
+of the reservations changes only at an admission, which checks it, and at a drop, so it holds at
+every moment. The cost: two large live zones held at once can fill the budget, and a zone whose
+footprint alone passes it never transfers. A transfer past either bound gets SERVFAIL, as at a
+limit. The check compares versions with `Arc::ptr_eq`. The last transfer that holds a version takes
+it out of the sum as it drops.
 
 ### The order of the records
 
@@ -644,6 +667,7 @@ meets one until `06-xfr-over-tls-quic.md` opens it.
 | `WRITE_TIMEOUT`            | 10 s                         | `server`    | Already the bound of one message to the peer               |
 | `TRANSFER_MESSAGE`         | 16,000                       | `dns-proto` | Every name of a message within the aim stays inside the reach of a pointer |
 | `QUEUED_PER_TRANSFER`      | 8                            | `server`    | About 128 KB of one transfer waits in the channel at most  |
+| `TRANSFER_KEYS`            | 4,096                        | `pipeline`  | The counts of addresses and prefixes, a bound on a flood (ADR-306) |
 
 The limits are constants, and no key of a file sets them. Feature 06 of phase 11 makes the TCP
 timeouts keys of a file, and these can join them then.
@@ -1192,11 +1216,16 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         compared by `dns_proto::is_ahead`.
       - Tests: an IXFR at the serial, behind it, ahead of it, and at a distance of exactly 2^31,
         which gets the whole zone.
-- [ ] `pipeline`: the limits of a transfer.
+- [x] `pipeline`: the limits of a transfer.
       - The starts, recorded after the check of the transport and enforced after the
         descendants, so a FORMERR or a refusal decided before wins (AP-001). The places, the
         octets, the retained versions and the retained budget, with the counters in
-        `DnsService`, in a table of tagged keys of at most 4,096 (AP-002, ADR-306).
+        `DnsService`, in a table of tagged keys of at most 4,096 (AP-002, ADR-306). A start makes
+        both keys of its client or neither (review R-AP-001), and a prefix stays while an address
+        under it stays (review R-APA-002).
+      - A transfer starts only where one message of 65,535 octets fits what is left of the hour
+        (review R-APA-003). The bound of versions counts each held version of the zone once, the
+        live one where a transfer holds it (review R-AP-002).
       - The budget is a reservation of every version that a transfer holds, live or not, so it
         holds at every moment, across `reload_zones` too (AP-003).
       - Required order (review AZ-008): the starts, the places and `Arc::ptr_eq` against the
@@ -1205,9 +1234,11 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         places costs none.
       - Tests: the eleventh transfer gets SERVFAIL, and so do the third of one client, the seventh
         start of a minute (and the seventh malformed and refused queries keep their codes), a
-        client past its octets, a third retained version and two live zones past the budget. A
-        dropped transfer gives its place back. A revision does not reset a counter. A client at
-        the base of its prefix keeps two counts.
+        client with less than one message left of its octets, a third retained version and two
+        live zones past the budget. A dropped transfer gives its place back. A revision does not
+        reset a counter. A client at the base of its prefix keeps two counts. A start that a full
+        table refused does not count once there is room, a counted client keeps its prefix in a
+        full table, and a version taken just before a reload is admitted beside a held one.
 - [ ] `pipeline`: the stream of a transfer.
       - `Transfer::terminator` and `Transfer::end`. The octets are a bound: each message is
         charged before it is given, and one that does not fit ends the stream (AP-004).

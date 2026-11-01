@@ -364,6 +364,10 @@ pub struct DnsService {
     /// of any setting keeps what was learned, and a change of the latency settings, which starts
     /// the health of a route again, keeps it too (`02-forwarder-and-cache/01-upstream-client.md`).
     edns_marks: Arc<resolver::EdnsMarks>,
+    /// The counts of the zone transfers: the starts, the places, the octets and the versions they
+    /// hold (`12-zone-replication/02-axfr.md`). Shared by every clone and kept across a reload, so
+    /// a revision resets none of them.
+    transfers: Arc<transfer::Transfers>,
 }
 
 /// The servers that each stub zone that learns them learned at its last refresh, by the id of its
@@ -3950,6 +3954,7 @@ impl DnsService {
             learned: Arc::default(),
             in_force: Arc::default(),
             edns_marks: Arc::default(),
+            transfers: Arc::default(),
         }
     }
 
@@ -4960,6 +4965,14 @@ impl DnsService {
         let mut settings = self.settings();
         settings.zones = zones;
         self.built_with(settings)
+    }
+
+    /// This service with the limits of a transfer that a test sets, and counts of its own.
+    #[cfg(test)]
+    #[must_use]
+    fn with_transfer_limits(mut self, limits: transfer::TransferLimits) -> Self {
+        self.transfers = Arc::new(transfer::Transfers::new(limits));
+        self
     }
 
     /// This value with new settings, and a pointer of its own.

@@ -775,7 +775,7 @@ impl Keys {
 
 /// The prefix a client is counted by beside its own address: a `/24` for IPv4 and a `/56` for
 /// IPv6, held as its first address.
-fn prefix_of(client: IpAddr) -> IpAddr {
+pub(crate) fn prefix_of(client: IpAddr) -> IpAddr {
     match client {
         IpAddr::V4(four) => IpAddr::V4(Ipv4Addr::from(u32::from(four) & 0xffff_ff00)),
         IpAddr::V6(six) => IpAddr::V6(Ipv6Addr::from(u128::from(six) & !((1u128 << 72) - 1))),

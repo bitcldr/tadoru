@@ -20,9 +20,14 @@ use crate::{
     Transport, row_for, telemetry, update,
 };
 
+mod limits;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use limits::TransferLimits;
+pub(crate) use limits::{Held, Limit, Transfers};
 
 /// How long one transfer may stream, from its admission (ADR-190 point 8).
 const TRANSFER_TIME: Duration = Duration::from_secs(600);
@@ -89,6 +94,8 @@ pub struct Transfer {
     kind: TransferKind,
     deadline: tokio::time::Instant,
     gate: Option<Arc<ConnectionGate>>,
+    /// The places of the transfer and the version it holds, which go back when it drops.
+    held: Held,
 }
 
 impl Transfer {
@@ -97,6 +104,7 @@ impl Transfer {
         request: &Message<'_>,
         ctx: &QueryContext,
         kind: TransferKind,
+        held: Held,
     ) -> Self {
         Self {
             zone,
@@ -108,6 +116,7 @@ impl Transfer {
             kind,
             deadline: tokio::time::Instant::now() + TRANSFER_TIME,
             gate: ctx.gate.clone(),
+            held,
         }
     }
 
@@ -147,6 +156,11 @@ impl Transfer {
     /// The gate of the connection, which a transfer reads before each message (ADR-193 point 5).
     pub fn gate(&self) -> Option<&Arc<ConnectionGate>> {
         self.gate.as_ref()
+    }
+
+    /// The client the transfer is for: the address that `query_from` judged.
+    pub fn client(&self) -> std::net::IpAddr {
+        self.held.client()
     }
 
     /// The version of the zone that the transfer sends.
@@ -193,6 +207,11 @@ impl DnsService {
         if entry != Entry::Stream || ctx.transport != Transport::Tcp {
             return refused("transport", None);
         }
+        // Every transfer query on plain TCP is a start of its client, a FORMERR and a refusal
+        // included. The limit of the starts is enforced after the descendants, so a code decided
+        // before it wins, and a stranger never meets it (AP-001).
+        let now = std::time::Instant::now();
+        self.transfers.start(ctx.client_ip(), now);
         // 2. The shape. Neither query holds a record in its answer section, nor an additional
         // record but its OPT record, which the parse lifts out of the section. So a TSIG record is
         // FORMERR until `05-tsig.md` reads one. The authority section of an AXFR query is empty,
@@ -260,7 +279,17 @@ impl DnsService {
         }) {
             return refused("descendant", Some(DESCENDANT));
         }
-        // 6. IXFR in this feature (decided on 2026-10-28). Where the serial C of the client equals
+        // 6. The limits. The starts first, which an IXFR that is current spends too, and then the
+        // places, the octets and the versions of a transfer, which such an IXFR takes none of.
+        let busy = |limit: Limit| {
+            tracing::debug!(zone = %zone.id(), client = %requester.address(), limit = limit.label(),
+                "refused a zone transfer at a limit");
+            Decision::answer(Answer::code(Rcode::SERVFAIL))
+        };
+        if let Err(limit) = self.transfers.starts_within(requester.address(), now) {
+            return busy(limit);
+        }
+        // IXFR in this feature (decided on 2026-10-28). Where the serial C of the client equals
         // the serial Z of the zone, or is ahead of it, the answer is one message with the SOA of
         // the zone, which takes no place of a transfer. Every other case, a distance of exactly
         // 2^31 included, gets the whole zone in the form of AXFR, so a client never keeps a copy
@@ -275,7 +304,12 @@ impl DnsService {
             }
             _ => TransferKind::Axfr,
         };
-        Decision::Transfer(Transfer::new(Arc::clone(zone), request, ctx, kind))
+        match self.transfers.admit(requester.address(), zone, now) {
+            Ok(held) => {
+                Decision::Transfer(Transfer::new(Arc::clone(zone), request, ctx, kind, held))
+            }
+            Err(limit) => busy(limit),
+        }
     }
 
     /// Note the start of an admitted transfer as any answer is noted: its row of the query log,
