@@ -28,7 +28,7 @@ mod gate;
 mod generation;
 mod serial_move;
 mod thaw;
-mod writer;
+pub(super) mod writer;
 
 pub(super) use gate::reason_word;
 use gate::{Wait, WaitKind};

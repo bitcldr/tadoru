@@ -30,8 +30,19 @@ pub(in crate::command) enum Written {
     /// of the log after the publish.
     Row {
         row: WitnessRow,
-        moved: Option<(u32, MoveReason)>,
+        moved: Option<Moved>,
     },
+}
+
+/// A serial of a journal writer that moved past the row of its apex, for the line of the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) struct Moved {
+    pub(in crate::command) apex: dns_proto::Name<'static>,
+    /// The serial of the zone before the change.
+    pub(in crate::command) from: u32,
+    /// The serial of the row that the change moved past.
+    pub(in crate::command) witness: u32,
+    pub(in crate::command) reason: MoveReason,
 }
 
 impl ConfigManager {
@@ -103,7 +114,12 @@ impl ConfigManager {
                 let moved = applied.with_serial(before, to).map_err(unreplayable)?;
                 let written = served_row(&moved.zone, row.as_ref(), now);
                 let moved_past = match cause {
-                    ThawCause::Row(reason) => Some((witness.unwrap_or(serial), reason)),
+                    ThawCause::Row(reason) => Some(Moved {
+                        apex: before.apex().clone(),
+                        from,
+                        witness: witness.unwrap_or(serial),
+                        reason,
+                    }),
                     ThawCause::Bound { .. } | ThawCause::Head => None,
                 };
                 Ok((
@@ -185,21 +201,16 @@ impl ConfigManager {
     }
 }
 
-/// The line of the log of a journal writer of the zone `before` whose serial moved to `to`, past
-/// the serial `witness` of its row, for `reason`. It comes once the change is published.
-pub(in crate::command) fn log_moved(
-    before: &zone::Zone,
-    to: u32,
-    witness: u32,
-    reason: MoveReason,
-) {
+/// The line of the log of the change of zone `id` whose serial moved to `to`, as `moved` says.
+/// It comes once the change is published.
+pub(in crate::command) fn log_moved(id: &zone::ZoneId, moved: &Moved, to: u32) {
     tracing::warn!(
-        zone = %before.id(),
-        apex = %before.apex(),
-        from = before.soa().serial,
+        zone = %id,
+        apex = %moved.apex,
+        from = moved.from,
         to,
-        witness,
-        reason = super::gate::reason_word(reason),
+        witness = moved.witness,
+        reason = super::gate::reason_word(moved.reason),
         "moved the serial of a zone past the serial it served"
     );
 }

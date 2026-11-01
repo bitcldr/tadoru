@@ -386,6 +386,8 @@ thread_local! {
 pub(in crate::command) enum LandStep {
     /// The journal is made, and the row is not.
     Journal,
+    /// The row of the serial witness is written, and the pending row is not.
+    SerialWitness,
     /// The pending row is written, and the append is not.
     Row,
     /// The frame is appended and synced, and the zone is not published.
@@ -557,6 +559,9 @@ pub(super) struct Landing<'a> {
     pub(super) zones: zone::Zones,
     pub(super) carried: super::super::room::Carried,
     pub(super) live: &'a crate::live::Live,
+    /// What the serial witness writes for the change: the row, written after step 13 and before
+    /// step 14.
+    pub(super) written: super::super::witness::Written,
 }
 
 impl ConfigManager {
@@ -588,6 +593,7 @@ impl ConfigManager {
             zones,
             carried,
             live,
+            written,
         } = landing;
         let id = submission.change().zone();
         let internal = |detail: &str| RecordChangeAnswer::Internal {
@@ -608,6 +614,21 @@ impl ConfigManager {
         }
         #[cfg(test)]
         if crashes_after(LandStep::Journal) {
+            return internal("a crash of a test");
+        }
+        // The row of the serial witness is the last write before the rows of the ledger and the
+        // append (ADR-194 Decision 5). A failed row is a `503` that keeps nothing, so the same key
+        // can land later. The journal of step 13 stays, empty, as after a refusal of step 14.
+        if let super::super::witness::Written::Row { row, .. } = &written
+            && let Err(error) = self.write_writer_row(id, row)
+        {
+            return RecordChangeAnswer::again(format!(
+                "the serial witness of zone {id} could not be written, so the change is not in \
+                 the zone, and nothing is kept: {error}. Send it again with the same key"
+            ));
+        }
+        #[cfg(test)]
+        if crashes_after(LandStep::SerialWitness) {
             return internal("a crash of a test");
         }
         let before = journal.before(revision);
@@ -690,6 +711,12 @@ impl ConfigManager {
             (landed, history),
             carried,
         );
+        if let super::super::witness::Written::Row {
+            moved: Some(moved), ..
+        } = &written
+        {
+            super::super::witness::log_moved(id, moved, serials.1);
+        }
         // A zone with no update policy is checkpointed once it is quiet (Decision 1, point 5).
         if !self.has_policy(id) {
             self.note_quiet(id, landed, std::time::Instant::now());

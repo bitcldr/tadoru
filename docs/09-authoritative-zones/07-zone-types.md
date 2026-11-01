@@ -1155,6 +1155,11 @@ keeps its fields in one order:
   settlement `applied`. The journal before the append (`Before`) and the change served (`Served`)
   have private fields, so only the open journal and the publish make them; `settle` checks an
   `applied` against both and against its pending row, and stops the zone where they differ.
+- Where the process holds the serial witness, the serial of a change counts from the row of its
+  apex, right after the engine and before the outcomes, the room and the checks count it. The
+  row is written between step 13 and step 14, so a row that cannot be written gives a `503` that
+  keeps nothing, and the same key can land later
+  ([The Serial Witness](../12-zone-replication/01-serial-witness.md), task 11).
 - Each result that does not settle is owed in this process (`OwedResult`): an append that did not
   settle, a settlement that the ledger did not take, a refused append whose settlement did not
   land, and a change served with no version known. Its head follows from what it keeps. A row

@@ -1799,11 +1799,10 @@ impl ConfigManager {
             carried,
         );
         if let super::witness::Written::Row {
-            moved: Some((witness, reason)),
-            ..
+            moved: Some(moved), ..
         } = &written
         {
-            super::witness::log_moved(before, serial_after, *witness, *reason);
+            super::witness::log_moved(id, moved, serial_after);
         }
         // The transaction is synced and the zone is published, so the update is made. It answers
         // NOERROR, as RFC 2136 asks of a change that happened, only where the ledger witnesses
