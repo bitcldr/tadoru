@@ -18,7 +18,7 @@ use zone::{Judgment, Witnessed};
 use super::super::record_submit::Barrier;
 use super::super::updates::{Head, Writing};
 use super::super::{ConfigManager, Owed};
-use super::gate::{served_row, system_time, witnessed_of};
+use super::gate::{BoundLine, served_row, system_time, witnessed_of};
 use super::{STOP_WAITS, WaitKind, apex_of};
 
 mod write;
@@ -171,6 +171,9 @@ impl ConfigManager {
                     .unwrap_or_default();
                 self.drop_wait(id);
                 self.stop_zone(id, &reason);
+                if stop == zone::WitnessStop::Bound {
+                    BoundLine::of(&candidate, row.as_ref()).log();
+                }
                 MoveOutcome::Stopped(reason)
             }
         }

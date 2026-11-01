@@ -524,25 +524,53 @@ fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
 
 /// A rollback is the way out of a bad revision, so a serial at the bound never refuses it: the
 /// rollback lands and its zone stops with `witness-bound` (R-W9A-007). Its row lies at the last
-/// serial inside the bound, so the serial that the rollback moves to passes it.
+/// serial inside the bound, so the serial that the rollback moves to passes it. The stop logs the
+/// line of a stop at the bound, with its fields (task 12a): the serial of the row, 2^31, since the
+/// zone put back at 1 lies inside the bound and the move past the row has no room. The control: a row ten serials short
+/// of the last, and the rollback serves past it with no such line.
 #[test]
 fn a_rollback_past_the_bound_lands_with_its_zone_stopped() {
-    let (_dir, manager, live) = running(1);
-    let before = manager.generations.current().unwrap().unwrap();
-    generation(
-        &manager,
-        "last",
-        replaced(records_at("lab.test", 1 << 31, 9)),
-        NOW + 10,
-    );
-    assert_eq!(served(&live, "lab-test").0, 1 << 31);
-    generation(&manager, "back", Payload::Rollback { to: before }, NOW + 20);
-    let stop = stop_in(&live, "lab-test").unwrap();
-    assert!(
-        stop.as_deref()
-            .is_some_and(|reason| reason.starts_with("witness-bound")),
-        "{stop:?}"
-    );
+    for (last, stops) in [(1u32 << 31, true), ((1u32 << 31) - 10, false)] {
+        let (_dir, manager, live) = running(1);
+        let before = manager.generations.current().unwrap().unwrap();
+        generation(
+            &manager,
+            "last",
+            replaced(records_at("lab.test", last, 9)),
+            NOW + 10,
+        );
+        assert_eq!(served(&live, "lab-test").0, last);
+        let (dispatch, logs) = crate::zones::tests::capture();
+        tracing::dispatcher::with_default(&dispatch, || {
+            generation(&manager, "back", Payload::Rollback { to: before }, NOW + 20);
+        });
+        let lines = super::bound_lines(&logs());
+        assert_eq!(lines.len(), usize::from(stops), "{lines:?}");
+        let stop = stop_in(&live, "lab-test").unwrap();
+        match stops {
+            true => {
+                assert!(
+                    stop.as_deref()
+                        .is_some_and(|reason| reason.starts_with("witness-bound")),
+                    "{stop:?}"
+                );
+                super::holds_fields(
+                    &lines[0],
+                    &[
+                        "zone=lab-test",
+                        "apex=lab.test.",
+                        "first=1",
+                        "serial=2147483648",
+                        "way_out=stop the server, and run `tadoru zone witness reset lab.test.`",
+                    ],
+                );
+            }
+            false => {
+                assert_eq!(stop, None);
+                assert_eq!(served(&live, "lab-test").0, last + 1);
+            }
+        }
+    }
 }
 
 /// What the row of command `name` says that it changed, by file.

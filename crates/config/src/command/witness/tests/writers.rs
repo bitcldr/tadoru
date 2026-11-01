@@ -581,6 +581,10 @@ fn example_id() -> zone::ZoneId {
 /// row to the last serial, F + 2^31 - 1. An update is then refused with SERVFAIL, the zone serves
 /// nothing, its reason names the reset, and no journal is made. The control: a row at
 /// F + 2^31 - 2, and the update serves the last serial.
+///
+/// The stop logs the line of a stop at the bound, with its fields (task 12a): the zone, the apex,
+/// the first serial 1, the serial of the row 2^31, whose next serial passes the bound, and the
+/// reset as the way out. The control logs no such line.
 #[test]
 fn a_writer_at_the_end_of_its_history_stops_its_zone() {
     const LAST: u32 = 1 << 31;
@@ -589,9 +593,24 @@ fn a_writer_at_the_end_of_its_history_stops_its_zone() {
         let edited = if last { LAST } else { LAST - 1 };
         super::thaws::raise_row(&manager, "example.test", edited);
         assert_eq!(row_serial(&manager), Some(edited));
-        let answered = manager.submit_update(command("u1", add("a", 1)), NOW + 20);
+        let (dispatch, logs) = crate::zones::tests::capture();
+        let answered = tracing::dispatcher::with_default(&dispatch, || {
+            manager.submit_update(command("u1", add("a", 1)), NOW + 20)
+        });
+        let lines = super::bound_lines(&logs());
+        assert_eq!(lines.len(), usize::from(last), "{lines:?}");
         match last {
             true => {
+                super::holds_fields(
+                    &lines[0],
+                    &[
+                        "zone=example-test",
+                        "apex=example.test.",
+                        "first=1",
+                        "serial=2147483648",
+                        "way_out=stop the server, and run `tadoru zone witness reset example.test.`",
+                    ],
+                );
                 let refused = answered.unwrap_err();
                 assert_eq!(refused.rcode(), dns_proto::Rcode::SERVFAIL);
                 let reason = refused.to_string();

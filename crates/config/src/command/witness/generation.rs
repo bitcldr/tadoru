@@ -18,7 +18,7 @@ use crate::generation::{FileSet, MoveRecord};
 use super::super::updates::GenerationReplay;
 use super::super::{CommandError, ConfigManager, Payload};
 use super::gate::{
-    Wait, WaitKind, move_reason, reason_word, served_row, system_time, witnessed_of,
+    BoundLine, Wait, WaitKind, move_reason, reason_word, served_row, system_time, witnessed_of,
 };
 use super::{Stop, apex_of, witnessed};
 
@@ -116,6 +116,8 @@ pub(in crate::command) struct GenerationGate {
     pub(in crate::command) judged: Vec<zone::ZoneId>,
     /// Each zone whose wait for its move ends, since the generation serves it (D3).
     pub(in crate::command) ended: Vec<zone::ZoneId>,
+    /// The line of each stop of `stops` at the bound (task 12a).
+    pub(in crate::command) bound: Vec<BoundLine>,
 }
 
 /// The warning that a generation moved the serial of a zone past the serial that it served.
@@ -550,6 +552,9 @@ impl ConfigManager {
                     match (class, stop) {
                         (Class::PutBack | Class::Bystander, _) => {
                             gate.stops.push((id.clone(), reason));
+                            if stop == WitnessStop::Bound {
+                                gate.bound.push(BoundLine::of(zone, row));
+                            }
                         }
                         (_, WitnessStop::Bound) => {
                             return Err(refused(self, id, bound_problem(zone, row, scheme, now)));
@@ -708,11 +713,14 @@ impl ConfigManager {
     /// the process are kept on its snapshot. Each gets its log line.
     pub(in crate::command) fn hold_generation_gate(&self, gate: GenerationGate) {
         for (id, reason) in &gate.stops {
-            tracing::error!(
-                zone = %id,
-                %reason,
-                "a zone serves nothing: its serial cannot move past the serial it served"
-            );
+            match gate.bound.iter().find(|line| line.zone == *id) {
+                Some(line) => line.log(),
+                None => tracing::error!(
+                    zone = %id,
+                    %reason,
+                    "a zone serves nothing: its serial cannot move past the serial it served"
+                ),
+            }
             // A stop that the process holds already keeps its reason, and its way out (W10-003).
             self.stopped
                 .lock()
