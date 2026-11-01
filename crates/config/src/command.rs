@@ -492,8 +492,8 @@ pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 pub use witness::{
-    MoveOutcome, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, WitnessStartError,
-    WitnessStarted,
+    MoveOutcome, STOP_BOUND, STOP_FENCED, STOP_FREEZE_UNCERTAIN, STOP_HISTORY_LOST, STOP_WAITS,
+    WitnessStartError, WitnessStarted,
 };
 
 /// The one writer of every config file.
@@ -621,6 +621,9 @@ pub struct ConfigManager {
     /// The serial witness and its rows, from [`ConfigManager::open_witness`] at the start of the
     /// server (ADR-194, `command/witness.rs`). `None` for the command line, which never opens it.
     witness: Mutex<Option<witness::Held>>,
+    /// What the start and the generations of this process found of the freeze state of each zone
+    /// that they read (ADR-309, `command/witness/freeze.rs`).
+    freeze_doubts: Mutex<witness::FreezeDoubts>,
 }
 
 /// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
@@ -759,6 +762,7 @@ impl ConfigManager {
             clock: None,
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
+            freeze_doubts: Mutex::default(),
         }
     }
 
