@@ -25,6 +25,8 @@ mod search_route;
 mod snapshots;
 mod socket;
 mod tlsa;
+#[cfg(test)]
+mod transfer_rules;
 mod trust_store;
 mod updates;
 
@@ -1919,9 +1921,11 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // Who gets answers from a zone, from `[zones]` of `server.toml` for the same reason
         // (`09-authoritative-zones/08-zone-defaults.md`).
         zone_query_from: settings.zone_defaults().query_from().to_vec(),
-        // Who can transfer a zone: no rule yet, so no client can. The task of `tadoru` in
-        // `12-zone-replication/02-axfr.md` reads `[[zones.transfer.allow]]` here.
-        zone_transfer: zone::TransferRules::default(),
+        // Who can transfer a zone whose `zone.toml` names no rules of its own, from
+        // `[[zones.transfer.allow]]` of `server.toml` (`12-zone-replication/02-axfr.md`, ADR-190).
+        // No rule by default, so no client can, loopback included. The listeners refuse every
+        // transfer until the binary opens the serial witness, so these rules open nothing yet.
+        zone_transfer: settings.zone_defaults().transfer().clone(),
         // The built-in zones alone, for a client outside that list: no zone of an operator
         // shadows them here. A set of no zone of an operator is never refused.
         built_in_zones: std::sync::Arc::new(
