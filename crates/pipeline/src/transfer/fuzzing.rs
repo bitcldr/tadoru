@@ -1,0 +1,900 @@
+//! The stream mode of the fuzz target `pipeline` (`12-zone-replication/02-axfr.md`): a query goes
+//! through `DnsService::handle_stream`, the entry of a stream transport, and the answer is checked
+//! here, so `cargo test` runs the seeds through the same checks as the target.
+//!
+//! An input is three control bytes, then the query, as the target reads every input. The first
+//! byte modulo 5 picks the transport. An input of the stream mode is a query that is not an update,
+//! over TCP or TLS, whose first byte divided by 5 is odd. Divided by 10, an odd byte sends the
+//! query from a stranger, 198.51.100.7, and an even one from 192.168.0.1, which the transfer rule
+//! of `home.arpa` names. The checks:
+//!
+//! - A query that does not read gets no answer. Every answer keeps the rules of
+//!   [`answer_for_fuzzing`], which the mode of `handle` checks too: the query was no response, and
+//!   the answer reads, carries the QR bit, copies the ID and the question, fits the budget of a
+//!   datagram, and is padded as its transport asks.
+//! - A stranger never gets a transfer. A transfer query from a stranger, of the shape that the
+//!   pipeline decides as a transfer, gets REFUSED, FORMERR or BADVERS, with every section of
+//!   records empty. Its answer equals the answer to the same query for a name outside every zone,
+//!   [`OUTSIDE`]: the same header bits, the same code, and the same EDNS record, its options and
+//!   the text of each Extended DNS Error included, padding aside. So it learns nothing of the
+//!   zone.
+//! - A transfer comes only over TCP, for the apex in any case, of type AXFR or IXFR, to the named
+//!   client. Its messages read back through `Reader`, in the mode of the question, to the records
+//!   of `Zone::transfer_order`, in order, and the stream gives nothing after the message that ends
+//!   it. An IXFR gets one only from a serial behind the zone, or 2^31 away.
+//! - An IXFR at the serial of the zone, or ahead of it, gets one message, which reads as current,
+//!   with the SOA of the zone. An AXFR never gets a single NOERROR message.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
+
+use dns_proto::transfer::{Limits, Mode, Reader, Step, Transferred};
+use dns_proto::{
+    Class, Header, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, PADDING, Padding, RData,
+    Rcode, RecordType,
+};
+
+use crate::{DnsService, Ended, QueryContext, Relays, Response, Stop, Streamed, Transport};
+
+/// The client that the transfer rule of `home.arpa` names.
+const NAMED: [u8; 4] = [192, 168, 0, 1];
+
+/// A client that no rule names.
+const STRANGER: [u8; 4] = [198, 51, 100, 7];
+
+/// A name that no zone of the fixture holds, and no zone that this build serves itself: the name of
+/// the refusal that a stranger's answer must equal.
+const OUTSIDE: &str = "outside.zone-fuzz.net";
+
+/// What the stream entry did with an input, for the seeds to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// No answer.
+    Silent,
+    /// One message, with this code.
+    Once(Rcode),
+    /// A transfer, read back whole.
+    Transfer,
+}
+
+/// `home.arpa`, open to a transfer from [`NAMED`]. Built once, because a zone per input would
+/// measure the reader of a zone.
+fn zones() -> Arc<zone::Zones> {
+    static ZONES: OnceLock<Arc<zone::Zones>> = OnceLock::new();
+    ZONES
+        .get_or_init(|| {
+            let text = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+                        ns IN A 192.168.0.53\nnas IN A 192.168.0.10\n";
+            let rules = zone::TransferRule::new(vec![
+                dns_proto::IpNet::parse("192.168.0.1")
+                    .unwrap_or_else(|| unreachable!("a range this module writes")),
+            ])
+            .and_then(|rule| zone::TransferRules::new(vec![rule]));
+            let held = zone::ZoneId::new("home-arpa")
+                .ok()
+                .and_then(|id| Name::from_text("home.arpa").map(|apex| (id, apex)))
+                .and_then(|(id, apex)| zone::Zone::read(id, apex, text).ok())
+                .map(|read| {
+                    read.with_overrides(zone::Overrides::new(None, None, None).with_transfer(rules))
+                });
+            Arc::new(
+                held.and_then(|held| zone::Zones::new(vec![held], zone::Served::Upstream).ok())
+                    .unwrap_or_default(),
+            )
+        })
+        .clone()
+}
+
+/// The transport, the sender and the UDP limit of the server of an input of the stream mode, and
+/// its query, or `None` where the input belongs to another mode of the target.
+fn stream_input(data: &[u8]) -> Option<(Transport, bool, u16, &[u8])> {
+    let (&control, rest) = data.split_first()?;
+    let server_limit = u16::from_be_bytes([*rest.first()?, *rest.get(1)?]);
+    let query = rest.get(2..)?;
+    let transport = match control % 5 {
+        1 => Transport::Tcp,
+        2 => Transport::Tls,
+        _ => return None,
+    };
+    let update = Header::parse(query)
+        .is_ok_and(|header| !header.is_response() && header.flags.opcode() == Opcode::UPDATE);
+    if update || (control / 5) % 2 == 0 {
+        return None;
+    }
+    Some((transport, (control / 10) % 2 == 0, server_limit, query))
+}
+
+/// The checks of the module documentation, for the target: `None` where the input is not of the
+/// stream mode, and the rule that failed otherwise.
+pub async fn stream_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
+    Some(checked(data).await?.map(|_| ()))
+}
+
+/// The checks of the module documentation, and what the stream entry did.
+pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
+    let (transport, named, server_limit, query) = stream_input(data)?;
+    let zones = zones();
+    let service = DnsService::new().with_zones(Arc::clone(&zones));
+    let sender = if named { NAMED } else { STRANGER };
+    let context = QueryContext {
+        client: crate::PeerAddress::new(SocketAddr::from((sender, 53535)))?,
+        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
+        transport,
+        max_udp_payload: server_limit,
+        received_at: std::time::Instant::now(),
+        client_address: None,
+        relays: Relays::PLAIN,
+        gate: None,
+    };
+    let mut out = Vec::new();
+    let streamed = service.handle_stream(query, context, &mut out).await;
+    let outside = match named {
+        true => None,
+        false => outside_answer(query, transport, server_limit).await,
+    };
+    let asked = Asked {
+        transport,
+        named,
+        server_limit,
+        query,
+        outside: outside.as_deref(),
+    };
+    Some(check(&zones, &asked, streamed, &out))
+}
+
+/// One input of the stream mode, read.
+struct Asked<'a> {
+    transport: Transport,
+    named: bool,
+    server_limit: u16,
+    query: &'a [u8],
+    /// What a stranger gets for the same query at [`OUTSIDE`], where the query asks a transfer.
+    outside: Option<&'a [u8]>,
+}
+
+/// What a stranger gets over `transport` for `query` asked at [`OUTSIDE`] in place of its name,
+/// where `query` reads and asks a transfer. The SOA of an IXFR that stands at the name of the
+/// question moves with it, so the shape of the query stays the same.
+async fn outside_answer(query: &[u8], transport: Transport, server_limit: u16) -> Option<Vec<u8>> {
+    let mut request = Message::parse(query).ok()?;
+    transfer_asked(&request)?;
+    let outside = Name::from_text(OUTSIDE)?;
+    let asked = std::mem::replace(&mut request.questions[0].name, outside.clone());
+    for record in &mut request.authorities {
+        if record.name == asked {
+            record.name = outside.clone();
+        }
+    }
+    let mut renamed = Vec::new();
+    request.write(&mut renamed).ok()?;
+    let context = QueryContext {
+        client: crate::PeerAddress::new(SocketAddr::from((STRANGER, 53535)))?,
+        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
+        transport,
+        max_udp_payload: server_limit,
+        received_at: std::time::Instant::now(),
+        client_address: None,
+        relays: Relays::PLAIN,
+        gate: None,
+    };
+    let mut out = Vec::new();
+    let service = DnsService::new().with_zones(zones());
+    match service.handle_stream(&renamed, context, &mut out).await {
+        Streamed::Once(Response::Answered | Response::AnsweredThenClose) => Some(out),
+        _ => None,
+    }
+}
+
+/// The parts of an answer that must not depend on the zone: the header bits, the code, and the EDNS
+/// record with its options in their order, padding aside, because its length follows the length of
+/// the name.
+#[derive(Debug, PartialEq, Eq)]
+struct PublicParts {
+    flags: dns_proto::Flags,
+    rcode: Rcode,
+    edns: Option<PublicEdns>,
+}
+
+/// The EDNS record of [`PublicParts`].
+#[derive(Debug, PartialEq, Eq)]
+struct PublicEdns {
+    payload_size: u16,
+    version: u8,
+    dnssec_ok: bool,
+    /// Each option but padding, by its code and its octets, in its order.
+    options: Vec<(u16, Vec<u8>)>,
+}
+
+/// The [`PublicParts`] of `answer`.
+fn public_parts(answer: &Message<'_>) -> PublicParts {
+    let edns = answer.edns.as_ref().map(|edns| PublicEdns {
+        payload_size: edns.payload_size,
+        version: edns.version,
+        dnssec_ok: edns.dnssec_ok,
+        options: edns
+            .options()
+            .filter(|(code, _)| *code != PADDING)
+            .map(|(code, value)| (code, value.to_vec()))
+            .collect(),
+    });
+    PublicParts {
+        flags: answer.flags,
+        rcode: answer.rcode(),
+        edns,
+    }
+}
+
+/// The rules that every answer to a query keeps, in both modes of the target: the query was no
+/// response, and the answer reads, carries the QR bit, copies the ID and the question, fits the
+/// budget of a datagram, and is padded as its transport asks.
+pub fn answer_for_fuzzing(
+    query: &[u8],
+    out: &[u8],
+    transport: Transport,
+    server_limit: u16,
+) -> Result<(), String> {
+    answer_checked(query, out, transport, server_limit).map(|_| ())
+}
+
+/// [`answer_for_fuzzing`], with the query and the answer read.
+fn answer_checked<'q, 'o>(
+    query: &'q [u8],
+    out: &'o [u8],
+    transport: Transport,
+    server_limit: u16,
+) -> Result<(Message<'q>, Message<'o>), String> {
+    let answer = Message::parse(out)
+        .map_err(|error| format!("an answer we wrote does not read: {error}"))?;
+    let request = Message::parse(query)
+        .map_err(|error| format!("a query we answered did not read: {error}"))?;
+    if request.flags.kind() != MessageKind::Query {
+        return Err("answering a response starts a loop between two servers".to_owned());
+    }
+    if answer.flags.kind() != MessageKind::Response {
+        return Err("an answer must carry the QR bit".to_owned());
+    }
+    if answer.id != request.id {
+        return Err("the client matches answers on the id".to_owned());
+    }
+    if answer.questions != request.questions {
+        return Err("the client matches answers on the question".to_owned());
+    }
+    if transport.is_datagram() {
+        let budget = usize::from(request.effective_payload_size(server_limit));
+        if out.len() > budget {
+            return Err(format!(
+                "wrote {} bytes into a budget of {budget}",
+                out.len()
+            ));
+        }
+    }
+    padding_for_fuzzing(&answer, &request, transport, out.len())?;
+    Ok((request, answer))
+}
+
+/// The padding rules: only an answer over DoT, DoH or DoQ to a query with an OPT record carries
+/// padding, as one option, last, and to a block of 468 or the ceiling. Where it carries none, it had
+/// no room for the option, or it took an exit of step 5 of the padded writer
+/// (`08-encrypted-transports/05-padding.md`).
+pub fn padding_for_fuzzing(
+    answer: &Message<'_>,
+    request: &Message<'_>,
+    transport: Transport,
+    len: usize,
+) -> Result<(), String> {
+    let options: Vec<u16> = answer
+        .edns
+        .iter()
+        .flat_map(|edns| edns.options())
+        .map(|(code, _)| code)
+        .collect();
+    let paddings: Vec<usize> = options
+        .iter()
+        .enumerate()
+        .filter(|(_, code)| **code == PADDING)
+        .map(|(index, _)| index)
+        .collect();
+    if paddings.len() > 1 {
+        return Err("two padding options".to_owned());
+    }
+    if paddings
+        .first()
+        .is_some_and(|&index| index + 1 != options.len())
+    {
+        return Err("the padding option is not last".to_owned());
+    }
+    let padded = !paddings.is_empty();
+    let ceiling = match (transport, &request.edns) {
+        (Transport::Udp | Transport::Tcp, _) | (_, None) => {
+            if padded {
+                return Err(format!(
+                    "padding over {transport:?} or without an OPT record"
+                ));
+            }
+            return Ok(());
+        }
+        (Transport::Tls, Some(edns)) => usize::from(edns.effective_payload_size(u16::MAX)),
+        (Transport::Https | Transport::Quic, Some(_)) => MAX_MESSAGE_LEN,
+    };
+    let block = usize::from(Padding::RESPONSE_BLOCK);
+    if padded {
+        if len > ceiling {
+            return Err(format!("padded to {len} past a ceiling of {ceiling}"));
+        }
+        if !len.is_multiple_of(block) && len != ceiling {
+            return Err(format!(
+                "padded to {len}, neither a block nor the ceiling of {ceiling}"
+            ));
+        }
+    } else {
+        // No room for the option, or an exit of step 5, which needs a padded length past offset
+        // 16383.
+        let target = (len + 4).div_ceil(block).saturating_mul(block).min(ceiling);
+        if len + 4 <= ceiling && target <= 16383 {
+            return Err(format!(
+                "an answer of {len} over {transport:?} went out unpadded under a ceiling of \
+                 {ceiling}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The type of a query of the shape that the pipeline decides as a transfer, read apart from its
+/// code: a query, not a response, of opcode QUERY, with one question of class IN and type AXFR or
+/// IXFR.
+fn transfer_asked(request: &Message<'_>) -> Option<RecordType> {
+    match request.questions.as_slice() {
+        [question]
+            if request.flags.kind() == MessageKind::Query
+                && request.flags.opcode() == Opcode::QUERY
+                && question.qclass == Class::IN
+                && matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) =>
+        {
+            Some(question.qtype)
+        }
+        _ => None,
+    }
+}
+
+/// Read the messages of one transfer through `reader` to the end of the answer, and give the zone
+/// it holds. A stop, an error of the reader, a stream that ends early, and a message after the one
+/// that ends the answer each fail.
+fn read_stream(
+    mut reader: Reader,
+    mut messages: impl Iterator<Item = Result<Vec<u8>, Stop>>,
+) -> Result<Transferred, String> {
+    loop {
+        let Some(message) = messages.next() else {
+            return Err(format!("the stream ended early: {:?}", reader.finish()));
+        };
+        let message = message.map_err(|stop| format!("the stream stopped: {stop:?}"))?;
+        match reader
+            .read(&message)
+            .map_err(|error| format!("the reader: {error:?}"))?
+        {
+            Step::More(next) => reader = next,
+            Step::Done(whole) => {
+                if messages.next().is_some() {
+                    return Err("a message after the end of the transfer".to_owned());
+                }
+                return Ok(whole);
+            }
+        }
+    }
+}
+
+/// The serial in the authority section of an IXFR query: its one SOA record.
+fn serial_of(request: &Message<'_>) -> Option<u32> {
+    match request.authorities.as_slice() {
+        [record] => match &record.rdata {
+            RData::Soa(soa) => Some(soa.serial),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The rules of the module documentation over one answer.
+fn check(
+    zones: &zone::Zones,
+    asked: &Asked<'_>,
+    streamed: Streamed,
+    out: &[u8],
+) -> Result<Outcome, String> {
+    let Asked {
+        transport,
+        named,
+        server_limit,
+        query,
+        outside,
+    } = *asked;
+    let apex = Name::from_text("home.arpa").ok_or("the apex")?;
+    let zone = zones.at_apex(&apex).ok_or("the zone of the fixture")?;
+    let order: Vec<_> = zone.transfer_order().cloned().collect();
+    let serial = zone.soa().serial;
+    match streamed {
+        Streamed::Transfer(transfer) => {
+            let request = Message::parse(query)
+                .map_err(|error| format!("a transfer of no query: {error}"))?;
+            if !named {
+                return Err("a transfer to a client that no rule allows".to_owned());
+            }
+            if transport != Transport::Tcp {
+                return Err(format!("a transfer over {transport:?}"));
+            }
+            let qtype = transfer_asked(&request).ok_or("a transfer of a query that asks none")?;
+            if request.questions[0].name != apex {
+                return Err("a transfer of a name that is not the apex".to_owned());
+            }
+            let mode = match qtype {
+                RecordType::AXFR => Mode::Axfr,
+                _ => {
+                    let client = serial_of(&request).ok_or("an IXFR with no SOA")?;
+                    if client == serial || dns_proto::is_ahead(client, serial) {
+                        return Err("the whole zone to an IXFR that is current".to_owned());
+                    }
+                    Mode::Ixfr {
+                        serial: client,
+                        datagram: false,
+                    }
+                }
+            };
+            let limits = Limits {
+                records: 1_000,
+                messages: 100,
+                octets: 1 << 22,
+            };
+            let reader = Reader::new(request.id, apex.clone(), mode, limits);
+            let read = read_stream(reader, transfer.messages());
+            transfer.end(Ended::Sent);
+            let Transferred::Whole { soa, records } = read? else {
+                return Err("the stream is not a whole zone".to_owned());
+            };
+            let read: Vec<_> = std::iter::once(soa).chain(records).collect();
+            if order.split_last().map(|(_, middle)| middle) != Some(read.as_slice()) {
+                return Err("the records of the stream are not those of the zone".to_owned());
+            }
+            Ok(Outcome::Transfer)
+        }
+        Streamed::Once(Response::Drop) => {
+            if !out.is_empty() {
+                return Err("a dropped query left bytes to send".to_owned());
+            }
+            Ok(Outcome::Silent)
+        }
+        Streamed::Once(Response::Close) => Err("a close with no gate".to_owned()),
+        Streamed::Once(Response::Answered | Response::AnsweredThenClose) => {
+            let (request, answer) = answer_checked(query, out, transport, server_limit)?;
+            let rcode = answer.rcode();
+            let Some(qtype) = transfer_asked(&request) else {
+                return Ok(Outcome::Once(rcode));
+            };
+            if !named {
+                let empty = answer.answers.is_empty()
+                    && answer.authorities.is_empty()
+                    && answer.additionals.is_empty();
+                if !matches!(rcode, Rcode::REFUSED | Rcode::FORMERR | Rcode::BADVERS) || !empty {
+                    return Err(format!(
+                        "a stranger got {rcode:?} to a transfer, empty sections {empty}"
+                    ));
+                }
+                let outside = outside.ok_or("no answer to the same query outside every zone")?;
+                let outside = Message::parse(outside)
+                    .map_err(|error| format!("the answer outside every zone: {error}"))?;
+                if public_parts(&answer) != public_parts(&outside) {
+                    return Err(format!(
+                        "a stranger's answer differs from the one outside every zone: {:?} and {:?}",
+                        public_parts(&answer),
+                        public_parts(&outside)
+                    ));
+                }
+                return Ok(Outcome::Once(rcode));
+            }
+            if rcode == Rcode::NOERROR {
+                if qtype == RecordType::AXFR {
+                    return Err("an AXFR answered with one message".to_owned());
+                }
+                let client = serial_of(&request).ok_or("NOERROR to an IXFR with no SOA")?;
+                let mode = Mode::Ixfr {
+                    serial: client,
+                    datagram: false,
+                };
+                let limits = Limits {
+                    records: 10,
+                    messages: 1,
+                    octets: 1 << 16,
+                };
+                let reader = Reader::new(request.id, apex.clone(), mode, limits);
+                match reader.read(out) {
+                    Ok(Step::Done(Transferred::Current { soa })) if order.first() == Some(&soa) => {
+                    }
+                    other => {
+                        return Err(format!("one message to an IXFR is not current: {other:?}"));
+                    }
+                }
+            }
+            Ok(Outcome::Once(rcode))
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::path::Path;
+
+    use dns_proto::{Class, Edns, Question, Record, Soa, Ttl};
+
+    use super::*;
+
+    /// A query of `qtype` for `name`, with an OPT record, and an SOA at `serial` in its authority
+    /// section where one is given.
+    fn query(name: &str, qtype: RecordType, serial: Option<u32>) -> Message<'static> {
+        let question = Question {
+            name: Name::from_text(name).unwrap(),
+            qtype,
+            qclass: Class::IN,
+        };
+        let mut message = Message::query(0x6a01, Opcode::QUERY, question);
+        message.edns = Some(Edns::new(1232));
+        if let Some(serial) = serial {
+            message.authorities.push(Record::new(
+                Name::from_text(name).unwrap(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::Soa(Soa {
+                    mname: Name::from_text("ns.home.arpa").unwrap(),
+                    rname: Name::from_text("admin.home.arpa").unwrap(),
+                    serial,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 604_800,
+                    minimum: 300,
+                }),
+            ));
+        }
+        message
+    }
+
+    /// An input of the target: the control byte, the payload size, and the query.
+    fn input(control: u8, message: &Message<'_>) -> Vec<u8> {
+        let mut bytes = vec![control, 0x04, 0xd0];
+        message.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// The control byte of TCP from the named client, of TCP from a stranger, and of TLS from the
+    /// named client, in the stream mode.
+    const TCP: u8 = 6;
+    const TCP_STRANGER: u8 = 16;
+    const TLS: u8 = 7;
+
+    /// The seeds of the stream mode, each with what the stream entry must do with it, by hand.
+    fn seeds() -> Vec<(&'static str, Vec<u8>, Outcome)> {
+        let with_answer = {
+            let mut message = query("home.arpa", RecordType::AXFR, None);
+            message
+                .answers
+                .push(query("home.arpa", RecordType::A, Some(1)).authorities[0].clone());
+            message
+        };
+        vec![
+            (
+                "stream-axfr",
+                input(TCP, &query("home.arpa", RecordType::AXFR, None)),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-stranger",
+                input(TCP_STRANGER, &query("home.arpa", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-case",
+                input(TCP, &query("HOME.Arpa", RecordType::AXFR, None)),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-ixfr-current",
+                input(TCP, &query("home.arpa", RecordType::IXFR, Some(1))),
+                Outcome::Once(Rcode::NOERROR),
+            ),
+            (
+                "stream-ixfr-behind",
+                input(TCP, &query("home.arpa", RecordType::IXFR, Some(0))),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-ixfr-half-space",
+                input(
+                    TCP,
+                    &query("home.arpa", RecordType::IXFR, Some(1 + (1 << 31))),
+                ),
+                Outcome::Transfer,
+            ),
+            (
+                "stream-axfr-below",
+                input(TCP, &query("nas.home.arpa", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::NOTAUTH),
+            ),
+            (
+                "stream-axfr-below-stranger",
+                input(
+                    TCP_STRANGER,
+                    &query("nas.home.arpa", RecordType::AXFR, None),
+                ),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-axfr-with-answer",
+                input(TCP, &with_answer),
+                Outcome::Once(Rcode::FORMERR),
+            ),
+            (
+                "stream-axfr-tls",
+                input(TLS, &query("home.arpa", RecordType::AXFR, None)),
+                Outcome::Once(Rcode::REFUSED),
+            ),
+            (
+                "stream-a",
+                input(TCP, &query("nas.home.arpa", RecordType::A, None)),
+                Outcome::Once(Rcode::NOERROR),
+            ),
+        ]
+    }
+
+    /// The seeds of the stream mode: `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p pipeline seeds`
+    /// writes them, and each passes the checks with the outcome it was written for. So each seed
+    /// reaches its branch, and a check that a seed reaches fails here, not first in CI.
+    #[tokio::test]
+    async fn seeds_of_the_stream_mode_hold() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/pipeline");
+        let write = std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some();
+        for (label, bytes, wanted) in seeds() {
+            assert_eq!(checked(&bytes).await, Some(Ok(wanted)), "{label}");
+            assert_eq!(stream_for_fuzzing(&bytes).await, Some(Ok(())), "{label}");
+            let path = dir.join(label);
+            if write {
+                std::fs::write(&path, &bytes).unwrap();
+            }
+            assert!(
+                std::fs::read(&path).unwrap_or_default() == bytes,
+                "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p pipeline seeds"
+            );
+        }
+    }
+
+    /// The bytes of `message`.
+    fn wire(message: &Message<'_>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        message.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// What the stream entry answers `query` over `transport`, from the named client or a
+    /// stranger, as one message.
+    async fn answer_of(query: &[u8], transport: Transport, named: bool) -> Vec<u8> {
+        let sender = if named { NAMED } else { STRANGER };
+        let context = QueryContext {
+            client: crate::PeerAddress::new(SocketAddr::from((sender, 53535))).unwrap(),
+            arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
+            transport,
+            max_udp_payload: 1232,
+            received_at: std::time::Instant::now(),
+            client_address: None,
+            relays: Relays::PLAIN,
+            gate: None,
+        };
+        let mut out = Vec::new();
+        let service = DnsService::new().with_zones(zones());
+        match service.handle_stream(query, context, &mut out).await {
+            Streamed::Once(Response::Answered) => out,
+            other => panic!("not one answer: {other:?}"),
+        }
+    }
+
+    /// The rules of every answer hold in the stream mode too (review R-BDA-001). The answers of
+    /// the A query over TCP and over TLS pass, each under its own transport. The padded one fails
+    /// as an answer over TCP, the unpadded one fails as an answer over TLS, and either fails as
+    /// the answer to the same query with QR set.
+    #[tokio::test]
+    async fn every_answer_keeps_the_rules_of_both_modes() {
+        let query = wire(&query("nas.home.arpa", RecordType::A, None));
+        let tcp = answer_of(&query, Transport::Tcp, true).await;
+        let tls = answer_of(&query, Transport::Tls, true).await;
+        assert_eq!(
+            answer_for_fuzzing(&query, &tcp, Transport::Tcp, 1232),
+            Ok(())
+        );
+        assert_eq!(
+            answer_for_fuzzing(&query, &tls, Transport::Tls, 1232),
+            Ok(())
+        );
+        assert_eq!(
+            answer_for_fuzzing(&query, &tls, Transport::Tcp, 1232),
+            Err("padding over Tcp or without an OPT record".to_owned())
+        );
+        assert!(
+            answer_for_fuzzing(&query, &tcp, Transport::Tls, 1232)
+                .is_err_and(|failure| failure.contains("went out unpadded")),
+            "an unpadded answer over TLS"
+        );
+        let mut response = query.clone();
+        response[2] |= 0x80;
+        assert_eq!(
+            answer_for_fuzzing(&response, &tcp, Transport::Tcp, 1232),
+            Err("answering a response starts a loop between two servers".to_owned())
+        );
+    }
+
+    /// A dropped query leaves nothing to send, and its control, with the bytes of an answer left
+    /// behind, fails.
+    #[test]
+    fn a_dropped_query_leaves_nothing_to_send() {
+        let query = wire(&query("home.arpa", RecordType::AXFR, None));
+        let asked = Asked {
+            transport: Transport::Tcp,
+            named: true,
+            server_limit: 1232,
+            query: &query,
+            outside: None,
+        };
+        let dropped = || Streamed::Once(Response::Drop);
+        assert_eq!(check(&zones(), &asked, dropped(), &[]), Ok(Outcome::Silent));
+        assert_eq!(
+            check(&zones(), &asked, dropped(), &query),
+            Err("a dropped query left bytes to send".to_owned())
+        );
+    }
+
+    /// A stranger gets a refusal with every section empty, equal to the one outside every zone, and
+    /// nothing else (reviews R-BDA-003 and R-BDAA-001). The control is the refusal that the
+    /// pipeline writes. The same refusal with the SOA of the zone in its authority section fails,
+    /// and so does each other code, an Extended DNS Error whose text names the zone, and the AA
+    /// bit.
+    #[tokio::test]
+    async fn a_stranger_learns_nothing_of_the_zone() {
+        let query = wire(&query("nas.home.arpa", RecordType::AXFR, None));
+        let outside = outside_answer(&query, Transport::Tcp, 1232).await.unwrap();
+        let asked = Asked {
+            transport: Transport::Tcp,
+            named: false,
+            server_limit: 1232,
+            query: &query,
+            outside: Some(&outside),
+        };
+        let refused = answer_of(&query, Transport::Tcp, false).await;
+        let answered = || Streamed::Once(Response::Answered);
+        assert_eq!(
+            check(&zones(), &asked, answered(), &refused),
+            Ok(Outcome::Once(Rcode::REFUSED))
+        );
+        let apex = Name::from_text("home.arpa").unwrap();
+        let soa = zones()
+            .at_apex(&apex)
+            .unwrap()
+            .transfer_order()
+            .next()
+            .cloned()
+            .unwrap();
+        let mut leaked = Message::parse(&refused).unwrap();
+        leaked.authorities.push(soa);
+        let leaked = wire(&leaked);
+        assert!(
+            check(&zones(), &asked, answered(), &leaked).is_err(),
+            "an authority SOA"
+        );
+        for code in [0u8, 2, 3, 9] {
+            let mut other = refused.clone();
+            other[3] = (other[3] & 0xf0) | code;
+            assert!(
+                check(&zones(), &asked, answered(), &other).is_err(),
+                "the code {code}"
+            );
+        }
+        let mut named = Message::parse(&refused).unwrap();
+        named.edns = named.edns.map(|edns| {
+            edns.with_extended_errors(&[dns_proto::ExtendedError::new(
+                dns_proto::InfoCode::PROHIBITED,
+            )
+            .with_text("zone exists")])
+        });
+        let named = wire(&named);
+        assert!(
+            check(&zones(), &asked, answered(), &named)
+                .is_err_and(|failure| failure.contains("differs from the one outside")),
+            "an Extended DNS Error whose text names the zone"
+        );
+        let mut authoritative = refused.clone();
+        authoritative[2] |= 0x04;
+        assert!(
+            check(&zones(), &asked, answered(), &authoritative)
+                .is_err_and(|failure| failure.contains("differs from the one outside")),
+            "the AA bit"
+        );
+    }
+
+    /// The stream gives nothing after the message that ends the transfer (review R-BDA-002). The
+    /// control is the stream that the pipeline gives, which reads whole. The same stream with its
+    /// last message sent again fails.
+    #[tokio::test]
+    async fn nothing_follows_the_end_of_a_transfer() {
+        let query = wire(&query("home.arpa", RecordType::AXFR, None));
+        let context = QueryContext {
+            client: crate::PeerAddress::new(SocketAddr::from((NAMED, 53535))).unwrap(),
+            arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
+            transport: Transport::Tcp,
+            max_udp_payload: 1232,
+            received_at: std::time::Instant::now(),
+            client_address: None,
+            relays: Relays::PLAIN,
+            gate: None,
+        };
+        let mut out = Vec::new();
+        let service = DnsService::new().with_zones(zones());
+        let Streamed::Transfer(transfer) = service.handle_stream(&query, context, &mut out).await
+        else {
+            panic!("no transfer");
+        };
+        let messages: Vec<_> = transfer.messages().collect();
+        transfer.end(Ended::Sent);
+        let reader = || {
+            let limits = Limits {
+                records: 100,
+                messages: 10,
+                octets: 1 << 20,
+            };
+            Reader::new(
+                0x6a01,
+                Name::from_text("home.arpa").unwrap(),
+                Mode::Axfr,
+                limits,
+            )
+        };
+        assert!(matches!(
+            read_stream(reader(), messages.clone().into_iter()),
+            Ok(Transferred::Whole { .. })
+        ));
+        let mut longer = messages;
+        longer.push(longer.last().cloned().unwrap());
+        assert_eq!(
+            read_stream(reader(), longer.into_iter()).err(),
+            Some("a message after the end of the transfer".to_owned())
+        );
+    }
+
+    /// Every seed and every regression of the target that is of the stream mode passes it, so a
+    /// regression of a transfer runs under `cargo test` as the target runs it (review R-BDAA-002).
+    /// `tests/regressions.rs` replays the regressions through `handle` alone.
+    #[tokio::test]
+    async fn every_input_of_the_stream_mode_passes() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
+        let mut streamed = 0;
+        for dir in ["seeds", "regressions"] {
+            for entry in std::fs::read_dir(root.join(dir).join("pipeline")).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = std::fs::read(&path).unwrap();
+                if let Some(result) = checked(&bytes).await {
+                    assert!(result.is_ok(), "{}: {result:?}", path.display());
+                    streamed += 1;
+                }
+            }
+        }
+        assert!(streamed >= 11, "only {streamed} inputs of the stream mode");
+    }
+
+    /// The inputs of the other modes are not of this one: an update, a datagram transport, and a
+    /// control byte whose quotient by 5 is even, which keeps the entry of `handle`.
+    #[test]
+    fn the_other_modes_keep_their_inputs() {
+        let axfr = query("home.arpa", RecordType::AXFR, None);
+        for control in [0, 1, 2, 3, 4, 11] {
+            assert_eq!(stream_input(&input(control, &axfr)), None, "{control}");
+        }
+        let mut update = Message::query(1, Opcode::UPDATE, axfr.questions[0].clone());
+        update.questions[0].qtype = RecordType::SOA;
+        assert_eq!(stream_input(&input(TCP, &update)), None, "an update");
+        assert!(stream_input(&input(TCP, &axfr)).is_some(), "the control");
+    }
+}
