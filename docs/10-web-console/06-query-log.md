@@ -436,14 +436,21 @@ so the change is no longer silent.
 
 #### What the resolver records
 
-`resolver` gains `Path`, the list of the exchanges that one resolution had, and `Step`:
+`resolver` gains the module `path`: `Path`, the list of the exchanges that one resolution had, and
+`Step`. `resolver::Step` already names how the walk reads a reply, so the new types keep their names
+inside the module, as `path::Step`, and only `Path` is at the root of the crate:
 
 ```rust
 /// The exchanges that one resolution had, in the order it started them.
 pub struct Path {
     steps: Vec<Step>,
-    /// Steps past `MAX_STEPS`, counted and not kept.
+    /// Steps past `room`, counted and not kept.
     left_out: u32,
+    /// The steps this path can still keep: `MAX_STEPS` for the path of a query, and what the
+    /// parent had left for a child.
+    room: usize,
+    /// Whether it records. `false` for `Path::off()`.
+    on: bool,
 }
 
 pub struct Step {
@@ -464,7 +471,7 @@ pub enum Outcome {
     Answer, Referral, NoData, NxDomain, Code(Rcode), Unusable, Timeout, Failed, Lost,
 }
 
-pub enum Purpose { Answer, Lookup, Chain }
+pub enum Purpose { Answer, Lookup, Chain, Probe }
 ```
 
 A step is one exchange with one address: one `Exchange` of `UpstreamClient`, or one half of a
@@ -477,10 +484,15 @@ that a second send happened. Which second send it was is not recorded. A record 
 `Outcome` says what the reply was to the resolver. `Code` is a failure code, such as SERVFAIL or
 REFUSED. `Unusable` is a reply that the rules of the reader refused, such as a lame referral.
 `Timeout` is no reply in time, and `Failed` is a connection that failed. `Lost` is the half of a
-hedge that the other half beat: it was sent, and the walk dropped it while it waited. Its `queries`
-comes from `Sends`, the count that the walk already keeps for a dropped exchange. `Purpose::Lookup`
-is the address of a name server, and `Purpose::Chain` is a question of the DNSSEC chain
-(`07-dnssec-validation/01-chain-of-trust.md`).
+hedge that the walk did not read: it was dropped while it waited, or its reply came after the other
+half won. A walk never reads the data of such a reply, so no step says what it held. A half that
+ended in an error before that has the word of its error. The queries of a dropped half come from
+`Sends`, the count that the walk already keeps for a dropped exchange. `Purpose::Lookup` is the
+address of a name server, and `Purpose::Chain` is a question of the DNSSEC chain
+(`07-dnssec-validation/01-chain-of-trust.md`). `Purpose::Probe` is the question of the server's own
+that `Resolution` sends to an upstream at rest before it asks the question of the client
+(`02-forwarder-and-cache/05-latency-based-selection.md`). It costs the client time and counts in the
+budget, so the path shows it. The maintainer chose this on 2026-11-01.
 
 `MAX_STEPS` is 64, the bound on queries of one walk (`Limits::queries`). The forwarding mode has
 fewer: one attempt per upstream, or the retry count plus one.
@@ -501,8 +513,15 @@ their calls, and only the callers that write a row pass a real path:
 
 A nested resolution records into a child path. `Path::nested()` makes the child, and
 `Path::absorb(child, purpose)` appends its steps to the parent. Each step of the child whose
-purpose is `Answer` takes the purpose of the call: `Lookup` or `Chain`. `MAX_STEPS` bounds the
-parent and the child together. Steps past it go to `left_out`.
+purpose is `Answer` takes the purpose of the call: `Lookup` or `Chain`. A step with another purpose
+keeps it, so a lookup inside a chain question stays a lookup. `MAX_STEPS` bounds the parent and the
+child together. The child gets the room that the parent has left when it is made, and `absorb`
+checks the room of the parent again, so a parent that recorded in between still keeps 64 at most.
+Steps past the room of a path, which is `MAX_STEPS` or the room of a child, go to its `left_out`,
+and the `left_out` of the child adds to that of the parent. Each
+step that a path or one of its children recorded is kept once or counted once.
+`Step` is built in a closure that `record` calls only where the path records, so a path that is
+off clones no name.
 
 The steps come from the places that hold each fact today:
 
@@ -528,6 +547,11 @@ The steps come from the places that hold each fact today:
   enough. A waiter on a chain question that another query leads records no step.
 - **The recursive mode.** `DnsService::recurse` passes the path of the query to
   `Iteration::resolve_traced`.
+- **A chase across two routes.** Where an alias leaves a validating route and the route of its
+  target answers the rest (ADR-179), each half is a resolution with its own path. The answer that
+  joins them carries both paths, the first route first, in one path that `MAX_STEPS` bounds:
+  `absorb` of the second with the purpose `Answer`. So the row shows the route that sent the alias
+  and the route that answered its end. The maintainer chose this on 2026-11-01.
 
 Every caller outside the tests is in this table or in the list above: `pipeline` calls the four
 entry points from `forward`, `recurse` and `ask_unjudged`, and `resolver` calls `Resolution` from
@@ -553,7 +577,8 @@ Migration 12 adds `path TEXT`, JSON in the manner of `chain`:
 ```
 
 `answer` holds the word of `Outcome` in lower case, such as `referral`, `timeout` or `lost`. A
-failure code gives its name, such as `SERVFAIL`. The text is cut at `MAX_PATH_TEXT`, 8192 bytes, by
+failure code gives its name, such as `SERVFAIL`. `for` holds the word of `Purpose`: `answer`, `lookup`,
+`chain` or `probe`. The text is cut at `MAX_PATH_TEXT`, 8192 bytes, by
 dropping steps from the end and counting them in `left_out`. So the bound on the queue of rows holds
 (`03-config-store-and-api/11-query-log.md`).
 
@@ -562,9 +587,11 @@ of this query failed. Every waiter of a coalesced resolution gets the path of th
 because it is the work that answered it. The `Answer` of `pipeline` carries the path behind an
 `Arc`, so a copy for a waiter costs a count.
 
-`upstream` is filled at last. In the forwarding mode, it is the address of the attempt whose reply
-the client got, such as `9.9.9.9:853`. In the recursive mode, it is the server of the last step with
-the purpose `answer`. The task of `03-config-store-and-api/11-query-log.md` that waits for this is
+`upstream` is filled at last. It is the server of the last step with the purpose `answer` that a
+server replied to, a failure code included (`Path::answered`). In the forwarding mode, that is the
+address of the attempt whose reply the client got, such as `9.9.9.9:853`: a later attempt that timed
+out does not hide it. In the recursive mode, it is the server whose reply ended the walk, and not a
+server that stayed silent after it. The task of `03-config-store-and-api/11-query-log.md` that waits for this is
 ticked in the commit that fills it.
 
 #### Privacy
@@ -668,22 +695,26 @@ what it adds too.
       read at most for a page, and the cursor where the bound stops.
 - [x] `Rcode::parse` in `dns-proto`, with a test over every code that `Display` writes.
 - [x] The filters in `api`: their parsing, and `failure`. (#340)
-- [ ] `resolver::Path`, `Step`, `Path::off`, `nested` and `absorb`, and `Resolution::resolve_traced`
-      with the steps of the forwarding mode. `resolve` calls it with `Path::off()`.
-- [ ] `DnsService::forward` passes the path of the query, and the chase passes a child through
-      `ask_chain` and `ask_unjudged`, absorbed as `Chain`.
-- [ ] `upstream` of a forwarded row, under `store_names` in `row_for` and in `write_batch`, and the
-      redaction of `name` clears it.
-- [ ] The steps of the walk: each exchange of `ask`, the losing half of a hedge, the lookups of
-      server addresses and the chain questions, bounded by `MAX_STEPS`. `Iteration::resolve_traced`,
-      `resolve_unjudged_traced` and `StubWalk::resolve_traced`, and `recurse` passes the path.
-- [ ] `ask_forwarders` resolves a stub server through `resolve_traced` with a child, absorbed as
-      `Lookup`.
-- [ ] `upstream` of a recursed row, from the last step with the purpose `answer`.
-- [ ] Migration 12: `path`, written by `row_for`, cleared by `write_batch` and by the redaction,
-      counted by `carrying`, and cut at `MAX_PATH_TEXT`. `Query::path`.
-      `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new columns.
-      (#341)
+- [x] `resolver::path`: `Path`, `Step`, `Outcome` and `Purpose`, with `Path::off`, `nested` and `absorb`, and
+      `MAX_STEPS` over a path and its children together.
+- [ ] `Resolution::resolve_traced` with the steps of the forwarding mode and the check of a resting upstream as
+      `probe`. `resolve` calls it with `Path::off()`, and `resolve_before` and `resolve_spending` take a path.
+- [ ] `DnsService::forward` passes the path of the query, and the chase passes a child through `ask_chain` and
+      `ask_unjudged`, absorbed as `Chain`. The answer of a chase across two routes joins both paths.
+- [ ] `upstream` of a forwarded row, under `store_names` in `row_for` and in `write_batch`, and the redaction of
+      `name` clears it.
+- [ ] The steps of the walk: each exchange of `ask` and of the case escalation. `Iteration::resolve_traced` and
+      `StubWalk::resolve_traced`, `resolve_unjudged` and `resolve_sharing` take a path, and `recurse` passes it.
+- [ ] The steps of a hedge: both halves, and the half that the walk did not read as `lost`.
+- [ ] The steps of the lookups of server addresses and of the chain questions of the walk, with their purpose,
+      bounded by `MAX_STEPS`.
+- [ ] `ask_forwarders` resolves a stub server through `resolve_spending` with a child, absorbed as `Lookup`.
+- [ ] `upstream` of a recursed row, from the last step with the purpose `answer` that replied.
+- [ ] Migration 12 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
+      `carrying`, and left out whole past `MAX_PATH_TEXT`.
+- [ ] `path` written by `row_for`, cut at `MAX_PATH_TEXT` by dropping steps from the end, with its property test.
+- [ ] `Query::path` in `api`. `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new
+      columns. (#341)
 - [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
 - [ ] The health report says the state of the query log: `opening`, `ready` or `off`, from
