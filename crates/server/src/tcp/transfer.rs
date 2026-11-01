@@ -6,8 +6,8 @@
 //! transfer carries its [`Line`], which the task and the writer share: a transfer that ends early
 //! cancels it, and the writer skips what it still queues, but never cuts a write it began.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 
 use dns_proto::Rcode;
 use pipeline::{ConnectionGate, CutReason, Ended, Stop, Transfer};
@@ -24,6 +24,7 @@ mod tests;
 pub(super) const QUEUED_PER_TRANSFER: usize = 8;
 
 /// What the transfers of one connection share with its loop.
+#[derive(Debug)]
 pub(super) struct Streams {
     /// The gate of the connection. A transfer that cannot end in order closes it.
     gate: Arc<ConnectionGate>,
@@ -34,6 +35,13 @@ pub(super) struct Streams {
     count: watch::Sender<usize>,
     /// The latest deadline of a transfer of the connection, which bounds a half-closed one.
     latest: std::sync::Mutex<Option<Instant>>,
+    /// The lines of the transfers of the connection, which a drain cancels at once.
+    lines: std::sync::Mutex<Vec<Weak<Line>>>,
+    /// Set once the connection drains, so a transfer that waits for a slot wakes and ends.
+    draining: watch::Sender<bool>,
+    /// Why the connection ends, the first word kept: the reason of a transfer that the connection
+    /// ends without the transfer seeing it.
+    reason: OnceLock<CutReason>,
 }
 
 impl Streams {
@@ -43,6 +51,9 @@ impl Streams {
             closing,
             count: watch::Sender::new(0),
             latest: std::sync::Mutex::new(None),
+            lines: std::sync::Mutex::new(Vec::new()),
+            draining: watch::Sender::new(false),
+            reason: OnceLock::new(),
         }
     }
 
@@ -64,6 +75,61 @@ impl Streams {
         *latest = Some(latest.map_or(deadline, |latest| latest.max(deadline)));
     }
 
+    /// Say why the connection ends, unless something said it first.
+    pub(super) fn end_as(&self, reason: CutReason) {
+        let _ = self.reason.set(reason);
+    }
+
+    /// Why the connection ends: what [`Streams::end_as`] heard first, and otherwise a close that
+    /// no side named, which a retired listener or the end of the process is.
+    fn reason(&self) -> CutReason {
+        self.reason.get().copied().unwrap_or(CutReason::PeerClosed)
+    }
+
+    /// The connection drains: every transfer of it ends now. The value is kept with no receiver,
+    /// so a transfer that waits later sees it too (review AS-003). Each line of a transfer is
+    /// cancelled here, by the compare and swap that the take of its last message also makes, so
+    /// a last message that the writer has not taken yet never goes out (review AS-002).
+    pub(super) fn drain(&self) {
+        self.draining.send_replace(true);
+        let lines = self
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for line in lines.iter().filter_map(Weak::upgrade) {
+            line.cancel(CutReason::Drain);
+        }
+    }
+
+    /// Keep `line` among the lines that a drain cancels, and forget those of transfers that
+    /// ended.
+    fn watch(&self, line: &Arc<Line>) {
+        let mut lines = self
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lines.retain(|line| line.strong_count() > 0);
+        lines.push(Arc::downgrade(line));
+    }
+
+    /// Whether the connection drains, by its gate or by its notice.
+    fn draining(&self) -> bool {
+        self.gate.is_draining() || *self.draining.borrow()
+    }
+
+    /// Wait until the connection drains.
+    async fn drained(&self) {
+        let mut draining = self.draining.subscribe();
+        if draining.wait_for(|draining| *draining).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Wake the reader of the connection.
+    pub(super) fn wake(&self) {
+        self.closing.notify_one();
+    }
+
     /// The count of the transfers in flight, which tells each change.
     pub(super) fn count(&self) -> watch::Receiver<usize> {
         self.count.subscribe()
@@ -72,7 +138,9 @@ impl Streams {
     /// End the connection as a drain does: no query is admitted again, the reader stops, and the
     /// connection is dropped at the hard bound of the drain.
     fn close_now(&self) {
+        self.end_as(CutReason::Drain);
         self.gate.close();
+        self.drain();
         self.closing.notify_one();
     }
 }
@@ -155,6 +223,8 @@ pub(super) struct Last {
     written: oneshot::Sender<()>,
     /// The deadline of the transfer. The writer never takes the last message past it.
     deadline: Instant,
+    /// The connection. The writer never takes the last message once it drains.
+    streams: Arc<Streams>,
 }
 
 /// What an item of a transfer carries.
@@ -173,13 +243,16 @@ impl Queued {
     ///
     /// The last message it takes by the compare and swap of [`Line`], so the transfer cannot end
     /// early once its write began, and the writer skips it where the transfer ended first. A
-    /// writer that meets the last message past the deadline ends the transfer itself, by the same
-    /// compare and swap, rather than wait for the task of the transfer to do it (review AS-002).
+    /// writer that meets the last message past the deadline, or with a gate that drains before
+    /// [`Streams::drain`] ran, ends the transfer itself, by the same compare and swap, rather than
+    /// wait for another to do it (review AS-002).
     pub(super) fn take(&self) -> bool {
         match &self.last {
             Some(last) => {
                 if Instant::now() >= last.deadline {
                     self.line.cancel(CutReason::TimeLimit);
+                } else if last.streams.draining() {
+                    self.line.cancel(CutReason::Drain);
                 }
                 self.line.take()
             }
@@ -201,7 +274,7 @@ struct Streaming {
     transfer: Option<Transfer>,
     line: Arc<Line>,
     /// Counts the transfer in flight on its connection, until it drops.
-    _counted: Counted,
+    counted: Counted,
 }
 
 impl Streaming {
@@ -209,7 +282,7 @@ impl Streaming {
         Self {
             transfer: Some(transfer),
             line: Arc::default(),
-            _counted: Counted::new(streams),
+            counted: Counted::new(streams),
         }
     }
 
@@ -223,9 +296,11 @@ impl Streaming {
 impl Drop for Streaming {
     fn drop(&mut self) {
         if let Some(transfer) = self.transfer.take() {
-            // A transfer that ended early keeps its own reason.
-            let reason = self.line.cancel(CutReason::PeerClosed);
-            transfer.end(Ended::Cut(reason.unwrap_or(CutReason::PeerClosed)));
+            // A transfer that ended early keeps its own reason, which its line holds, so a drop
+            // during its terminator does not rename it (review R-ASA-01).
+            let connection = self.counted.0.reason();
+            let reason = self.line.cancel(connection);
+            transfer.end(Ended::Cut(reason.unwrap_or(connection)));
         }
     }
 }
@@ -258,6 +333,7 @@ pub(super) async fn stream(
 ) {
     streams.started(transfer.deadline());
     let streaming = Streaming::new(transfer, &streams);
+    streams.watch(&streaming.line);
     let ended = match &streaming.transfer {
         Some(transfer) => run(transfer, &streaming.line, slot, &streams).await,
         None => return,
@@ -268,15 +344,21 @@ pub(super) async fn stream(
 /// How a wait of a transfer ended.
 enum Waited<T> {
     Got(T),
-    /// The deadline of the transfer passed.
-    Late,
+    /// The transfer ends early, for this reason: its deadline passed, or its connection drains.
+    Ended(CutReason),
 }
 
-/// Wait for `wanted` until `deadline`. A deadline that passed wins over a value that is ready.
-async fn until<T>(deadline: Instant, wanted: impl Future<Output = T>) -> Waited<T> {
+/// Wait for `wanted` until `deadline` or a drain of the connection. Either wins over a value
+/// that is ready.
+async fn until<T>(
+    deadline: Instant,
+    streams: &Streams,
+    wanted: impl Future<Output = T>,
+) -> Waited<T> {
     tokio::select! {
         biased;
-        () = tokio::time::sleep_until(deadline) => Waited::Late,
+        () = streams.drained() => Waited::Ended(CutReason::Drain),
+        () = tokio::time::sleep_until(deadline) => Waited::Ended(CutReason::TimeLimit),
         got = wanted => Waited::Got(got),
     }
 }
@@ -297,7 +379,7 @@ async fn run(
     transfer: &Transfer,
     line: &Arc<Line>,
     slot: mpsc::OwnedPermit<Outgoing>,
-    streams: &Streams,
+    streams: &Arc<Streams>,
 ) -> Ended {
     let deadline = transfer.deadline();
     let places = Arc::new(Semaphore::new(QUEUED_PER_TRANSFER));
@@ -312,6 +394,10 @@ async fn run(
             if Instant::now() >= deadline {
                 break 'queue Queue::Cut(CutReason::TimeLimit);
             }
+            // The gate of the connection, before each message (ADR-193 point 5).
+            if streams.draining() {
+                break 'queue Queue::Cut(CutReason::Drain);
+            }
             let message = match messages.next() {
                 Some(Ok(message)) => message,
                 Some(Err(Stop::Oversized(_))) => break 'queue Queue::Cut(CutReason::Oversized),
@@ -320,7 +406,7 @@ async fn run(
                 None => break 'queue Queue::Lost,
             };
             let last = messages.peek().is_none();
-            let reserved = until(deadline, async {
+            let reserved = until(deadline, streams, async {
                 let place = Arc::clone(&places).acquire_owned().await.ok()?;
                 let slot = match first.take() {
                     Some(slot) => slot,
@@ -332,12 +418,20 @@ async fn run(
             let (place, slot) = match reserved {
                 Waited::Got(Some(reserved)) => reserved,
                 Waited::Got(None) => break 'queue Queue::Lost,
-                Waited::Late => break 'queue Queue::Cut(CutReason::TimeLimit),
+                Waited::Ended(reason) => break 'queue Queue::Cut(reason),
             };
             let (last, heard) = match last {
                 true => {
                     let (written, heard) = oneshot::channel();
-                    (Some(Last { written, deadline }), Some(heard))
+                    let streams = Arc::clone(streams);
+                    (
+                        Some(Last {
+                            written,
+                            deadline,
+                            streams,
+                        }),
+                        Some(heard),
+                    )
                 }
                 false => (None, None),
             };
@@ -357,29 +451,31 @@ async fn run(
     };
     let reason = match queue {
         // The last message waits behind the answers ahead of it. Until the writer takes it, the
-        // deadline still cuts the transfer. Once the writer took it, it goes out whole, or the
-        // writer fails: the write timeout bounds that wait.
+        // deadline and a drain still cut the transfer (review AS-002). Once the writer took it,
+        // it goes out whole, or the writer fails: the write timeout bounds that wait.
         Queue::Whole(mut heard) => {
             let reason = tokio::select! {
                 biased;
                 written = &mut heard => match (written, line.cancelled()) {
                     (Ok(()), _) => return Ended::Sent,
-                    // The transfer ended first, and the writer left the message.
+                    // The transfer ended first, with the reason its line keeps, and the writer
+                    // left the message (review R-AS2-001).
                     (Err(_), Some(reason)) => reason,
-                    (Err(_), None) => return Ended::Cut(CutReason::PeerClosed),
+                    (Err(_), None) => return Ended::Cut(streams.reason()),
                 },
+                () = streams.drained() => CutReason::Drain,
                 () = tokio::time::sleep_until(deadline) => CutReason::TimeLimit,
             };
             // The take and the cancel are one step: where the writer took the message first, it
-            // goes out whole.
+            // goes out whole. Where the line was cancelled first, its reason stays.
             match line.cancel(reason) {
                 Some(reason) => reason,
-                None => return sent(heard.await),
+                None => return sent(heard.await, streams),
             }
         }
-        Queue::Lost => return Ended::Cut(CutReason::PeerClosed),
-        // The last message is not queued, so the writer cannot have taken it. An earlier cancel
-        // keeps its reason.
+        Queue::Lost => return Ended::Cut(streams.reason()),
+        // The last message is not queued, so the writer cannot have taken it. An earlier cancel,
+        // such as a drain, keeps its reason.
         Queue::Cut(reason) => line.cancel(reason).unwrap_or(reason),
     };
     // The messages that still wait are skipped, so the terminator comes next.
@@ -389,10 +485,10 @@ async fn run(
 
 /// How a transfer ended whose last message the writer took: sent where it wrote it, and cut where
 /// the message dropped unwritten.
-fn sent(written: Result<(), oneshot::error::RecvError>) -> Ended {
+fn sent(written: Result<(), oneshot::error::RecvError>, streams: &Streams) -> Ended {
     match written {
         Ok(()) => Ended::Sent,
-        Err(_) => Ended::Cut(CutReason::PeerClosed),
+        Err(_) => Ended::Cut(streams.reason()),
     }
 }
 
