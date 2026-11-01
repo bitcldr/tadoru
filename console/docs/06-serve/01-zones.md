@@ -236,7 +236,7 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 | ns          A       3600    192.168.1.2                                    |
 | printer     A       300     192.168.1.40                         Off       |
 | ...                                                                        |
-| 1–50 of 230                                         [< Previous] [Next >]  |
+| 1–20 of 230                                         [< Previous] [Next >]  |
 | Changes on pages [3] [5]                                                   |
 |                                          [Load the next 1000 records]      |
 +----------------------------------------------------------------------------+
@@ -254,7 +254,7 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 - An off record shows "Off" in gray at the end of its row, and its text in `muted-foreground`.
 - On a phone, each record stacks in two lines: the owner and the type, then the TTL and the data.
   The data wraps, and the page does not scroll sideways.
-- The table shows 50 records a page, the same at every width. It pages over the records that the
+- The table shows 20 records a page, the same at every width. It pages over the records that the
   page loaded, as the next section says. The maintainer asked for pages in place of one long
   table that scrolls in its own box, on 2026-10-31.
 - "Download zone file" saves the text of `exportZone` as `home.arpa.zone`, the name without its
@@ -274,7 +274,7 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
   sends at most 1000 lines, and only the last page is short. When the next page loads, the line
   about a restart goes.
 
-The table shows the loaded records 50 at a time. A page of the table is a slice of the loaded
+The table shows the loaded records 20 at a time. A page of the table is a slice of the loaded
 lines, not a read of the route. The draft needs every loaded line. With them, it drops a stale edit
 and finds a set that no record keeps (`RecordsRead`). So the route keeps its pages of 1000, and one
 page of the route fills 20 pages of the table. `features/zones/record-pages.ts` holds the rules:
@@ -285,7 +285,7 @@ page of the route fills 20 pages of the table. `features/zones/record-pages.ts` 
   new key, and a 409 empties the list and shows the loading state. So a moved version starts again
   from the first page, as `paging.ts` does. A load of the next 1000 records keeps the page.
 - `pagerShows(total, more)`: for more than one page of records, or for more records on the server,
-  a line shows under the table. It says "1–50 of 230", or "1–50 of 1000 loaded" while the server
+  a line shows under the table. It says "1–20 of 230", or "1–20 of 1000 loaded" while the server
   holds more (`placePhrase`). It has "Previous" and "Next". `pageMoves(place)` gives the page of
   each button. For a button that cannot go, it gives `null`, and the button is disabled.
 - `changedPages(lines, edits, shown)` gives each other page that holds a record that the draft
@@ -298,7 +298,7 @@ page of the route fills 20 pages of the table. `features/zones/record-pages.ts` 
 - The table has no scroll box of its own. The page scrolls, and the header row sticks to the top of
   the window. Its box clips its round corners with `overflow: clip`, which makes no scroll box, so
   the header still sticks.
-- A page holds at most 50 rows, so the table needs no TanStack Virtual. `06-typescript-style.md`
+- A page holds at most 20 rows, so the table needs no TanStack Virtual. `06-typescript-style.md`
   says that a long table uses it. A table with pages is not a long table.
 
 ### Turn off, freeze, thaw
@@ -750,7 +750,7 @@ the zone.
   `view.test.ts`: each role, a stub, a frozen zone and `enabled`.
 - `tests/features/zones/paging.test.ts`: the first page, the next page with `from` and `version`, no
   next page without `next`, and a 409 that starts again from the first page.
-- `tests/features/zones/record-pages.test.ts`: 50 records a page. The first and the last page of 230
+- `tests/features/zones/record-pages.test.ts`: 20 records a page. The first and the last page of 92
   records, a page past the end and before the start, and no records. More records keep the page.
   When the pager shows. Where "Previous" and "Next" can go. The place with and without "loaded".
   `changedPages` in order, once each, without the page that shows.

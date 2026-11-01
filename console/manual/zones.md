@@ -264,12 +264,12 @@ A record that is turned off shows in gray, with the word "Off" at the end of its
 no filter. On a phone, each record has two lines: the name and the type, then the TTL and the data.
 The page does not scroll sideways.
 
-The table shows 50 records at a time. If the zone has more, a line under the table says where you
-are, such as "51–100 of 230", with the buttons "Previous" and "Next". Click "Next" to see the next
-50 records. If you scrolled down past the top of the table, the page scrolls back to it.
+The table shows 20 records at a time. If the zone has more, a line under the table says where you
+are, such as "21–40 of 230", with the buttons "Previous" and "Next". Click "Next" to see the next
+20 records. If you scrolled down past the top of the table, the page scrolls back to it.
 
 The server sends at most 1000 records at a time. If the zone has more, the line says "loaded", such
-as "1–50 of 1000 loaded". The button "Load the next 1000 records" then shows under the table. Click
+as "1–20 of 1000 loaded". The button "Load the next 1000 records" then shows under the table. Click
 it to add the next records, then click "Next" to see them. If the records change while they load,
 the page says "The records changed while they loaded. They are read again from the start." and
 starts again at the first page. If one page fails, the page keeps the records it has and shows the
