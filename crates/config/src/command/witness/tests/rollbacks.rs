@@ -592,3 +592,92 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
         }
     }
 }
+
+/// A rollback counts past the update of a zone that was deleted since, whatever its id, because
+/// the update wrote its serial into the row of the apex (R-W10-001, task 11). Zone `a-test` serves
+/// `example.test` at 40. A generation deletes it, and makes `example-test` there at 41, which takes
+/// an update to 42. A generation deletes `example-test`. The rollback to the revision of `a-test`
+/// puts it back, and it serves 43, past the 42 that the apex served, with no `SerialMove`. The
+/// control: with no update, the apex served 41, and `a-test` serves 42. Before task 11 it served 42
+/// after the update too: the serial of the update of `example-test`, with other records.
+#[test]
+fn a_rollback_counts_past_the_update_of_a_zone_deleted_since() {
+    for updated in [true, false] {
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let (manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        let file = |id: &str, name: &str, content: String| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
+            content,
+        };
+        let gone = |id: &str, name: &str| Payload::DeleteFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
+        };
+        generation(
+            &manager,
+            "a-at-x",
+            Payload::Batch(vec![
+                gone("example-test", "zone.toml"),
+                gone("example-test", "records.zone"),
+                file(
+                    "a-test",
+                    "zone.toml",
+                    String::from("name = \"example.test\"\nkind = \"primary\"\n"),
+                ),
+                file("a-test", "records.zone", records_at("example.test", 40, 8)),
+            ]),
+            NOW + 10,
+        );
+        let with_a = current(&manager);
+        generation(
+            &manager,
+            "b-at-x",
+            Payload::Batch(vec![
+                gone("a-test", "zone.toml"),
+                gone("a-test", "records.zone"),
+                file(
+                    "example-test",
+                    "zone.toml",
+                    crate::command::tests::ZONE_META.to_owned(),
+                ),
+                file(
+                    "example-test",
+                    "records.zone",
+                    records_at("example.test", 41, 8),
+                ),
+            ]),
+            NOW + 20,
+        );
+        assert_eq!(served(&live, "example-test").0, 41);
+        if updated {
+            manager
+                .submit_update(command("u1", add("a", 1)), NOW + 30)
+                .unwrap();
+            assert_eq!(served(&live, "example-test").0, 42);
+        }
+        generation(
+            &manager,
+            "b-gone",
+            Payload::Batch(vec![
+                gone("example-test", "zone.toml"),
+                gone("example-test", "records.zone"),
+            ]),
+            NOW + 40,
+        );
+        generation(&manager, "back", Payload::Rollback { to: with_a }, NOW + 50);
+        let expected = if updated { 43 } else { 42 };
+        assert_eq!(stop_in(&live, "a-test"), Some(None));
+        assert_eq!(served(&live, "a-test").0, expected, "updated: {updated}");
+        assert_eq!(
+            row(&manager_rows(&manager), "example.test").map(|row| row.serial),
+            Some(expected)
+        );
+        assert!(
+            running_text(&manager, "a-test").contains(&format!("({expected} 3600")),
+            "{}",
+            running_text(&manager, "a-test")
+        );
+        assert_eq!(manager.run_serial_moves(NOW + 60), []);
+    }
+}
