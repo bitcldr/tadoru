@@ -235,6 +235,39 @@ impl ConfigManager {
         }
     }
 
+    /// Whether this process read the freeze state of zone `id`, at its start or in a generation,
+    /// and found no doubt: the command applier then makes a missing journal of the zone again as
+    /// `held` (ADR-309 point 3).
+    pub(in crate::command) fn freeze_state_held(&self, id: &zone::ZoneId) -> bool {
+        let held = self
+            .freeze_doubts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.read.contains(id) && !held.doubts.contains_key(id)
+    }
+
+    /// The freeze state of journal `from` of zone `id`, where `bytes` hold it whole to its known
+    /// end: a header of this zone and of that journal, no damage and no short frame, its marks in
+    /// the order that a writer makes, and no sequence past its end that the ledger or a head of
+    /// this process knows (ADR-309 point 2). `None` where any of that fails, or the ledger cannot
+    /// say.
+    pub(in crate::command) fn whole_state(
+        &self,
+        id: &zone::ZoneId,
+        from: [u8; 16],
+        bytes: Option<&[u8]>,
+    ) -> Option<zone::journal::Freezing> {
+        let reading = zone::journal::outline(bytes?).ok()?;
+        if reading.header.zone != *id
+            || reading.header.id.octets() != from
+            || reading.end != zone::journal::End::Whole
+            || !matches!(self.try_knows_past(from, reading.sequence()), Ok(false))
+        {
+            return None;
+        }
+        reading.state().ok()
+    }
+
     /// The doubt of the freeze state of zone `id` that this process holds, or `None`.
     pub(in crate::command) fn freeze_doubt_of(&self, id: &zone::ZoneId) -> Option<FreezeDoubt> {
         self.freeze_doubts
@@ -268,5 +301,15 @@ impl ConfigManager {
                     .map(|doubt| (zone.id().clone(), Arc::from(doubt.reason(zone.id()))))
             })
             .collect()
+    }
+}
+
+/// What a cut or a remake records of the journal that it replaces (ADR-309 point 2): `read` where
+/// it read that journal `whole`, that journal was itself `certain`, and the new journal `kept` its
+/// freeze state, and else `unread`.
+pub(in crate::command) fn read_of(whole: bool, certain: bool, kept: bool) -> state::FreezeRead {
+    match whole && certain && kept {
+        true => state::FreezeRead::Read,
+        false => state::FreezeRead::Unread,
     }
 }

@@ -32,7 +32,7 @@ mod thaw;
 pub(super) mod writer;
 
 pub use freeze::STOP_FREEZE_UNCERTAIN;
-pub(super) use freeze::{FreezeDoubt, FreezeDoubts};
+pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
 pub(super) use gate::reason_word;
 use gate::{Wait, WaitKind};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
