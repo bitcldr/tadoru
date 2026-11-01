@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use dns_proto::IpNet;
-use zone::{Origin, TransferRule, TransferRules, ZoneId, Zones};
+use zone::{Origin, TransferRule, TransferRules, Zone, ZoneId, Zones};
 
 use crate::error::ConfigError;
 use crate::raw;
@@ -107,6 +107,9 @@ pub(crate) fn rules_of(
         .ok_or_else(|| ConfigError::invalid(file, setting, "holds more than 16 rules"))
 }
 
+/// The most ranges that one warning names, before it counts the rest.
+pub const RANGES_IN_A_WARNING: usize = 8;
+
 /// A family of addresses, as a warning names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
@@ -142,6 +145,59 @@ impl std::fmt::Display for Family {
     }
 }
 
+/// The first items of a list, and how many more it holds, as a warning names them: `a`, `a and
+/// b`, `a, b and c`, and past the cap `a, b, ... and 3 more`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed<T> {
+    pub shown: Vec<T>,
+    pub more: usize,
+}
+
+impl<T> Listed<T> {
+    /// The first `cap` of `items`, and the count of the rest.
+    fn of(items: Vec<T>, cap: usize) -> Self {
+        let mut shown = items;
+        let more = shown.len().saturating_sub(cap);
+        shown.truncate(cap);
+        Self { shown, more }
+    }
+
+    /// How many items the list holds.
+    pub fn len(&self) -> usize {
+        self.shown.len() + self.more
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.shown.is_empty()
+    }
+
+    /// `it` for one item, `each` for more.
+    fn each(&self) -> &'static str {
+        match self.len() {
+            1 => "it",
+            _ => "each",
+        }
+    }
+}
+
+impl<T: std::fmt::Display> std::fmt::Display for Listed<T> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.shown.len();
+        for (at, item) in self.shown.iter().enumerate() {
+            let before = match (at, self.more) {
+                (0, _) => "",
+                (at, 0) if at + 1 == count => " and ",
+                _ => ", ",
+            };
+            write!(out, "{before}{item}")?;
+        }
+        if self.more > 0 {
+            write!(out, " and {} more", self.more)?;
+        }
+        Ok(())
+    }
+}
+
 /// Something about the transfer of a zone that a revision passes and an operator wants to know
 /// (`02-axfr.md`, "The warnings of a revision"). Nothing here refuses a revision (ADR-190 point 4).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -160,6 +216,21 @@ pub enum TransferWarning {
         network: IpNet,
         family: Family,
     },
+    /// Networks of the rules that the `query_from` of the zone does not hold whole. A client
+    /// there is refused the transfer at run time.
+    #[error(
+        "zone {id} transfers to {networks}, and query_from refuses part of {}",
+        networks.each()
+    )]
+    PastQueryFrom { id: ZoneId, networks: Listed<IpNet> },
+}
+
+/// The work that [`warnings`] did, for the test that bounds it: each list of `query_from` made
+/// into intervals, and each search of a network in such a list.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Work {
+    pub(crate) builds: usize,
+    pub(crate) probes: usize,
 }
 
 /// The warnings about the transfers of the zones of `zones`, each with the file it is about,
@@ -169,6 +240,18 @@ pub enum TransferWarning {
 /// A zone counts where an operator wrote it, it answers, and one rule reaches it. A zone turned
 /// off transfers nothing, and a zone that this build serves itself transfers nothing either.
 pub fn warnings(defaults: &ZoneDefaults, zones: &Zones) -> Vec<(PathBuf, TransferWarning)> {
+    warnings_with(defaults, zones, &mut Work::default())
+}
+
+/// [`warnings`], counting its work in `work`.
+pub(crate) fn warnings_with(
+    defaults: &ZoneDefaults,
+    zones: &Zones,
+    work: &mut Work,
+) -> Vec<(PathBuf, TransferWarning)> {
+    // Each list of `query_from` becomes intervals once: the list of `[zones]`, built where a zone
+    // takes it, and the own list of each zone (review AC-001).
+    let mut lists = Lists::new(defaults.query_from());
     let mut out = Vec::new();
     for zone in zones
         .iter()
@@ -188,6 +271,41 @@ pub fn warnings(defaults: &ZoneDefaults, zones: &Zones) -> Vec<(PathBuf, Transfe
         };
         for warning in family_warnings(id, &networks) {
             out.push((path.clone(), warning));
+        }
+        // The networks that each list refuses in part, by the list. A list is searched once for
+        // a zone.
+        let mut refused: Vec<(usize, Vec<IpNet>)> = Vec::new();
+        let mut refused_by = |list: usize, lists: &mut Lists<'_>, work: &mut Work| -> Vec<IpNet> {
+            if let Some((_, found)) = refused.iter().find(|(seen, _)| *seen == list) {
+                return found.clone();
+            }
+            let mut probes = 0;
+            let found: Vec<IpNet> = match lists.coverage(list, work) {
+                Some(coverage) => networks
+                    .iter()
+                    .filter(|net| {
+                        probes += 1;
+                        !coverage.holds(net)
+                    })
+                    .copied()
+                    .collect(),
+                // No list holds nothing, so every network is refused in part.
+                None => networks.clone(),
+            };
+            work.probes += probes;
+            refused.push((list, found.clone()));
+            found
+        };
+        let own = lists.of(zone);
+        let past = refused_by(own, &mut lists, work);
+        if !past.is_empty() {
+            out.push((
+                path,
+                TransferWarning::PastQueryFrom {
+                    id: id.clone(),
+                    networks: Listed::of(past, RANGES_IN_A_WARNING),
+                },
+            ));
         }
     }
     out
@@ -235,10 +353,67 @@ fn family_warnings(id: &ZoneId, networks: &[IpNet]) -> Vec<TransferWarning> {
     out
 }
 
+/// The lists of `query_from` of a set, each made into a [`Coverage`] once, the first time a zone
+/// asks for it. Slot 0 is the list of `[zones]`. A zone with a list of its own has a slot of its
+/// own, by its id, so the count of builds is at most one more than the count of zones.
+struct Lists<'z> {
+    slots: Vec<Slot<'z>>,
+}
+
+/// One list of `query_from`: the zone that names it, or none for `[zones]`, the list, and its
+/// coverage once built.
+struct Slot<'z> {
+    owner: Option<&'z ZoneId>,
+    list: &'z [IpNet],
+    coverage: Option<Coverage>,
+}
+
+impl<'z> Lists<'z> {
+    fn new(defaults: &'z [IpNet]) -> Self {
+        Self {
+            slots: vec![Slot {
+                owner: None,
+                list: defaults,
+                coverage: None,
+            }],
+        }
+    }
+
+    /// The slot of the list that `zone` answers under: its own, or that of `[zones]`.
+    fn of(&mut self, zone: &'z Zone) -> usize {
+        let Some(list) = zone.overrides().query_from() else {
+            return 0;
+        };
+        let id = zone.id();
+        match self.slots.iter().position(|slot| slot.owner == Some(id)) {
+            Some(at) => at,
+            None => {
+                self.slots.push(Slot {
+                    owner: Some(id),
+                    list,
+                    coverage: None,
+                });
+                self.slots.len() - 1
+            }
+        }
+    }
+
+    /// The coverage of the list in `slot`, built the first time. A slot comes from [`Lists::of`],
+    /// and `None` stands for one that does not.
+    fn coverage(&mut self, slot: usize, work: &mut Work) -> Option<&Coverage> {
+        let slot = self.slots.get_mut(slot)?;
+        let list = slot.list;
+        Some(slot.coverage.get_or_insert_with(|| {
+            work.builds += 1;
+            Coverage::of(list)
+        }))
+    }
+}
+
 /// The addresses of a list of networks, as sorted intervals of numbers of each family, with the
 /// ranges that overlap or touch merged (review AC-001). [`Coverage::holds`] answers the question of
 /// [`IpNet::union_covers`] for one network, with one search and no allocation, and a property test
-/// holds the two to each other. The warning of `query_from` makes each list into one.
+/// holds the two to each other.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Coverage {
     four: Vec<(u128, u128)>,
