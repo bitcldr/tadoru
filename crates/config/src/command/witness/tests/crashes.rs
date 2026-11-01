@@ -630,6 +630,11 @@ fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
     assert_eq!(served(&live, "example-test").0, moved_to);
 }
 
+/// The frames of the journal of `example-test` under the state root of `dir`.
+fn frames_of_example(dir: &tempfile::TempDir) -> Vec<(zone::journal::Kind, u32, u32)> {
+    super::thaws::frames_of(dir, "example-test")
+}
+
 /// The journal of `example-test` under the state root of `dir`.
 fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
@@ -639,14 +644,15 @@ fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 /// After the wake of an owed move, the repair of a missing journal reads the published stop of the
-/// move as its own, and makes the journal again (R-W9A-010, R-W92-004). The zone is one whose
-/// journal a cut left with no frame, so a missing journal of it is not lost: a zone whose journal
-/// holds a frame past its files reads as lost, and nothing is made again. The control: a zone
-/// that a test stops for another reason gets no journal made again.
+/// move as its own, and makes the journal again (R-W9A-010, R-W92-004), and the move lands in it:
+/// the remake moves the head that the wake gave back to the new journal (task 11f). The zone is one
+/// whose journal a cut left with no frame, so a missing journal of it is not lost: a zone whose
+/// journal holds a frame past its files reads as lost, and nothing is made again. The control: a
+/// zone that a test stops for another reason gets no journal made again, and does not move.
 #[test]
 fn a_woken_move_makes_its_missing_journal_again() {
     for other in [false, true] {
-        let (dir, manager, _live, _) = owing_example_cut(true);
+        let (dir, manager, live, moved_to) = owing_example_cut(true);
         crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
         manager.run_serial_moves(NOW + 150);
         crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
@@ -661,5 +667,19 @@ fn a_woken_move_makes_its_missing_journal_again() {
         std::fs::remove_file(&path).unwrap();
         let moved = manager.run_serial_moves(NOW + 170);
         assert_eq!(path.exists(), !other, "other stop {other}: {moved:?}");
+        match other {
+            false => {
+                assert!(
+                    matches!(moved.as_slice(), [(_, MoveOutcome::Moved { .. })]),
+                    "{moved:?}"
+                );
+                assert_eq!(served(&live, "example-test").0, moved_to);
+                assert!(!frames_of_example(&dir).is_empty());
+            }
+            true => assert!(
+                !matches!(moved.as_slice(), [(_, MoveOutcome::Moved { .. })]),
+                "{moved:?}"
+            ),
+        }
     }
 }
