@@ -431,9 +431,11 @@ of pages.
   `lib/drafts/check.ts` stays the rule, and its tests stay.
 - Pages of the History and of the account history (ADR-034, ADR-037). Each is a
   `useInfiniteQuery`, with `before` as the page parameter. `getNextPageParam` uses the rules of
-  `lib/older-pages.ts`, and gives no parameter at the end of the list. "Read again" and each change
-  first cancel the read in flight, then reset the query. A reset drops the older pages and reads the
-  first page, so the rows after a restore never mix with the rows before it.
+  `lib/older-pages.ts` (`pageBelow`), and gives no parameter at the end of the list. "Read again"
+  and each change restart the query (`restartPages`): the read in flight stops, the older pages
+  go, and the first page reads again while its rows stay on the screen. So the rows after a
+  restore never mix with the rows before it, and a late older page never lands. A failed read
+  again keeps the rows, with its problem above them.
 - Pages of the records of a zone. A `useInfiniteQuery`, with `{ from, version }` as the page
   parameter. A 409 of a page resets the query, and the reader starts from the first page.
 - Pages of "Below this name" of the cache. A `useInfiniteQuery` under the key of the name.
@@ -577,8 +579,11 @@ gives the new path of each file.
 - [x] Move the reads of `useSettingsForm` for each file and each scope: the loading state of a page opened again, and the merge of a new answer under a draft, with its
       test. (about 320)
 - [x] Move the save and the dry run of `useSettingsForm` onto mutations, with their tests. (about 300)
-- [ ] Move the History page and the accounts: the revisions, the rollback, the accounts, their
-      history, the tokens with `gcTime: 0`, and Your account. (about 420)
+- [x] Move the History page: the pages of the revisions as an infinite query with `pageBelow` and
+      `pagesLoaded` of `lib/older-pages.ts`, and the rollback as a mutation. (about 500)
+- [ ] Move the accounts: the accounts, their history, the tokens with `gcTime: 0`, and Your
+      account. Then remove `useOlderPages` and the older rules of `features/history/paging.ts`.
+      (about 330)
 - [ ] Move the zones list and the actions of a zone: add, remove, turn, freeze, thaw, import,
       replace and export. (about 380)
 - [ ] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
@@ -604,6 +609,10 @@ gives the new path of each file.
   observer mounted.
 - `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
 - `tests/features/query-log/reads.test.ts`: the older rows stay after a poll.
+- `tests/features/history/reads.test.ts`: the pages of the list until the end, a server with no
+  pages, each outcome of a rollback and what it reads again, "Read again" with the rows on the
+  screen, a failed read again that keeps the rows, a late older page that a rollback drops, and a
+  rollback after the end of the session.
 - `tests/features/settings/reads.test.ts`: a new read under an edit keeps the edit and swaps the
   base and the tag together. A saved save and a 409 read the file again after the form takes the
   outcome. A refusal, a save with no answer, a 500, a closed page and a save after the end of the

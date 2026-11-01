@@ -1,60 +1,57 @@
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query"
 import { useSearch } from "@tanstack/react-router"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { type Paging, useOlderPages } from "@/components/feedback/older-pages"
+import { OlderFooter } from "@/components/feedback/older-pages"
 import { Empty, Failure, Loading, StaleProblem } from "@/components/feedback/states"
 import { RollBack } from "@/features/history/roll-back"
 import { rowId, RevisionTable } from "@/features/history/table"
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
-import { useRead } from "@/hooks/use-read"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { readRevisions, type Revision, type RevisionsPage, rollBack } from "@/lib/api/revisions"
+import { keys, restartPages } from "@/lib/api/keys"
 import { notify } from "@/lib/feedback/toast"
-import { afterOlder, FIRST_PAGE, loaded, olderPage } from "@/features/history/paging"
+import { pagesLoaded } from "@/lib/older-pages"
 import { listedRunning } from "@/features/history/preview"
+import { revisionsQuery, rollBackChange } from "@/features/history/reads"
 import {
   afterRollBack,
   canRollBack,
   markedRevision,
+  marksRunning,
   notInListPhrase,
   type PendingRollBack,
   revisionRows,
 } from "@/features/history/view"
 import { keyFor } from "@/lib/drafts/key"
-import { sendGuarded } from "@/lib/drafts/save"
-
-// The first page of the list, the newest rows. It keeps its identity across
-// renders, as useRead needs.
-const readFirst = (signal: AbortSignal) => readRevisions(FIRST_PAGE, signal)
-
-// The rules of the older pages, from features/history/paging.ts.
-const PAGING: Paging<Revision, RevisionsPage> = {
-  loaded,
-  next: olderPage,
-  read: readRevisions,
-  after: afterOlder,
-}
 
 // The History page: every revision of the settings files, newest first,
 // and "Roll back to this" for an operator and an admin. The design is a
 // draft in docs/04-server/04-history.md. The page does not poll (ADR-009).
 // It reads the first page on open, on "Read again", and after each
-// rollback. "Load older revisions" adds the page below. ?revision= marks a
-// row, which the toast of a save links to.
+// rollback, each time from the top, with no older page. "Load older
+// revisions" adds the page below. ?revision= marks a row, which the toast of
+// a save links to.
 export function History() {
   const { t } = useTranslation()
   const session = useSession()
   const role = session?.identity.role ?? null
   const marked = markedRevision(useSearch({ from: "/dashboard/settings/history" }).revision ?? null)
-  // A failed read keeps the rows that the page had, with its problem.
-  const { panel, reading, readAgain } = useRead(readFirst)
-  // "Load older revisions" adds the page below, until the end of the list.
-  const { list, footer } = useOlderPages(panel.data, PAGING, {
-    more: t("revisions.older"),
-    end: t("revisions.oldest"),
-  })
+  const client = useQueryClient()
+  const query = useInfiniteQuery(revisionsQuery())
+  const { data, error, isFetchNextPageError, isFetchingNextPage, isRefetchError, fetchNextPage } = query
+  const reading = query.isFetching && !isFetchingNextPage
+  // "Read again" stops the read in flight, then reads the first page again
+  // with its rows on the screen, so no older page is read with an old cursor.
+  const readAgain = () => void restartPages(client, { queryKey: keys.revisions, exact: true })
+  // "Load older revisions" adds the page below, until the end of the list. A
+  // failed older page keeps the rows loaded, with its problem.
+  const list = useMemo(() => {
+    if (data === undefined) return null
+    const paged = marksRunning(data.pages[0] ?? [])
+    return pagesLoaded(data.pages, (row) => row.revision, paged, isFetchNextPageError ? error : null)
+  }, [data, error, isFetchNextPageError])
   const revisions = list?.rows ?? null
   const rows = useMemo(() => (revisions ? revisionRows(revisions) : null), [revisions])
 
@@ -63,11 +60,11 @@ export function History() {
   const [asked, setAsked] = useState<number | null>(null)
   const [asking, setAsking] = useState(false)
   const [questions, setQuestions] = useState(0)
-  const [rolling, setRolling] = useState<number | null>(null)
   // The rollback that waits for its outcome. A second "Roll back" of the
   // same revision sends its key again (ADR-026).
   const pending = useRef<PendingRollBack | null>(null)
   const alive = useUnmountSignal()
+  const { mutate: sendRollBack, isPending: rolling } = useMutation(rollBackChange())
 
   // The marked row comes into view once, when the rows first hold it.
   const scrolled = useRef<number | null>(null)
@@ -84,28 +81,28 @@ export function History() {
   // ADR-029.5). It uses
   // the resend rule and the outcomes of a save of a form (ADR-023). Leaving
   // the page stops it, and the key stays for nothing then, because the page
-  // has gone.
-  const run = async (target: number, tag: string) => {
+  // has gone. The mutation reads the list again after the outcome.
+  const run = (target: number, tag: string) => {
     const sent = { key: keyFor(pending.current, target), body: target }
     pending.current = sent
-    setRolling(target)
-    const signal = alive()
-    const outcome = await sendGuarded((guard) => rollBack(target, guard), tag, sent.key, {
-      signal,
+    sendRollBack({
+      target,
+      tag,
+      sent,
+      signal: alive(),
+      settle: (outcome) => {
+        const after = afterRollBack(sent, outcome)
+        pending.current = after.pending
+        notify(after.notices, t)
+      },
     })
-    if (outcome.kind === "aborted") return
-    const after = afterRollBack(sent, outcome)
-    pending.current = after.pending
-    setRolling(null)
-    notify(after.notices, t)
-    readAgain()
   }
 
   let body: React.ReactNode
   if (rows === null || revisions === null || list === null) {
     body =
-      panel.problem && !reading ? (
-        <Failure problem={panel.problem} onRetry={readAgain} busy={reading} />
+      error && !reading ? (
+        <Failure problem={error} onRetry={readAgain} busy={reading} />
       ) : (
         <Loading rows={6} className="h-12" />
       )
@@ -115,9 +112,12 @@ export function History() {
     // The line when the marked revision is not in the rows loaded.
     const missing = marked !== null && !rows.some((row) => row.revision === marked) ? notInListPhrase(marked) : null
     const byNumber = new Map(revisions.map((revision) => [revision.revision, revision]))
+    // While the list reads again, its rows stay, and the actions wait. A
+    // failed read again keeps the rows, with the problem above them.
+    const busy = reading || rolling
     body = (
-      <>
-        <StaleProblem problem={panel.problem} />
+      <div aria-busy={reading} className="flex flex-col gap-6">
+        <StaleProblem problem={isRefetchError ? error : null} />
         {missing !== null ? (
           <p role="status" className="text-muted-foreground text-sm">
             {t(missing.key, missing.values)}
@@ -133,10 +133,13 @@ export function History() {
               <Button
                 variant="outline"
                 size="sm"
-                className="shrink-0 self-start"
+                className="shrink-0 self-start aria-disabled:opacity-50"
                 aria-describedby={describedBy}
-                disabled={reading || rolling !== null}
+                // aria-disabled, not disabled: the button keeps the focus
+                // that the question gives back when it closes.
+                aria-disabled={busy}
                 onClick={() => {
+                  if (busy) return
                   setAsked(row.revision)
                   setQuestions((count) => count + 1)
                   setAsking(true)
@@ -147,8 +150,13 @@ export function History() {
             )
           }}
         />
-        {footer}
-      </>
+        <OlderFooter
+          list={list}
+          loading={isFetchingNextPage || busy}
+          onMore={() => void fetchNextPage({ cancelRefetch: false })}
+          words={{ more: t("revisions.older"), end: t("revisions.oldest") }}
+        />
+      </div>
     )
   }
 
@@ -159,7 +167,7 @@ export function History() {
           <h1 className="text-2xl font-semibold">{t("revisions.title")}</h1>
           <p className="text-muted-foreground text-sm">{t("revisions.intro")}</p>
         </div>
-        <Button variant="outline" size="sm" disabled={reading || rolling !== null} onClick={readAgain}>
+        <Button variant="outline" size="sm" disabled={reading || rolling} onClick={readAgain}>
           {t("revisions.readAgain")}
         </Button>
       </header>
@@ -171,7 +179,7 @@ export function History() {
           open={asking}
           onOpenChange={setAsking}
           listed={revisions ? listedRunning(revisions) : null}
-          onConfirm={(tag) => void run(asked, tag)}
+          onConfirm={(tag) => run(asked, tag)}
           onReadList={readAgain}
         />
       ) : null}

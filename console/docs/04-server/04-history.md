@@ -156,19 +156,23 @@ The design stays small, so a change after the review is cheap.
 
 ### The pages
 
-- The page reads the first page with `limit=200` (`FIRST_PAGE` in `features/history/paging.ts`).
+- The list is the infinite query `revisionsQuery` of `features/history/reads.ts`. The page reads
+  the first page with `limit=200` (`FIRST_PAGE` in `features/history/paging.ts`).
 - "Load older revisions" under the table reads the page below the smallest revision loaded, with
-  `before` and `limit=200` (`olderPage`). `afterOlder` puts its rows under the rows loaded, and a
-  row that is there already does not come twice.
+  `before` and `limit=200` (`pageBelow` of `lib/older-pages.ts`). `pagesLoaded` puts its rows
+  under the rows loaded, and a row that is there already does not come twice.
 - Only an empty page ends the list, because the contract of the server promises no more. A short
   page leaves the button, and the next click gives the empty page. A page with no new row ends
   the list too, because a new click would give the same rows. Then the button goes, and the line
   "No older revisions." takes the focus, so a keyboard user does not lose it.
 - A server that marks no row `running` is an older server of contract 2. It has no pages and
-  gives only the newest 200 rows, so the page offers no "Load older revisions" (`loaded`).
+  gives only the newest 200 rows, so the page offers no "Load older revisions" (`pageBelow`).
 - A failed page keeps the rows loaded. The problem of the server shows above the button, and the
   button reads the same page again.
-- "Read again" and a rollback read the first page, and the older pages go (`loaded`). So the
+- "Read again" and a rollback read the first page, and the older pages go (`restartPages` of
+  `lib/api/keys.ts`). The rows stay on the screen while the page reads, the list says that it is
+  busy, and the rollback buttons and "Load older revisions" wait. A failed read keeps the rows,
+  with the problem above them. So the
   running row and the rows that offer a rollback come from the rows loaded since the last read
   of the first page. The page does not poll.
 - The rollback works on every row loaded. The running row is on the first page unless more than

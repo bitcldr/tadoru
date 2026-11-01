@@ -1,0 +1,64 @@
+// The list and the rollback of the History page on the cache of queries (07-server-state.md, "What
+// each rule of today becomes"). The list is an infinite query, newest first, with `before` as the
+// page parameter. The rollback is a mutation. Tests give their own fetch as the last parameter.
+import type { InfiniteData, MutationFunctionContext, QueryFunctionContext, QueryKey } from "@tanstack/query-core"
+
+import { unwrap } from "../../lib/api/client.ts"
+import { keys, startChange } from "../../lib/api/keys.ts"
+import { readRevisions, type Revision, rollBack } from "../../lib/api/revisions.ts"
+import type { Settled } from "../../lib/drafts/outcome.ts"
+import { type SaveOutcome, sendGuarded } from "../../lib/drafts/save.ts"
+import { pageBelow } from "../../lib/older-pages.ts"
+import { FIRST_PAGE, REVISIONS_PAGE } from "./paging.ts"
+import { marksRunning, type PendingRollBack } from "./view.ts"
+
+const number = (revision: Revision) => revision.revision
+
+// The pages of the list. A server that does not mark the running row gives no pages (ADR-034).
+export function revisionsQuery(send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.revisions,
+    queryFn: async ({ pageParam, signal }: QueryFunctionContext<QueryKey, number | undefined>) => {
+      const page = pageParam === undefined ? FIRST_PAGE : { before: pageParam, limit: REVISIONS_PAGE }
+      return unwrap(await readRevisions(page, signal, send))
+    },
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (_last: Revision[], pages: Revision[][]) =>
+      pageBelow(pages, number, marksRunning(pages[0] ?? [])),
+  }
+}
+
+export type RevisionPages = InfiniteData<Revision[], number | undefined>
+
+// One rollback: the revision, the tag of the running row in If-Match, the key of the pending
+// rollback, the signal of the page, and the step that puts the outcome into the page.
+export type RollBack = {
+  target: number
+  tag: string
+  sent: PendingRollBack
+  signal?: AbortSignal
+  settle: (outcome: Settled) => void
+}
+
+// The rollback, with the resends of a save (ADR-023), so it never throws. It keeps the session of
+// its start (startChange). The page takes the outcome first, except where the page closed. Then a rollback that may have applied
+// marks every answer stale, and one that did not reads the list again. A page that closed gives
+// aborted, and changes nothing. The variables hold the step and the signal of the page, so the
+// mutation leaves the cache when it ends.
+export function rollBackChange(send?: typeof fetch) {
+  return {
+    mutationFn: ({ target, tag, sent, signal }: RollBack) =>
+      sendGuarded((guard) => rollBack(target, guard, send), tag, sent.key, { signal }),
+    gcTime: 0,
+    onMutate: (_rollBack: RollBack, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (outcome: SaveOutcome, { settle }: RollBack, apply: ReturnType<typeof startChange> | undefined) => {
+      if (outcome.kind === "aborted") return
+      settle(outcome)
+      if (!apply) return
+      const applied = outcome.kind === "saved" || outcome.kind === "unknown"
+      void apply(applied ? { kind: "rollback" } : { kind: "rollback-failed" })
+    },
+  }
+}
