@@ -655,6 +655,17 @@ admission at the top of `handle_stream`. It takes no second admission. So it nev
 draining before the decision answers `Response::Close`, as it does for any query. A drain that
 starts during the transfer ends it at the next message, as above.
 
+Who closes the gate during a transfer: a transfer can run for minutes with no query on its
+connection, so no admission would see a revision that withdraws the trust in its relay. A watcher
+of the connection, a task of its own, runs the check that the reader runs before each read every
+`TRUST_CHECK`, 1 second, while a transfer of the connection streams. It reads the count of the
+transfers, not the state of the reader, so it holds wherever the reader waits: for a length, for a
+slot, inside a body, or after a half-close, a transfer that counted itself after the end of file
+included (review AS-001). On a mismatch it closes the gate, sets the drain notice and wakes the
+reader, so the connection drains. The wait of the reader for a slot ends at that wake too. A
+withdrawn relay ends a transfer within about a second, plus the write in flight and the
+terminator.
+
 The connection holds a drain notice beside its gate, a `tokio::sync::watch` value that keeps
 `true` once set, with no receiver needed (`send_replace`, review AS-003). The drain path sets it,
 whatever closed the gate. A transfer reads the gate and the notice before each message, and waits
@@ -726,6 +737,7 @@ meets one until `06-xfr-over-tls-quic.md` opens it.
 | `HALF_CLOSED`              | 10 min                       | `server`    | The hard bound of the drain at a half-close, beside the deadline of each transfer |
 | `TRANSFER_MESSAGE`         | 16,000                       | `dns-proto` | Every name of a message within the aim stays inside the reach of a pointer |
 | `QUEUED_PER_TRANSFER`      | 8                            | `server`    | About 128 KB of one transfer waits in the channel at most  |
+| `TRUST_CHECK`              | 1 s                          | `server`    | How soon a withdrawn relay ends a transfer that no query follows |
 | `TRANSFER_KEYS`            | 4,096                        | `pipeline`  | The counts of addresses and prefixes, a bound on a flood (ADR-306) |
 
 The limits are constants, and no key of a file sets them. Feature 06 of phase 11 makes the TCP
@@ -1346,7 +1358,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         terminator. A peer that stops
         reading is closed after 10 seconds with its places back. A drain set before a wait is
         seen. DNS over TLS gets REFUSED.
-- [ ] `server`: the watch of the trust in the relay while a transfer streams.
+- [x] `server`: the watch of the trust in the relay while a transfer streams.
       - A watcher of the connection checks the trust each second while a transfer streams,
         whatever the reader waits on (review AS-001).
       - Test: a revision that withdraws the trust in the relay ends the transfer within

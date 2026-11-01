@@ -137,7 +137,7 @@ impl Streams {
 
     /// End the connection as a drain does: no query is admitted again, the reader stops, and the
     /// connection is dropped at the hard bound of the drain.
-    fn close_now(&self) {
+    pub(super) fn close_now(&self) {
         self.end_as(CutReason::Drain);
         self.gate.close();
         self.drain();
