@@ -193,19 +193,20 @@ impl DnsService {
         if entry != Entry::Stream || ctx.transport != Transport::Tcp {
             return refused("transport", None);
         }
-        // An IXFR is answered by the task after this one, and refused until then.
-        if question.qtype == RecordType::IXFR {
-            return refused("transport", None);
-        }
-        // 2. The shape. An AXFR query holds no record in its answer or authority section, and no
-        // additional record but its OPT record, which the parse lifts out of the section. So a
-        // TSIG record is FORMERR until `05-tsig.md` reads one.
-        if !request.answers.is_empty()
-            || !request.authorities.is_empty()
-            || !request.additionals.is_empty()
-        {
+        // 2. The shape. Neither query holds a record in its answer section, nor an additional
+        // record but its OPT record, which the parse lifts out of the section. So a TSIG record is
+        // FORMERR until `05-tsig.md` reads one. The authority section of an AXFR query is empty,
+        // and that of an IXFR query holds the SOA of the client's version alone (RFC 1995 section
+        // 3), whose serial is C.
+        let client_serial = match question.qtype {
+            RecordType::IXFR => client_serial(request),
+            _ => request.authorities.is_empty().then_some(0),
+        };
+        let Some(client_serial) =
+            client_serial.filter(|_| request.answers.is_empty() && request.additionals.is_empty())
+        else {
             return Decision::answer(Answer::code(Rcode::FORMERR));
-        }
+        };
         // 3. The zone and the client, by the rule of the update path: a client learns that a zone
         // exists only where the zone allows it. The address is the one that `query_from` judges.
         let requester = zone::Requester::new(ctx.client_ip());
@@ -259,12 +260,22 @@ impl DnsService {
         }) {
             return refused("descendant", Some(DESCENDANT));
         }
-        Decision::Transfer(Transfer::new(
-            Arc::clone(zone),
-            request,
-            ctx,
-            TransferKind::Axfr,
-        ))
+        // 6. IXFR in this feature (decided on 2026-10-28). Where the serial C of the client equals
+        // the serial Z of the zone, or is ahead of it, the answer is one message with the SOA of
+        // the zone, which takes no place of a transfer. Every other case, a distance of exactly
+        // 2^31 included, gets the whole zone in the form of AXFR, so a client never keeps a copy
+        // that is not the one this server serves (RFC 1995 sections 2 and 4, RFC 1982).
+        let kind = match question.qtype {
+            RecordType::IXFR => {
+                let serial = zone.soa().serial;
+                if client_serial == serial || dns_proto::is_ahead(client_serial, serial) {
+                    return Decision::answer(current(zone));
+                }
+                TransferKind::IxfrWhole
+            }
+            _ => TransferKind::Axfr,
+        };
+        Decision::Transfer(Transfer::new(Arc::clone(zone), request, ctx, kind))
     }
 
     /// Note the start of an admitted transfer as any answer is noted: its row of the query log,
@@ -309,6 +320,32 @@ impl DnsService {
             ));
         }
         transfer
+    }
+}
+
+/// The serial of the client in the authority section of an IXFR query: exactly one SOA record,
+/// of class IN, at the name of the question, or `None`, which is FORMERR.
+fn client_serial(request: &Message<'_>) -> Option<u32> {
+    match request.authorities.as_slice() {
+        [record]
+            if record.class == dns_proto::Class::IN && record.name == request.questions[0].name =>
+        {
+            match &record.rdata {
+                dns_proto::RData::Soa(soa) => Some(soa.serial),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The answer to an IXFR whose client holds the serial of the zone, or a newer one: one message
+/// with the SOA record of the zone as the zone holds it, NOERROR and AA set (RFC 1995 section 2).
+fn current<'a>(zone: &zone::Zone) -> Answer<'a> {
+    Answer {
+        records: zone.transfer_order().next().into_iter().cloned().collect(),
+        authoritative: true,
+        ..Answer::code(Rcode::NOERROR)
     }
 }
 

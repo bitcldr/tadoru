@@ -399,9 +399,12 @@ never the requester where a relay stands in front.
 The serial of the client is C, in the SOA of the authority section of the query. The serial of the
 zone is Z.
 
-- C equals Z, or C is ahead of Z (`zone::is_ahead(C, Z)`): one message with the SOA of the zone. The
-  kind is `IxfrCurrent`, and the answer is `Streamed::Once`. It takes no place of a transfer, so a
-  poll at a busy server never gets the SERVFAIL of a limit.
+- C equals Z, or C is ahead of Z (`dns_proto::is_ahead(C, Z)`): one message with the SOA of the
+  zone. The answer is `Streamed::Once`, with no `TransferKind`, because it is no transfer. It takes
+  no place of a transfer, so a poll at a server whose places are full still gets its SOA. It spends
+  a start as every transfer query does, so it can get the SERVFAIL of the starts, or of `keys`
+  where the table of counts is full. An earlier plan named a kind `IxfrCurrent` for it, and said
+  that such a poll never meets a limit. Review R-APA-004 found both untrue of the code.
 - Every other case, a distance of exactly 2^31 included: the whole zone in the form of AXFR, with
   the question type IXFR. The kind is `IxfrWhole`.
 
@@ -422,8 +425,8 @@ its own, apart from recursion:
 - **Places.** 10 transfers at once on the server, and 2 at once for one address or for one prefix.
 
 A query past a limit gets SERVFAIL. The counters live in `DnsService`, beside `rates`, and not in
-the `Policy`, so a revision does not reset them. An `IxfrCurrent` answer takes no place, and counts
-against the starts.
+the `Policy`, so a revision does not reset them. An IXFR answered with the SOA alone takes no
+place, and counts against the starts.
 
 ### The snapshot
 
@@ -1182,9 +1185,11 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         cut. Each with its control.
       - The row of the query log, `dns_refused_total{reason="transfer"}` and the debug line of a
         refusal. A frozen zone transfers.
-- [ ] `pipeline`: IXFR in this feature.
-      - The check of the authority section, and the kinds `IxfrWhole` and `IxfrCurrent`.
-        `IxfrCurrent` is `Streamed::Once`.
+- [x] `pipeline`: IXFR in this feature.
+      - The check of the authority section: one SOA of class IN at the name of the question, and
+        nothing in the answer section. The kind `IxfrWhole`. A current IXFR is `Streamed::Once`
+        with no kind, chosen after the checks of the client, the state and the descendants, and
+        compared by `dns_proto::is_ahead`.
       - Tests: an IXFR at the serial, behind it, ahead of it, and at a distance of exactly 2^31,
         which gets the whole zone.
 - [ ] `pipeline`: the limits of a transfer.
