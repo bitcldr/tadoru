@@ -355,6 +355,7 @@ fn each_writer_takes_the_origin_that_fits_it() {
                 [0; 32],
                 1,
                 super::super::Replacement::Remake { from: None },
+                crate::FreezeRead::Unread,
             ),
             "a journal command of the prune's origins",
         );

@@ -365,6 +365,16 @@ const MIGRATIONS: &[Migration] = &[
         version: 18,
         statements: ledger_prune::MIGRATION_18,
     },
+    // Whether the writer of a cut or a remake read the journal that it replaced to its end, so the
+    // freeze state carried over (ADR-309). A first journal holds none, and so does a row from
+    // before this migration, which the start reads as a replacement that did not read.
+    Migration {
+        version: 19,
+        statements: "
+            ALTER TABLE journals ADD COLUMN freeze_read TEXT
+                CHECK (freeze_read IS NULL OR freeze_read IN ('read', 'unread', 'held'));
+        ",
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -1400,7 +1410,13 @@ impl ControlStore {
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
-        insert_journal(&transaction, journal, zone, base, base_checksum, false)?;
+        insert_journal(
+            &transaction,
+            journal,
+            (zone, base, base_checksum),
+            false,
+            None,
+        )?;
         insert_first_revision(&transaction, journal, revision)?;
         transaction
             .commit()
@@ -1425,6 +1441,10 @@ impl ControlStore {
     /// reads the zone of such a journal from the header of its file first, and refuses a link
     /// where it differs, because only the writer can read the file. Where the journal replaced has
     /// no row, only the link names it.
+    ///
+    /// `freeze_read` says what the writer read of the journal that it replaces (ADR-309). The row
+    /// keeps it for good.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_replacement(
         &self,
         journal: [u8; 16],
@@ -1433,15 +1453,15 @@ impl ControlStore {
         base_checksum: [u8; 32],
         first_revision: u64,
         replacement: Replacement,
+        freeze_read: FreezeRead,
     ) -> Result<(), StoreError> {
         self.replace(
             None,
             journal,
-            zone,
-            base,
-            base_checksum,
+            (zone, base, base_checksum),
             first_revision,
             replacement,
+            freeze_read,
         )
     }
 
@@ -1461,30 +1481,28 @@ impl ControlStore {
         base_checksum: [u8; 32],
         first_revision: u64,
         replacement: Replacement,
+        freeze_read: FreezeRead,
     ) -> Result<(), StoreError> {
         self.replace(
             Some(command),
             journal,
-            zone,
-            base,
-            base_checksum,
+            (zone, base, base_checksum),
             first_revision,
             replacement,
+            freeze_read,
         )
     }
 
     /// The transaction of [`ControlStore::record_replacement`], with the audit row of `command`
     /// where there is one.
-    #[allow(clippy::too_many_arguments)]
     fn replace(
         &self,
         command: Option<&JournalCommand<'_>>,
         journal: [u8; 16],
-        zone: &str,
-        base: u64,
-        base_checksum: [u8; 32],
+        (zone, base, base_checksum): (&str, u64, [u8; 32]),
         first_revision: u64,
         replacement: Replacement,
+        freeze_read: FreezeRead,
     ) -> Result<(), StoreError> {
         if let Some(command) = command {
             not_a_record_change(command.id)?;
@@ -1549,7 +1567,13 @@ impl ControlStore {
                 command.id.as_str()
             )));
         }
-        insert_journal(&transaction, journal, zone, base, base_checksum, remake)?;
+        insert_journal(
+            &transaction,
+            journal,
+            (zone, base, base_checksum),
+            remake,
+            Some(freeze_read),
+        )?;
         insert_first_revision(&transaction, journal, revision)?;
         if let Some((from, point)) = link {
             let taken: bool = transaction
@@ -1814,7 +1838,7 @@ impl ControlStore {
         let raw = self
             .lock()
             .query_row(
-                "SELECT zone, base, base_checksum, remake, in_place FROM journals
+                "SELECT zone, base, base_checksum, remake, in_place, freeze_read FROM journals
                  WHERE journal = ?1",
                 params![journal.as_slice()],
                 |row| {
@@ -1824,6 +1848,7 @@ impl ControlStore {
                         base_checksum: row.get(2)?,
                         remake: row.get(3)?,
                         in_place: row.get(4)?,
+                        freeze_read: row.get(5)?,
                     })
                 },
             )
@@ -1852,7 +1877,7 @@ impl ControlStore {
                WHERE zone = ?1 OR zone IS NULL OR journal IN (NULL{named_list})
              )
                  SELECT j.journal, j.zone, j.base, j.base_checksum, j.remake, j.in_place,
-                        f.revision, l.replaces, l.point
+                        f.revision, l.replaces, l.point, j.freeze_read
                  FROM journals j
                  LEFT JOIN journal_first_revision f ON f.journal = j.journal
                  LEFT JOIN journal_links l ON l.journal = j.journal
@@ -1878,6 +1903,7 @@ impl ControlStore {
                         base_checksum: row.get(3)?,
                         remake: row.get(4)?,
                         in_place: row.get(5)?,
+                        freeze_read: row.get(9)?,
                     },
                     row.get::<_, Option<i64>>(6)?,
                     row.get::<_, Option<Vec<u8>>>(7)?,
@@ -2088,6 +2114,9 @@ pub struct JournalRow {
     /// The file was put in place once, and synced. It says nothing of whether the file is there
     /// now.
     pub in_place: bool,
+    /// What the writer of a cut or a remake read of the journal that it replaced (ADR-309), or
+    /// `None`: a first journal, or a row from before migration 19.
+    pub freeze_read: Option<FreezeRead>,
 }
 
 /// The checks of `JournalRow` on a row of `journals`.
@@ -2101,6 +2130,18 @@ fn journal_row(journal: &[u8; 16], raw: RawJournal) -> Result<JournalRow, StoreE
         })?,
         remake: raw.remake,
         in_place: raw.in_place,
+        freeze_read: raw
+            .freeze_read
+            .map(|text| {
+                FreezeRead::from_label(&text).ok_or_else(|| {
+                    StoreError::unreadable(
+                        "journals",
+                        hex(journal),
+                        "a reading of a freeze state that it does not know",
+                    )
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -2122,6 +2163,7 @@ struct RawJournal {
     base_checksum: Vec<u8>,
     remake: bool,
     in_place: bool,
+    freeze_read: Option<String>,
 }
 
 fn hex(octets: &[u8]) -> String {
@@ -2160,10 +2202,9 @@ fn raised(recorded: i64, recorded_checksum: &[u8], base: u64, checksum: [u8; 32]
 fn insert_journal(
     transaction: &rusqlite::Transaction<'_>,
     journal: [u8; 16],
-    zone: &str,
-    base: u64,
-    base_checksum: [u8; 32],
+    (zone, base, base_checksum): (&str, u64, [u8; 32]),
     remake: bool,
+    freeze_read: Option<FreezeRead>,
 ) -> Result<(), StoreError> {
     if zone.is_empty() {
         return Err(StoreError::refused(&"a journal cannot name an empty zone"));
@@ -2191,14 +2232,16 @@ fn insert_journal(
     }
     transaction
         .execute(
-            "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            "INSERT INTO journals
+               (journal, zone, base, base_checksum, remake, in_place, freeze_read)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
             params![
                 journal.as_slice(),
                 zone,
                 base,
                 base_checksum.as_slice(),
-                remake
+                remake,
+                freeze_read.map(FreezeRead::label)
             ],
         )
         .map_err(|error| StoreError::failed("recording a journal", &error))?;
@@ -2235,6 +2278,42 @@ fn insert_first_revision(
 pub enum Replacement {
     Cut { from: [u8; 16], at: u64 },
     Remake { from: Option<[u8; 16]> },
+}
+
+/// What the writer of a cut or a remake read of the journal that it replaced, so the start can
+/// tell whether the freeze state of the zone carried over (ADR-309).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FreezeRead {
+    /// It read that journal whole to its known end, that journal was itself certain, and the new
+    /// journal starts in the same freeze state.
+    Read,
+    /// Anything else: a frame that it did not read can hold a freeze.
+    Unread,
+    /// The command applier made it in a process that held the freeze state of the zone, not
+    /// frozen.
+    Held,
+}
+
+impl FreezeRead {
+    /// The text of the column `freeze_read`.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Unread => "unread",
+            Self::Held => "held",
+        }
+    }
+
+    /// The reading that the text `text` of the column names, or `None` for a text that names
+    /// none.
+    fn from_label(text: &str) -> Option<Self> {
+        match text {
+            "read" => Some(Self::Read),
+            "unread" => Some(Self::Unread),
+            "held" => Some(Self::Held),
+            _ => None,
+        }
+    }
 }
 
 /// Where a transaction sits in the journal of a zone: the random id of the journal and the
@@ -4426,7 +4505,8 @@ mod tests {
                 base: 7,
                 base_checksum: [9; 32],
                 remake: false,
-                in_place: false
+                in_place: false,
+                freeze_read: None,
             }
         );
         assert_eq!(store.first_revision([1; 16]).unwrap(), Some(3));
@@ -4547,6 +4627,133 @@ mod tests {
         rows
     }
 
+    /// Migration 19 gives each journal of an older ledger no reading of its freeze state (ADR-309):
+    /// a first journal, a cut and a remake, written at migration 18 as an older build wrote them,
+    /// each read `None` after the open, and their links stay. The control: a remake recorded after
+    /// the open reads what its writer stated.
+    #[test]
+    fn migration_19_gives_each_journal_of_an_older_ledger_no_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection =
+            open(&dir.path().join(FILE), Durability::Flush, &MIGRATIONS[..18]).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO journals (journal, zone, base, base_checksum, remake, in_place)
+                   VALUES (x'01010101010101010101010101010101', 'a-test', 0, zeroblob(32), 0, 1),
+                          (x'02020202020202020202020202020202', 'a-test', 0, zeroblob(32), 0, 1),
+                          (x'03030303030303030303030303030303', 'a-test', 0, zeroblob(32), 1, 1);
+                 INSERT INTO journal_links (journal, remake, replaces, point)
+                   VALUES (x'02020202020202020202020202020202', 0,
+                           x'01010101010101010101010101010101', 4),
+                          (x'03030303030303030303030303030303', 1,
+                           x'02020202020202020202020202020202', 0);",
+            )
+            .unwrap();
+        drop(connection);
+        let store = ControlStore::open(dir.path()).unwrap();
+        for journal in [[1; 16], [2; 16], [3; 16]] {
+            assert_eq!(store.journal(journal).unwrap().unwrap().freeze_read, None);
+        }
+        assert_eq!(
+            store.replacement([2; 16]).unwrap(),
+            Some(Replacement::Cut {
+                from: [1; 16],
+                at: 4
+            })
+        );
+        assert_eq!(
+            store.replacement([3; 16]).unwrap(),
+            Some(Replacement::Remake {
+                from: Some([2; 16])
+            })
+        );
+        store
+            .record_replacement(
+                [4; 16],
+                "a-test",
+                0,
+                [0; 32],
+                1,
+                Replacement::Remake {
+                    from: Some([3; 16]),
+                },
+                FreezeRead::Held,
+            )
+            .unwrap();
+        assert_eq!(
+            store.journal([4; 16]).unwrap().unwrap().freeze_read,
+            Some(FreezeRead::Held)
+        );
+    }
+
+    /// Each reading of a cut and of a remake is kept as its writer states it, in the words of the
+    /// column, and comes back as it went in. A first journal holds none.
+    #[test]
+    fn each_reading_of_a_replacement_is_kept_as_written() {
+        let (_dir, store) = store();
+        store
+            .record_journal([1; 16], "a-test", 0, [0; 32], 1)
+            .unwrap();
+        let readings = [
+            (FreezeRead::Read, "read"),
+            (FreezeRead::Unread, "unread"),
+            (FreezeRead::Held, "held"),
+        ];
+        let mut last = [1u8; 16];
+        for (at, (reading, text)) in readings.into_iter().enumerate() {
+            for remake in [false, true] {
+                let journal = [u8::try_from(10 + at * 2 + usize::from(remake)).unwrap(); 16];
+                let replacement = match remake {
+                    true => Replacement::Remake { from: Some(last) },
+                    false => Replacement::Cut { from: last, at: 0 },
+                };
+                store
+                    .record_replacement(journal, "a-test", 0, [0; 32], 1, replacement, reading)
+                    .unwrap();
+                assert_eq!(
+                    store.journal(journal).unwrap().unwrap().freeze_read,
+                    Some(reading)
+                );
+                let column: String = store
+                    .lock()
+                    .query_row(
+                        "SELECT freeze_read FROM journals WHERE journal = ?1",
+                        params![journal.as_slice()],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(column, text);
+                last = journal;
+            }
+        }
+        assert_eq!(store.journal([1; 16]).unwrap().unwrap().freeze_read, None);
+    }
+
+    /// The ledger refuses a reading that it does not know. The control: a reading that it knows
+    /// is taken, and so is none, which a first journal holds.
+    #[test]
+    fn the_ledger_refuses_a_reading_that_it_does_not_know() {
+        let (_dir, store) = store();
+        store
+            .record_journal([1; 16], "a-test", 0, [0; 32], 1)
+            .unwrap();
+        let set = |text: Option<&str>| {
+            store.lock().execute(
+                "UPDATE journals SET freeze_read = ?1 WHERE journal = ?2",
+                params![text, [1u8; 16].as_slice()],
+            )
+        };
+        assert!(set(Some("maybe")).is_err());
+        assert!(set(Some("Read")).is_err());
+        assert_eq!(set(Some("read")).unwrap(), 1);
+        assert_eq!(
+            store.journal([1; 16]).unwrap().unwrap().freeze_read,
+            Some(FreezeRead::Read)
+        );
+        assert_eq!(set(None).unwrap(), 1);
+        assert_eq!(store.journal([1; 16]).unwrap().unwrap().freeze_read, None);
+    }
+
     /// A ledger of migration 4 with one journal, `[9; 16]`, that the migration records with no
     /// zone.
     fn ledger_with_a_journal_before_migration_5() -> (tempfile::TempDir, ControlStore) {
@@ -4586,7 +4793,16 @@ mod tests {
         };
         let first = id("remake-1");
         store
-            .record_journal_command(&command(&first), [2; 16], "a-test", 0, [0; 32], 1, remake)
+            .record_journal_command(
+                &command(&first),
+                [2; 16],
+                "a-test",
+                0,
+                [0; 32],
+                1,
+                remake,
+                FreezeRead::Unread,
+            )
             .unwrap();
         let row = store.get(&first).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Activated);
@@ -4603,7 +4819,16 @@ mod tests {
         // A second link out of journal 1 is refused, and its row goes with it.
         let refused = id("remake-2");
         store
-            .record_journal_command(&command(&refused), [3; 16], "a-test", 0, [0; 32], 1, remake)
+            .record_journal_command(
+                &command(&refused),
+                [3; 16],
+                "a-test",
+                0,
+                [0; 32],
+                1,
+                remake,
+                FreezeRead::Unread,
+            )
             .expect_err("journal 1 is replaced already");
         assert!(store.get(&refused).unwrap().is_none());
         assert!(store.journal([3; 16]).unwrap().is_none());
@@ -4613,7 +4838,16 @@ mod tests {
             from: Some([2; 16]),
         };
         let error = store
-            .record_journal_command(&command(&first), [4; 16], "a-test", 0, [0; 32], 1, again)
+            .record_journal_command(
+                &command(&first),
+                [4; 16],
+                "a-test",
+                0,
+                [0; 32],
+                1,
+                again,
+                FreezeRead::Unread,
+            )
             .expect_err("the identifier is recorded already");
         assert!(error.to_string().contains("recorded already"), "{error}");
         assert!(store.journal([4; 16]).unwrap().is_none());
@@ -4645,6 +4879,7 @@ mod tests {
                     [0; 32],
                     1,
                     again,
+                    FreezeRead::Unread,
                 )
                 .expect_err("a journal command is no writer of the server");
             assert!(
@@ -4669,17 +4904,17 @@ mod tests {
             at: 6,
         };
         store
-            .record_replacement([2; 16], "a-test", 3, [3; 32], 2, cut)
+            .record_replacement([2; 16], "a-test", 3, [3; 32], 2, cut, FreezeRead::Unread)
             .unwrap();
         let remake = Replacement::Remake {
             from: Some([2; 16]),
         };
         store
-            .record_replacement([3; 16], "a-test", 0, [0; 32], 2, remake)
+            .record_replacement([3; 16], "a-test", 0, [0; 32], 2, remake, FreezeRead::Unread)
             .unwrap();
         let alone = Replacement::Remake { from: None };
         store
-            .record_replacement([4; 16], "b-test", 0, [0; 32], 3, alone)
+            .record_replacement([4; 16], "b-test", 0, [0; 32], 3, alone, FreezeRead::Unread)
             .unwrap();
 
         assert_eq!(store.replacement([1; 16]).unwrap(), None);
@@ -4737,7 +4972,7 @@ mod tests {
             at: 9,
         };
         store
-            .record_replacement([3; 16], "a-test", 7, [7; 32], 2, cut)
+            .record_replacement([3; 16], "a-test", 7, [7; 32], 2, cut, FreezeRead::Unread)
             .unwrap();
         let before = journal_tables(&store);
         refused(store.record_pruned_base([1; 16], 8, [8; 32]));
@@ -4761,7 +4996,7 @@ mod tests {
             at: 9,
         };
         store
-            .record_replacement([2; 16], "a-test", 7, [7; 32], 2, cut)
+            .record_replacement([2; 16], "a-test", 7, [7; 32], 2, cut, FreezeRead::Unread)
             .unwrap();
         for journal in [[1; 16], [2; 16]] {
             let row = store.journal(journal).unwrap().unwrap();
@@ -4776,7 +5011,8 @@ mod tests {
             from: [4; 16],
             at: 9,
         };
-        let result = store.record_replacement([5; 16], "b-test", 4, [4; 32], 2, below);
+        let result =
+            store.record_replacement([5; 16], "b-test", 4, [4; 32], 2, below, FreezeRead::Unread);
         assert!(
             matches!(result, Err(StoreError::Refused { .. })),
             "{result:?}"
@@ -4786,7 +5022,15 @@ mod tests {
             from: [4; 16],
             at: 9,
         };
-        let result = store.record_replacement([5; 16], "b-test", 6, [6; 32], 2, unplaced);
+        let result = store.record_replacement(
+            [5; 16],
+            "b-test",
+            6,
+            [6; 32],
+            2,
+            unplaced,
+            FreezeRead::Unread,
+        );
         assert!(
             matches!(result, Err(StoreError::Refused { .. })),
             "{result:?}"
@@ -4818,7 +5062,15 @@ mod tests {
         let remake = |from| Replacement::Remake { from: Some(from) };
         let cut = |from, at| Replacement::Cut { from, at };
         store
-            .record_replacement([2; 16], "a-test", 0, [0; 32], 1, remake([1; 16]))
+            .record_replacement(
+                [2; 16],
+                "a-test",
+                0,
+                [0; 32],
+                1,
+                remake([1; 16]),
+                FreezeRead::Unread,
+            )
             .unwrap();
         store
             .record_journal([5; 16], "b-test", 0, [0; 32], 1)
@@ -4832,7 +5084,15 @@ mod tests {
             );
         };
         let record = |journal: u8, zone: &str, base: u64, checksum: [u8; 32], how: Replacement| {
-            store.record_replacement([journal; 16], zone, base, checksum, 1, how)
+            store.record_replacement(
+                [journal; 16],
+                zone,
+                base,
+                checksum,
+                1,
+                how,
+                FreezeRead::Unread,
+            )
         };
         // A second link out of 1.
         refused(record(3, "a-test", 0, [0; 32], remake([1; 16])));
@@ -4873,7 +5133,15 @@ mod tests {
             Replacement::Remake { from: None },
         ));
         refused(record(3, "a-test", 0, [0; 32], cut([2; 16], u64::MAX)));
-        refused(store.record_replacement([3; 16], "a-test", 0, [0; 32], 0, remake([2; 16])));
+        refused(store.record_replacement(
+            [3; 16],
+            "a-test",
+            0,
+            [0; 32],
+            0,
+            remake([2; 16]),
+            FreezeRead::Unread,
+        ));
         assert_eq!(journal_tables(&store), before);
         assert_eq!(store.journal([9; 16]).unwrap().unwrap().zone, None);
     }
@@ -4889,7 +5157,7 @@ mod tests {
             at: 4,
         };
         store
-            .record_replacement([2; 16], "a-test", 0, [0; 32], 1, cut)
+            .record_replacement([2; 16], "a-test", 0, [0; 32], 1, cut, FreezeRead::Unread)
             .unwrap();
         let row = store.journal([9; 16]).unwrap().unwrap();
         assert_eq!((row.zone.as_deref(), row.in_place), (Some("a-test"), true));
@@ -4898,7 +5166,15 @@ mod tests {
             from: Some([7; 16]),
         };
         store
-            .record_replacement([3; 16], "a-test", 0, [0; 32], 1, unknown)
+            .record_replacement(
+                [3; 16],
+                "a-test",
+                0,
+                [0; 32],
+                1,
+                unknown,
+                FreezeRead::Unread,
+            )
             .unwrap();
         assert_eq!(store.journal([7; 16]).unwrap(), None);
         assert_eq!(store.successor([7; 16]).unwrap(), Some([3; 16]));
@@ -4935,7 +5211,7 @@ mod tests {
             at: 4,
         };
         assert!(matches!(
-            store.record_replacement([2; 16], "a-test", 0, [0; 32], 1, cut),
+            store.record_replacement([2; 16], "a-test", 0, [0; 32], 1, cut, FreezeRead::Unread),
             Err(StoreError::Failed { .. })
         ));
         assert_eq!(journal_tables(&store), before);
@@ -5003,15 +5279,39 @@ mod tests {
                 0 => store.record_journal(journal, zone, base, checksum, 1),
                 1 => {
                     let cut = Replacement::Cut { from, at: next(3) };
-                    store.record_replacement(journal, zone, base, checksum, 1, cut)
+                    store.record_replacement(
+                        journal,
+                        zone,
+                        base,
+                        checksum,
+                        1,
+                        cut,
+                        FreezeRead::Unread,
+                    )
                 }
                 2 => {
                     let remake = Replacement::Remake { from: Some(from) };
-                    store.record_replacement(journal, zone, base, checksum, 1, remake)
+                    store.record_replacement(
+                        journal,
+                        zone,
+                        base,
+                        checksum,
+                        1,
+                        remake,
+                        FreezeRead::Unread,
+                    )
                 }
                 _ => {
                     let remake = Replacement::Remake { from: None };
-                    store.record_replacement(journal, zone, base, checksum, 1, remake)
+                    store.record_replacement(
+                        journal,
+                        zone,
+                        base,
+                        checksum,
+                        1,
+                        remake,
+                        FreezeRead::Unread,
+                    )
                 }
             };
             match result {
@@ -5076,7 +5376,7 @@ mod tests {
             at: 4,
         };
         store
-            .record_replacement([2; 16], "a-test", 0, [0; 32], 3, cut)
+            .record_replacement([2; 16], "a-test", 0, [0; 32], 3, cut, FreezeRead::Unread)
             .unwrap();
         store
             .record_journal([5; 16], "b-test", 0, [0; 32], 1)
