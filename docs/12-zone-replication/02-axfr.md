@@ -1157,46 +1157,62 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - A `null` takes the whole `[transfer]` table out, since a table with no rule closes a zone.
       - Tests: a `PATCH` writes the blocks after every key of `[zones]`, keeps the comments above
         each block by place, and an equal list keeps the text.
-- [ ] `pipeline`: the decision for AXFR.
-      - `DnsService::handle_stream`, `Streamed`, and `Transfer` with the kind `Axfr`. `handle` asks
-        for no transfer.
-      - `Policy::may_transfer`, the checks of shape with the additional section, the stub check
-        before `covering_in`, the descendants (ADR-303), every row of the table of codes but the
-        limits, and the row of the query log.
-      - Tests, the denial first: a client that no rule allows, one outside `query_from`, and one
-        outside the `query_from` of a descendant, at a cut, below a cut and with no cut. Each has
-        its control.
-      - Required test (review AZ-005, the composition): with `zone_transfer` allowing A, a zone with
-        no rules of its own transfers to A and refuses B, a zone whose rules allow B transfers to B
-        and refuses A, and a zone with no rule refuses both.
+- [x] `pipeline`: the decision for AXFR, first part: who may transfer. Split in five on
+      2026-10-31, after the plan pass of Codex (AP-001 to AP-004).
+      - `DnsService::handle_stream`, `Streamed`, and `Transfer` with the kind `Axfr`, with
+        `Transfer::messages`, so each control reads its zone back through `Reader`. `handle` asks
+        for no transfer: its entry refuses each one at the check of the transport.
+      - `Settings::zone_transfer`, a `zone::TransferRules` beside `zone_query_from`, and
+        `Policy::may_transfer`. The rows of the transport, of the shape and of the zone and the
+        client, with RA 0 on every answer to a transfer.
+      - Tests, the denial first: a stranger at the apex, below it and outside every zone, and a
+        client outside `query_from`, each beside the allowed client. Each row over TCP, UDP and the
+        encrypted transports, and through `handle`. A TSIG record gets FORMERR.
+      - Required test (review AZ-005, the composition), in
+        `the_rules_of_a_zone_replace_those_of_zones_whole`: with `zone_transfer` allowing A, a zone
+        with no rules of its own transfers to A and refuses B, a zone whose rules allow B transfers
+        to B and refuses A, and a zone with no rule refuses both.
       - Required test (review AZ-006): the requester is `Requester::new(context.client_ip())`.
         Behind a trusted PROXY header, a relay that no rule allows with a claimed client that a rule
         allows gets the zone, and the inverse is refused. A claimed client in its IPv4-mapped form
         is read as IPv4.
-      - Tests: each row of the table, over TCP and over UDP. A stub at a cut gets REFUSED. A TSIG
-        record in the query gets FORMERR. A frozen zone transfers.
+- [ ] `pipeline`: the decision for AXFR, second part: the zones that never transfer.
+      - The stub check before `covering_in`, a zone turned off, a zone that this build serves, a
+        stopped zone, an ANAME, and the descendants (ADR-303), at a cut, below a cut and with no
+        cut. Each with its control.
+      - The row of the query log, `dns_refused_total{reason="transfer"}` and the debug line of a
+        refusal. A frozen zone transfers.
 - [ ] `pipeline`: IXFR in this feature.
       - The check of the authority section, and the kinds `IxfrWhole` and `IxfrCurrent`.
         `IxfrCurrent` is `Streamed::Once`.
       - Tests: an IXFR at the serial, behind it, ahead of it, and at a distance of exactly 2^31,
-        which gets the whole zone. A poll with `IxfrCurrent` at a full server gets its SOA.
-- [ ] `pipeline`: the stream and the limits.
-      - `Transfer::messages` and `Transfer::terminator`.
-      - The places, the starts, the octets, the retained versions and the retained budget, with the
-        counters in `DnsService`.
-      - The three metrics, the reason `transfer` of `dns_refused_total`, and the log lines.
-      - Tests: every stream reads back through `Reader` to the records of `Zone::transfer_order`. A
-        zone that changes after the decision still sends the old serial whole.
+        which gets the whole zone.
+- [ ] `pipeline`: the limits of a transfer.
+      - The starts, recorded after the check of the transport and enforced after the
+        descendants, so a FORMERR or a refusal decided before wins (AP-001). The places, the
+        octets, the retained versions and the retained budget, with the counters in
+        `DnsService`, in a table of tagged keys of at most 4,096 (AP-002, ADR-306).
+      - The budget is a reservation of every version that a transfer holds, live or not, so it
+        holds at every moment, across `reload_zones` too (AP-003).
+      - Required order (review AZ-008): the starts, the places and `Arc::ptr_eq` against the
+        held versions run before `Zone::footprint`. `footprint` runs only where a version that no
+        transfer holds would be retained. A test counts its calls: a client past its starts or its
+        places costs none.
+      - Tests: the eleventh transfer gets SERVFAIL, and so do the third of one client, the seventh
+        start of a minute (and the seventh malformed and refused queries keep their codes), a
+        client past its octets, a third retained version and two live zones past the budget. A
+        dropped transfer gives its place back. A revision does not reset a counter. A client at
+        the base of its prefix keeps two counts.
+- [ ] `pipeline`: the stream of a transfer.
+      - `Transfer::terminator` and `Transfer::end`. The octets are a bound: each message is
+        charged before it is given, and one that does not fit ends the stream (AP-004).
+      - The three metrics and the log lines.
+      - Tests: every stream reads back through `Reader` to the records of `Zone::transfer_order`.
+        A stream larger than what is left of the octets ends with the stop `octets`, and an exact
+        fit is whole. A poll with `IxfrCurrent` at a full server gets its SOA.
       - Required test (review AZ-007): start a transfer, publish an update that moves the serial,
         then drain it. Both SOAs and every record come from the old `Arc<Zone>`, and the next
         transfer sends the new one.
-      - Required order (review AZ-008): the starts, the places and `Arc::ptr_eq` against the live
-        and the held versions run before `Zone::footprint`. `footprint` runs only where a version
-        that no transfer holds would be retained. A test counts its calls: a client past its starts
-        or its places costs none.
-      - Tests: the eleventh transfer gets SERVFAIL, and so do the third of one client, the seventh
-        start of a minute, a client past its octets, and a third retained version. A dropped
-        transfer gives its place back. A revision does not reset a counter.
 - [ ] `server`: the queue of a transfer.
       - The first message in the slot of the query, a slot for each later one under the deadline,
         at most 8 queued, and the cancel token on each item.

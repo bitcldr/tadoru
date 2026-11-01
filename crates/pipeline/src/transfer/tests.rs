@@ -1,0 +1,435 @@
+//! The decision on a zone transfer, and its stream (`docs/12-zone-replication/02-axfr.md`).
+//!
+//! The denial comes first in every group: each refusal has the same client allowed beside it as
+//! its control, and each control reads its stream back through `Reader` to the records of the
+//! zone.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Instant;
+
+use dns_proto::transfer::{Limits, Mode, Reader, Step, Transferred};
+use dns_proto::{
+    Class, Edns, IpNet, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Ttl,
+};
+
+use crate::{DnsService, QueryContext, Relays, Response, Streamed, Transfer, Transport};
+
+/// The zone of most tests: its apex, a delegation with glue, and names of its own.
+pub(super) const EXAMPLE: &str = "$TTL 300\n\
+    @     IN SOA ns.example.test. admin.example.test. ( 7 3600 600 604800 300 )\n\
+    @     IN NS  ns.example.test.\n\
+    ns    IN A   192.0.2.53\n\
+    www   IN A   192.0.2.80\n\
+    Www2  IN TXT \"a name in its own case\"\n\
+    lab   IN NS  ns.lab.example.test.\n\
+    ns.lab IN A  192.0.2.54\n";
+
+pub(super) fn nets(list: &[&str]) -> Vec<IpNet> {
+    list.iter()
+        .map(|net| IpNet::parse(net).expect("a network this test wrote"))
+        .collect()
+}
+
+/// Transfer rules, one rule for each list of networks.
+pub(super) fn rules(each: &[&[&str]]) -> zone::TransferRules {
+    zone::TransferRules::new(
+        each.iter()
+            .map(|from| zone::TransferRule::new(nets(from)).expect("a rule this test wrote"))
+            .collect(),
+    )
+    .expect("rules this test wrote")
+}
+
+/// A zone with its `query_from` and its own rules, each `None` where `zone.toml` names none.
+pub(super) fn zone_of(
+    apex: &str,
+    text: &str,
+    query_from: Option<&[&str]>,
+    transfer: Option<zone::TransferRules>,
+) -> zone::Zone {
+    zone::Zone::read(
+        zone::ZoneId::new(&apex.trim_end_matches('.').replace('.', "-")).expect("an id"),
+        Name::from_text(apex).expect("a name this test wrote"),
+        text,
+    )
+    .expect("a zone this test wrote")
+    .with_overrides(zone::Overrides::new(None, None, query_from.map(nets)).with_transfer(transfer))
+}
+
+/// A set of `zones`, as the binary builds one.
+pub(super) fn set(zones: Vec<zone::Zone>) -> Arc<zone::Zones> {
+    Arc::new(zone::Zones::new(zones, zone::Served::Upstream).expect("zones this test wrote"))
+}
+
+/// A service with `zones` and the rules of `[zones]`.
+pub(super) fn service(zones: Vec<zone::Zone>, transfer: zone::TransferRules) -> DnsService {
+    let service = DnsService::new().with_zones(set(zones));
+    let settings = crate::Settings {
+        zone_transfer: transfer,
+        ..service.settings()
+    };
+    service.built_with(settings)
+}
+
+/// The service of most tests: `example.test`, open to 192.0.2.1 by the rules of `[zones]`.
+pub(super) fn example() -> DnsService {
+    service(
+        vec![zone_of("example.test.", EXAMPLE, None, None)],
+        rules(&[&["192.0.2.1"]]),
+    )
+}
+
+pub(super) fn context(client: &str, transport: Transport) -> QueryContext {
+    let ip: IpAddr = client.parse().expect("an address this test wrote");
+    QueryContext {
+        client: crate::tests::peer(SocketAddr::new(ip, 53535)),
+        arrived_on: "192.0.2.53:53".parse().expect("an address"),
+        transport,
+        max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
+        received_at: Instant::now(),
+        client_address: None,
+        relays: Relays::PLAIN,
+        gate: None,
+    }
+}
+
+/// A query for `name` of `qtype`, with an OPT record where `opt` is true.
+pub(super) fn query(name: &str, qtype: RecordType, opt: bool) -> Message<'static> {
+    let mut message = Message::query(
+        0x4242,
+        Opcode::QUERY,
+        Question {
+            name: Name::from_text(name).expect("a name this test wrote"),
+            qtype,
+            qclass: Class::IN,
+        },
+    );
+    if opt {
+        message.edns = Some(Edns::new(1232));
+    }
+    message
+}
+
+/// An AXFR query for `example.test.` with an OPT record.
+pub(super) fn axfr() -> Message<'static> {
+    query("example.test.", RecordType::AXFR, true)
+}
+
+pub(super) fn wire(message: &Message<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    message.write(&mut out).expect("a query this test wrote");
+    out
+}
+
+/// What the stream entry answers `message` from `ctx`, and the bytes of a single answer.
+pub(super) async fn ask(
+    service: &DnsService,
+    message: &Message<'_>,
+    ctx: QueryContext,
+) -> (Streamed, Vec<u8>) {
+    let mut out = Vec::new();
+    let streamed = service.handle_stream(&wire(message), ctx, &mut out).await;
+    (streamed, out)
+}
+
+/// The single answer of `streamed`, and its Extended DNS Errors with their texts.
+pub(super) fn single(streamed: &(Streamed, Vec<u8>)) -> (Message<'static>, Vec<(u16, String)>) {
+    let (Streamed::Once(Response::Answered), out) = streamed else {
+        panic!("not one answer: {:?}", streamed.0);
+    };
+    let message = Message::parse(out)
+        .expect("an answer that reads")
+        .into_owned();
+    let codes = message.edns.as_ref().map_or_else(Vec::new, |edns| {
+        edns.extended_errors()
+            .map(|error| {
+                let error = error.expect("a code that reads");
+                (error.code().value(), error.text().to_owned())
+            })
+            .collect()
+    });
+    (message, codes)
+}
+
+/// The code and the Extended DNS Errors of a single answer.
+pub(super) fn coded(streamed: &(Streamed, Vec<u8>)) -> (Rcode, Vec<(u16, String)>) {
+    let (message, codes) = single(streamed);
+    (message.rcode(), codes)
+}
+
+/// Code 18 with no text.
+pub(super) fn prohibited() -> (Rcode, Vec<(u16, String)>) {
+    (Rcode::REFUSED, vec![(18, String::new())])
+}
+
+/// The transfer of `streamed`.
+pub(super) fn transfer(streamed: (Streamed, Vec<u8>)) -> Transfer {
+    match streamed.0 {
+        Streamed::Transfer(transfer) => transfer,
+        Streamed::Once(response) => panic!("one answer, not a transfer: {response:?}"),
+    }
+}
+
+/// The answer of a whole stream of `transfer`, as `Reader` gives it in `mode`.
+pub(super) fn read_back(transfer: &Transfer, mode: Mode) -> Transferred {
+    let limits = Limits {
+        records: 1_000_000,
+        messages: 100_000,
+        octets: 1 << 30,
+    };
+    let apex = transfer.zone().apex().clone();
+    let mut reader = Reader::new(transfer.id(), apex, mode, limits);
+    for message in transfer.messages() {
+        match reader.read(&message.expect("no record too large")) {
+            Ok(Step::More(next)) => reader = next,
+            Ok(Step::Done(done)) => return done,
+            Err(error) => panic!("the stream does not read: {error}"),
+        }
+    }
+    panic!("the stream ended early: {}", reader.finish());
+}
+
+/// Records as a sorted list of their text, so two sets compare.
+pub(super) fn sorted<'r>(records: impl IntoIterator<Item = &'r Record<'static>>) -> Vec<String> {
+    let mut texts: Vec<String> = records.into_iter().map(ToString::to_string).collect();
+    texts.sort();
+    texts
+}
+
+/// The stream of `transfer` reads back whole, to the records of `Zone::transfer_order`.
+pub(super) fn reads_whole(transfer: &Transfer) {
+    let Transferred::Whole { soa, records } = read_back(transfer, Mode::Axfr) else {
+        panic!("not a whole zone");
+    };
+    let mut got = records;
+    got.push(soa);
+    let order: Vec<&Record<'static>> = transfer.zone().transfer_order().collect();
+    // The closing SOA is the opening one again, which the reader does not repeat.
+    assert_eq!(
+        sorted(&got),
+        sorted(order[..order.len() - 1].iter().copied())
+    );
+}
+
+/// A stranger gets one answer for the apex, a name below it and a name outside every zone:
+/// REFUSED with code 18 and no record, with RA and AA clear. The same queries from a client that a
+/// rule allows get the zone, NOTAUTH with code 20, and the same refusal outside every zone.
+#[tokio::test]
+async fn a_stranger_gets_the_same_refusal_at_the_apex_below_it_and_outside_every_zone() {
+    let service = example();
+    for name in ["example.test.", "www.example.test.", "example.com."] {
+        let stranger = context("198.51.100.7", Transport::Tcp);
+        let asked = ask(&service, &query(name, RecordType::AXFR, true), stranger).await;
+        let (message, codes) = single(&asked);
+        assert_eq!((message.rcode(), codes), prohibited(), "{name}");
+        assert!(message.answers.is_empty() && message.authorities.is_empty());
+        assert!(!message.flags.recursion_available(), "{name}");
+        assert!(!message.flags.authoritative(), "{name}");
+    }
+    let allowed = || context("192.0.2.1", Transport::Tcp);
+    reads_whole(&transfer(ask(&service, &axfr(), allowed()).await));
+    let below = query("www.example.test.", RecordType::AXFR, true);
+    let asked = ask(&service, &below, allowed()).await;
+    assert_eq!(coded(&asked), (Rcode::NOTAUTH, vec![(20, String::new())]));
+    let outside = query("example.com.", RecordType::AXFR, true);
+    assert_eq!(
+        coded(&ask(&service, &outside, allowed()).await),
+        prohibited()
+    );
+}
+
+/// A client that a rule allows is refused where the `query_from` of the zone leaves it out.
+#[tokio::test]
+async fn a_client_outside_query_from_is_refused_whatever_the_rules_say() {
+    for (list, gets) in [("10.0.0.0/8", false), ("192.0.2.0/24", true)] {
+        let service = service(
+            vec![zone_of("example.test.", EXAMPLE, Some(&[list]), None)],
+            rules(&[&["192.0.2.1"]]),
+        );
+        let asked = ask(&service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+        match gets {
+            true => reads_whole(&transfer(asked)),
+            false => assert_eq!(coded(&asked), prohibited()),
+        }
+    }
+}
+
+/// (AZ-006) The requester is the client that a trusted PROXY header names, read canonical. A relay
+/// that no rule allows, carrying a client that one allows, gets the zone, the client in the
+/// IPv4-mapped form included. The inverse is refused.
+#[tokio::test]
+async fn the_requester_is_the_client_that_a_trusted_proxy_names() {
+    let behind = |relay: &str, claimed: &str| QueryContext {
+        client_address: Some(claimed.parse().expect("an address")),
+        relays: Relays::Ip {
+            proxy_header: true,
+            http: None,
+        },
+        ..context(relay, Transport::Tcp)
+    };
+    let trusting = |relays: &str| {
+        let service = example();
+        let settings = crate::Settings {
+            proxy_protocol_from: nets(&[relays]),
+            ..service.settings()
+        };
+        service.built_with(settings)
+    };
+    let service = trusting("203.0.113.0/24");
+    for claimed in ["192.0.2.1", "::ffff:192.0.2.1"] {
+        let asked = ask(&service, &axfr(), behind("203.0.113.9", claimed)).await;
+        reads_whole(&transfer(asked));
+    }
+    let service = trusting("192.0.2.1");
+    let asked = ask(&service, &axfr(), behind("192.0.2.1", "198.51.100.7")).await;
+    assert_eq!(coded(&asked), prohibited());
+}
+
+/// `handle` asks for no transfer: the allowed client over TCP gets REFUSED with code 18 there, and
+/// the zone through `handle_stream`.
+#[tokio::test]
+async fn handle_asks_for_no_transfer() {
+    let service = example();
+    let mut out = Vec::new();
+    let allowed = || context("192.0.2.1", Transport::Tcp);
+    let response = service.handle(&wire(&axfr()), allowed(), &mut out).await;
+    let (message, codes) = single(&(Streamed::Once(response), out));
+    assert_eq!((message.rcode(), codes), prohibited());
+    assert!(message.answers.is_empty());
+    reads_whole(&transfer(ask(&service, &axfr(), allowed()).await));
+}
+
+/// Plain TCP alone carries a transfer. UDP gets REFUSED with no code, even with an OPT record, and
+/// each encrypted transport REFUSED with code 18.
+#[tokio::test]
+async fn only_plain_tcp_carries_a_transfer() {
+    let service = example();
+    for (transport, codes) in [
+        (Transport::Udp, (Rcode::REFUSED, vec![])),
+        (Transport::Tls, prohibited()),
+        (Transport::Https, prohibited()),
+        (Transport::Quic, prohibited()),
+    ] {
+        let asked = ask(&service, &axfr(), context("192.0.2.1", transport)).await;
+        assert_eq!(coded(&asked), codes, "{transport:?}");
+    }
+    let asked = ask(&service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+    reads_whole(&transfer(asked));
+}
+
+/// A record in the answer or the authority section of an AXFR query, or an additional record that
+/// is not its OPT record, a TSIG record among them, is FORMERR with no code, to an allowed client
+/// and to a stranger alike. An OPT record alone is the control.
+#[tokio::test]
+async fn a_fault_of_shape_is_formerr_with_no_code() {
+    let service = example();
+    let record = |rdata: RData<'static>| {
+        Record::new(
+            Name::from_text("example.test.").expect("a name"),
+            Class::IN,
+            Ttl::new(0).expect("a lifetime"),
+            rdata,
+        )
+    };
+    let address = || record(RData::A([192, 0, 2, 9].into()));
+    let mut faults = Vec::new();
+    let mut answer = axfr();
+    answer.answers.push(address());
+    faults.push(answer);
+    let mut authority = axfr();
+    authority.authorities.push(address());
+    faults.push(authority);
+    let mut faults: Vec<Vec<u8>> = faults.iter().map(|fault| wire(fault)).collect();
+    // A TSIG record after the OPT record, as a signed query carries it (RFC 8945 section 5.2):
+    // the root as the name of the algorithm, a time, a fudge, no MAC, the ID, no error and no
+    // other data.
+    let mut signed = wire(&axfr());
+    let count = u16::from_be_bytes([signed[10], signed[11]]) + 1;
+    signed[10..12].copy_from_slice(&count.to_be_bytes());
+    signed.extend_from_slice(&[0, 0, 250, 0, 255, 0, 0, 0, 0, 0, 17]);
+    signed.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 1, 44, 0, 0, 0x42, 0x42, 0, 0, 0, 0]);
+    faults.push(signed);
+    for fault in &faults {
+        for client in ["192.0.2.1", "198.51.100.7"] {
+            let mut out = Vec::new();
+            let ctx = context(client, Transport::Tcp);
+            let streamed = service.handle_stream(fault, ctx, &mut out).await;
+            assert_eq!(
+                coded(&(streamed, out)),
+                (Rcode::FORMERR, vec![]),
+                "{client}"
+            );
+        }
+    }
+    let asked = ask(&service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+    reads_whole(&transfer(asked));
+}
+
+/// The rules of a zone's `zone.toml` replace those of `[zones]` whole: a zone with none takes the
+/// rules of `[zones]`, a zone with its own takes those alone, and an empty list of its own closes
+/// the zone under open rules of `[zones]`. Across rules, any one allows.
+#[tokio::test]
+async fn the_rules_of_a_zone_replace_those_of_zones_whole() {
+    let (of_zones, of_zone) = ("192.0.2.1", "192.0.2.2");
+    for (own, allowed) in [
+        (None, vec![of_zones]),
+        (Some(rules(&[&[of_zone]])), vec![of_zone]),
+        (Some(rules(&[])), vec![]),
+    ] {
+        let service = service(
+            vec![zone_of("example.test.", EXAMPLE, None, own.clone())],
+            rules(&[&[of_zones]]),
+        );
+        for client in [of_zones, of_zone] {
+            let asked = ask(&service, &axfr(), context(client, Transport::Tcp)).await;
+            let transferred = matches!(asked.0, Streamed::Transfer(_));
+            assert_eq!(transferred, allowed.contains(&client), "{own:?} {client}");
+        }
+    }
+    let service = service(
+        vec![zone_of("example.test.", EXAMPLE, None, None)],
+        rules(&[&["192.0.2.1"], &["192.0.2.2"]]),
+    );
+    for (client, transferred) in [
+        ("192.0.2.1", true),
+        ("192.0.2.2", true),
+        ("192.0.2.3", false),
+    ] {
+        let asked = ask(&service, &axfr(), context(client, Transport::Tcp)).await;
+        let got = matches!(asked.0, Streamed::Transfer(_));
+        assert_eq!(got, transferred, "{client}");
+    }
+}
+
+/// An Extended DNS Error goes out only where the query carried an OPT record.
+#[tokio::test]
+async fn a_code_goes_out_only_where_the_query_had_an_opt_record() {
+    let service = example();
+    for (opt, codes) in [(false, vec![]), (true, vec![(18, String::new())])] {
+        let stranger = context("198.51.100.7", Transport::Tcp);
+        let asked = ask(
+            &service,
+            &query("example.test.", RecordType::AXFR, opt),
+            stranger,
+        )
+        .await;
+        let (message, got) = single(&asked);
+        assert_eq!(message.edns.is_some(), opt);
+        assert_eq!((message.rcode(), got), (Rcode::REFUSED, codes));
+    }
+}
+
+/// A query that is no transfer gets from `handle_stream` exactly the bytes that `handle` gives.
+#[tokio::test]
+async fn handle_stream_answers_an_ordinary_query_as_handle_does() {
+    let service = example();
+    let ordinary = query("www.example.test.", RecordType::A, true);
+    let mut out = Vec::new();
+    let allowed = || context("192.0.2.1", Transport::Tcp);
+    let response = service.handle(&wire(&ordinary), allowed(), &mut out).await;
+    let (streamed, streamed_out) = ask(&service, &ordinary, allowed()).await;
+    assert!(matches!(streamed, Streamed::Once(once) if once == response));
+    assert_eq!(streamed_out, out);
+    assert_eq!(Message::parse(&out).expect("an answer").answers.len(), 1);
+}
