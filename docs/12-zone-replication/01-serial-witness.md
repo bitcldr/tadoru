@@ -936,6 +936,32 @@ thaw, which `06-freeze-thaw.md` parks, can replace the statement below in a late
 
 A zone whose freeze state is certain and not frozen goes on as above, a remade journal included.
 
+Task 12 built it, as ADR-309 decides (`witness/freeze.rs`). "Passes" means "lifts": a cut and a
+remake still run on such a zone with the server stopped, where phase 09 lets them, and the zone stays
+`freeze-uncertain` after them.
+
+- **The doubts of a start.** Each start reads, for each zone of the operator of the running revision,
+  whether its freeze state is in doubt. The start finds the doubts whether or not it holds the serial
+  witness, and stops a zone in doubt only where it holds it. Without the witness a zone serves as in
+  phase 09, and the doubt logs at debug alone. With it, every publish of the process stops the zone
+  with `freeze-uncertain`, by its id, until the process ends, a delete and a make again of the zone
+  included (D13). The stop joins the stops of the witness, so a zone that a row stops too names both,
+  the row's first. No serve gate judges such a zone, so it gets no seed, no wait and no
+  `SerialMove`. Each start logs one error line for each such zone: "a zone serves nothing: its freeze
+  state is not certain", with the zone, the cause and the way out.
+- **A journal that does not read.** Each stop that the reading of the journal gives at the start
+  adds the doubt, and its reason comes after the reason of the journal. One stop is no doubt (D12):
+  the stop of a zone whose running generation commits a thaw that the start could not append. That
+  generation holds its freeze state, thawed. Each later start tries the append again, and the zone
+  stays stopped, with no doubt, until one lands. Every other stop of the journal is a doubt, under
+  such a thaw too, since a freeze can follow the thaw. A torn append that the start cuts is no stop and so no doubt: it never
+  synced, so nobody was told that it landed.
+- **A journal that is gone.** A zone whose journal is missing while it serves its files, because
+  ADR-079 does not read it as lost, is in doubt where the zone has a chain whose current journal
+  took a place, or the running revision marks or lists it. Phase 09 served such a zone and made its
+  journal again at the next update. A zone that never had a journal is never in doubt, since a
+  freeze makes the first journal.
+
 ### The statement of a freeze state (decided on 2026-10-27)
 
 The operator knows whether a zone was frozen, and the server does not. So the way out of
@@ -2299,13 +2325,29 @@ sees. Its line says so with "(ADR-194)".
         journal and for a row from before the migration. A text that the column holds and the type
         does not know reads as `StoreError::Unreadable`. The column is `TEXT` with a check of its
         three words. `docs/00-project/05-storage-layout.md` names it.
-- [ ] 12d. `config`: `freeze-uncertain` for a journal that does not read and a journal that is gone.
+- [x] 12d. `config`: `freeze-uncertain` for a journal that does not read and a journal that is gone.
       The start always finds the doubt of each zone, and stops a zone with the witness held alone
       (D3). The stop lasts until the process ends, by the zone id, through a delete and a make
       again (D13). A thaw that the start could not append is no doubt (D12).
       - Tests: a journal that is gone stops its zone, a journal that does not read adds the stop to
         the stop of its journal, a generation keeps the stop, and a zone in doubt is neither judged
         nor seeded. Each has its control, and a start with no witness held serves as phase 09 does.
+      - What it built. `FreezeDoubt` and `FreezeDoubts` (`witness/freeze.rs`), kept on the manager.
+        `replay_journals_as` notes each zone that a start reads, and the doubt of each: a stop of
+        its journal, other than the stop of a thaw of the running generation that the start could
+        not append (`Stop::thaw_not_appended`), and `OneReplay::gone` of a journal that is missing
+        and not lost. `replay_and_publish` keeps them before the stops
+        of the witness. `witness_stops_of` adds the stop, so the start, `keep_stops` and each
+        generation carry it, and `judge_generation` does not judge a zone in doubt. The plan named a
+        torn append as the control of a journal that does not read. The test takes the whole journal
+        instead, since a torn append whose update the ledger knows reads as lost. The test of a
+        thaw that the start could not append fails the two appends of the recovery
+        (`FAIL_RUNNING_THAWS`, `FAIL_THAW_APPEND`) after a thaw that stopped after its flip, and
+        finds no doubt through two such starts, and a third start appends the thaw and serves the
+        zone. Its control lands the thaw, freezes again, and damages the journal past
+        that freeze: the running generation still commits the thaw, and the stop is a doubt. The
+        review found the first build wider: it took every stop of a journal under a thaw of the
+        running generation as no doubt (R-W12-003).
 - [ ] 12e. `config`: `freeze-uncertain` for a cut or a remake that did not read the journal that it
       replaced, and for one of an older build (D2).
       - Tests: a remade journal whose old journal did not read stops its zone, no `SerialMove`
