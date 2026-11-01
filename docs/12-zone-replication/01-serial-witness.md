@@ -1025,14 +1025,17 @@ the health report names with the way out.
 | `witness`, frozen     | A frozen zone behind its row                                | `tadoru zone thaw --serial-bump`                |
 | `witness`, owed       | The zone owes a result of a change of records (ADR-095, ADR-170) | It lifts as the result settles, through the serve gate |
 | `witness`, journal    | The journal does not take the transaction                   | The way out of the journal (ADR-079)             |
-| `witness`, rollback   | A rollback or a restore cannot move a serial. The text passes a bound, or the apex of the running revision differs. Or no served serial is ahead of the others, or the next serial is not ahead of each one (SWA-14) | A hand edit of the serial |
+| `witness`, rollback   | A rollback or a restore cannot move a serial. The text passes a bound, or the apex of the running revision differs. Or no served serial is ahead of the others, or the next serial is not ahead of each one (SWA-14) | A restart: the start judges the zone against its row, and moves its serial past it |
 
 A generation that is not a rollback or a restore is refused where its move cannot be made: a hand
 edit that `$INCLUDE` splits, or whose text with the moved serial passes a bound. The refusal names
 the serial to write. A rollback and a restore are the way out of a bad revision, so a serial never
-refuses them, as today. Their zone stops instead, and the log says how to move the serial by hand.
-Where `$INCLUDE` splits the text, a rollback and a restore write the export with the moved serial,
-with a warning, as the rollback does today.
+refuses them, as today. Their zone stops instead, until the process ends. The stop names a restart
+as its way out, as the maintainer chose on 2026-10-31: the start judges the zone against its row.
+A zone ahead of its row serves as it is. A zone that is not ahead of it moves past it by a
+`SerialMove`, so a static zone then holds a frame of a journal. A hand edit while the process runs
+lands, but the zone stays stopped until the restart. Where `$INCLUDE` splits the text, a rollback
+and a restore write the export with the moved serial, with a warning, as the rollback does today.
 
 ### The rollback (decided on 2026-10-31)
 
@@ -1050,10 +1053,31 @@ its version say so. A row of an older version, or with no digest, moves it once.
 another one is the next of the scheme where it lies inside the bound from the first serial of the
 row, and else that serial plus 1, as a move past a row takes it.
 
-The four cases of `08-zone-defaults.md` that keep the serial put back keep it, with their warning,
-and the serve gate judges each such zone against its row as any zone of a generation: it moves the
-text past the row, or stops the zone. A zone whose row stops it keeps that stop, and its text still
-moves past the serials that it served, by the rule of phase 09 with no row.
+The restart covers a stopped zone only where the row covers every serial that the zone served.
+Before task 11 a journal writer writes no row, so the head of a dynamic zone can lie ahead of its
+row, and the start, which judges the files against the row alone, does not see that head. Task 11
+closes this: once every journal writer writes the row before its append, the row covers the head.
+
+The four cases that kept the serial with a warning stop the zone instead: no served serial ahead of
+the others, a next serial that is not ahead of each one, an apex in the running revision other than
+the apex put back (the maintainer chose the stop on 2026-10-31), and a text that cannot take the
+serial inside the bounds. The gate holds such a zone stopped and does not judge it, so its text
+keeps the serial put back and no row is written. The order of the stops is fixed, and the first
+that applies wins:
+
+1. A stop of the process, such as a stop of the replay of the start.
+2. A stop of the row: past the bound, fenced, or no row in a lost history, or the seed of a first
+   start owed. It keeps its own way out. The text of such a zone still moves past the serials that
+   it served, by the rule of phase 09 with no row, so the way out of the stop never serves the
+   serial put back behind them.
+3. A stop of the rollback. It comes before a wait of the zone, which can end inside the process,
+   and before a zone that keeps its row.
+4. The judgment of the gate.
+
+A stop of one zone refuses nothing: the rollback lands, and every other zone moves or serves. Where
+the process holds no witness, as the command line with the server stopped, the four cases keep the
+serial with the warning of phase 09, and the next start judges each zone against its row before it
+serves.
 
 ### A hand edit that keeps the serial (decided on 2026-10-28)
 
@@ -1944,7 +1968,7 @@ sees. Its line says so with "(ADR-194)".
       - Tests: a rollback after a delete moves past the row. The serial counts from the served serial that is ahead
         of the others, a stale row included, and moves once. The digest decides at W. The `date` scheme near the
         bound from F moves to W plus 1. A journal head ahead of the row gives the serial after the head.
-- [ ] 10a2. `config`: the four cases that kept the serial of a rollback stop the zone.
+- [x] 10a2. `config`: the four cases that kept the serial of a rollback stop the zone.
       - No order, a next serial not ahead of each, another apex, and a text that cannot take the serial stop the
         zone until the process ends. The way out is a restart, as for the stops of task 9d. A stop of the process or
         of the row comes first. A stop of the rollback comes before a wait and before a zone that keeps its row. A

@@ -245,7 +245,10 @@ A. A zone that the running revision does not hold, such as one deleted since, ke
 the revision put back. It is case B, with a zone whose apex changed, a journal that a cut or a
 remake replaced, and every zone after a restore. Case B is parked until phase 12, where zone
 transfers are designed, in [The Serial Witness](../12-zone-replication/01-serial-witness.md). No
-secondary follows a serial before then.
+secondary follows a serial before then. Where the server holds that witness, the rollback counts
+from the row of the apex that it puts back as well, which closes case B for the rollback, and each
+of the four cases above stops the zone instead of keeping the serial ("The rollback" of that file).
+A restore closes it with task 17 there.
 
 ### `query_from`
 

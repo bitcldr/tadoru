@@ -947,9 +947,8 @@ fn lowered<T>(bounds: (Option<u64>, Option<u64>), run: impl FnOnce() -> T) -> T 
 /// A move that would take the set past its bound refuses the edit with that bound and its way
 /// out (R-W9-002). A move that would take the file past its own bound refuses the edit and says to
 /// make the file smaller (R-W9A-003). A rollback counts from the row and moves its own text (task
-/// 10a1). Past the bounds of the rollback, it keeps the serial put back, and the gate meets the
-/// bound of the set when it moves that text, so the zone stops and the rollback lands. The
-/// controls: the same edit with the bounds as they are lands, and moves.
+/// 10a), so it meets the bounds of the rollback: past them, the zone stops with the restart, and
+/// the rollback lands. The controls: the same edit with the bounds as they are lands, and moves.
 #[cfg(debug_assertions)]
 #[test]
 fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
@@ -993,8 +992,8 @@ fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
             .unwrap();
         held.rows.insert(ahead.apex.clone(), ahead);
     }
-    // The rollback counts from the row, 10, and moves its text itself, so its own bounds keep
-    // the serial put back, and the gate then meets the bound of the set (task 10a1).
+    // The rollback counts from the row, 10, and moves its text itself, so the bounds that it
+    // meets are its own (task 10a).
     lowered((None, Some(1)), || {
         super::rollback::rollback_bounds((u64::MAX, 1), || {
             generation(&manager, "back", Payload::Rollback { to: before }, NOW + 40);
@@ -1002,8 +1001,10 @@ fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
     });
     let stop = stop_in(&live, "lab-test").unwrap();
     assert!(
-        stop.as_deref()
-            .is_some_and(|reason| reason.contains("octets in total")),
+        stop.as_deref().is_some_and(|reason| {
+            reason.starts_with("witness: the rollback cannot write serial 11")
+                && reason.contains("Restart the server")
+        }),
         "{stop:?}"
     );
 }
