@@ -256,9 +256,13 @@ key holder inside it.
 
 ### The warnings of a revision
 
-The check of a revision warns in five cases, and refuses none of them. `config` logs each warning at
-the level `warn`, with the path of its file. The other warnings of a zone go to the log the same
-way, as `config` reads a revision.
+The check of a revision warns in five cases, and refuses none of them. `config::transfer::warnings`
+gives them as values, each with its file from the config root: `server.toml` or
+`zones/<id>/zone.toml` for a warning about the rules, and `zones/<id>/records.zone` for one about a
+record. A zone keeps no file of a record, so a record of a file that `records.zone` includes is
+named by `records.zone` too (review AC-006).
+
+The log of the warnings is the next task.
 
 | Case                                                                 | Warning                                                         |
 | -------------------------------------------------------------------- | --------------------------------------------------------------- |
@@ -267,7 +271,7 @@ way, as `config` reads a revision.
 | Networks of the rules that the `query_from` of the zone does not cover whole | zone `<id>` transfers to `<ranges>`, and query_from refuses part of it (part of each) |
 | Zones below the zone whose `query_from` does not cover networks of the rules whole | zone `<id>` transfers to ranges that zones below it refuse in part, so the transfer is refused there: `<child>` (`<ranges>`), ... |
 | A zone with an ANAME that a rule reaches                             | zone `<id>` holds an ANAME, and no transfer carries it          |
-| A record of a zone that a rule reaches, which fits no message on its own | zone `<id>` holds a `<type>` record at `<owner>` too large for a transfer |
+| A record of a zone that a rule reaches, which fits no message on its own | zone `<id>` holds a `<type>` record at `<owner>` too large for a transfer, and `<n>` more such records |
 
 The rules are OR'd, so the reach of a zone is the union of the networks of all its rules, and the
 first two rows warn once per family. `05-tsig.md` decides what a rule with a key reaches, and tests
@@ -295,8 +299,10 @@ steps, once per revision, for a set that nobody writes.
 
 The check counts the size of such a record with three more parts: the question at the apex, an OPT
 record, and the room that `Pack` keeps for the additional section. That room grows with
-`05-tsig.md`, and the warning follows it. The warning shows as the zone compiles. So an operator
-sees it before a secondary asks.
+`05-tsig.md`, and the warning follows it. The verdict is the one of `Pack`: the record alone in a
+first message with the question and an OPT record. A record of less than 16,000 octets fits
+whatever the apex, so only a longer one is packed. The warning shows as the revision starts to run,
+so an operator sees it before a secondary asks.
 
 ### The decision in the pipeline
 
@@ -1129,12 +1135,15 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         largest legal set (review AC-001).
       - Tests: a zone below at a cut, below a cut and with no cut, each with its control, in both
         families. A stopped zone below counts, and one turned off does not.
-- [ ] `config`: the warnings of an ANAME and of a record too large for any message, and the
-      warnings in the log once per new revision, at most 64 and a summary.
-      - The edge of a message is the one of `Pack`. The decision that a revision is new is made under
-        the publishing lock, and the lines come after the publication (review AC-005).
-      - Tests: each warning with its control, a record of an `$INCLUDE` file, two publishers of one
-        revision, and a publisher held behind another writer.
+- [x] `config`: the warnings of an ANAME and of a record too large for any message.
+      - The edge of a message is the one of `Pack`. A record names `records.zone`, also where a file
+        that it includes holds it (review AC-006).
+      - Tests: each warning with its control, and the edge of a message by hand and by `Pack`.
+- [ ] `config`: the warnings in the log once per new revision, at most 64 and a line for the rest.
+      - The decision that a revision is new is made under the publishing lock, and the lines come
+        after the publication (review AC-005).
+      - Tests: one log line per new revision and none for an update, two writers of one revision,
+        and a writer held behind another.
 - [ ] `config` and `api`: `PATCH /api/server` takes `zones.transfer.allow`, and `PATCH
       /api/zones/{id}` takes `transfer.allow`, as `[[...]]` blocks (ADR-092).
       - The writer of blocks reads an array of tables under a table (`command/blocks.rs`), and the

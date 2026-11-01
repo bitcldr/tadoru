@@ -729,6 +729,163 @@ mod warnings {
         );
     }
 
+    /// A zone with an ANAME that a rule reaches warns, naming its `records.zone`. The controls are
+    /// the same zone closed, and a zone open with no ANAME.
+    #[test]
+    fn an_aname_that_a_rule_reaches_warns() {
+        let open = defaults(EVERY, &[&["192.0.2.53"]]);
+        let aname = "@ IN ANAME lb.example.net.\n";
+        let found = warnings_with(
+            &open,
+            &set(vec![zone("home", "home.example", aname, None, None)]),
+            &mut Work::default(),
+        );
+        assert_eq!(
+            found,
+            [(
+                PathBuf::from("zones/home/records.zone"),
+                TransferWarning::Aname { id: id("home") }
+            )]
+        );
+        assert_eq!(
+            found[0].1.to_string(),
+            "zone home holds an ANAME, and no transfer carries it"
+        );
+        let closed: &[&[&str]] = &[];
+        assert_eq!(
+            warned(
+                &open,
+                &set(vec![zone(
+                    "home",
+                    "home.example",
+                    aname,
+                    None,
+                    Some(closed)
+                )])
+            ),
+            []
+        );
+        assert_eq!(
+            warned(
+                &open,
+                &set(vec![zone("home", "home.example", "", None, None)])
+            ),
+            []
+        );
+    }
+
+    /// A TXT record at `big.example.com.` whose data is `len` octets, as strings of 255 and the
+    /// rest.
+    fn txt(len: usize) -> String {
+        let mut left = len;
+        let mut strings = Vec::new();
+        while left > 0 {
+            let take = (left - 1).min(255);
+            strings.push(format!("\"{}\"", "a".repeat(take)));
+            left -= take + 1;
+        }
+        format!("big IN TXT {}\n", strings.join(" "))
+    }
+
+    /// The edge of a record too large for a transfer, by hand. The first message holds the header
+    /// (12), the question at `example.com.` (13 + 4), an OPT record (11) and the record: its owner
+    /// `big.example.com.` (17), its type, class, lifetime and length (10), and its data. So data of
+    /// 65,468 octets fits 65,535, and 65,469 does not. `Pack` gives the same verdict at both, and
+    /// a record turned off with `;off` warns nothing.
+    #[test]
+    fn a_record_past_any_message_warns() {
+        let open = defaults(EVERY, &[&["192.0.2.53"]]);
+        let of = |lines: &str| {
+            warned(
+                &open,
+                &set(vec![zone("top", "example.com", lines, None, None)]),
+            )
+        };
+        assert_eq!(of(&txt(65_468)), []);
+        let found = of(&txt(65_469));
+        assert_eq!(
+            found,
+            [TransferWarning::Oversized {
+                id: id("top"),
+                owner: Name::from_text("big.example.com").unwrap(),
+                rtype: dns_proto::RecordType::TXT,
+                more: 0,
+            }]
+        );
+        assert_eq!(
+            found[0].to_string(),
+            "zone top holds a TXT record at big.example.com. too large for a transfer"
+        );
+        // Held to `Pack`: the same records, alone in a first message with an OPT record.
+        for (len, fits) in [(65_468, true), (65_469, false)] {
+            let zone = zone("top", "example.com", &txt(len), None, None);
+            let record = zone
+                .transfer_order()
+                .find(|record| record.record_type() == dns_proto::RecordType::TXT)
+                .unwrap();
+            let edns = dns_proto::Edns::new(dns_proto::Edns::DEFAULT_PAYLOAD_SIZE);
+            let mut alone = dns_proto::transfer::Pack::new(
+                0,
+                dns_proto::Question {
+                    name: Name::from_text("example.com").unwrap(),
+                    qtype: dns_proto::RecordType::AXFR,
+                    qclass: dns_proto::Class::IN,
+                },
+                false,
+                Some(&edns),
+                dns_proto::Edns::DEFAULT_PAYLOAD_SIZE,
+                std::iter::once(record),
+            );
+            assert_eq!(matches!(alone.next(), Some(Ok(_))), fits, "{len}");
+        }
+        let off = format!(";off {}", txt(65_469));
+        assert_eq!(of(&off), [], "a record turned off is not transferred");
+        let closed: &[&[&str]] = &[];
+        assert_eq!(
+            warned(
+                &open,
+                &set(vec![zone(
+                    "top",
+                    "example.com",
+                    &txt(65_469),
+                    None,
+                    Some(closed)
+                )])
+            ),
+            []
+        );
+    }
+
+    /// A record of a file that `records.zone` includes is named by `records.zone`, because a zone
+    /// keeps no file of a record (review AC-006). Two such records give one line that counts the
+    /// second.
+    #[test]
+    fn a_record_of_an_included_file_names_records_zone() {
+        let head = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+                    @ IN NS ns.example.\n$INCLUDE big.zone\n";
+        let included = format!("{}{}", txt(65_469), txt(65_469).replace("big", "large"));
+        let mut files = zone::Files::one(head);
+        files.insert("big.zone", &included);
+        let zone = Zone::read_files(
+            ZoneId::new("top").unwrap(),
+            Name::from_text("example.com").unwrap(),
+            &files,
+        )
+        .unwrap();
+        let found = warnings_with(
+            &defaults(EVERY, &[&["192.0.2.53"]]),
+            &set(vec![zone]),
+            &mut Work::default(),
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, PathBuf::from("zones/top/records.zone"));
+        assert!(
+            found[0].1.to_string().ends_with(", and 1 more such record"),
+            "{}",
+            found[0].1
+        );
+    }
+
     /// The path of a warning about rules is the file that holds them.
     #[test]
     fn a_warning_names_the_file_of_its_rules() {
