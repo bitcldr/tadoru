@@ -5,6 +5,7 @@
 
 use std::net::IpAddr;
 
+use dns_proto::Name;
 use rusqlite::types::Value;
 
 use super::{Kind, Policy, Source};
@@ -19,6 +20,7 @@ pub const MAX_VALUES: usize = 16;
 /// off, because the row holds no value there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
+    pub name: Option<NameFilter>,
     pub client: Option<IpAddr>,
     pub qtype: Option<Values<u16>>,
     pub rcode: Option<Values<u16>>,
@@ -45,12 +47,43 @@ impl<T> Values<T> {
     }
 }
 
+/// The name that a page asks for. It holds the name as `queries` holds it, the presentation form
+/// in lower case with its last dot, as `write_batch` folds the column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameFilter {
+    name: String,
+    /// The zone of a subtree filter, which `keeps` checks each candidate against. `None` for one
+    /// name alone.
+    zone: Option<Name<'static>>,
+}
+
+impl NameFilter {
+    /// This name alone.
+    pub fn exact(name: &Name<'_>) -> Self {
+        Self {
+            name: name.to_string().to_ascii_lowercase(),
+            zone: None,
+        }
+    }
+
+    /// This name and every name under it, on a boundary of labels. `None` for the root, which
+    /// covers every name, so a caller leaves the filter out. A `Name` is never empty, so the root
+    /// is the one zone that is refused.
+    pub fn subtree(name: &Name<'_>) -> Option<Self> {
+        (!name.is_root()).then(|| Self {
+            name: name.to_string().to_ascii_lowercase(),
+            zone: Some(name.clone().into_owned()),
+        })
+    }
+}
+
 /// The index that the walk to older rows reads along (`06-query-log.md`, "Each answer reads a
-/// bounded number of rows").
+/// bounded number of rows"). A name is rarer than an address, so it wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Along {
     Time,
     Client,
+    Name,
 }
 
 impl Along {
@@ -58,21 +91,36 @@ impl Along {
         match self {
             Self::Time => "queries_by_time",
             Self::Client => "queries_by_client",
+            Self::Name => "queries_by_name",
         }
     }
 }
 
 impl Filter {
     pub(super) fn along(&self) -> Along {
-        if self.client.is_some() {
-            Along::Client
-        } else {
-            Along::Time
+        match (&self.name, self.client) {
+            (Some(name), _) if name.zone.is_none() => Along::Name,
+            (_, Some(_)) => Along::Client,
+            _ => Along::Time,
         }
     }
 
     /// Every filter, as fixed fragments joined by AND, with their values in order.
     pub(super) fn conditions(&self, sql: &mut Sql) {
+        if let Some(name) = &self.name {
+            let text = Value::Text(name.name.clone());
+            if name.zone.is_some() {
+                // An exact comparison of the end: `_` and `%` are characters here, and the dot in
+                // front keeps `xexample.com.` out. `keeps` checks the boundary after.
+                let suffix = Value::Text(format!(".{}", name.name));
+                sql.and(
+                    "(name = ? OR substr(name, -length(?)) = ?)",
+                    [text, suffix.clone(), suffix],
+                );
+            } else {
+                sql.and("name = ?", [text]);
+            }
+        }
         if let Some(client) = self.client {
             sql.and("client = ?", [Value::Text(client.to_string())]);
         }
@@ -118,6 +166,21 @@ impl Filter {
         }
         if let Some(client_name) = &self.client_name {
             sql.and("client_name = ?", [Value::Text(client_name.clone())]);
+        }
+    }
+
+    /// Whether a row that the SQL kept matches. Only `subtree` needs the check, which SQL cannot
+    /// make: an escaped dot ends no label. The name is column 2 of the row, as `read_query_row`
+    /// reads it. A name that does not read as a name is under no zone.
+    pub(super) fn keeps(&self, row: &rusqlite::Row<'_>) -> rusqlite::Result<bool> {
+        match self.name.as_ref().and_then(|name| name.zone.as_ref()) {
+            Some(zone) => {
+                let name: Option<String> = row.get(2)?;
+                Ok(name
+                    .and_then(|name| Name::from_text(&name))
+                    .is_some_and(|name| name.is_subdomain_of(zone)))
+            }
+            None => Ok(true),
         }
     }
 }

@@ -212,6 +212,9 @@ impl Reader {
             .query(rusqlite::params_from_iter(&between.values))
             .map_err(|error| failed(&error))?;
         while let Some(row) = matching.next().map_err(|error| failed(&error))? {
+            if !filter.keeps(row).map_err(|error| failed(&error))? {
+                continue;
+            }
             found.push(read_row(row).map_err(|error| failed(&error))?);
             if found.len() > limit {
                 return Ok((found, Reached::Full));

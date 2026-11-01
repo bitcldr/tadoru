@@ -124,6 +124,8 @@ Dependency rules that prevent cycles (from external review):
 - `config` depends on `state`, and `state` never on `config`. The command applier needs
   the control database; the database must not need to know the shape of a TOML file.
   What they share, `CommandId`, `ChangeOrigin` and `CommandState`, lives in `core`.
+- `state` depends on `dns-proto`, the pure leaf, for one check: the filter `subtree` of the query log
+  reads each name as a `Name` and keeps the names under the zone (`10-web-console/06-query-log.md`).
 - The client table is in `core`, and `clients.toml` is in `config`. `pipeline` reads the table
   once per query and cannot depend on `config`. So `tadoru_core::Clients` holds the lookup and
   its invariants. `config` holds the keys, the bounds and the refusals, because a refusal names
