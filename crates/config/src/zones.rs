@@ -2249,6 +2249,14 @@ pub(crate) mod tests {
 
     /// What `run` logs at the level of a warning and above.
     pub(crate) fn logged(run: impl FnOnce()) -> String {
+        let (dispatch, read) = capture();
+        tracing::dispatcher::with_default(&dispatch, run);
+        read()
+    }
+
+    /// A dispatcher that keeps what is logged at the level of a warning and above, for a test that
+    /// logs from more than one thread, and a reader of what it kept so far.
+    pub(crate) fn capture() -> (tracing::Dispatch, impl Fn() -> String) {
         use std::sync::{Arc, Mutex};
 
         /// Somewhere to keep what was logged, so the test can read it.
@@ -2292,15 +2300,17 @@ pub(crate) mod tests {
             .with_writer(kept.clone())
             .with_max_level(tracing::Level::WARN)
             .finish();
-        tracing::subscriber::with_default(subscriber, run);
-        String::from_utf8_lossy(
-            &kept
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        )
-        .into_owned()
+        let read = move || {
+            String::from_utf8_lossy(
+                &kept
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            )
+            .into_owned()
+        };
+        (tracing::Dispatch::new(subscriber), read)
     }
 
     /// A warning of a zone goes to the log of the read, with the file it is about. The zone is
