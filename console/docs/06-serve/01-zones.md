@@ -231,8 +231,12 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 | Primary. Takes updates. Serial 2026102103. 14 records, 1 off.              |
 +----------------------------------------------------------------------------+
 | Name        Type    TTL     Data                                           |
-| @           SOA     3600    ns.home.arpa. hostmaster.home.arpa. 20261...   |
-| @           NS      3600    ns.home.arpa.                                  |
+| @           SOA     3600    Primary name server  ns.home.arpa              |
+|                     (1h)    Responsible person   hostmaster@home.arpa      |
+|                             Serial               2026102103                |
+|                             Refresh              900 (15m)                 |
+|                             ...                                            |
+| @           NS      3600    Name server          ns.home.arpa              |
 | ns          A       3600    192.168.1.2                                    |
 | printer     A       300     192.168.1.40                         Off       |
 | ...                                                                        |
@@ -251,6 +255,22 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 - The owner is relative to the apex: `@` for the apex, `ns` for `ns.home.arpa.`. A name outside
   the zone stays absolute. The class `IN` is left out. A line of another class keeps it in the
   Type column, such as `CH TXT`.
+- The Data column shows labeled fields where the type has them, from `dataView(type, data, apex)` in
+  `features/zones/data-fields.ts`. An SOA has "Primary name server", "Responsible person", "Serial",
+  "Refresh", "Retry", "Expire" and "Minimum". The responsible person shows as an email address: the
+  first dot that no backslash escapes becomes `@`. An NS has "Name server", an MX "Preference" and
+  "Mail server", an SRV "Priority", "Weight", "Port" and "Target", a CAA "Flags", "Tag" and "Value",
+  and an HINFO "Hardware" and "Operating system". CNAME, DNAME, PTR and ANAME show their name with
+  no label. Every name in the data is absolute, without its final dot, because it can be outside the
+  zone. A name with no final dot, which a draft edit in text can hold, is under the apex, as the
+  server reads it (`absoluteName`). The generic form of RFC 3597 (`\#`), other types, and data that
+  does not fit its type, show as the server wrote it. The labels use the interface face in
+  `muted-foreground` at the body weight, and the values the mono face. The maintainer asked for the
+  fields on 2026-11-01.
+- Each time in seconds has its short form after it, such as `900 (15m)` and `604800 (1w)`. The TTL
+  shows it under the number, such as `3600` and `(1h)` (`durationText`). `Intl.DurationFormat`
+  writes it in the language of the console, and the unit form of `Intl.NumberFormat` where a
+  browser lacks it.
 - An off record shows "Off" in gray at the end of its row, and its text in `muted-foreground`.
 - On a phone, each record stacks in two lines: the owner and the type, then the TTL and the data.
   The data wraps, and the page does not scroll sideways.
@@ -585,6 +605,12 @@ the feature fills it. Another page of one object can use the same slot.
 | `zones.pages.changed`          | Changes on pages                                                                                                                                      |
 | `zones.pages.goTo`             | Go to page {{page}}                                                                                                                                   |
 | `zones.pages.size`             | Rows per page                                                                                                                                         |
+| `zones.soa.primary`            | Primary name server                                                                                                                                   |
+| `zones.soa.responsible`        | Responsible person                                                                                                                                    |
+| `zones.soa.refresh`            | Refresh                                                                                                                                               |
+| `zones.soa.retry`              | Retry                                                                                                                                                 |
+| `zones.soa.expire`             | Expire                                                                                                                                                |
+| `zones.soa.minimum`            | Minimum                                                                                                                                               |
 | `zones.off`                    | Off                                                                                                                                                   |
 | `zones.owner`                  | Name                                                                                                                                                  |
 | `zones.type`                   | Type                                                                                                                                                  |
@@ -737,6 +763,9 @@ the feature fills it. Another page of one object can use the same slot.
       with their tests. The maintainer asked for it on 2026-11-01.
 - [x] Show 10 records a page, with "Rows per page" to pick 10, 20, 50 or 100. The maintainer
       asked for it on 2026-11-01.
+- [x] Show the data of the SOA, NS, MX, SRV, CAA and HINFO as labeled fields, with the short form
+      of each time and of the TTL, and ask the server for the time of the last answer and of the
+      last change of each record. The maintainer asked for it on 2026-11-01.
 
 ## Testing
 
@@ -780,6 +809,11 @@ the feature fills it. Another page of one object can use the same slot.
   records. A new size keeps the first record of the page on the page that shows. More records keep the page.
   When the pager shows. Where "Previous" and "Next" can go. The place with and without "loaded".
   `changedPages` in order, once each, without the page that shows.
+- `tests/features/zones/data-fields.test.ts`: the short form of a time, and none for zero. A name
+  without its final dot, the root and an escaped final dot. The responsible person of an SOA as an
+  email address, with an escaped dot. The fields of an SOA, an NS, an MX, an SRV, a CAA and an
+  HINFO. A name type with no label, a simple type as written, and data that does not fit its type
+  as written.
 - `tests/features/zones/header.test.ts`: the header of a primary zone, of a stub and of a zone with no
   count. The file name of the download. The link target of `zoneHref`.
   `zoneGone` of a 404, a 400 and another status. `loadMoreCount` is in `paging.test.ts`.

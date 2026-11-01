@@ -1539,6 +1539,14 @@
       "goTo": "Go to page {{page}}",
       "size": "Rows per page"
     },
+    "soa": {
+      "primary": "Primary name server",
+      "responsible": "Responsible person",
+      "refresh": "Refresh",
+      "retry": "Retry",
+      "expire": "Expire",
+      "minimum": "Minimum"
+    },
     "off": "Off",
     "owner": "Name",
     "type": "Type",

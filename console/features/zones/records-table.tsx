@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
+import { type DataField, dataView, durationText } from "@/features/zones/data-fields"
 import { RecordActions } from "@/features/zones/record-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
@@ -39,9 +40,10 @@ export type RecordsEditing = {
 // "Previous", "Next", the place in the list and the choice of the size under
 // it. The table pages over the records that the page loaded, so the draft
 // sees every loaded line (record-pages.ts). Names, types, TTLs and data use
-// the mono face. On a phone, each record stacks in two lines in one cell.
-// With `editing`, a last column holds the change of a row, "Undo" and the
-// menu, and a line under the table offers each other page that holds a
+// the mono face, and the data shows as labeled fields where its type has
+// them (data-fields.ts). On a phone, each record stacks in two lines in one
+// cell. With `editing`, a last column holds the change of a row, "Undo" and
+// the menu, and a line under the table offers each other page that holds a
 // change.
 //
 // The page starts at the first page on each new read: "Read again" and a
@@ -91,7 +93,7 @@ export function RecordsTable({
   }
   return (
     <div ref={box} className="flex scroll-mt-4 flex-col gap-3">
-      <Rows ref={table} lines={lines} phone={phone} editing={editing} />
+      <Rows ref={table} lines={lines} apex={apex} phone={phone} editing={editing} />
       {pagerShows(records.length, more) ? (
         <nav
           aria-label={t("zones.pages.label")}
@@ -169,11 +171,13 @@ export function RecordsTable({
 function Rows({
   ref,
   lines,
+  apex,
   phone,
   editing,
 }: {
   ref: React.Ref<HTMLDivElement>
   lines: Line[]
+  apex: string
   phone: boolean
   editing?: RecordsEditing
 }) {
@@ -192,7 +196,7 @@ function Rows({
             <colgroup>
               <col className="w-44" />
               <col className="w-24" />
-              <col className="w-20" />
+              <col className="w-24" />
               <col />
               {editing ? <col className="w-52" /> : null}
             </colgroup>
@@ -231,17 +235,20 @@ function Rows({
             const setTtl = set === null ? undefined : editing?.setTtls.get(set)
             const next = { data: edit?.kind === "edit" ? editedData(edit) : null, ttl: setTtl ?? null }
             const data = (
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className={`wrap-anywhere ${struck} ${next?.data ? "text-muted-foreground line-through" : ""}`}>
-                  {line.data}
-                </span>
-                {next?.data ? <span className="wrap-anywhere">{next.data}</span> : null}
-              </span>
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <DataValue
+                  type={line.type}
+                  apex={apex}
+                  data={line.data}
+                  className={next.data ? "text-muted-foreground line-through" : struck}
+                />
+                {next.data ? <DataValue type={line.type} apex={apex} data={next.data} /> : null}
+              </div>
             )
             const ttl = (
-              <span className="flex flex-col tabular-nums">
-                <span className={next?.ttl != null ? "text-muted-foreground line-through" : ""}>{line.ttl}</span>
-                {next?.ttl != null ? <span>{next.ttl}</span> : null}
+              <span className="flex flex-col gap-1">
+                <Seconds value={line.ttl} className={next.ttl != null ? "text-muted-foreground line-through" : ""} />
+                {next.ttl != null ? <Seconds value={String(next.ttl)} /> : null}
               </span>
             )
             const off = line.off ? (
@@ -293,5 +300,55 @@ function Rows({
         </tbody>
       </table>
     </div>
+  )
+}
+
+// A count of seconds with its short form under it, such as 3600 and (1h).
+function Seconds({ value, className = "" }: { value: string; className?: string }) {
+  const { i18n } = useTranslation()
+  const short = durationText(Number(value), i18n.language)
+  return (
+    <span className={`flex flex-col tabular-nums ${className}`}>
+      <span>{value}</span>
+      {short === null ? null : <span className="text-muted-foreground">({short})</span>}
+    </span>
+  )
+}
+
+// The data of one record: labeled fields where its type has them, or one
+// value. The labels use the interface face, and the values the mono face.
+function DataValue({
+  type,
+  apex,
+  data,
+  className = "",
+}: {
+  type: string
+  apex: string
+  data: string
+  className?: string
+}) {
+  const view = dataView(type, data, apex)
+  if (view.kind === "plain") return <span className={`wrap-anywhere ${className}`}>{view.value}</span>
+  return (
+    <dl className={`grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 ${className}`}>
+      {view.fields.map((field) => (
+        <Field key={field.label} field={field} />
+      ))}
+    </dl>
+  )
+}
+
+function Field({ field }: { field: DataField }) {
+  const { t, i18n } = useTranslation()
+  const short = field.seconds === undefined ? null : durationText(field.seconds, i18n.language)
+  return (
+    <>
+      <dt className="text-muted-foreground font-sans">{t(field.label)}</dt>
+      <dd className="wrap-anywhere tabular-nums">
+        {field.value}
+        {short === null ? null : <span className="text-muted-foreground"> ({short})</span>}
+      </dd>
+    </>
   )
 }
