@@ -2718,7 +2718,7 @@ jumps gives the times of that clock.
       its permissions keep from reading (an error, its bytes kept), a property test that a run of
       writes gives the rows of the final set, and a property test that a start over damaged bytes
       never panics and gives at most the rows written, each of its range.
-- [ ] The time a record last changed, task 1b (needs 1a): `state`: a damaged store moves aside
+- [x] The time a record last changed, task 1b (needs 1a): `state`: a damaged store moves aside
       with its `-wal`, `-shm` and `-journal` as `.damaged`, `.damaged.2` and on: the file first,
       then its side files, each with a sync of the directory. A store that does not read for a
       cause outside the file stays in place. The new store is made as `.new` and renamed into
