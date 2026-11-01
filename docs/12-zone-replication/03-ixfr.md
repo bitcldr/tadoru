@@ -178,10 +178,13 @@ can open it. `14-clustering/00-phase.md` holds that duty.
 ```rust
 /// One difference sequence of RFC 1995 section 4: one change of a zone, from one serial to the next.
 pub struct Difference {
-    from: Record<'static>,   // the SOA of the older version
-    to: Record<'static>,     // the SOA of the newer version
+    older: Record<'static>,  // the SOA of the older version
+    newer: Record<'static>,  // the SOA of the newer version
     deleted: Vec<Record<'static>>,
     added: Vec<Record<'static>>,
+    older_serial: u32,
+    newer_serial: u32,
+    cuts: Vec<Name<'static>>, // the owners below the apex of its NS and DS records
 }
 
 /// The differences that a zone can send, oldest first, the last one ending at `soa`.
@@ -195,18 +198,39 @@ pub struct Differences {
 }
 ```
 
-- `Difference::new` refuses a pair of SOA records at two owners, a `to` that is not ahead of `from`,
-  and an SOA record in either list. Each list holds each record once.
-- `Difference::records()` gives the records in the order of RFC 1995: `from`, the deleted records,
-  `to`, the added records. `Difference::octets()` is the sum of their wire lengths, uncompressed.
+- `Difference::new` is the one way to make a difference. It gives a `transfer::SequenceError`, in
+  this order: a record that is not an SOA as `older` or `newer` (`NotSoa`), an SOA of a class other
+  than IN (`Class`), two SOA records at two owners (`TwoOwners`), and a `newer` that is not ahead of
+  `older` (`NotAhead`). Then, for each record of the deleted list and then of the added list: a
+  class other than IN (`Class`), an owner outside the apex (`OutOfZone`), a type that holds no
+  data, as the reader holds it (`NotData`: 0, 65535, OPT, or 128 to 255), an SOA record
+  (`SoaInList`), and a record twice in its list (`Twice`). Two records are one where their owner,
+  type, class and data match in canonical form, without the TTL, as the reader drops copies. One
+  record in both lists is a change, and is legal. So every `Difference` is a value that the reader
+  can give. The error is not named `DifferenceError`, because `zone::DifferenceError` names the
+  errors of `Zone::difference`.
+- `older()`, `newer()`, `older_serial()` and `newer_serial()` take the words of RFC 1995 section 4,
+  "the older SOA" and "the newer SOA". A method `from_serial(&self)` breaks a lint of clippy.
+- `Difference::records()` gives the records in the order of RFC 1995: `older`, the deleted records,
+  `newer`, the added records. `Difference::wire_len()` is the sum of their wire lengths,
+  uncompressed. It takes the name that `Record`, `Name` and `RData` give the same count.
+- `Difference::cuts()` gives the owners below the apex of the NS and DS records of both lists, each
+  once, in the case and the order of its first record. The second guard of the pipeline reads it
+  ("The decision in the pipeline").
 - `Difference::heap_size()` is the memory that the difference holds, by the rule of the cache. Each
   record counts its size in place and the `heap_size` of its name and its data. The value adds its
-  own size and the capacity of its two lists. A benchmark checks it against the allocator.
+  own size and the capacity of its two lists and of its cuts. A benchmark checks it against the
+  allocator.
+- `Difference::heap_bound()` is the upper bound of `Record::heap_bound`: each block at its
+  capacity, rounded as the allocator rounds it. `RETAINED_BUDGET` must not undercount, and
+  `heap_size` undercounts, so task 13 charges a transfer by `heap_bound`. Like
+  `Record::heap_bound`, it leaves out the value itself. So task 13 charges the slots of the
+  `Vec<Arc<Difference>>` and the block of each `Arc` apart.
 - `whole_octets` counts the records that a whole answer sends: the SOA twice, and every other record
   of `Zone::transferable` once, each by its wire length, uncompressed.
 - `Differences::since(&self, serial)` gives the differences from the one that starts at `serial` to
-  the end, or `None`. The `from` serials lie in order on an arc shorter than 2^31, so a binary search
-  by the distance from the oldest `from` finds it.
+  the end, or `None`. The older serials lie in order on an arc shorter than 2^31, so a binary search
+  by the distance from the oldest older serial finds it.
 - Each `Difference` sits in an `Arc`, so a new list copies at most 1,000 pointers, and no record.
 
 A list is set only by `Zones::with_published` ("One atomic publish"). Every other code builds an
@@ -249,7 +273,7 @@ The difference compares the records of `Zone::transferable` at each owner, in bo
 - Two records are one where their wire forms match, with the case of each name and the lifetime.
   So a change of a lifetime, or of the case of a name, is a deletion and an addition. A transfer
   keeps the case of a name (RFC 5936 section 3.4).
-- The SOA records are `from` and `to`, and in no list.
+- The SOA records are `older` and `newer`, and in no list.
 - What `Zone::transferable` leaves out is in no difference: a record turned off with `;off`, an
   ANAME, and the time of aging.
 - The walk stops as soon as the difference passes `limit`, the octets that the list can still take.
@@ -356,7 +380,7 @@ A `SerialMove` is `Fresh(Move)` whatever the zone before. Its middle serials nev
 middle serial can land on a serial that the apex served with other content (`01-serial-witness.md`,
 "How a serial moves"). No difference starts at, ends at or crosses a
 middle serial, because the list starts empty at N. A client at the serial of a middle step holds no
-`from` of the list, and gets the whole zone.
+older serial of the list, and gets the whole zone.
 
 The digest is the one that `01-serial-witness.md` computes for each publish, so rule 3 costs
 nothing more. A generation walks every owner up to the bound. A benchmark measures that walk, and
@@ -385,7 +409,7 @@ first serial. The differences rest on those rules, and add their own:
 
 A client can hold a serial that this node never served: from another primary, from another node,
 or from an older history of the apex. Rule 5 covers the older history. A serial of another primary
-or node is no `from` of the list where its number differs. Where its number is equal, the
+or node is no older serial of the list where its number differs. Where its number is equal, the
 difference applies to another content. `manual/zones.md` says so: one zone has one primary, and a
 cluster sends whole zones ("One node").
 
@@ -499,7 +523,7 @@ The list of each zone keeps the newest differences that fit two bounds:
 
 - **Octets.** Twice the octets of the SOA, plus the octets of every difference, stay at or under
   `whole_octets`. That is the rule of RFC 1995 section 5, by the count of uncompressed octets. An
-  incremental answer from any `from` is the SOA twice and a part of the list, so it is never longer
+  incremental answer from any older serial is the SOA twice and a part of the list, so it is never longer
   than the whole answer. `with_difference` moves `whole_octets` by the deleted and the added records,
   and by the change of the SOA record, which it counts twice. A new MNAME or RNAME changes it.
 - **Count.** At most `MAX_DIFFERENCES`, 1,000, the count of transactions of a checkpoint (ADR-070).
@@ -584,7 +608,7 @@ SOA over TCP, and REFUSED over UDP. It reads no list.
 2. For each difference from C: its `records()`.
 3. The SOA of Z again.
 
-The first SOA and the `to` of the last difference are the same record, because the list ends at the
+The first SOA and the newer SOA of the last difference are the same record, because the list ends at the
 SOA of the zone. `Pack` writes the messages as for AXFR: the question and the OPT record in the first
 message alone, an aim of 16,000 octets, and `Oversized` for a record that fits no message. No message
 holds a difference in a fixed place, and a difference can go across two messages, as RFC 1995 allows.
@@ -799,7 +823,7 @@ log line and the metrics say it. `manual/query-log.md` says so.
   differs, empty messages, a stream that ends early, and a stream past the limits each fail the
   reader. The fuzz target checks each rule on its own.
 - **Two primaries, or a cluster.** A secondary that takes one zone from two primaries can hold a
-  serial of the other one, with the same number as a `from` of this one. No server can detect that.
+  serial of the other one, with the same number as an older serial of this one. No server can detect that.
   The manual says to give one zone one primary. A cluster sends whole zones ("One node").
 
 ### What later features add
@@ -895,34 +919,45 @@ A task that needs an ADR says so.
       `09-authoritative-zones/06-freeze-thaw.md` and `docs/00-project/05-storage-layout.md`.
       `docs/99-reference/glossary.md` gains "Difference sequence", "Difference list" and "Whole-zone
       time".
-- [ ] 1. `dns-proto`: `transfer::Difference` with `new`, `records`, `octets`, `heap_size` and the
-      owners of its NS and DS records.
-      - Tests on hand-written octets: the order of `records`. A difference whose `to` is not ahead,
-        whose two SOA records sit at two owners, or whose list holds an SOA, is refused, each with
-        its control. `heap_size` grows with a longer name and with longer data.
-- [ ] 2. `dns-proto`: the forms of an IXFR answer in `Reader` (ADR-196).
-      - The table of forms, with `Incremental`, and the rules at 2^31.
-      - Tests: the three answers of the example of RFC 1995 section 7, written by hand. A lone SOA at
+- [x] 1. `dns-proto`: `transfer::Difference` with `new`, `records`, `wire_len`, `heap_size`,
+      `heap_bound` and `cuts`, the owners of its NS and DS records, and `transfer::SequenceError`.
+      - Tests on hand-written octets: the order of `records`, and `wire_len` of the two changes of
+        the example of RFC 1995 section 7. Each refusal of `new` with its control, and the earlier
+        check of two faults. `heap_size` grows with a longer name and with longer data, and
+        `heap_bound` by the blocks of the allocator.
+- [ ] 2. `dns-proto`: the forms of an IXFR answer in `Reader`, and the reading of the incremental
+      form with its checks (ADR-196).
+      - The table of forms, with `Incremental` and `SerialOrder`, and the rules at 2^31. Where Z
+        equals C, the answer `[SOA, SOA]` matches two rows of the table: "the same SOA as the first
+        record" and "an SOA of the apex with the serial C". The first row that matches decides, and
+        the row of the same SOA comes first, as `02-axfr.md` has it. The plan of the reader found it
+        (F7).
+      - "Equal in full" is octet for octet: the class, the TTL, and every name in its case, for the
+        same SOA, each boundary, the newer SOA at Z and the closing SOA, in both forms. `Record ==`
+        folds the case of names, so it does not decide (IX-001 of the plan pass).
+      - The order of the checks in the module documentation and in `02-axfr.md`.
+      - Tests: the four answers of the example of RFC 1995 section 7, written by hand. A lone SOA at
         C, behind C and 2^31 from C, over TCP and over UDP. A zone of one SOA. Each with its control.
-- [ ] 3. `dns-proto`: the checks of the incremental form (ADR-196).
+      - The fuzz target reads the incremental form from task 4. Until then the target fails on an
+        answer in that form, and no seed holds one, so the stack of tasks 2 to 4 lands as one.
+- [ ] 3. `dns-proto`: the tests of the checks of the incremental form (ADR-196).
       - `Sequence` with the equality of each boundary SOA in full, `SerialOrder`, `SoaMismatch`, and
         `Unfinished` over UDP.
       - Tests: a boundary SOA with the right serial and another lifetime fails, and so does one with
-        another MNAME. A chain past Z and a chain that loops fail. A difference across two messages
-        is read whole. Each error has its control.
-      - Where Z equals C, the answer `[SOA, SOA]` matches two rows of the table of forms: "the same
-        SOA as the first record" and "an SOA of the apex with the serial C". The table has the row
-        of `SerialOrder` first. Say that the first row that matches decides, and put the row of the
-        same SOA first, as `02-axfr.md` does. The plan of the reader found it (F7).
-- [ ] 4. `dns-proto`: the fuzz target `transfer_read` gains the mode `Ixfr`, and a property test.
+        another MNAME, and one that differs only in the case of a name. A newer SOA at Z or a
+        closing SOA that differs only in case fails. A chain past Z and a chain that loops fail. A
+        difference across two messages is read whole. Each error has its control. The pairs of two
+        faults show the order of the checks.
+- [ ] 4. `dns-proto`: the fuzz target `transfer_read` reads the incremental form.
       - The target checks each rule of the incremental table on its own in a `Done`: the start at
         C, each boundary in full, the arc, the closing SOA, nothing after the end, and the limits. It
         feeds empty messages, and ends streams early through `finish`. `cargo test -p dns-proto
         seeds` writes its seeds in each form.
+      - A 60-second smoke run.
+- [ ] 4b. `dns-proto`: a property test of the incremental form.
       - A property test with a seeded generator: random lists of differences go through `Pack` and
         back through `Reader`. Its control is a broken writer that drops one deleted record, and the
         property must catch it. Hand-written broken streams stand beside it.
-      - A 60-second smoke run.
 - [ ] 5. `zone`: `Zone::difference`, `Owners`, `DifferenceError`, the limit of the walk, and
       `testing::apply_strict` (ADR-195).
       - Tests: a deleted record, an added one, a new lifetime, a new case of an owner, a record turned
