@@ -17,6 +17,35 @@ use super::gate::served_row;
 use super::thaw::{ThawCause, ThawJudged};
 use super::{STOP_WAITS, apex_of};
 
+/// The step of an update after which a test makes the process crash (task 11d).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum WriterCrash {
+    /// The row of the witness, before the append.
+    Row,
+    /// The append, before the publish.
+    Append,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to stop the next update of this thread after a step, as a crash there does.
+    pub(in crate::command) static WRITER_CRASH: std::cell::Cell<Option<WriterCrash>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Whether a test stops the update after `step`. The crash is spent.
+#[cfg(test)]
+pub(in crate::command) fn crashes_after(step: WriterCrash) -> bool {
+    WRITER_CRASH.with(|crash| match crash.get() {
+        Some(at) if at == step => {
+            crash.set(None);
+            true
+        }
+        _ => false,
+    })
+}
+
 /// What the serial witness says of the change of a journal writer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) enum Written {
@@ -130,11 +159,45 @@ impl ConfigManager {
                     },
                 ))
             }
+            // No serial serves in one frame: the change is refused, and the zone stops for as
+            // long as the process runs, with `witness-bound` where the history of the apex has no
+            // next serial (ADR-194 Decision 1, W11-002).
             ThawJudged::Stopped {
                 stop,
                 first,
                 witness,
-            } => Err(self.writer_stop(before, stop, (first, witness))),
+            } => {
+                let reason = self.writer_stop(before, stop, (first, witness));
+                match stop {
+                    // The history of the apex is spent: the stop holds the apex, whichever zone
+                    // serves it, and not this zone id (R-W11-001).
+                    zone::ThawStop::Exhausted => self.spend(id, &applied.zone, &reason),
+                    zone::ThawStop::OutOfReach => self.stop_zone(id, &reason),
+                }
+                Err(reason)
+            }
+        }
+    }
+
+    /// Hold the apex of `zone`, the zone `id` of a writer, as spent for `reason`, and publish the
+    /// zone stopped. Each later publish stops whichever zone serves the apex
+    /// ([`ConfigManager::witness_spent_of`]).
+    fn spend(&self, id: &zone::ZoneId, zone: &zone::Zone, reason: &str) {
+        if let Some(held) = self.witness_lock().as_mut() {
+            held.spent.insert(apex_of(zone), reason.to_owned());
+        }
+        tracing::error!(zone = %id, %reason, "the zone is stopped");
+        if let Some(live) = &self.live {
+            let published = live.snapshot();
+            let stop = [(id.clone(), std::sync::Arc::from(reason))];
+            live.publish_zones(
+                std::sync::Arc::new(published.zones.with_stopped(&stop)),
+                |zones| {
+                    if let Some(commit) = &self.zones_commit {
+                        commit(zones);
+                    }
+                },
+            );
         }
     }
 
@@ -151,15 +214,16 @@ impl ConfigManager {
             zone::ThawStop::Exhausted => format!(
                 "{}: zone {id} serves serial {serial}, and the serial witness holds the first \
                  serial {first} and the serial {witness} for {apex}: no next serial lies inside \
-                 2^31 from the first serial, so the zone takes no change. Stop the server, and \
-                 run `tadoru zone witness reset {apex}` to start its history again on purpose",
+                 2^31 from the first serial, so the zone takes no change and serves nothing. \
+                 Stop the server, and run `tadoru zone witness reset {apex}` to start its \
+                 history again on purpose",
                 super::STOP_BOUND
             ),
             zone::ThawStop::OutOfReach => format!(
                 "{STOP_WAITS}: the serial witness holds serial {witness} for {apex}, too far past \
-                 serial {serial} of zone {id} for one change to pass it, so the zone takes no \
-                 change in this process. Restart the server: the start moves the serial past the \
-                 row"
+                 serial {serial} of zone {id} for one change to pass it, so the zone serves \
+                 nothing in this process. Restart the server: the start moves the serial past \
+                 the row"
             ),
         }
     }
