@@ -1450,12 +1450,19 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         code 18, and the same service on a connection of the stream gives the zone. A built server
         with a rule in `zone.toml` and one in `[zones]` refuses an AXFR from 127.0.0.1 with code 18
         and no record, and answers an SOA query on the same connection.
-- [ ] `tadoru`: `Settings::zone_transfer` from the checked configuration, behind the refusal of the
+- [x] `tadoru`: `Settings::zone_transfer` from the checked configuration, behind the refusal of the
       listeners.
       - Required test (review AZ-005), the one that closes it: a built server loads the
         configuration of the config test, a `[zones]` rule that allows A, a zone with no rules, a
         zone whose rules allow B alone, and a zone with `allow = []`. All six decisions of A and B
         run through `Policy::may_transfer`, and each matches the table of the config test.
+      - What it built: `tadoru/src/transfer_rules.rs` reads the config root with `config::load`,
+        builds the settings with `build_settings` as each revision does, and asks
+        `DnsService::handle_stream` below the gate of the listeners. Beside the six decisions, a
+        zone with no rule of its own and a `query_from` that leaves A out refuses A, so does a
+        `query_from` of `[zones]` that leaves A out (review R-BDAA-003), the shipped
+        `server.toml` refuses every client of a zone with no rule, loopback included, and an
+        allowed client reads the zone back whole through `Reader`.
 - [ ] `tadoru` and `server`: open zone transfers in the binary (needs task 7 of
       `01-serial-witness.md`, which waits for tasks 11g, 13, 15 and 17). It lands with the
       witness wiring of the binary, in one commit with every page below (AO-001, AO-002).
