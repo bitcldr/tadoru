@@ -13,7 +13,9 @@
 //!   such key. Every other value of the file is as it was.
 //! - A `Set` of an array of tables that changes the text writes one entry per table sent, with
 //!   each key written as sent, and a key sent and left out at the default of its rule. An
-//!   `Unset` leaves no entry. Every other value of the file is as it was.
+//!   `Unset` leaves no entry. Every other value of the file is as it was. For an array inside a
+//!   table whose table means something with no entry, `[[transfer.allow]]` of `zone.toml`, an
+//!   empty list leaves the table and an `Unset` takes it out (ADR-310).
 
 use std::path::PathBuf;
 
@@ -102,6 +104,21 @@ fn parent_of<'a>(
     Some(table)
 }
 
+/// Take the value at `keys` out of `table`, and each table on the way that it leaves empty: a
+/// table that holds nothing but an array of tables is the array's, whichever side writes it.
+fn take(table: &mut toml::Table, keys: &[String]) -> Option<toml::Value> {
+    let (first, rest) = keys.split_first()?;
+    if rest.is_empty() {
+        return table.remove(first);
+    }
+    let inner = table.get_mut(first)?.as_table_mut()?;
+    let taken = take(inner, rest);
+    if inner.is_empty() {
+        table.remove(first);
+    }
+    taken
+}
+
 /// Run `edit_text` on `input`, panic where a text it gives breaks a rule above, and give what it
 /// gave.
 pub fn check(input: &Input) -> Result<String, CommandError> {
@@ -120,7 +137,7 @@ pub fn check(input: &Input) -> Result<String, CommandError> {
     let (last, parents) = keys.split_last().expect("a setting of no key");
     let array = config::rules::arrays_of(path)
         .iter()
-        .find(|array| parents.is_empty() && array.setting == last);
+        .find(|array| array.setting.split('.').eq(keys.iter().map(String::as_str)));
     let sent = match &input.payload {
         Payload::Set { value, .. } => Some(
             read(&format!("value = {value}"), "the value that edit_text took")
@@ -150,8 +167,20 @@ pub fn check(input: &Input) -> Result<String, CommandError> {
         );
         return Ok(after);
     };
-    before.remove(array.setting);
-    let new = written.remove(array.setting);
+    // An array whose table means something with no entry: a written empty list leaves that table,
+    // and an `Unset` leaves none (ADR-310).
+    if array.emptied == config::rules::Emptied::KeepsTable {
+        let holds = parent_of(&mut written.clone(), parents, false).is_some();
+        match &sent {
+            Some(sent) if sent.as_array().is_some_and(Vec::is_empty) => {
+                assert!(holds, "an empty list of {setting} left no table\n{after}");
+            }
+            Some(_) => {}
+            None => assert!(!holds, "an unset of {setting} left its table\n{after}"),
+        }
+    }
+    take(&mut before, &keys);
+    let new = take(&mut written, &keys);
     assert_eq!(
         canon(&toml::Value::Table(written)),
         canon(&toml::Value::Table(before)),

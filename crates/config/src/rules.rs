@@ -105,6 +105,20 @@ pub struct ArrayOfTables {
     /// Whether two checked files hold the same entries of this array. A list equal to the one of
     /// the file keeps the text, so an array cannot be added without it.
     pub same: Same,
+    /// What an empty list and an `Unset` do to the table that holds the array.
+    pub emptied: Emptied,
+}
+
+/// What an empty list and an `Unset` of an array of tables do, beside taking every block out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emptied {
+    /// Both take the blocks out and leave the rest of the file, the table that holds the array
+    /// included (ADR-092 point 5).
+    BlocksGo,
+    /// The table that holds the array means something with no entry in it, as `[transfer]` of
+    /// `zone.toml` closes a zone. So an empty list keeps that table, and writes it where the file
+    /// holds no header of it, and an `Unset` takes the table out with its header (ADR-310).
+    KeepsTable,
 }
 
 /// Whether two checked texts of one file hold the same entries of one array of tables, by the
@@ -117,6 +131,8 @@ pub enum Same {
     Blocking(fn(&crate::Blocking, &crate::Blocking) -> bool),
     /// An array of `clients.toml`, compared on two checked [`crate::clients::Checked`]s.
     Clients(fn(&crate::clients::Checked, &crate::clients::Checked) -> bool),
+    /// An array of `zone.toml`, compared on the two values that it gives over `[zones]`.
+    Zone(fn(&zone::Overrides, &zone::Overrides) -> bool),
 }
 
 /// Whether two checked `server.toml` files hold the same forwards.
@@ -135,13 +151,40 @@ const SERVER_ARRAYS: &[ArrayOfTables] = &[
         setting: "forward",
         keys: crate::raw::Forward::RULES,
         same: Same::Server(same_forwards),
+        emptied: Emptied::BlocksGo,
     },
     ArrayOfTables {
         setting: "negative_trust_anchor",
         keys: crate::raw::NegativeTrustAnchor::RULES,
         same: Same::Server(same_anchors),
+        emptied: Emptied::BlocksGo,
+    },
+    ArrayOfTables {
+        setting: "zones.transfer.allow",
+        keys: crate::raw::TransferAllow::RULES,
+        same: Same::Server(same_default_transfers),
+        emptied: Emptied::BlocksGo,
     },
 ];
+
+/// Whether two checked `server.toml` files hold the same rules of `[[zones.transfer.allow]]`.
+fn same_default_transfers(old: &crate::Server, new: &crate::Server) -> bool {
+    old.zone_defaults().transfer() == new.zone_defaults().transfer()
+}
+
+/// Whether two checked `zone.toml` files hold the same rules of `[[transfer.allow]]`. No
+/// `[transfer]` table and a table with no rule are two answers: the rules of `[zones]`, and none.
+fn same_zone_transfers(old: &zone::Overrides, new: &zone::Overrides) -> bool {
+    old.transfer() == new.transfer()
+}
+
+/// The arrays of tables of `zone.toml`.
+const ZONE_ARRAYS: &[ArrayOfTables] = &[ArrayOfTables {
+    setting: "transfer.allow",
+    keys: crate::raw::TransferAllow::RULES,
+    same: Same::Zone(same_zone_transfers),
+    emptied: Emptied::KeepsTable,
+}];
 
 /// Whether two checked `blocking.toml` files hold the same sources.
 fn same_sources(old: &crate::Blocking, new: &crate::Blocking) -> bool {
@@ -169,21 +212,25 @@ const BLOCKING_ARRAYS: &[ArrayOfTables] = &[
         setting: "source",
         keys: crate::raw::Source::RULES,
         same: Same::Blocking(same_sources),
+        emptied: Emptied::BlocksGo,
     },
     ArrayOfTables {
         setting: "block",
         keys: crate::raw::Entry::RULES,
         same: Same::Blocking(same_blocks),
+        emptied: Emptied::BlocksGo,
     },
     ArrayOfTables {
         setting: "allow",
         keys: crate::raw::Entry::RULES,
         same: Same::Blocking(same_allows),
+        emptied: Emptied::BlocksGo,
     },
     ArrayOfTables {
         setting: "regex",
         keys: crate::raw::Regex::RULES,
         same: Same::Blocking(same_patterns),
+        emptied: Emptied::BlocksGo,
     },
 ];
 
@@ -203,31 +250,34 @@ const CLIENTS_ARRAYS: &[ArrayOfTables] = &[
         setting: "client",
         keys: crate::raw::Client::RULES,
         same: Same::Clients(same_clients),
+        emptied: Emptied::BlocksGo,
     },
     ArrayOfTables {
         setting: "group",
         keys: crate::raw::Group::RULES,
         same: Same::Clients(same_groups),
+        emptied: Emptied::BlocksGo,
     },
 ];
 
 /// The arrays of tables of the file at `path`, by the name of the file: the settings that take a
-/// list of tables in a `PATCH`. Empty for a file with none, such as `node.toml` and `zone.toml`.
+/// list of tables in a `PATCH`, by their dotted names, `zones.transfer.allow` for an array inside a
+/// table. Empty for a file with none, such as `node.toml`.
 pub fn arrays_of(path: &std::path::Path) -> &'static [ArrayOfTables] {
     match path.file_name().and_then(std::ffi::OsStr::to_str) {
         Some(crate::server::FILE) => SERVER_ARRAYS,
         Some(crate::blocking::FILE) => BLOCKING_ARRAYS,
         Some(crate::clients::FILE) => CLIENTS_ARRAYS,
+        Some(crate::zones::META) => ZONE_ARRAYS,
         _ => &[],
     }
 }
 
-/// The arrays of tables inside a table of the file at `path`, by their dotted names, which the
-/// schema of the file holds and a `PATCH` does not write yet: `zones.transfer.allow` of
-/// `server.toml` and `transfer.allow` of `zone.toml` (`12-zone-replication/02-axfr.md`). The
-/// writer of blocks reads an array at the top of a file alone. The task of `02-axfr.md` that
-/// writes them under a table moves each name to [`arrays_of`]. A test holds every rule of
-/// [`Limit::Tables`] to one of the two lists.
+/// The arrays of tables inside a table of the file at `path`, by their dotted names, which a
+/// `PATCH` does not take yet: `zones.transfer.allow` of `server.toml` and `transfer.allow` of
+/// `zone.toml` (`12-zone-replication/02-axfr.md`). [`arrays_of`] names them too, so the writer of
+/// blocks writes them, and the API refuses them until the task of `02-axfr.md` that opens the
+/// routes takes this list out. A test holds each name to [`arrays_of`].
 pub fn deferred_arrays_of(path: &std::path::Path) -> &'static [&'static str] {
     match path.file_name().and_then(std::ffi::OsStr::to_str) {
         Some(crate::server::FILE) => &["zones.transfer.allow"],
@@ -1089,10 +1139,11 @@ mod tests {
     }
 
     /// An array of tables inside a table of a file, such as `[[zones.transfer.allow]]`, is named
-    /// by `deferred_arrays_of` until a `PATCH` writes it, and never by `arrays_of` too. So the task
-    /// that writes it under a table cannot leave one out without a word (review AC-007).
+    /// by `arrays_of` with its dotted name and the rules of its table, so the writer of blocks
+    /// writes it. Each name that the API still refuses, `deferred_arrays_of`, is one of them, so
+    /// the task that opens the routes cannot leave one out without a word (review AC-007).
     #[test]
-    fn each_array_inside_a_table_is_deferred_by_name() {
+    fn each_array_inside_a_table_is_written_by_name() {
         // The tables inside a table of a file, by the dotted name of the inner table.
         let inner: [(&str, &str, &[Rule]); 2] = [
             ("server.toml", "zones.transfer", raw::ZoneTransfer::RULES),
@@ -1114,14 +1165,16 @@ mod tests {
                 .iter()
                 .map(ToString::to_string)
                 .collect();
+            let written: Vec<String> = arrays_of(Path::new(file))
+                .iter()
+                .filter(|array| array.setting.contains('.'))
+                .map(|array| {
+                    assert_eq!(array.keys, raw::TransferAllow::RULES, "{file}");
+                    array.setting.to_string()
+                })
+                .collect();
+            assert_eq!(written, ruled, "{file}");
             assert_eq!(deferred, ruled, "{file}");
-            for array in arrays_of(Path::new(file)) {
-                assert!(
-                    !deferred.iter().any(|name| name == array.setting),
-                    "{file}: {} is written and deferred",
-                    array.setting
-                );
-            }
         }
         for file in ["node.toml", "blocking.toml", "clients.toml"] {
             assert!(deferred_arrays_of(Path::new(file)).is_empty(), "{file}");
@@ -1144,9 +1197,11 @@ mod tests {
                 .filter(|rule| rule.limits.iter().any(|l| matches!(l, Limit::Tables(_))))
                 .map(|rule| rule.setting)
                 .collect();
+            // The arrays inside a table have a test of their own, above.
             let named: Vec<&str> = arrays_of(Path::new(file))
                 .iter()
                 .map(|array| array.setting)
+                .filter(|setting| !setting.contains('.'))
                 .collect();
             assert_eq!(named, ruled, "{file}");
         }
