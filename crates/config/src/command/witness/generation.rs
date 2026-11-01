@@ -342,9 +342,12 @@ impl ConfigManager {
             };
             let apex = apex_of(zone);
             let row = held.rows.get(&apex);
+            // A zone whose freeze state is not certain is stopped through every generation, and
+            // is not judged (ADR-309).
             if held.past_bound.contains_key(&apex)
                 || matches!(held.stop_of(zone), Some(Stop::Lasting(_) | Stop::Spent(_)))
                 || (held.seed_owed && row.is_none())
+                || self.freeze_doubt_of(id).is_some()
             {
                 continue;
             }

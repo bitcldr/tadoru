@@ -24,12 +24,15 @@ use zone::Origin;
 
 use super::{CommandError, ConfigManager};
 
+mod freeze;
 mod gate;
 mod generation;
 mod serial_move;
 mod thaw;
 pub(super) mod writer;
 
+pub use freeze::STOP_FREEZE_UNCERTAIN;
+pub(super) use freeze::{FreezeDoubt, FreezeDoubts};
 pub(super) use gate::reason_word;
 use gate::{Wait, WaitKind};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
@@ -362,10 +365,21 @@ impl ConfigManager {
     /// history is lost. Each lasts until the process ends. Nothing where the process holds no
     /// witness, as for the command line.
     pub(super) fn witness_stops_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
-        self.witness_stops(zones, |stop| match stop {
+        let mut stops = self.witness_stops(zones, |stop| match stop {
             Stop::Lasting(reason) => Some(reason),
             Stop::Spent(_) | Stop::Waits(_) => None,
-        })
+        });
+        // A zone whose freeze state is not certain stops too, for as long as the process runs
+        // (ADR-309). Where a row stops it as well, the row's reason comes first.
+        for (id, reason) in self.freeze_stops_of(zones) {
+            match stops.iter_mut().find(|(stopped, _)| *stopped == id) {
+                Some((_, stop)) => {
+                    *stop = Arc::from(format!("{stop}. The serial witness stops it too: {reason}"));
+                }
+                None => stops.push((id, reason)),
+            }
+        }
+        stops
     }
 
     /// The stop of each zone of `zones` at an apex whose history a journal writer found spent, for

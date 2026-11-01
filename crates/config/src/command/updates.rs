@@ -2083,14 +2083,17 @@ impl ConfigManager {
             .collect();
         for served in operators {
             let id = served.id().clone();
-            match self.replay_one(
-                &zones_dir,
-                served,
-                ZoneRecord::in_generation(&record, &id),
-                revision,
-                reader,
-            ) {
+            let recorded = ZoneRecord::in_generation(&record, &id);
+            if reader == ReadFor::Start {
+                replayed.read.push(id.clone());
+            }
+            match self.replay_one(&zones_dir, served, recorded, revision, reader) {
                 Ok(one) => {
+                    if one.gone && reader == ReadFor::Start {
+                        replayed
+                            .doubts
+                            .push((id.clone(), super::witness::FreezeDoubt::Gone));
+                    }
                     if let Some(reason) = one.at_files {
                         tracing::warn!(
                             zone = %id,
@@ -2123,6 +2126,14 @@ impl ConfigManager {
                 Err(stop) => {
                     let reason = stop.to_string();
                     tracing::error!(zone = %id, %reason, "the zone is stopped");
+                    // A thaw of the running generation that the start could not append holds the
+                    // freeze state of the zone, thawed, so that stop alone is no doubt (ADR-309
+                    // point 4, D12 of task 12).
+                    if reader == ReadFor::Start && !stop.is_thaw_not_appended() {
+                        replayed
+                            .doubts
+                            .push((id.clone(), super::witness::FreezeDoubt::Unread));
+                    }
                     replayed.stopped.push((id, reason));
                 }
             }
@@ -2928,6 +2939,12 @@ impl ConfigManager {
         self.remove_prune_copies();
         let revision = unserved.revision;
         let (mut snapshot, mut replayed) = self.replay_journals(unserved)?;
+        // What the reading found of the freeze state of each zone, kept for the process before
+        // the stops of the witness read it (ADR-309).
+        self.note_freeze_doubts(
+            std::mem::take(&mut replayed.read),
+            std::mem::take(&mut replayed.doubts),
+        );
         // The stops of the recovery of this start go with those of the replay: a zone whose row of
         // a change of records and journal disagree, and every zone where the recovery could not
         // tell which zone a row can change (task 8a4b). Where the replay stops a zone too, its
@@ -3133,11 +3150,7 @@ impl ConfigManager {
                     repair: Some("appends the thaw that its revision commits"),
                     ..OneReplay::default()
                 }),
-                ReadFor::Start => Err(Stop::Journal(
-                    "the thaw of its generation is not in its journal, and the start could not \
-                     append it"
-                        .to_string(),
-                )),
+                ReadFor::Start => Err(Stop::thaw_not_appended()),
             };
         }
         let short = bytes.as_deref().is_some_and(|bytes| {
@@ -3264,6 +3277,7 @@ impl ConfigManager {
                         .then_some("moves aside a journal header cut short"),
                     at_files: (marks.is_some() || listed)
                         .then_some("the journal is missing, and the next update makes it again"),
+                    gone: marks.is_some() || listed,
                     ..OneReplay::default()
                 });
             }
@@ -3289,12 +3303,12 @@ impl ConfigManager {
             // lost. A journal never in place took no append, and the next update of a zone that is
             // neither marked nor listed makes a first journal.
             if chain.is_some() && (current_in_place || marks.is_some() || listed) {
-                return Ok(OneReplay::at_files(
+                return Ok(OneReplay::gone(
                     "the journal is missing, and the next update makes it again",
                 ));
             }
             if listed {
-                return Ok(OneReplay::at_files(
+                return Ok(OneReplay::gone(
                     "the journal is missing, and the revision lists the zone as unmarked",
                 ));
             }
@@ -3567,6 +3581,7 @@ impl ConfigManager {
             at_files: None,
             frozen,
             raised,
+            gone: false,
         })
     }
 
@@ -4689,6 +4704,10 @@ pub struct Replayed {
     /// The zones whose journal ends in a freeze that stands, with the freeze. The start publishes
     /// each one frozen, where it does not stop it (`09-authoritative-zones/06-freeze-thaw.md`).
     pub frozen: Vec<(zone::ZoneId, zone::journal::Frozen)>,
+    /// Each zone that the reading of the start read, for the freeze state of each (ADR-309).
+    pub(super) read: Vec<zone::ZoneId>,
+    /// Each zone whose freeze state the reading of the start found not certain, with why.
+    pub(super) doubts: Vec<(zone::ZoneId, super::witness::FreezeDoubt)>,
 }
 
 impl Replayed {
@@ -4875,7 +4894,23 @@ pub(super) enum Stop {
     Differs(String),
 }
 
+/// The reason of the stop of a zone whose start could not append the thaw that its running
+/// generation commits.
+const THAW_NOT_APPENDED: &str =
+    "the thaw of its generation is not in its journal, and the start could not append it";
+
 impl Stop {
+    /// The stop of a start that could not append the thaw that its running generation commits.
+    fn thaw_not_appended() -> Self {
+        Self::Journal(THAW_NOT_APPENDED.to_string())
+    }
+
+    /// Whether this is the stop of [`Stop::thaw_not_appended`], whose running generation holds the
+    /// freeze state of the zone, thawed (ADR-309 point 4).
+    fn is_thaw_not_appended(&self) -> bool {
+        matches!(self, Self::Journal(reason) if reason == THAW_NOT_APPENDED)
+    }
+
     /// The words of a refusal of a checkpoint, a freeze or a thaw that this stop is in the way of,
     /// true for its cause: the next start stops the zone for a stop of the journal, and for a
     /// journal that differs from what this process wrote, a start reads it again.
@@ -5053,6 +5088,9 @@ pub(super) struct OneReplay {
     /// The header of a file whose base a prune raised above the ledger, which the start records
     /// once the zone runs ([`ConfigManager::record_raised`]).
     raised: Option<Header>,
+    /// The journal of the zone is missing while the zone serves its files, and the ledger or the
+    /// revision knows that it had one, so a freeze in it can be lost (ADR-309).
+    gone: bool,
 }
 
 impl OneReplay {
@@ -5071,6 +5109,14 @@ impl OneReplay {
         Self {
             at_files: Some(reason),
             ..Self::default()
+        }
+    }
+
+    /// [`OneReplay::at_files`] for a journal that is gone, which the zone had.
+    fn gone(reason: &'static str) -> Self {
+        Self {
+            gone: true,
+            ..Self::at_files(reason)
         }
     }
 }
