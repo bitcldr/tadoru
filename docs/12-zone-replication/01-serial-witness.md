@@ -2046,26 +2046,64 @@ sees. Its line says so with "(ADR-194)".
         serial one frame from H, after which the start stops the zone with `witness-bound` and the
         thaw is refused with that stop (R-W10A-002). The stop names the reset, which keeps W and so
         does not free that zone: task 13 owns its way out (R-W102-003).
-- [ ] 11. `config`: the journal writers (ADR-194).
-      - The update, the change of records, the ACME record and the aging sweep count from the row,
-        and write the row before the append. An SOA that an update sends is judged.
-      - Tests: each writer moves past a row that is ahead of the head. A failed write of the row,
-        through the seam, refuses the change before the append: the update gets SERVFAIL, the change
-        gets `503`, and the reason names the witness. An update that sends a serial behind the row
-        gets the next serial.
-      - Test (R-W10-001): zone B serves an apex and takes an update, B is deleted, and a rollback
-        puts back zone A at that apex. A serves past the serial of B's update, which the row now
-        holds. The same with one zone: A takes an update, A is deleted, and the rollback puts A
-        back. The test of a kept journal in `witness/tests/rollbacks.rs` then serves 3 with no row
-        written by hand (R-W102-001). Case B of `08-zone-defaults.md` closes with these tests, but
-        for the zones of a restore, which are task 17.
-      - After an owed wake, a move that makes a missing journal again (ADR-079) then stops its zone
-        with "the journal ... is lost or differs". The owed path leaves the head naming the journal
-        that a cut left, and the journal made again has a new id. Where no result is owed, there is
-        no head and the move lands. It fails safe: the zone stops until a restart and serves nothing
-        unjudged. `remake_missing` should move or clear the old head of the zone it makes again.
+- [ ] 11. `config`: the journal writers (ADR-194). The plan pass of Codex (W11-001, W11-002) split
+      it into 11a to 11g.
+      - The update, the change of records and the ACME record count from the row, and write the
+        row before the append. An SOA that an update sends is judged. A change that keeps its
+        serial changes the times of aging alone, and judges `Same`: it moves no SOA and writes no
+        row (W11-001, ADR-156). A writer whose history has no next serial inside the bound stops
+        its zone with `witness-bound` (W11-002, ADR-194 Decision 1).
+      - The aging sweep has no writer yet: A6b of `10-dynamic-updates-later.md` is parked, and
+        takes this duty with the helpers of 11b.
+- [x] 11a. `zone`: `Applied::with_serial`, the change of a journal writer moved to the serial of the
+      witness.
+      - What it built. The change removes the SOA of the zone before and adds the SOA that it
+        adds, with its fields and its lifetime, at the new serial. A change that holds no SOA
+        gets both. The zone after is the moved change replayed onto the zone before, as the start
+        replays its frame. A serial that is not ahead of the zone before is
+        `UpdateError::Unreplayable` at the SOA. Tests: a move of an add, of a sent SOA, of a change
+        with no SOA and of a record turned off, each with the replay of its frame, the refusal of a
+        serial behind, and a property over a seeded sample of targets.
+- [ ] 11b. `config`: the update counts from the row, and writes it before its append.
+      - `judge_writer` takes the rule of a thaw with the head at the serial of the zone before. A
+        change that keeps its serial judges `Same` (W11-001). `write_writer_row` writes the row
+        last before the append, and reads the rows back where the write fails.
+      - Tests: an update moves past a row ahead of its head, with a control whose failed write did
+        not commit. A failed row refuses the update with SERVFAIL before the append. An update that
+        sends a serial behind the row gets the next serial. A time change alone at W = C judges
+        `Same`, with an update that changes a record as its control. A property of the writer's
+        serial. The test of a kept journal in `witness/tests/rollbacks.rs` serves 3 with no row
+        written by hand (R-W102-001), the case of one zone of R-W10-001.
+- [ ] 11c. `config`: the change of records and the ACME record count from the row.
+      - The judgment after the engine, and the row between step 13 and step 14, so a failed row is a
+        `503` that keeps nothing. An ACME record takes the path of an update.
+      - Tests: each moves past a row ahead of its head, and a failed row refuses it: a `503` with no
+        row of the ledger, and `RefusedRetry` for ACME. Each has its control.
+- [ ] 11d. `config` and `state`: the edges and the crashes of a writer, a read-back that fails, and
+      the checkpoint of a row ahead.
+      - A writer with no next serial inside the bound stops its zone with `witness-bound`, and one
+        whose row lies out of reach of one frame stops it with `witness` until a restart
+        (W11-002). A clock past the bound takes the serial after the row. A crash between the row
+        and the append costs one serial. A write whose rows do not read back stops its zone, for a
+        writer and for a generation, through `SerialWitness::fail_next_read`. A checkpoint that
+        builds the zone it serves keeps a row that lies ahead of it.
+- [ ] 11e. `config`: a rollback counts past the update of a zone deleted since (R-W10-001).
+      - Test: zone B serves an apex and takes an update, B is deleted, and a rollback puts back zone
+        A at that apex. A serves past the serial of B's update, which the row now holds. Case B of
+        `08-zone-defaults.md` closes, but for the zones of a restore, which are task 17.
+- [ ] 11f. `config`: the remake of a missing journal moves the head of its zone.
+      - After an owed wake, a move that makes a missing journal again (ADR-079) stopped its zone
+        with "the journal ... is lost or differs": the head named the journal that a cut left, and
+        the journal made again has a new id. `remake_missing` moves the head to the new journal.
         Test: an owed wake over a cut journal with no frame ends in a served move. The fix round of
         task 9 found it.
+- [ ] 11g. `state` and `config`: the stop of a spent history across a restart (needs a decision:
+      the durable mark of a spent history). 11d stops the zone for as long as the process runs. A
+      row at F + 2^31 - 1 judges `Same` at the start, and task 10f holds that such a zone serves
+      after a restart. So the stop of ADR-194 Decision 1 needs a mark of its own in
+      `serials.sqlite`: a migration, its transitions, its merge and its row in
+      `docs/00-project/05-storage-layout.md`. Until then a restart serves the last serial, which
+      lies inside the bound, and the next change stops the zone again (W11-002).
 - [ ] 12. `config` and `tadoru`: the start and the freeze (ADR-194).
       - The order of the start: the settle of the audit rows, the replay, the adoption of the edits
         that wait, the serve gate, then the moves.
