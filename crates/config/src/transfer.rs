@@ -8,7 +8,8 @@
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use dns_proto::IpNet;
+use dns_proto::transfer::{Pack, TRANSFER_MESSAGE};
+use dns_proto::{Class, Edns, Header, IpNet, Name, Question, RecordType};
 use zone::{Origin, TransferRule, TransferRules, Zone, ZoneId, Zones};
 
 use crate::error::ConfigError;
@@ -248,6 +249,30 @@ pub enum TransferWarning {
          refused there: {below}"
     )]
     PastDescendants { id: ZoneId, below: Listed<Refusing> },
+    /// The zone holds an ANAME, and a transfer of it is refused (ADR-068).
+    #[error("zone {id} holds an ANAME, and no transfer carries it")]
+    Aname { id: ZoneId },
+    /// A record that no message of a transfer holds, even alone. The transfer of the zone ends
+    /// with SERVFAIL at it.
+    #[error(
+        "zone {id} holds a {rtype} record at {owner} too large for a transfer{}",
+        more_records(*more)
+    )]
+    Oversized {
+        id: ZoneId,
+        owner: Name<'static>,
+        rtype: RecordType,
+        more: usize,
+    },
+}
+
+/// The words after an oversized record for `more` such records beside it.
+fn more_records(more: usize) -> String {
+    match more {
+        0 => String::new(),
+        1 => String::from(", and 1 more such record"),
+        more => format!(", and {more} more such records"),
+    }
 }
 
 /// The work that [`warnings`] did, for the test that bounds it: each list of `query_from` made
@@ -352,8 +377,57 @@ pub(crate) fn warnings_with(
                 },
             ));
         }
+        // The records name `records.zone`, also where a file that it includes holds them: a zone
+        // keeps no file of a record (review AC-006).
+        let records = Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::RECORDS);
+        if !zone.anames().is_empty() {
+            out.push((records.clone(), TransferWarning::Aname { id: id.clone() }));
+        }
+        let mut oversized = oversized_in(zone);
+        if let Some((owner, rtype)) = oversized.next() {
+            out.push((
+                records,
+                TransferWarning::Oversized {
+                    id: id.clone(),
+                    owner,
+                    rtype,
+                    more: oversized.count(),
+                },
+            ));
+        }
     }
     out
+}
+
+/// The owner and the type of each record of `zone` that no message of a transfer holds, even
+/// alone, in the order of a transfer. The verdict is the one of [`Pack`]: the record alone in a
+/// first message, after the question at the apex and an OPT record, which is where it is largest.
+/// A record within the aim of a message fits whatever the apex, so only a longer one is packed.
+fn oversized_in(zone: &Zone) -> impl Iterator<Item = (Name<'static>, RecordType)> + '_ {
+    let question = Question {
+        name: zone.apex().clone(),
+        qtype: RecordType::AXFR,
+        qclass: Class::IN,
+    };
+    let edns = Edns::new(Edns::DEFAULT_PAYLOAD_SIZE);
+    zone.transfer_order()
+        .filter(|record| Header::LEN + record.wire_len() > TRANSFER_MESSAGE)
+        // The SOA ends a transfer as it starts it, and is one record.
+        .filter(|record| record.record_type() != RecordType::SOA)
+        .filter(move |record| {
+            let mut alone = Pack::new(
+                0,
+                question.clone(),
+                false,
+                Some(&edns),
+                Edns::DEFAULT_PAYLOAD_SIZE,
+                std::iter::once(*record),
+            );
+            matches!(alone.next(), Some(Err(_)))
+        })
+        .map(|record| (record.name.clone(), record.record_type()))
 }
 
 /// The networks of every rule of `rules`, each once, in the order of their addresses.
