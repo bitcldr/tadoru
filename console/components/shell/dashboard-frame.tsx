@@ -9,6 +9,7 @@ import { ShellSidebar } from "@/components/shell/sidebar"
 import { TopBar } from "@/components/shell/top-bar"
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { BlockingProvider } from "@/contexts/blocking"
+import { CrumbProvider } from "@/contexts/crumb"
 import { useSessionState } from "@/contexts/session"
 import { UnsavedProvider } from "@/contexts/unsaved"
 import { leaveSession } from "@/lib/api/end-session"
@@ -18,7 +19,8 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 // The frame of every page but login and setup: the sidebar, the top bar and the contract line.
 // BlockingProvider holds the state of the blocking switch, so the top bar
 // and the page share one copy of it. UnsavedProvider is the leave guard of
-// every move of the router and of "Log out".
+// every move of the router and of "Log out". CrumbProvider carries the name
+// of the object that a page shows, such as a zone, to the top bar.
 // A visitor without a session goes to the login page, with this page and its
 // query string in next. After a reload, the frame waits for the read of the
 // session, and shows gray bars until it comes back. A read that did not reach
@@ -61,8 +63,10 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
         <SidebarInset>
           <ContractLine />
           <BlockingProvider>
-            <TopBar />
-            <div className="flex-1">{children}</div>
+            <CrumbProvider>
+              <TopBar />
+              <div className="flex-1">{children}</div>
+            </CrumbProvider>
           </BlockingProvider>
         </SidebarInset>
       </SidebarProvider>

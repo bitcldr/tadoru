@@ -11,6 +11,7 @@ import {
   navigation,
   type NavigationGroup,
   oldZoneAddress,
+  topCrumbs,
   visibleNavigation,
 } from "../../lib/navigation.ts"
 import type { Role } from "../../lib/session/store.ts"
@@ -274,4 +275,47 @@ test("canOpen gives a child path the roles of its item", () => {
   assert.equal(canOpen("operator", "/settings/accounts/one", groups), false)
   assert.equal(canOpen("admin", "/settings/accounts/one/", groups), true)
   assert.equal(canOpen("viewer", "/elsewhere/", groups), true)
+})
+
+test("topCrumbs gives the group and the page, and the page of your account alone", () => {
+  assert.deepEqual(topCrumbs("/settings/dns/", null), [
+    { kind: "group", label: "nav.settings" },
+    { kind: "page", label: "nav.dns" },
+  ])
+  assert.deepEqual(topCrumbs("/account", null), [{ kind: "page", label: "page.account" }])
+  assert.deepEqual(topCrumbs("/nothing/", { path: "/nothing/", name: "example.com" }), [])
+})
+
+const SERVE = { kind: "group", label: "nav.serve" } as const
+const ZONES_LINK = { kind: "parent", label: "nav.zones", path: "/zones/" } as const
+
+test("topCrumbs links Zones and names the zone on the page of one zone", () => {
+  for (const [path, given] of [
+    ["/zones/home-arpa/", "/zones/home-arpa/"],
+    ["/zones/home-arpa", "/zones/home-arpa/"],
+    ["/zones/home-arpa/", "/zones/home-arpa"],
+  ]) {
+    assert.deepEqual(
+      topCrumbs(path ?? "", { path: given ?? "", name: "home.arpa" }),
+      [SERVE, ZONES_LINK, { kind: "name", name: "home.arpa" }],
+      path,
+    )
+  }
+})
+
+test("topCrumbs keeps Zones a link while the zone has no name: loading, failed or gone", () => {
+  assert.deepEqual(topCrumbs("/zones/home-arpa/", null), [SERVE, ZONES_LINK])
+  assert.deepEqual(topCrumbs("/zones/home-arpa/", { path: "/zones/home-arpa/", name: "" }), [SERVE, ZONES_LINK])
+})
+
+test("topCrumbs shows a name only on the path that gave it", () => {
+  assert.deepEqual(topCrumbs("/zones/b/", { path: "/zones/a/", name: "a.example" }), [SERVE, ZONES_LINK])
+  assert.deepEqual(topCrumbs("/zones/", { path: "/zones/", name: "home.arpa" }), [
+    SERVE,
+    { kind: "page", label: "nav.zones" },
+  ])
+  assert.deepEqual(topCrumbs("/", { path: "/", name: "home.arpa" }), [
+    { kind: "group", label: "nav.monitor" },
+    { kind: "page", label: "nav.overview" },
+  ])
 })
