@@ -32,6 +32,7 @@ use crate::open::{Durability, Migration, Steps, open_committing_with};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
 
+mod filter;
 #[cfg(test)]
 mod migration_tests;
 mod page;
@@ -94,6 +95,7 @@ pub(crate) mod gate {
     }
 }
 
+pub use filter::{Filter, MAX_VALUES, Values};
 pub use page::{Cursor, Logged, MAX_PAGE, Page, Position};
 
 /// The file name inside the state root.
@@ -319,7 +321,8 @@ impl Source {
         }
     }
 
-    fn from_label(label: &str) -> Option<Self> {
+    /// The source that a label names, or `None` for one this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
         match label {
             "cache" => Some(Self::Cache),
             "stale" => Some(Self::Stale),
@@ -367,7 +370,8 @@ impl Policy {
         }
     }
 
-    fn from_label(label: &str) -> Option<Self> {
+    /// The policy that a label names, or `None` for one this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
         match label {
             "applied" => Some(Self::Applied),
             "bypassed" => Some(Self::Bypassed),
