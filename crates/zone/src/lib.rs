@@ -55,9 +55,8 @@ mod served;
 mod stub;
 mod stub_learn;
 mod stub_set;
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod testing;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub mod testing;
 mod transfer;
 mod update;
 mod witness;

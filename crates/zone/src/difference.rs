@@ -24,6 +24,9 @@ use crate::{KEY, Zone, is_ahead, key_in};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod property;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
 /// The owners that [`Zone::difference`] walks.
