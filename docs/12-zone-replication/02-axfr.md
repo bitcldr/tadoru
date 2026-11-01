@@ -1088,7 +1088,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - The refusal on a stub, and `[transfer]` with no `allow`, which closes the zone.
       - `manual/configuration.md` gains the entry.
       - Tests: each refusal with its control, through the check of `zone.toml`.
-- [ ] `config`: the rules of a zone replace those of `[zones]` whole, in a config root read as the
+- [x] `config`: the rules of a zone replace those of `[zones]` whole, in a config root read as the
       start reads it. A zone with no rules takes the rules of `[zones]`, rules of `zone.toml`
       replace them, and `allow = []` closes the zone, each with an address that only `[zones]`
       allows and one that only `zone.toml` allows. `GET /api/server` answers the rules. This is

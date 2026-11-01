@@ -185,3 +185,35 @@ fn a_key_below_the_rules_is_a_key_of_the_rule() {
         "{refused}"
     );
 }
+
+/// `GET /api/server` answers the rules of `[zones]` as the file wrote them, in order, and `null`
+/// for `zones.transfer` where there is no rule. The text of that answer reads back to the same
+/// rules.
+#[test]
+fn the_server_settings_answer_the_rules() {
+    let read = |text: &str| {
+        let raw: crate::raw::Server = toml::from_str(text).unwrap();
+        crate::Server::validate(raw, Path::new("server.toml")).unwrap()
+    };
+    let server = read(&text(
+        "",
+        "zones.transfer.allow",
+        &[
+            from(&["192.0.2.53", "2001:db8::53"]),
+            from(&["198.51.100.0/28"]),
+        ],
+    ));
+    let answer = serde_json::to_value(crate::raw::Server::from(&server)).unwrap();
+    assert_eq!(
+        answer["zones"]["transfer"],
+        serde_json::json!({"allow": [
+            {"from": ["192.0.2.53", "2001:db8::53"]},
+            {"from": ["198.51.100.0/28"]},
+        ]})
+    );
+    let again = toml::to_string(&crate::raw::Server::from(&server)).unwrap();
+    assert_eq!(read(&again).zone_defaults(), server.zone_defaults());
+
+    let none = serde_json::to_value(crate::raw::Server::from(&read(""))).unwrap();
+    assert_eq!(none["zones"]["transfer"], serde_json::Value::Null);
+}
