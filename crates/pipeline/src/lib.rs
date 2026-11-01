@@ -28033,7 +28033,7 @@ mod tests {
     /// commit leaves it. The store opens knowing nothing about the privacy switches,
     /// so a test that does not say what it allows records rows with the sensitive
     /// columns empty (`12-privacy-levels.md`).
-    fn query_log(state_root: &std::path::Path) -> state::telemetry::Telemetry {
+    pub(crate) fn query_log(state_root: &std::path::Path) -> state::telemetry::Telemetry {
         let retention = state::telemetry::Retention::default();
         let telemetry = state::TelemetryStore::open(state_root, retention).expect("a query log");
         telemetry.store.reload(retention, true, true);
@@ -30808,7 +30808,10 @@ mod tests {
     }
 
     /// Wait for the writer's batch, which is 500 milliseconds at the outside.
-    fn wait_for_rows(store: &state::TelemetryStore, want: usize) -> Vec<state::QueryRow> {
+    pub(crate) fn wait_for_rows(
+        store: &state::TelemetryStore,
+        want: usize,
+    ) -> Vec<state::QueryRow> {
         for _ in 0..40 {
             let rows = read_rows(store);
             if rows.len() >= want {
@@ -35334,7 +35337,7 @@ mod tests {
 
     /// The flush and the browse of the three stores, through `DnsService`
     /// (`06-advanced-cache/04-cache-api.md`).
-    mod browsing {
+    pub(crate) mod browsing {
         use super::*;
         use tadoru_core::cached::{Flush, Label, Page};
 
@@ -35553,7 +35556,7 @@ mod tests {
 
         /// A counter per labelled name, for the tests that read what a flush counted.
         #[derive(Default)]
-        pub(super) struct Tally {
+        pub(crate) struct Tally {
             counts: std::sync::Mutex<
                 std::collections::HashMap<String, Arc<std::sync::atomic::AtomicU64>>,
             >,
@@ -35561,7 +35564,7 @@ mod tests {
 
         impl Tally {
             /// The sum of every series of `name`, whatever its labels.
-            pub(super) fn total(&self, name: &str) -> u64 {
+            pub(crate) fn total(&self, name: &str) -> u64 {
                 let labelled = format!("{name}{{");
                 self.counts
                     .lock()
@@ -35572,7 +35575,7 @@ mod tests {
                     .sum()
             }
 
-            pub(super) fn of(&self, name: &str, label: Option<(&str, &str)>) -> u64 {
+            pub(crate) fn of(&self, name: &str, label: Option<(&str, &str)>) -> u64 {
                 let key = match label {
                     Some((key, value)) => format!("{name}{{{key}={value}}}"),
                     None => String::from(name),

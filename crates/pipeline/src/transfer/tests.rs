@@ -433,3 +433,223 @@ async fn handle_stream_answers_an_ordinary_query_as_handle_does() {
     assert_eq!(streamed_out, out);
     assert_eq!(Message::parse(&out).expect("an answer").answers.len(), 1);
 }
+
+/// A zone that `example.test` delegates at `lab`, or holds below its own names.
+fn hosted(apex: &str, query_from: &[&str]) -> zone::Zone {
+    let text = format!(
+        "$TTL 300\n@ IN SOA ns.{apex} admin.{apex} ( 1 3600 600 604800 300 )\n\
+         @ IN NS ns.{apex}\nns IN A 192.0.2.54\n"
+    );
+    zone_of(apex, &text, Some(query_from), None)
+}
+
+/// (ADR-303) A hosted zone below the zone keeps its secrets, at a cut of the zone, below a cut and
+/// with no cut: a client allowed by `example.test` and outside the `query_from` of the zone below
+/// gets REFUSED with the text of the descendant. Inside that list, it gets the zone. A descendant
+/// turned off refuses nothing, and a stopped one still refuses.
+#[tokio::test]
+async fn a_descendant_keeps_its_secrets() {
+    let narrow = &["10.1.0.0/24"];
+    for apex in [
+        "lab.example.test.",
+        "x.lab.example.test.",
+        "www.example.test.",
+    ] {
+        for (list, refused) in [(narrow, true), (&["192.0.2.0/24"], false)] {
+            let service = service(
+                vec![
+                    zone_of("example.test.", EXAMPLE, None, None),
+                    hosted(apex, list),
+                ],
+                rules(&[&["192.0.2.1"]]),
+            );
+            let asked = ask(&service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+            match refused {
+                true => assert_eq!(
+                    coded(&asked),
+                    (Rcode::REFUSED, vec![(18, super::DESCENDANT.to_owned())]),
+                    "{apex}"
+                ),
+                false => reads_whole(&transfer(asked)),
+            }
+        }
+    }
+    let zones = |below: zone::Zone| set(vec![zone_of("example.test.", EXAMPLE, None, None), below]);
+    let off = zones(hosted("lab.example.test.", narrow).with_enabled(false));
+    let id = zone::ZoneId::new("lab-example-test").expect("an id");
+    let stopped =
+        zones(hosted("lab.example.test.", narrow)).with_stopped(&[(id, Arc::from("a test"))]);
+    for (zones, refused) in [(off, false), (Arc::new(stopped), true)] {
+        let service = example().with_zones(zones);
+        let asked = ask(&service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+        assert_eq!(matches!(asked.0, Streamed::Once(_)), refused);
+    }
+}
+
+/// A stub reads as a name outside every zone, at the name of the stub, which is a cut of the
+/// primary, and below it. The same names without the stub are names of the primary.
+#[tokio::test]
+async fn a_stub_reads_as_a_name_outside_every_zone() {
+    let apex = Name::from_text("lab.example.test.").expect("a name");
+    let text = "lab.example.test. 300 IN NS ns.lab.example.test.\n\
+                ns.lab.example.test. 300 IN A 192.0.2.54\n";
+    let servers = zone::StubServers::read(&apex, text).expect("the servers of a stub");
+    for enabled in [true, false] {
+        let stub = zone::StubZone::new(
+            zone::ZoneId::new("lab-example-test").expect("an id"),
+            apex.clone(),
+            enabled,
+            zone::StubSource::Static(servers.clone()),
+        )
+        .expect("a stub");
+        let service = example();
+        let stubs = zone::Stubs::new(vec![stub], &service.settings().zones).expect("stubs");
+        let settings = crate::Settings {
+            stubs: Arc::new(stubs),
+            ..service.settings()
+        };
+        let service = service.built_with(settings);
+        let mut names = vec!["lab.example.test."];
+        if enabled {
+            names.push("x.lab.example.test.");
+        }
+        for name in names {
+            let asked = ask(
+                &service,
+                &query(name, RecordType::AXFR, true),
+                context("192.0.2.1", Transport::Tcp),
+            )
+            .await;
+            assert_eq!(coded(&asked), prohibited(), "{name} {enabled}");
+        }
+    }
+    let service = example();
+    for name in ["lab.example.test.", "x.lab.example.test."] {
+        let asked = ask(
+            &service,
+            &query(name, RecordType::AXFR, true),
+            context("192.0.2.1", Transport::Tcp),
+        )
+        .await;
+        assert_eq!(
+            coded(&asked),
+            (Rcode::NOTAUTH, vec![(20, String::new())]),
+            "{name}"
+        );
+    }
+}
+
+/// A zone turned off is no zone, and neither is a zone that this build serves itself.
+#[tokio::test]
+async fn a_zone_turned_off_or_built_in_is_no_zone() {
+    let off = example().with_zones(set(vec![
+        zone_of("example.test.", EXAMPLE, None, None).with_enabled(false),
+    ]));
+    let asked = ask(&off, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+    assert_eq!(coded(&asked), prohibited());
+    // A zone turned off below an allowed zone is no name of that zone either: no NOTAUTH.
+    let below = example().with_zones(set(vec![
+        zone_of("example.test.", EXAMPLE, None, None),
+        hosted("lab.example.test.", &["192.0.2.0/24"]).with_enabled(false),
+    ]));
+    let lab = query("lab.example.test.", RecordType::AXFR, true);
+    let asked = ask(&below, &lab, context("192.0.2.1", Transport::Tcp)).await;
+    assert_eq!(coded(&asked), prohibited());
+    let built_in =
+        Arc::new(zone::Zones::new(Vec::new(), zone::Served::Locally).expect("the built-in zones"));
+    let served = example().with_zones(built_in);
+    let reverse = query("10.in-addr.arpa.", RecordType::AXFR, true);
+    let asked = ask(&served, &reverse, context("192.0.2.1", Transport::Tcp)).await;
+    assert_eq!(coded(&asked), prohibited());
+    // The control: an operator's zone at the same apex transfers.
+    let text = "$TTL 300\n@ IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                @ IN NS ns.example.test.\n";
+    let operator = example().with_zones(set(vec![zone_of("10.in-addr.arpa.", text, None, None)]));
+    reads_whole(&transfer(
+        ask(&operator, &reverse, context("192.0.2.1", Transport::Tcp)).await,
+    ));
+}
+
+/// A stopped zone answers SERVFAIL with no code to a client that it allows, and a zone with an
+/// ANAME REFUSED with its text. A stranger gets the refusal of a stranger for both, because the
+/// client comes first. A frozen zone transfers.
+#[tokio::test]
+async fn the_state_of_a_zone_answers_an_allowed_client_alone() {
+    let id = || zone::ZoneId::new("example-test").expect("an id");
+    let stopped = set(vec![zone_of("example.test.", EXAMPLE, None, None)])
+        .with_stopped(&[(id(), Arc::from("a test"))]);
+    let stopped = example().with_zones(Arc::new(stopped));
+    let aname = format!("{EXAMPLE}flat IN ANAME www.example.test.\n");
+    let aname = example().with_zones(set(vec![zone_of("example.test.", &aname, None, None)]));
+    for (service, allowed) in [
+        (&stopped, (Rcode::SERVFAIL, vec![])),
+        (
+            &aname,
+            (Rcode::REFUSED, vec![(18, super::ANAME.to_owned())]),
+        ),
+    ] {
+        let asked = ask(service, &axfr(), context("192.0.2.1", Transport::Tcp)).await;
+        assert_eq!(coded(&asked), allowed);
+        let asked = ask(service, &axfr(), context("198.51.100.7", Transport::Tcp)).await;
+        assert_eq!(coded(&asked), prohibited());
+    }
+    let freeze = zone::journal::Frozen {
+        sequence: 1,
+        serial: 7,
+        since: 0,
+    };
+    let frozen =
+        set(vec![zone_of("example.test.", EXAMPLE, None, None)]).with_frozen(&[(id(), freeze)]);
+    let frozen = example().with_zones(Arc::new(frozen));
+    reads_whole(&transfer(
+        ask(&frozen, &axfr(), context("192.0.2.1", Transport::Tcp)).await,
+    ));
+}
+
+/// A transfer writes one row, with qtype 252, NOERROR and no count of records, and a refusal its
+/// row with its code. Each REFUSED and NOTAUTH answer to a transfer counts under the reason
+/// `transfer`, and a FORMERR does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_writes_one_row_and_counts_its_refusals() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let telemetry = crate::tests::query_log(dir.path());
+    let service = example().with_query_log(telemetry.log.clone());
+    let tally = crate::tests::browsing::Tally::default();
+    let mut malformed = axfr();
+    malformed.answers.push(Record::new(
+        Name::from_text("example.test.").expect("a name"),
+        Class::IN,
+        Ttl::new(0).expect("a lifetime"),
+        RData::A([192, 0, 2, 9].into()),
+    ));
+    let queries = [
+        (axfr(), "192.0.2.1"),
+        (axfr(), "198.51.100.7"),
+        (
+            query("www.example.test.", RecordType::AXFR, true),
+            "192.0.2.1",
+        ),
+        (malformed, "192.0.2.1"),
+    ];
+    metrics::with_local_recorder(&tally, || {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                for (message, client) in &queries {
+                    let _ = ask(&service, message, context(client, Transport::Tcp)).await;
+                }
+            });
+        });
+    });
+    let refused = tally.of("dns_refused_total", Some(("reason", "transfer")));
+    assert_eq!(refused, 2);
+    let rows = crate::tests::wait_for_rows(&telemetry.store, 4);
+    let mut codes: Vec<(u16, u16, u32)> = rows
+        .iter()
+        .map(|row| (row.qtype, row.rcode, row.answers))
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(
+        codes,
+        vec![(252, 0, 0), (252, 1, 0), (252, 5, 0), (252, 9, 0)]
+    );
+}

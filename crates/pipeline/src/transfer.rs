@@ -184,14 +184,18 @@ impl DnsService {
             return Decision::answer(refusal);
         }
         let question = &request.questions[0];
+        let name = &question.name;
+        let refused = |reason: &'static str, text: Option<&'static str>| {
+            Decision::answer(refuse(ctx, name, reason, text))
+        };
         // 1. Plain TCP through the stream entry alone. Over UDP the refusal carries no code, so it
         // is no larger than the query of a source that can be forged.
         if entry != Entry::Stream || ctx.transport != Transport::Tcp {
-            return Decision::answer(prohibited(ctx.transport, None));
+            return refused("transport", None);
         }
         // An IXFR is answered by the task after this one, and refused until then.
         if question.qtype == RecordType::IXFR {
-            return Decision::answer(prohibited(ctx.transport, None));
+            return refused("transport", None);
         }
         // 2. The shape. An AXFR query holds no record in its answer or authority section, and no
         // additional record but its OPT record, which the parse lifts out of the section. So a
@@ -202,26 +206,58 @@ impl DnsService {
         {
             return Decision::answer(Answer::code(Rcode::FORMERR));
         }
-        // 3. The zone and the client. The address is the one that `query_from` judges.
+        // 3. The zone and the client, by the rule of the update path: a client learns that a zone
+        // exists only where the zone allows it. The address is the one that `query_from` judges.
         let requester = zone::Requester::new(ctx.client_ip());
-        let zones = &policy.settings.zones;
-        let Some(zone) = zones.at_apex(&question.name) else {
+        let settings = &policy.settings;
+        let zones = &settings.zones;
+        // A zone turned off answers no name, and a stub holds no record of its zone, so each
+        // reads as a name outside every zone. The stubs come before `covering_in`, because a stub
+        // sits at a cut of a primary, which `covering_in` finds. A stub at the name counts on or
+        // off; one that covers it counts where it is on.
+        let stubbed = settings.stubs.iter().any(|stub| stub.apex() == name)
+            || settings.stubs.covering(name).is_some();
+        if zones.turned_off_at(name).is_some() || stubbed {
+            return refused("outside", None);
+        }
+        let Some(zone) = zones.at_apex(name) else {
             // A name below the apex of a zone: NOTAUTH to a client that the zone allows, and the
             // refusal of a name outside every zone to any other.
-            return Decision::answer(
-                match zones
-                    .covering_in(&question.name, zone::Origin::Operator)
-                    .filter(|zone| policy.may_transfer(zone, &requester))
-                {
-                    Some(_) => {
-                        Answer::code(Rcode::NOTAUTH).with_extended(InfoCode::NOT_AUTHORITATIVE)
-                    }
-                    None => prohibited(ctx.transport, None),
-                },
-            );
+            return match zones
+                .covering_in(name, zone::Origin::Operator)
+                .filter(|zone| policy.may_transfer(zone, &requester))
+            {
+                Some(_) => {
+                    counter!(telemetry::REFUSED, "reason" => telemetry::REFUSED_TRANSFER)
+                        .increment(1);
+                    tracing::debug!(%name, client = %requester.address(), reason = "below",
+                        "refused a zone transfer");
+                    Decision::answer(
+                        Answer::code(Rcode::NOTAUTH).with_extended(InfoCode::NOT_AUTHORITATIVE),
+                    )
+                }
+                None => refused("outside", None),
+            };
         };
         if !policy.may_transfer(zone, &requester) {
-            return Decision::answer(prohibited(ctx.transport, None));
+            return refused("stranger", None);
+        }
+        // 4. The state, for a client that the zone allows. A stopped zone answers SERVFAIL for
+        // every name, a transfer included, for each reason that the witness stops one. A zone
+        // with an ANAME stays refused (ADR-068): a secondary cannot read the ANAME, and the set
+        // flattened from it changes with no new serial.
+        if zone.stopped().is_some() {
+            return Decision::answer(Answer::code(Rcode::SERVFAIL));
+        }
+        if !zone.anames().is_empty() {
+            return refused("aname", Some(ANAME));
+        }
+        // 5. The descendants (ADR-303): a transfer holds every record of the zone below the apex
+        // of a hosted zone, which the query path answers from that zone under its `query_from`.
+        if zones.descendants(zone).any(|below| {
+            !update::in_query_from(below, &settings.zone_query_from, requester.address())
+        }) {
+            return refused("descendant", Some(DESCENDANT));
         }
         Decision::Transfer(Transfer::new(
             Arc::clone(zone),
@@ -274,6 +310,25 @@ impl DnsService {
         }
         transfer
     }
+}
+
+/// The text of the refusal of a zone that holds an ANAME.
+pub(crate) const ANAME: &str = "the zone holds an ANAME, which no transfer carries";
+
+/// The text of the refusal of a zone below which a hosted zone refuses the client.
+pub(crate) const DESCENDANT: &str = "a zone below this zone does not answer this client";
+
+/// [`prohibited`], counted under `dns_refused_total{reason="transfer"}` and noted at debug level:
+/// a stranger can send one per packet, and the counter carries the volume.
+fn refuse<'a>(
+    ctx: &QueryContext,
+    name: &dns_proto::Name<'_>,
+    reason: &'static str,
+    text: Option<&'static str>,
+) -> Answer<'a> {
+    counter!(telemetry::REFUSED, "reason" => telemetry::REFUSED_TRANSFER).increment(1);
+    tracing::debug!(%name, client = %ctx.client_ip(), reason, "refused a zone transfer");
+    prohibited(ctx.transport, text)
 }
 
 /// The refusal of a transfer: REFUSED with Extended DNS Error 18 over a connection, and with no
