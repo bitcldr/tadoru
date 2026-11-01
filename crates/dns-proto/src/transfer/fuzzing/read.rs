@@ -23,11 +23,21 @@
 //! message an authority record, the answer ended at its last record, the SOA came first and last,
 //! no record came twice by a rule built apart from the key of the reader, the form of an IXFR
 //! answer, and the limits.
+//!
+//! The model reads the incremental form of RFC 1995 too, by its own order of serials: the distance
+//! from the client round the circle, which climbs to the server. It compares each SOA that must be
+//! the same octet for octet after its owner, which compares in any case, as `Record ==` folds the
+//! case of the names of the data. Its rule of copies walks the layout of each opaque type whose
+//! names fold, such as AFSDB, by code of its own. An incremental `Done` holds
+//! each rule on its own: the server ahead of the client, the SOA first and last, two SOA records
+//! per difference and two more, the start at the client, the climb to the server, each boundary in
+//! full, and each list the records of its part of the stream, each once, with no SOA. The model
+//! builds each difference with `Difference::new`, and a refusal there fails the target.
 
 use std::collections::BTreeMap;
 
 use crate::message::MAX_MESSAGE_LEN;
-use crate::transfer::{Bound, Limits, Mode, Reader, Step, TransferError, Transferred};
+use crate::transfer::{Bound, Difference, Limits, Mode, Reader, Step, TransferError, Transferred};
 use crate::{
     Class, Message, MessageKind, Name, Opcode, ProtoError, RData, Rcode, Record, RecordType,
 };
@@ -213,14 +223,64 @@ enum Form {
         records: Vec<Record<'static>>,
         first_copy: BTreeMap<Vec<u8>, usize>,
     },
+    Incremental(Box<Changes>),
 }
+
+/// The model of the incremental form: the differences read, and the one being read.
+struct Changes {
+    soa: Record<'static>,
+    server: u32,
+    client: u32,
+    differences: Vec<Difference>,
+    older: Record<'static>,
+    newer: Option<Record<'static>>,
+    deleted: Copies,
+    added: Copies,
+}
+
+/// Records of a list of the model, each once by its own identity, with the lowest TTL.
+#[derive(Default)]
+struct Copies {
+    records: Vec<Record<'static>>,
+    first_copy: BTreeMap<Vec<u8>, usize>,
+}
+
+impl Copies {
+    fn keep(&mut self, record: Record<'static>) {
+        match self.first_copy.get(&identity(&record)) {
+            Some(&at) => self.records[at].ttl = self.records[at].ttl.min(record.ttl),
+            None => {
+                self.first_copy
+                    .insert(identity(&record), self.records.len());
+                self.records.push(record);
+            }
+        }
+    }
+}
+
+/// The distance of `serial` from `client` round the circle of 2^32, written apart from
+/// `is_ahead`: the serials of an incremental answer climb by it, up to the server.
+fn rank(serial: u32, client: u32) -> i64 {
+    (i64::from(serial) - i64::from(client)).rem_euclid(1 << 32)
+}
+
+/// Where the model met a difference that `Difference::new` refuses, which the reader can never
+/// give: the target fails, and the model never predicts an error for it.
+const REFUSED: &str = "the model built a difference that Difference::new refuses";
 
 /// The model: what the reader must give for `fed`, ended by `finish` where it does not end, and
 /// the place in `fed` of the frame that ended the answer, or `None` where the frames ran out first.
-fn model(input: &Input<'_>, fed: &[&[u8]]) -> (Result<Transferred, TransferError>, Option<usize>) {
+fn model(
+    input: &Input<'_>,
+    fed: &[&[u8]],
+) -> Result<(Result<Transferred, TransferError>, Option<usize>), String> {
     let mut ended = None;
-    let outcome = model_at(input, fed, &mut ended);
-    (outcome, ended)
+    let mut refused = false;
+    let outcome = model_at(input, fed, &mut ended, &mut refused);
+    match refused {
+        true => Err(REFUSED.to_owned()),
+        false => Ok((outcome, ended)),
+    }
 }
 
 /// The model, which sets `ended` to the frame it reads, so that every return of a frame names it.
@@ -228,6 +288,7 @@ fn model_at(
     input: &Input<'_>,
     fed: &[&[u8]],
     ended: &mut Option<usize>,
+    refused: &mut bool,
 ) -> Result<Transferred, TransferError> {
     let (client, datagram) = match input.mode {
         Mode::Axfr => (None, false),
@@ -335,7 +396,27 @@ fn model_at(
                         first_copy: BTreeMap::new(),
                     }
                 }
-                Form::Deciding(_) if is_soa => return Err(TransferError::Sequence),
+                Form::Deciding(soa) if is_soa => {
+                    let (Some(client), Some(server)) = (client, serial_of(&soa)) else {
+                        return Err(TransferError::Sequence);
+                    };
+                    if serial_of(&record) != Some(client) {
+                        return Err(TransferError::Sequence);
+                    }
+                    if !ahead(server, client) {
+                        return Err(TransferError::SerialOrder);
+                    }
+                    Form::Incremental(Box::new(Changes {
+                        soa,
+                        server,
+                        client,
+                        differences: Vec::new(),
+                        older: record,
+                        newer: None,
+                        deleted: Copies::default(),
+                        added: Copies::default(),
+                    }))
+                }
                 Form::Deciding(soa) => {
                     let first_copy = BTreeMap::from([(identity(&record), 0)]);
                     Form::Whole {
@@ -359,6 +440,53 @@ fn model_at(
                         first_copy,
                     }
                 }
+                Form::Incremental(mut changes) if is_soa => {
+                    let Some(serial) = serial_of(&record) else {
+                        return Err(TransferError::Sequence);
+                    };
+                    match changes.newer.take() {
+                        None => {
+                            let older = serial_of(&changes.older).unwrap_or(changes.client);
+                            let (from, to) =
+                                (rank(older, changes.client), rank(serial, changes.client));
+                            if !(from < to && to <= rank(changes.server, changes.client)) {
+                                return Err(TransferError::SerialOrder);
+                            }
+                            if serial == changes.server && !same_soa(&record, &changes.soa) {
+                                return Err(TransferError::SoaMismatch);
+                            }
+                            changes.newer = Some(record);
+                        }
+                        Some(newer) => {
+                            let at_server = serial_of(&newer) == Some(changes.server);
+                            let same = |one: &Record<'_>| same_soa(&record, one);
+                            if at_server && !same(&changes.soa) {
+                                return Err(TransferError::SoaMismatch);
+                            }
+                            if !at_server && !same(&newer) {
+                                return Err(TransferError::Sequence);
+                            }
+                            let older = core::mem::replace(&mut changes.older, record);
+                            let deleted = core::mem::take(&mut changes.deleted).records;
+                            let added = core::mem::take(&mut changes.added).records;
+                            let Ok(difference) = Difference::new(older, newer, deleted, added)
+                            else {
+                                *refused = true;
+                                return Err(TransferError::Sequence);
+                            };
+                            changes.differences.push(difference);
+                            done = at_server;
+                        }
+                    }
+                    Form::Incremental(changes)
+                }
+                Form::Incremental(mut changes) => {
+                    match changes.newer {
+                        None => changes.deleted.keep(record),
+                        Some(_) => changes.added.keep(record),
+                    }
+                    Form::Incremental(changes)
+                }
                 Form::Whole {
                     soa,
                     mut records,
@@ -380,10 +508,14 @@ fn model_at(
             };
         }
         if done {
-            let Form::Whole { soa, records, .. } = form else {
-                return Err(TransferError::Unfinished);
+            return match form {
+                Form::Whole { soa, records, .. } => Ok(Transferred::Whole { soa, records }),
+                Form::Incremental(changes) => Ok(Transferred::Incremental {
+                    soa: changes.soa,
+                    differences: changes.differences,
+                }),
+                Form::Start | Form::Deciding(_) => Err(TransferError::Unfinished),
             };
-            return Ok(Transferred::Whole { soa, records });
         }
         if let (Form::Deciding(soa), 0, Some(client)) = (&form, index, client) {
             let server = serial_of(soa).unwrap_or(0);
@@ -425,8 +557,7 @@ const FOLDED: [u16; 23] = [
 ];
 
 /// Whether two records of `records` are one, by a rule built apart from the key of the reader: the
-/// same owner in any case, type and class, and the same data, compared as values for a type whose
-/// names fold and octet for octet in full for any other.
+/// same owner in any case, type and class, and the same data, by [`one_record`].
 fn twice(records: &[Record<'_>]) -> bool {
     let mut groups: BTreeMap<(Vec<u8>, u16, u16), Vec<&Record<'_>>> = BTreeMap::new();
     for record in records {
@@ -434,22 +565,178 @@ fn twice(records: &[Record<'_>]) -> bool {
         let key = (owner, record.record_type().value(), record.class.value());
         groups.entry(key).or_default().push(record);
     }
+    groups.values().any(|group| {
+        group.iter().enumerate().any(|(at, first)| {
+            group[at + 1..]
+                .iter()
+                .any(|second| one_record(first, second))
+        })
+    })
+}
+
+/// Whether two records are one by the rule of [`twice`]: the same owner in any case, type and
+/// class, and the same data. A type whose names fold compares as values where it has a variant,
+/// and by its own walk of the layout ([`folded`]) where the crate holds it as opaque data. Any
+/// other type compares octet for octet.
+fn one_record(first: &Record<'_>, second: &Record<'_>) -> bool {
     let data = |record: &Record<'_>| {
         let mut out = Vec::new();
         record.rdata.write(&mut out);
         out
     };
-    groups.values().any(|group| {
-        group.iter().enumerate().any(|(at, first)| {
-            group[at + 1..].iter().any(|second| {
-                if FOLDED.contains(&first.record_type().value()) {
-                    first.rdata == second.rdata
-                } else {
-                    data(first) == data(second)
-                }
-            })
-        })
-    })
+    let rtype = first.record_type().value();
+    let same_data = match (&first.rdata, &second.rdata) {
+        (RData::Unknown(_), RData::Unknown(_)) if FOLDED.contains(&rtype) => {
+            match (folded(rtype, &data(first)), folded(rtype, &data(second))) {
+                (Some(one), Some(other)) => one == other,
+                _ => data(first) == data(second),
+            }
+        }
+        _ if FOLDED.contains(&rtype) => first.rdata == second.rdata,
+        _ => data(first) == data(second),
+    };
+    first.name.wire().eq_ignore_ascii_case(second.name.wire())
+        && first.record_type() == second.record_type()
+        && first.class == second.class
+        && same_data
+}
+
+/// The data of an opaque record of a type whose names fold, with each of those names in lowercase,
+/// read by this target's own walk of each layout (RFC 4034 section 6.2): AFSDB, RT and KX (a
+/// number, then a name), PX (a number, then two names), SIG (18 octets, then the signer, then the
+/// signature), NXT (a name, then the bitmap), DNAME (a name) and A6 (RFC 2874 section 3.1). `None`
+/// for another type, or for data that does not follow its layout. A name of more than 255 octets
+/// (`Name::MAX_WIRE`) is no name, so the canonical form keeps such data as it is, and so does this
+/// (R-IX2-001).
+fn folded(rtype: u16, data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = data.to_vec();
+    let mut at = 0;
+    let name = |out: &mut Vec<u8>, at: &mut usize| -> Option<()> {
+        let start = *at;
+        loop {
+            let len = usize::from(*out.get(*at)?);
+            if len > 63 || *at + 1 + len - start > Name::MAX_WIRE {
+                return None;
+            }
+            out.get_mut(*at + 1..*at + 1 + len)?.make_ascii_lowercase();
+            *at += 1 + len;
+            if len == 0 {
+                return Some(());
+            }
+        }
+    };
+    match rtype {
+        18 | 21 | 36 => {
+            at = 2;
+            name(&mut out, &mut at)?;
+        }
+        26 => {
+            at = 2;
+            name(&mut out, &mut at)?;
+            name(&mut out, &mut at)?;
+        }
+        24 => {
+            at = 18;
+            name(&mut out, &mut at)?;
+            return Some(out);
+        }
+        30 => {
+            name(&mut out, &mut at)?;
+            return Some(out);
+        }
+        39 => name(&mut out, &mut at)?,
+        38 => {
+            let prefix = *out.first()?;
+            if prefix > 128 {
+                return None;
+            }
+            at = 1 + usize::from(128 - prefix).div_ceil(8);
+            if prefix > 0 {
+                name(&mut out, &mut at)?;
+            }
+        }
+        _ => return None,
+    }
+    (at == out.len()).then_some(out)
+}
+
+/// Each rule of an incremental `Done` on its own, from the answer records that the reader took.
+fn check_incremental(
+    client: u32,
+    answers: &[&Record<'_>],
+    soa: &Record<'static>,
+    differences: &[Difference],
+) -> Result<(), String> {
+    let server = serial_of(soa).ok_or("an incremental answer whose SOA is no SOA")?;
+    if !ahead(server, client) {
+        return Err(format!("an incremental answer from {client} to {server}"));
+    }
+    let (Some(first), Some(last)) = (answers.first(), answers.last()) else {
+        return Err("an incremental answer with no record".to_owned());
+    };
+    if in_full(first) != in_full(soa) || !same_soa(last, soa) {
+        return Err("an incremental answer that does not open and close with its SOA".to_owned());
+    }
+    let is_soa = |record: &Record<'_>| record.record_type() == RecordType::SOA;
+    let soas = answers.iter().filter(|record| is_soa(record)).count();
+    if differences.is_empty() || soas != 2 + 2 * differences.len() {
+        return Err(format!(
+            "{soas} SOA records for {} differences",
+            differences.len()
+        ));
+    }
+    let mut at = rank(client, client);
+    for (index, difference) in differences.iter().enumerate() {
+        let older = serial_of(difference.older()).ok_or("an older SOA that is no SOA")?;
+        let newer = serial_of(difference.newer()).ok_or("a newer SOA that is no SOA")?;
+        let next = differences.get(index + 1).map_or(soa, Difference::older);
+        let climbs = rank(older, client) == at && at < rank(newer, client);
+        if !climbs || rank(newer, client) > rank(server, client) {
+            return Err(format!("the difference {index} from {older} to {newer}"));
+        }
+        if !same_soa(difference.newer(), next) {
+            return Err(format!("the boundary after the difference {index}"));
+        }
+        at = rank(newer, client);
+    }
+    if at != rank(server, client) {
+        return Err("the last difference does not end at the server".to_owned());
+    }
+    // The parts of the stream, split at each SOA after the first and before the last: the older
+    // SOA and the deleted records, then the newer SOA and the added records, for each difference.
+    let inner = &answers[1..answers.len() - 1];
+    let mut parts: Vec<Vec<&Record<'_>>> = Vec::new();
+    for record in inner {
+        match is_soa(record) {
+            true => parts.push(vec![*record]),
+            false => parts
+                .last_mut()
+                .ok_or("a record before the first part")?
+                .push(*record),
+        }
+    }
+    let lists = differences.iter().flat_map(|difference| {
+        [
+            (difference.older(), difference.deleted()),
+            (difference.newer(), difference.added()),
+        ]
+    });
+    for (part, (boundary, list)) in parts.iter().zip(lists) {
+        let (opening, records) = part.split_first().ok_or("an empty part")?;
+        let holds = |record: &&Record<'_>| list.iter().any(|kept| one_record(kept, record));
+        let found = |kept: &Record<'_>| records.iter().any(|record| one_record(kept, record));
+        if in_full(opening) != in_full(boundary)
+            || twice(list)
+            || list
+                .iter()
+                .any(|kept| kept.record_type() == RecordType::SOA)
+            || !records.iter().all(holds)
+            || !list.iter().all(found)
+        {
+            return Err("a list that is not the records of its part".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// Each rule of a `Done` on its own, from the frames that the reader took.
@@ -530,10 +817,11 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
                 return Err(format!("{done:?} for the client serial {client}"));
             }
         }
-        // The model reads the incremental form from task 4 of `03-ixfr.md`. Until then an answer in
-        // that form fails the target, so it never passes unchecked.
-        Transferred::Incremental { .. } => {
-            return Err("an incremental answer, which the model does not read yet".to_owned());
+        Transferred::Incremental { soa, differences } => {
+            let Mode::Ixfr { serial: client, .. } = input.mode else {
+                return Err("an incremental answer of an AXFR".to_owned());
+            };
+            check_incremental(client, &answers, soa, differences)?;
         }
     }
     Ok(())
@@ -543,7 +831,7 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
 /// outcome to the variant and its fields, the records of a whole answer in their case, which
 /// equality folds, and the same frame at which the answer ended (review R-AXA-001, R-AX-003).
 fn agrees(input: &Input<'_>, seen: &Seen, fed: &Fed<'_>) -> Result<(), String> {
-    let (expected, ended) = model(input, &fed.frames);
+    let (expected, ended) = model(input, &fed.frames)?;
     if seen.outcome != expected {
         return Err(format!(
             "the reader gave {:?}, the model {expected:?}",
@@ -555,6 +843,23 @@ fn agrees(input: &Input<'_>, seen: &Seen, fed: &Fed<'_>) -> Result<(), String> {
         && records.iter().map(in_full).ne(model.iter().map(in_full))
     {
         return Err("the records differ from the model in their case".to_owned());
+    }
+    if let (
+        Ok(Transferred::Incremental { differences, .. }),
+        Ok(Transferred::Incremental {
+            differences: model, ..
+        }),
+    ) = (&seen.outcome, &expected)
+    {
+        let all = |differences: &[Difference]| -> Vec<Vec<u8>> {
+            differences
+                .iter()
+                .flat_map(|difference| difference.records().map(in_full))
+                .collect()
+        };
+        if all(differences) != all(model) {
+            return Err("the differences differ from the model in their case".to_owned());
+        }
     }
     let reader_ended = if fed.finished {
         None

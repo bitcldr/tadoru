@@ -971,7 +971,7 @@ A task that needs an ADR says so.
         closing SOA that differs only in case fails. A chain past Z and a chain that loops fail. A
         difference across two messages is read whole. Each error has its control. The pairs of two
         faults show the order of the checks.
-- [ ] 4. `dns-proto`: the fuzz target `transfer_read` reads the incremental form.
+- [x] 4. `dns-proto`: the fuzz target `transfer_read` reads the incremental form.
       - The target checks each rule of the incremental table on its own in a `Done`: the start at
         C, each boundary in full, the arc, the closing SOA, nothing after the end, and the limits. It
         feeds empty messages, and ends streams early through `finish`. `cargo test -p dns-proto
