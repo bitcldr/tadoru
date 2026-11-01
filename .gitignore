@@ -30,3 +30,6 @@ __pycache__/
 AGENTS.md
 CLAUDE*.md
 .claude/
+
+# Files of secrets, such as the login and token that a machine uses to fetch from GitHub.
+*.env
