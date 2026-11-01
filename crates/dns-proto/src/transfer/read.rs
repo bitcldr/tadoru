@@ -51,6 +51,7 @@ use core::fmt;
 use std::collections::HashMap;
 
 use crate::message::MAX_MESSAGE_LEN;
+use crate::transfer::identity;
 use crate::{
     Class, Message, MessageKind, Name, Opcode, ProtoError, Question, RData, Rcode, Record,
     RecordType, is_ahead,
@@ -409,23 +410,6 @@ impl Whole {
             }
         }
     }
-}
-
-/// What makes two records one: the owner in lowercase, the type, the class, and the data in
-/// canonical form, each in full, without the TTL. Data whose canonical form does not write, which a
-/// record that read never holds, keeps its bytes in full: two copies of it are still one, and no
-/// record is lost to the fallback.
-fn identity(record: &Record<'_>) -> Box<[u8]> {
-    let mut key = Vec::with_capacity(record.wire_len());
-    record.name.write_canonical(&mut key);
-    key.extend_from_slice(&record.record_type().value().to_be_bytes());
-    key.extend_from_slice(&record.class.value().to_be_bytes());
-    let at = key.len();
-    if record.rdata.write_canonical(&mut key).is_err() {
-        key.truncate(at);
-        record.rdata.write(&mut key);
-    }
-    key.into_boxed_slice()
 }
 
 /// `received` and `incoming` more, where that stays inside `limit`. `received` never passes
