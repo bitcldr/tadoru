@@ -961,6 +961,14 @@ remake still run on such a zone with the server stopped, where phase 09 lets the
   took a place, or the running revision marks or lists it. Phase 09 served such a zone and made its
   journal again at the next update. A zone that never had a journal is never in doubt, since a
   freeze makes the first journal.
+- **A cut or a remake.** For a journal that reads whole, the start walks the ledger back from it:
+  over each cut whose writer recorded `read` or `held`, to the journal that began its numbering. A
+  first journal ends the walk with no doubt. A remake ends it with the reading of its writer. A cut
+  or a remake whose writer recorded `unread` is a doubt, and so is one of an older build, which
+  recorded nothing (D2), a journal that the ledger does not hold, a row on the way that names
+  another zone, a row behind the current journal that names none, and a read of the ledger that
+  fails. The reason names the journal of the cut or the
+  remake.
 
 ### The statement of a freeze state (decided on 2026-10-27)
 
@@ -2348,12 +2356,33 @@ sees. Its line says so with "(ADR-194)".
         that freeze: the running generation still commits the thaw, and the stop is a doubt. The
         review found the first build wider: it took every stop of a journal under a thaw of the
         running generation as no doubt (R-W12-003).
-- [ ] 12e. `config`: `freeze-uncertain` for a cut or a remake that did not read the journal that it
+- [x] 12e. `config`: `freeze-uncertain` for a cut or a remake that did not read the journal that it
       replaced, and for one of an older build (D2).
       - Tests: a remade journal whose old journal did not read stops its zone, no `SerialMove`
         lifts it, and a cut does not lift it. A cut or a remake of an older build stops its zone. The
         walk of the ledger, with a property. The test of task 8e that a cut and a remake each lead
         to one move asserts the stop now, and task 16 brings its move back.
+      - What it built. `ConfigManager::replacement_doubt` (`witness/freeze.rs`) walks the ledger
+        for a zone, and the start calls it for each journal that its reading reads whole
+        (`OneReplay::journal`). A row on the way back that names another zone is a doubt: the
+        ledger refuses such a replacement, but a restore or a damaged ledger can leave one
+        (R-W12-002). So is a row behind the current journal that names no zone, as a row from
+        before migration 5: only the header of the current journal, which its caller read, says
+        whose it is (R-W122-001).
+        Until task 12f every cut and every remake records `unread`, so each reads as a doubt. Tests:
+        a remade journal whose old journal did not read stops its zone through two starts with no
+        move though its row lies ahead, and a cut of it after a damage keeps the stop, with the
+        control of a first journal that moves; a remake whose row holds no reading stops its zone
+        with `older-build`, and the same row set to `read` serves; the walk over the hand cases and
+        a seeded sample of chains of up to six links, held to a second rule that folds the chain
+        forward; a cut or the first journal behind it whose row names another zone, with the
+        control of the same chain in the zone; and a first journal whose row names no zone behind
+        a cut, with the controls of such a journal read as the current one and of a cut that names
+        none. Two tests of task 8e and 11f changed: the test of a cut and a remake before the
+        start now asserts the stop (`a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain`),
+        and the owed wake of 11f leaves its journal with no frame past its files by a checkpoint
+        with the server stopped in place of a cut, so it keeps its check: the break of 11f, a
+        remake that leaves the head, still fails it.
 - [ ] 12f. `config`: each writer of a replacement records what it read: the cut, the remake, and the
       two remakes of the command applier (D1).
       - Tests: a remake of a damaged journal records `unread`, and a remake of a whole journal with

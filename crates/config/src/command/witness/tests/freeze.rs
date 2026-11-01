@@ -3,7 +3,8 @@
 
 use super::thaws::{freeze, thaw};
 use super::*;
-use crate::command::witness::STOP_FREEZE_UNCERTAIN;
+use crate::command::witness::freeze::ReplacedBy;
+use crate::command::witness::{MoveOutcome, STOP_FREEZE_UNCERTAIN};
 
 /// The journal of `example-test` in `dir`.
 fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -283,4 +284,403 @@ fn a_zone_in_doubt_is_neither_judged_nor_seeded() {
             gone
         );
     }
+}
+
+/// Make the journal of `example.test` again with the server stopped, as `tadoru zone journal
+/// remake` does, after a damaged tail stops the zone. Gives the id of the new journal.
+fn remade(dir: &tempfile::TempDir) -> [u8; 16] {
+    let path = example_journal(dir);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(&[0xff; 64]);
+    std::fs::write(&path, &bytes).unwrap();
+    let manager = ConfigManager::open(&roots_of(dir)).unwrap();
+    let id = crate::command::tests::id("remake");
+    let origin = crate::command::tests::by_hand();
+    let command = state::JournalCommand {
+        id: &id,
+        origin: &origin,
+        summary: "zone journal remake example-test",
+        now: NOW + 50,
+    };
+    let crate::command::RemakeDecision::Remake(made) =
+        manager.decide_remake(&super::waits::example()).unwrap()
+    else {
+        panic!("a remake");
+    };
+    manager.make_remake(made, &command).unwrap()
+}
+
+/// Cut the journal of `example.test` at its last good frame with the server stopped, after a
+/// damaged tail, as `tadoru zone journal cut` does.
+fn cut_after_damage(dir: &tempfile::TempDir) {
+    let path = example_journal(dir);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(&[0xff; 64]);
+    std::fs::write(&path, &bytes).unwrap();
+    let manager = ConfigManager::open(&roots_of(dir)).unwrap();
+    let id = crate::command::tests::id("cut");
+    let origin = crate::command::tests::by_hand();
+    let command = state::JournalCommand {
+        id: &id,
+        origin: &origin,
+        summary: "zone journal cut example-test",
+        now: NOW + 60,
+    };
+    let crate::command::CutDecision::Cut(cut) =
+        manager.decide_cut(&super::waits::example(), None).unwrap()
+    else {
+        panic!("a cut");
+    };
+    manager.make_cut(cut, &command).unwrap();
+}
+
+/// Raise the row of `example.test` by five serials with the server stopped, as a crash between
+/// the row of a writer and its append leaves it.
+fn ahead_by_five(dir: &tempfile::TempDir) {
+    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let mut ahead = row(&store.read_all().unwrap(), "example.test")
+        .unwrap()
+        .clone();
+    ahead.serial += 5;
+    store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();
+}
+
+/// A remade journal whose old journal did not read stops its zone with `freeze-uncertain`, which
+/// names the remake (task 12e, ADR-309). The row lies ahead of the zone, and no `SerialMove` comes:
+/// the start judges no zone in doubt. A second start keeps the stop. Then the remade journal is
+/// damaged and cut, and the zone stays `freeze-uncertain`: a cut does not lift it. The control:
+/// the same zone with its first journal whole, behind the same row, moves at its start.
+#[test]
+fn a_remade_journal_whose_old_journal_did_not_read_stops_freeze_uncertain() {
+    for remake in [true, false] {
+        let dir = seeded_pair();
+        ahead_by_five(&dir);
+        let journal = remake.then(|| remade(&dir));
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        let moved = manager.run_serial_moves(NOW + 110);
+        let stop = stop_in(&live, "example-test").unwrap();
+        drop(manager);
+        let Some(journal) = journal else {
+            assert!(
+                matches!(moved.as_slice(), [(_, MoveOutcome::Moved { .. })]),
+                "{moved:?}"
+            );
+            assert_eq!(stop, None);
+            continue;
+        };
+        assert_eq!(moved, Vec::new());
+        let hex = crate::command::remake::hex(&journal);
+        let stop = stop.unwrap();
+        assert!(
+            stop.starts_with(&format!(
+                "{STOP_FREEZE_UNCERTAIN}: journal {hex} of zone example-test was made by a remake \
+                 that did not read"
+            )),
+            "{stop}"
+        );
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
+        replayed.unwrap();
+        assert_eq!(manager.run_serial_moves(NOW + 210), Vec::new());
+        assert_eq!(stop_in(&live, "example-test"), Some(Some(stop)));
+        drop(manager);
+        cut_after_damage(&dir);
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 300, |_| {});
+        replayed.unwrap();
+        assert_eq!(manager.run_serial_moves(NOW + 310), Vec::new());
+        let stop = stop_in(&live, "example-test").unwrap().unwrap();
+        assert!(
+            stop.starts_with(STOP_FREEZE_UNCERTAIN) && stop.contains("was made by a cut"),
+            "{stop}"
+        );
+    }
+}
+
+/// A cut or a remake of an older build holds no reading, and the start reads it as one that did
+/// not read (D2 of task 12): the row of the remake set back to no reading, as a ledger of
+/// migration 18 left it, stops the zone with the cause `older-build`. The control: the same row
+/// set to `read` serves.
+#[cfg(debug_assertions)]
+#[test]
+fn a_remake_of_an_older_build_reads_as_one_that_did_not_read() {
+    for older in [true, false] {
+        let dir = seeded_pair();
+        let journal = remade(&dir);
+        let reading = if older { None } else { Some("read") };
+        ControlStore::open(&state_root(&dir))
+            .unwrap()
+            .lock_for_tests()
+            .execute(
+                "UPDATE journals SET freeze_read = ?1 WHERE journal = ?2",
+                rusqlite::params![reading, journal.as_slice()],
+            )
+            .unwrap();
+        let (_manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        let stop = stop_in(&live, "example-test").unwrap();
+        match older {
+            true => {
+                let stop = stop.unwrap();
+                assert!(
+                    stop.contains("by a cut or a remake of an older build"),
+                    "{stop}"
+                );
+            }
+            false => assert_eq!(stop, None),
+        }
+    }
+}
+
+/// One link of a chain of journals for the walk: a cut or a remake, and the reading of its writer,
+/// `None` as an older build left it.
+type Link = (bool, Option<state::FreezeRead>);
+
+/// The doubt that a chain of `links` after a first journal gives, by a second rule: from the
+/// first journal forward, a remake starts the history again, in doubt where it did not read, and
+/// a cut that did not read puts the history in doubt from it on. The newest journal that put it in
+/// doubt is the one that the doubt names.
+fn folded(links: &[Link]) -> Option<(usize, ReplacedBy)> {
+    let mut doubt = None;
+    for (at, (remake, reading)) in links.iter().enumerate() {
+        let by = match reading {
+            Some(state::FreezeRead::Read | state::FreezeRead::Held) => None,
+            Some(state::FreezeRead::Unread) if *remake => Some(ReplacedBy::Remake),
+            Some(state::FreezeRead::Unread) => Some(ReplacedBy::Cut),
+            None => Some(ReplacedBy::OlderBuild),
+        };
+        match (remake, by) {
+            (true, by) => doubt = by.map(|by| (at, by)),
+            (false, Some(by)) => doubt = Some((at, by)),
+            (false, None) => {}
+        }
+    }
+    doubt
+}
+
+/// The walk of the ledger back from the journal of a zone (ADR-309), over a seeded sample of
+/// chains of up to six cuts and remakes after a first journal, with each reading and none: it
+/// gives the doubt that [`folded`] gives, naming the same journal. A journal that the ledger does
+/// not hold is a doubt too. The hand-written cases come first.
+#[cfg(debug_assertions)]
+#[test]
+fn the_walk_follows_cuts_to_the_journal_that_began_the_numbering() {
+    use state::FreezeRead::{Held, Read, Unread};
+    let (_dir, manager, _live) = serving();
+    let chain_test = zone::ZoneId::new("chain-test").unwrap();
+    let mut next = 1u8;
+    let mut chain = |links: &[Link]| -> Vec<[u8; 16]> {
+        let mut ids = vec![[next; 16]];
+        manager
+            .control
+            .record_journal([next; 16], "chain-test", 0, [0; 32], 1)
+            .unwrap();
+        for (remake, reading) in links {
+            next = next.wrapping_add(1);
+            let from = *ids.last().unwrap();
+            let replacement = match remake {
+                true => state::Replacement::Remake { from: Some(from) },
+                false => state::Replacement::Cut { from, at: 0 },
+            };
+            manager
+                .control
+                .record_replacement([next; 16], "chain-test", 0, [0; 32], 1, replacement, Unread)
+                .unwrap();
+            let text = reading.map(|reading| match reading {
+                Read => "read",
+                Unread => "unread",
+                Held => "held",
+            });
+            manager
+                .control
+                .lock_for_tests()
+                .execute(
+                    "UPDATE journals SET freeze_read = ?1 WHERE journal = ?2",
+                    rusqlite::params![text, [next; 16].as_slice()],
+                )
+                .unwrap();
+            ids.push([next; 16]);
+        }
+        next = next.wrapping_add(1);
+        ids
+    };
+    let doubt = |ids: &[[u8; 16]], links: &[Link]| {
+        let walked = manager.replacement_doubt(&chain_test, *ids.last().unwrap());
+        let want = folded(links).map(|(at, by)| FreezeDoubt::Replaced {
+            journal: ids[at + 1],
+            by,
+        });
+        assert_eq!(walked, want, "{links:?}");
+        walked
+    };
+    // By hand: a first journal alone; two cuts that read; a remake that did not read before a cut
+    // that read; a cut that did not read before a remake that read.
+    let cases: [&[Link]; 4] = [
+        &[],
+        &[(false, Some(Read)), (false, Some(Held))],
+        &[(true, Some(Unread)), (false, Some(Read))],
+        &[(false, Some(Unread)), (true, Some(Read))],
+    ];
+    let ids = chain(cases[0]);
+    assert_eq!(doubt(&ids, cases[0]), None);
+    let ids = chain(cases[1]);
+    assert_eq!(doubt(&ids, cases[1]), None);
+    let ids = chain(cases[2]);
+    assert_eq!(
+        doubt(&ids, cases[2]),
+        Some(FreezeDoubt::Replaced {
+            journal: ids[1],
+            by: ReplacedBy::Remake
+        })
+    );
+    let ids = chain(cases[3]);
+    assert_eq!(doubt(&ids, cases[3]), None);
+    // A journal that the ledger does not hold.
+    assert!(matches!(
+        manager.replacement_doubt(&chain_test, [0xee; 16]),
+        Some(FreezeDoubt::Replaced {
+            by: ReplacedBy::Unknown(_),
+            ..
+        })
+    ));
+    // The sample, from a fixed seed.
+    let readings = [Some(Read), Some(Unread), Some(Held), None];
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut draw = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let mut doubted = 0;
+    for _ in 0..30 {
+        let length = draw(7);
+        let links: Vec<Link> = (0..length)
+            .map(|_| {
+                (
+                    draw(2) == 1,
+                    readings[usize::try_from(draw(4)).unwrap_or(0)],
+                )
+            })
+            .collect();
+        let ids = chain(&links);
+        doubted += usize::from(doubt(&ids, &links).is_some());
+    }
+    assert!(doubted > 0 && doubted < 30, "{doubted}");
+}
+
+/// The walk holds every row of its way back to the zone that it walks for (R-W12-002): a row
+/// that the ledger holds for another zone is a doubt, whether it is the journal that the zone
+/// reads or the first journal behind a cut that read. The ledger refuses a replacement across two
+/// zones, so the test sets the zone of the row by hand, as a restore of another ledger or a damaged
+/// one can leave it. The control: the same chain with each row of the zone gives no doubt.
+#[cfg(debug_assertions)]
+#[test]
+fn the_walk_holds_each_row_to_its_zone() {
+    let (_dir, manager, _live) = serving();
+    let mine = zone::ZoneId::new("chain-test").unwrap();
+    for (n, other) in [None, Some(false), Some(true)].into_iter().enumerate() {
+        let base = u8::try_from(n * 2 + 1).unwrap();
+        let (from, cut) = ([base; 16], [base + 1; 16]);
+        manager
+            .control
+            .record_journal(from, "chain-test", 0, [0; 32], 1)
+            .unwrap();
+        manager
+            .control
+            .record_replacement(
+                cut,
+                "chain-test",
+                0,
+                [0; 32],
+                1,
+                state::Replacement::Cut { from, at: 0 },
+                state::FreezeRead::Read,
+            )
+            .unwrap();
+        // `Some(true)` puts the cut under another zone, and `Some(false)` the first journal.
+        let named = other.map(|current| if current { cut } else { from });
+        if let Some(journal) = named {
+            manager
+                .control
+                .lock_for_tests()
+                .execute(
+                    "UPDATE journals SET zone = 'other-test' WHERE journal = ?1",
+                    rusqlite::params![journal.as_slice()],
+                )
+                .unwrap();
+        }
+        let walked = manager.replacement_doubt(&mine, cut);
+        match named {
+            Some(journal) => assert!(
+                matches!(
+                    &walked,
+                    Some(FreezeDoubt::Replaced { journal: at, by: ReplacedBy::Unknown(why) })
+                        if *at == journal && why.contains("zone other-test")
+                ),
+                "{other:?}: {walked:?}"
+            ),
+            None => assert_eq!(walked, None),
+        }
+    }
+}
+
+/// A row that names no zone, as a row from before migration 5 does, counts only as the journal that
+/// the zone reads, whose header the caller read (R-W122-001): behind a cut of the zone that read,
+/// it is a doubt that names it, since a restored or damaged ledger can link the cut to a journal
+/// of another zone. The controls: a first journal of an older build that names no zone, read as
+/// the current journal, gives no doubt, and so does a cut that names no zone in front of a first
+/// journal of the zone.
+#[cfg(debug_assertions)]
+#[test]
+fn the_walk_reads_a_row_with_no_zone_only_as_the_current_journal() {
+    let (_dir, manager, _live) = serving();
+    let mine = zone::ZoneId::new("chain-test").unwrap();
+    let no_zone = |journal: [u8; 16]| {
+        manager
+            .control
+            .lock_for_tests()
+            .execute(
+                "UPDATE journals SET zone = NULL WHERE journal = ?1",
+                rusqlite::params![journal.as_slice()],
+            )
+            .unwrap();
+    };
+    let chain = |base: u8| {
+        let (from, cut) = ([base; 16], [base + 1; 16]);
+        manager
+            .control
+            .record_journal(from, "chain-test", 0, [0; 32], 1)
+            .unwrap();
+        manager
+            .control
+            .record_replacement(
+                cut,
+                "chain-test",
+                0,
+                [0; 32],
+                1,
+                state::Replacement::Cut { from, at: 0 },
+                state::FreezeRead::Read,
+            )
+            .unwrap();
+        (from, cut)
+    };
+    // A cut of the zone in front of a row that names no zone.
+    let (from, cut) = chain(0x41);
+    no_zone(from);
+    let walked = manager.replacement_doubt(&mine, cut);
+    assert!(
+        matches!(
+            &walked,
+            Some(FreezeDoubt::Replaced { journal, by: ReplacedBy::Unknown(why) })
+                if *journal == from && why.contains("names no zone")
+        ),
+        "{walked:?}"
+    );
+    // The first journal of an older build, read as the current journal.
+    assert_eq!(manager.replacement_doubt(&mine, from), None);
+    // A cut that names no zone, in front of a first journal of the zone.
+    let (_, cut) = chain(0x51);
+    no_zone(cut);
+    assert_eq!(manager.replacement_doubt(&mine, cut), None);
 }
