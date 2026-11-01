@@ -96,7 +96,7 @@ pub(crate) mod gate {
 }
 
 pub use filter::{Filter, MAX_VALUES, NameFilter, Values};
-pub use page::{Cursor, Logged, MAX_PAGE, Page, Position};
+pub use page::{Cursor, Logged, MAX_EXAMINED, MAX_PAGE, Page, Position};
 
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";

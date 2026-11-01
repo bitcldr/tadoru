@@ -6,7 +6,9 @@ use std::net::IpAddr;
 use dns_proto::Name;
 use rusqlite::{Connection, OpenFlags};
 
-use super::{Cursor, Filter, MAX_PAGE, Page, Position, Range, Walk, rows as between};
+use super::{
+    Bound, Cursor, Edge, Filter, MAX_PAGE, Page, Position, Range, Walk, edge, rows as between,
+};
 use crate::telemetry::{
     NameFilter, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, Values, write_batch,
 };
@@ -212,12 +214,14 @@ fn a_cursor_from_another_log_starts_again() {
 }
 
 /// A deep page of the older walk reads about `limit` rows of its index, not every row above its
-/// position, on either index. Break: bind `to` and the position as two upper ends on `at`, and
-/// SQLite starts the range at `to`.
+/// position, on either index, and so does the read of the far end of its first step. The position
+/// is 5000 rows deep, past one whole step, in a log of more than two steps. Break: bind `to` and the
+/// position as two upper ends on `at`, and SQLite starts the range at `to`. Start the walk with a
+/// step of 4096, and the far end reads 4096 rows where the page needs 11.
 #[test]
 fn a_deep_page_reads_only_its_rows() {
     let log = log();
-    let rows: Vec<(i64, &str)> = (0..5000)
+    let rows: Vec<(i64, &str)> = (0..10_000)
         .map(|at| (at, if at % 2 == 0 { A } else { B }))
         .collect();
     log.write(&rows);
@@ -226,32 +230,105 @@ fn a_deep_page_reads_only_its_rows() {
             client,
             ..Filter::default()
         };
+        let start = Walk::Older(Position {
+            at: 0,
+            id: 0,
+            ceiling: 0,
+        });
+        let range = Range { from: 0, to: 0 };
+        let statements = [
+            between(start, None, range, &filter).text,
+            edge(start, range, &filter, 1).text,
+        ];
         let steps = |cursor: Cursor| {
             log.reader
                 .page(i64::MIN, i64::MAX, client, cursor, 10)
                 .unwrap();
-            let start = Walk::Older(Position {
-                at: 0,
-                id: 0,
-                ceiling: 0,
-            });
-            let sql = between(start, Range { from: 0, to: 0 }, &filter).text;
-            let cached = log.reader.connection.prepare_cached(&sql).unwrap();
-            let steps = cached.get_status(rusqlite::StatementStatus::VmStep);
-            cached.reset_status(rusqlite::StatementStatus::VmStep);
-            steps
+            statements.clone().map(|sql| {
+                let cached = log.reader.connection.prepare_cached(&sql).unwrap();
+                let steps = cached.get_status(rusqlite::StatementStatus::VmStep);
+                cached.reset_status(rusqlite::StatementStatus::VmStep);
+                steps
+            })
         };
         let first = steps(Cursor::Newest);
         let deep = steps(Cursor::Before(Position {
-            at: 400,
-            id: 401,
-            ceiling: 5000,
+            at: 5000,
+            id: 5001,
+            ceiling: 10_000,
         }));
-        assert!(
-            deep <= first * 2,
-            "{client:?}: {deep} steps deep, {first} at the top"
-        );
+        for (statement, (deep, first)) in ["rows", "far end"]
+            .into_iter()
+            .zip(deep.into_iter().zip(first))
+        {
+            assert!(
+                first > 0 && deep <= first * 2,
+                "{client:?}, {statement}: {deep} steps deep, {first} at the top"
+            );
+        }
+        // The far end of the first step is 64 rows along, so its read is far below one step.
+        assert!(first[1] < 4096, "{client:?}: {} steps", first[1]);
     }
+}
+
+/// With no row that matches, one page reads `most` rows and answers no row and a cursor at the
+/// last row it read. A walk of such cursors reaches `from`, finds the one row that matches on the
+/// way, and ends. The newer reads go the same way. Break: drop the return at `bound.most`, and
+/// the first page reads all 250 rows.
+#[test]
+fn a_page_reads_a_bounded_number_of_rows() {
+    let log = log();
+    log.write(&[(0, B)]);
+    log.write(&vec![(1, A); 249]);
+    // The steps grow from 11, which is `limit + 1`, to 22 and then 32, and the last is cut to 3.
+    let bound = Bound {
+        first: 2,
+        step: 32,
+        most: 100,
+    };
+    let none = Filter {
+        rcode: Values::new(vec![2]),
+        ..Filter::default()
+    };
+    let page = |filter: &Filter, cursor: Cursor| {
+        log.reader
+            .bounded(i64::MIN, i64::MAX, filter, cursor, 10, bound)
+            .unwrap()
+    };
+    let first = page(&none, Cursor::Newest);
+    let at = |id| Position {
+        at: 1,
+        id,
+        ceiling: 250,
+    };
+    assert_eq!((ids(&first), first.before), (vec![], Some(at(151))));
+    let second = page(&none, Cursor::Before(at(151)));
+    assert_eq!((ids(&second), second.before), (vec![], Some(at(51))));
+    let third = page(&none, Cursor::Before(at(51)));
+    assert_eq!((ids(&third), third.before), (vec![], None));
+
+    let mut after = 0;
+    for (want, caught_up) in [(100, false), (200, false), (250, true)] {
+        let newer = page(&none, Cursor::After(after));
+        assert_eq!(
+            (ids(&newer), newer.after, newer.caught_up),
+            (vec![], want, caught_up)
+        );
+        after = newer.after;
+    }
+
+    // The one row of `B`, along `queries_by_client`, comes at once, and along time at the end.
+    let client = Filter {
+        client: Some(B.parse().unwrap()),
+        ..Filter::default()
+    };
+    assert_eq!(ids(&page(&client, Cursor::Newest)), [1]);
+    let aaaa = Filter {
+        qtype: Values::new(vec![28]),
+        ..Filter::default()
+    };
+    let found = page(&aaaa, Cursor::Before(at(51)));
+    assert_eq!((ids(&found), found.before), (vec![1], None));
 }
 
 /// A row that this build cannot read is passed over and counted, and both walks go on past it.
@@ -293,7 +370,8 @@ fn a_position_whose_row_was_pruned_still_bounds_the_walk() {
     assert_eq!((ids(&second), second.before), (vec![2, 1], None));
 }
 
-/// Each walk reads along its index, with no sort of the rows. Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and sorts
+/// Each walk reads along its index, with no sort of the rows, and the far end of a step from the
+/// index alone. Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and sorts
 /// the range by `id`.
 #[test]
 fn each_walk_reads_along_its_index() {
@@ -328,6 +406,7 @@ fn each_walk_reads_along_its_index() {
     let name = Some(NameFilter::exact(&zone));
     let subtree = NameFilter::subtree(&zone);
     let range = Range { from: 0, to: 0 };
+    let edge_at = Some(Edge { at: 0, id: 0 });
     for (walk, filter, index) in [
         (
             older,
@@ -375,12 +454,19 @@ fn each_walk_reads_along_its_index() {
                 client,
                 ..Filter::default()
             },
-            "INTEGER PRIMARY KEY (rowid>?)",
+            "INTEGER PRIMARY KEY (rowid>? AND rowid<?)",
         ),
     ] {
-        let rows = plan(between(walk, range, &filter).text);
+        let rows = plan(between(walk, edge_at, range, &filter).text);
         assert!(rows.contains(&format!("USING {index}")), "{rows}");
         assert!(!rows.contains("TEMP B-TREE"), "{rows}");
+        let edge = plan(edge(walk, range, &filter, 4096).text);
+        let alone = match walk {
+            Walk::Older(_) => format!("USING COVERING {index}"),
+            Walk::Newer { .. } => "USING INTEGER PRIMARY KEY (rowid>?)".to_string(),
+        };
+        assert!(edge.contains(&alone), "{edge}");
+        assert!(!edge.contains("TEMP B-TREE"), "{edge}");
     }
 }
 
@@ -406,7 +492,8 @@ impl Seeded {
 }
 
 /// Walks backward and forward from one first read, while batches with any `at` land and rows of
-/// any `id` are pruned between the pages, with filters or none, a name among them. Each row comes once, in the order of its walk, each one
+/// any `id` are pruned between the pages, with filters or none, a name among them, and a low
+/// bound of rows read. Each row comes once, in the order of its walk, each one
 /// that matched when it came, and every row that matches and outlives the walks comes: from the
 /// older walk under the ceiling, and from the newer reads above it.
 #[test]
@@ -438,6 +525,12 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
             qtype: Values::new(vec![28]).filter(|_| aaaa),
             ..Filter::default()
         };
+        // Low, so that walks stop at the bound as well as at `limit`.
+        let bound = Bound {
+            first: 1,
+            step: usize::try_from(random.below(3) + 1).unwrap(),
+            most: usize::try_from(random.below(8) + 1).unwrap(),
+        };
         let matches = |at: i64, row_client: &str| {
             let place = at.rem_euclid(5);
             (from..=to).contains(&at)
@@ -466,7 +559,7 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
             let limit = usize::try_from(random.below(5) + 1).unwrap();
             let page = log
                 .reader
-                .filtered(from, to, &filter, cursor, limit)
+                .bounded(from, to, &filter, cursor, limit, bound)
                 .unwrap();
             for logged in &page.rows {
                 let (at, row_client) = alive[&logged.id];

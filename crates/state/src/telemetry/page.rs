@@ -3,6 +3,7 @@
 
 use std::net::IpAddr;
 
+use rusqlite::OptionalExtension;
 use rusqlite::types::Value;
 
 use super::filter::{Filter, Sql};
@@ -11,6 +12,9 @@ use crate::error::StoreError;
 
 /// The most rows that one page holds. A larger `limit` reads as this.
 pub const MAX_PAGE: usize = 1000;
+
+/// The most rows that one page reads along its index, whether they match or not.
+pub const MAX_EXAMINED: usize = 65_536;
 
 /// Where a page starts. One of three, so a read with both `before` and `after` cannot be asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +106,9 @@ impl Reader {
     /// read starts again, as `Newest` for the older walk and from the first row for the newer one.
     /// `limit` reads as 1 to [`MAX_PAGE`], and counts the rows that this build cannot read too. A
     /// position whose row is gone still bounds the walk.
+    ///
+    /// One page reads at most [`MAX_EXAMINED`] rows along its index, matched or not. Where it
+    /// stops there, it answers the rows it found and a cursor at the place it reached.
     pub fn filtered(
         &self,
         from: i64,
@@ -109,6 +116,18 @@ impl Reader {
         filter: &Filter,
         cursor: Cursor,
         limit: usize,
+    ) -> Result<Page, StoreError> {
+        self.bounded(from, to, filter, cursor, limit, BOUND)
+    }
+
+    fn bounded(
+        &self,
+        from: i64,
+        to: i64,
+        filter: &Filter,
+        cursor: Cursor,
+        limit: usize,
+        bound: Bound,
     ) -> Result<Page, StoreError> {
         let limit = limit.clamp(1, MAX_PAGE);
         // One snapshot for the ids, the rows and the drops, as `between` takes it.
@@ -132,12 +151,14 @@ impl Reader {
         let (mut read, before, after) = match cursor {
             Cursor::After(after) => {
                 let after = if after > given { 0 } else { after };
-                let (mut read, reached) = self.walk(Walk::Newer { after }, range, filter, limit)?;
+                let (mut read, reached) =
+                    self.walk(Walk::Newer { after }, range, filter, limit, bound)?;
                 let after = match reached {
                     Reached::Full => {
                         read.truncate(limit);
                         read.last().map_or(after, |last| last.id)
                     }
+                    Reached::Bound(edge) => edge.id,
                     // Every row past `after` came, so the next read starts at the last id given.
                     Reached::End => given,
                 };
@@ -152,7 +173,8 @@ impl Reader {
                         ceiling: given,
                     },
                 };
-                let (mut read, reached) = self.walk(Walk::Older(start), range, filter, limit)?;
+                let (mut read, reached) =
+                    self.walk(Walk::Older(start), range, filter, limit, bound)?;
                 let ceiling = start.ceiling;
                 let before = match reached {
                     Reached::Full => {
@@ -163,6 +185,11 @@ impl Reader {
                             ceiling,
                         })
                     }
+                    Reached::Bound(edge) => Some(Position {
+                        at: edge.at,
+                        id: edge.id,
+                        ceiling,
+                    }),
                     Reached::End => None,
                 };
                 (read, before, ceiling)
@@ -194,37 +221,81 @@ impl Reader {
     }
 
     /// Up to `limit + 1` matching rows of one direction, so the caller knows whether more are
-    /// left.
+    /// left, in steps of up to `bound.step` rows and `bound.most` rows at most.
+    ///
+    /// The first step reads `limit + 1` rows, and `bound.first` at least, so a page that every row
+    /// matches reads about its own rows. Each step after it is twice the one before, up to
+    /// `bound.step`. A step first finds its far end with a read of the index alone: the row that
+    /// many rows along. Then it reads the matching rows between its two ends. A `LIMIT` alone
+    /// cannot bound the rows that SQLite reads for a filter that no index serves, and a progress
+    /// handler that stops a statement cannot say where it stopped.
     fn walk(
         &self,
-        walk: Walk,
+        mut walk: Walk,
         range: Range,
         filter: &Filter,
         limit: usize,
+        bound: Bound,
     ) -> Result<(Vec<Read>, Reached), StoreError> {
         let mut found = Vec::new();
-        let between = rows(walk, range, filter);
-        let mut statement = self
-            .connection
-            .prepare_cached(&between.text)
-            .map_err(|error| failed(&error))?;
-        let mut matching = statement
-            .query(rusqlite::params_from_iter(&between.values))
-            .map_err(|error| failed(&error))?;
-        while let Some(row) = matching.next().map_err(|error| failed(&error))? {
-            if !filter.keeps(row).map_err(|error| failed(&error))? {
-                continue;
+        let mut examined = 0;
+        let mut size = (limit + 1).max(bound.first).min(bound.step);
+        loop {
+            let step = size.min(bound.most - examined);
+            size = size.saturating_mul(2).min(bound.step);
+            let edge = edge(walk, range, filter, step);
+            let edge = self
+                .connection
+                .prepare_cached(&edge.text)
+                .and_then(|mut statement| {
+                    statement
+                        .query_row(rusqlite::params_from_iter(&edge.values), |row| {
+                            Ok(Edge {
+                                at: row.get(0)?,
+                                id: row.get(1)?,
+                            })
+                        })
+                        .optional()
+                })
+                .map_err(|error| failed(&error))?;
+            let between = rows(walk, edge, range, filter);
+            let mut statement = self
+                .connection
+                .prepare_cached(&between.text)
+                .map_err(|error| failed(&error))?;
+            let mut matching = statement
+                .query(rusqlite::params_from_iter(&between.values))
+                .map_err(|error| failed(&error))?;
+            while let Some(row) = matching.next().map_err(|error| failed(&error))? {
+                if !filter.keeps(row).map_err(|error| failed(&error))? {
+                    continue;
+                }
+                found.push(read_row(row).map_err(|error| failed(&error))?);
+                if found.len() > limit {
+                    return Ok((found, Reached::Full));
+                }
             }
-            found.push(read_row(row).map_err(|error| failed(&error))?);
-            if found.len() > limit {
-                return Ok((found, Reached::Full));
+            let Some(edge) = edge else {
+                return Ok((found, Reached::End));
+            };
+            examined += step;
+            if examined >= bound.most {
+                return Ok((found, Reached::Bound(edge)));
             }
+            walk = match walk {
+                Walk::Older(position) => Walk::Older(Position {
+                    at: edge.at,
+                    id: edge.id,
+                    ceiling: position.ceiling,
+                }),
+                Walk::Newer { .. } => Walk::Newer { after: edge.id },
+            };
         }
-        Ok((found, Reached::End))
     }
 }
 
-/// The matching rows of one walk. Every filter is a fixed fragment with bound values.
+/// The far end of one step: the row `step` rows along the walk's index from where the step
+/// starts, read from the index alone. Rows above the ceiling count, because they are read too.
 ///
 /// The older walk names its index, so its order is the order of the index and no sort runs:
 /// `queries_by_time` holds `(at, id)`, `queries_by_client` `(client, at, id)` and
@@ -235,27 +306,66 @@ impl Reader {
 /// The newer walk reads the primary key from `after`, and says so: with a range of `at`, SQLite
 /// takes `queries_by_time` and sorts the rows by `id`, which reads every row of the range for a
 /// poll that wants the few written since.
-fn rows(walk: Walk, range: Range, filter: &Filter) -> Sql {
+fn edge(walk: Walk, range: Range, filter: &Filter, step: usize) -> Sql {
+    let offset = Value::from(i64::try_from(step.saturating_sub(1)).unwrap_or(i64::MAX));
     match walk {
         Walk::Older(start) => {
+            let along = filter.along();
+            let mut sql = Sql::new(&format!(
+                "SELECT at, id FROM queries INDEXED BY {} WHERE at >= ?",
+                along.index()
+            ));
+            sql.values.push(Value::from(range.from));
+            older_upper(&mut sql, start, range);
+            if let Some((key, value)) = filter.key(along) {
+                sql.and(key, [value]);
+            }
+            sql.push(" ORDER BY at DESC, id DESC LIMIT 1 OFFSET ?");
+            sql.values.push(offset);
+            sql
+        }
+        Walk::Newer { after } => {
+            let mut sql = Sql::new(
+                "SELECT at, id FROM queries NOT INDEXED WHERE id > ? ORDER BY id LIMIT 1 OFFSET ?",
+            );
+            sql.values.extend([Value::from(after), offset]);
+            sql
+        }
+    }
+}
+
+/// The matching rows of one step, between where it starts and its far end, or to the end of the
+/// range where the step has no far end. Every filter is a fixed fragment with bound values.
+fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
+    match walk {
+        Walk::Older(start) => {
+            // The far end is in the step, and the place where the next step starts below it.
+            let lower = edge.unwrap_or(Edge {
+                at: range.from,
+                id: i64::MIN,
+            });
             let mut sql = Sql::new(&format!(
                 "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE at >= ?",
                 filter.along().index()
             ));
-            sql.values.push(Value::from(range.from));
+            sql.values.push(Value::from(lower.at));
             older_upper(&mut sql, start, range);
-            sql.and("id <= ?", [Value::from(start.ceiling)]);
+            sql.and(
+                "(at > ? OR id >= ?) AND id <= ?",
+                [lower.at, lower.id, start.ceiling].map(Value::from),
+            );
             filter.conditions(&mut sql);
             sql.push(" ORDER BY at DESC, id DESC");
             sql
         }
         Walk::Newer { after } => {
+            let upper = edge.map_or(i64::MAX, |edge| edge.id);
             let mut sql = Sql::new(&format!(
                 "SELECT {COLUMNS} FROM queries NOT INDEXED
-                 WHERE id > ? AND at >= ? AND at <= ?"
+                 WHERE id > ? AND id <= ? AND at >= ? AND at <= ?"
             ));
             sql.values
-                .extend([after, range.from, range.to].map(Value::from));
+                .extend([after, upper, range.from, range.to].map(Value::from));
             filter.conditions(&mut sql);
             sql.push(" ORDER BY id");
             sql
@@ -278,6 +388,29 @@ fn older_upper(sql: &mut Sql, start: Position, range: Range) {
     );
 }
 
+/// How many rows one page reads along its index at most, and in steps of how many.
+#[derive(Debug, Clone, Copy)]
+struct Bound {
+    /// The fewest rows of the first step.
+    first: usize,
+    /// The most rows of one step.
+    step: usize,
+    /// The most rows of one page.
+    most: usize,
+}
+
+const BOUND: Bound = Bound {
+    first: FIRST_STEP,
+    step: STEP,
+    most: MAX_EXAMINED,
+};
+
+/// The fewest rows that the first step of a walk reads.
+const FIRST_STEP: usize = 64;
+
+/// The most rows that one step of a walk reads.
+const STEP: usize = 4096;
+
 /// The range of `at` that a page asks for.
 #[derive(Debug, Clone, Copy)]
 struct Range {
@@ -292,6 +425,13 @@ enum Walk {
     Newer { after: i64 },
 }
 
+/// A row that a walk read along its index, by its place in the order of the walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Edge {
+    at: i64,
+    id: i64,
+}
+
 /// Why a walk stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reached {
@@ -299,6 +439,8 @@ enum Reached {
     Full,
     /// The walk read every row of its range.
     End,
+    /// The walk read [`MAX_EXAMINED`] rows. The cursor goes on from this row, the last that it read.
+    Bound(Edge),
 }
 
 /// One row that a walk passed, read or not, with the place that the cursors move past.

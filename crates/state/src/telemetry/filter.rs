@@ -105,6 +105,20 @@ impl Filter {
         }
     }
 
+    /// The column and the value that `along` keys its index on, for the read of the index alone.
+    pub(super) fn key(&self, along: Along) -> Option<(&'static str, Value)> {
+        match along {
+            Along::Time => None,
+            Along::Client => self
+                .client
+                .map(|client| ("client = ?", Value::Text(client.to_string()))),
+            Along::Name => self
+                .name
+                .as_ref()
+                .map(|name| ("name = ?", Value::Text(name.name.clone()))),
+        }
+    }
+
     /// Every filter, as fixed fragments joined by AND, with their values in order.
     pub(super) fn conditions(&self, sql: &mut Sql) {
         if let Some(name) = &self.name {

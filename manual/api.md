@@ -4344,11 +4344,11 @@ What a range query answered, and whether it is the whole answer.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `after` | string | yes | Send this as `after` to read the rows written since this answer. On a `before` read, it is the `after` of the first page of the walk, so a client that polls keeps the `after` of its own last poll rather than take this one. |
-| `before` | string | no | Send this as `before` for the next older page. Absent where the walk reached `from`, and in the answer of an `after` read, which keeps the `before` it had. |
-| `caught_up` | boolean | yes | Whether the log held no row past `after` at this read, so a poll with `after` has nothing more to read yet. `false` means more rows wait: ask again with `after` at once. On a `before` read, it says so of the `after` of the first page of the walk. |
+| `before` | string | no | Send this as `before` for the next older page. Absent where the walk reached `from`, and in the answer of an `after` read, which keeps the `before` it had. Present where the walk stopped at the rows that one answer reads, with no row or a few. |
+| `caught_up` | boolean | yes | Whether the log held no row past `after` at this read, so a poll with `after` has nothing more to read yet. `false` means more rows wait: ask again with `after` at once. An `after` read that stopped at the rows that one answer reads answers `false`, though it can hold no row. On a `before` read, it says so of the `after` of the first page of the walk. |
 | `dropped_in_range` | integer | yes | How many rows were dropped inside the interval asked for. Not zero means the answer is incomplete, and by how much. A log with gaps and no way to know is worse than one that says how many rows it lost. |
 | `limit` | integer | yes | The most rows that this answer holds, from 1 to 1000: the `limit` asked for, as the server read it. |
-| `rows` | array of [`Query`](#schema-query) | yes | The rows, newest first. |
+| `rows` | array of [`Query`](#schema-query) | yes | The rows, newest first. One answer reads 65 536 rows of the log at most, so it can hold fewer rows than `limit`, or none, and still carry `before`. |
 | `unreadable` | integer | yes | How many rows this answer passed over because this build cannot read them, such as a row that a newer build wrote. The cursors still move past them. Not zero means the rows are incomplete, and by how much. |
 
 <a id="schema-query"></a>
