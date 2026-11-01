@@ -761,6 +761,62 @@ mod tests {
         )
     }
 
+    /// The rules of a zone replace those of `[zones]` whole, from a config root read as a start
+    /// reads it: a zone with no rules takes the rules of `[zones]`, a zone with its own takes those
+    /// alone, and `allow = []` closes the zone. A is an address that only `[zones]` allows, and B
+    /// one that only the rules of `own` allow. This is the config half of review AZ-005. The
+    /// decision itself is `Policy::may_transfer`, which the `tadoru` task holds to this table.
+    #[test]
+    fn the_rules_of_a_zone_replace_those_of_the_table_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = roots_in(dir.path());
+        prepare(&roots).unwrap();
+        std::fs::write(
+            roots.config.path.join(server::FILE),
+            "[[zones.transfer.allow]]\nfrom = [\"192.0.2.0/24\"]\n",
+        )
+        .unwrap();
+        for (id, apex, rules) in [
+            ("open", "open.example", ""),
+            (
+                "own",
+                "own.example",
+                "[[transfer.allow]]\nfrom = [\"198.51.100.0/24\"]\n",
+            ),
+            ("closed", "closed.example", "[transfer]\nallow = []\n"),
+        ] {
+            let directory = roots.config.path.join(zones::DIR).join(id);
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                directory.join(zones::META),
+                format!("name = \"{apex}\"\n{rules}"),
+            )
+            .unwrap();
+            std::fs::write(directory.join(zones::RECORDS), records_with("")).unwrap();
+        }
+        let config = load(&roots).unwrap();
+        let defaults = config.server.zone_defaults().transfer();
+        let a = zone::Requester::new("192.0.2.53".parse().unwrap());
+        let b = zone::Requester::new("198.51.100.53".parse().unwrap());
+        assert!(defaults.allows(&a) && !defaults.allows(&b));
+        // Each zone, by hand: whether A, then B, can transfer it.
+        for (apex, own, wanted) in [
+            ("open.example", false, [true, false]),
+            ("own.example", true, [false, true]),
+            ("closed.example", true, [false, false]),
+        ] {
+            let held = config
+                .zones
+                .covering(&dns_proto::Name::from_text(apex).unwrap())
+                .expect("the zone");
+            assert_eq!(held.overrides().transfer().is_some(), own, "{apex}");
+            // The rule that `Policy::may_transfer` holds: the rules of the zone where it names
+            // them, else those of `[zones]`.
+            let rules = held.overrides().transfer().unwrap_or(defaults);
+            assert_eq!([rules.allows(&a), rules.allows(&b)], wanted, "{apex}");
+        }
+    }
+
     /// A forward at `suffix`.
     fn forward_at(suffix: &str) -> String {
         format!("[[forward]]\nsuffix = \"{suffix}\"\nto = [\"192.168.1.1\"]\n")
