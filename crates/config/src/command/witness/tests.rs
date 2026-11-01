@@ -917,4 +917,6 @@ mod moves;
 // The rows that the tests of a rollback set go through a seam that builds with debug assertions.
 #[cfg(debug_assertions)]
 mod rollback;
+#[cfg(debug_assertions)]
+mod rollback_crashes;
 mod waits;
