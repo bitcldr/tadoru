@@ -40,8 +40,9 @@ network. So every save shows its changes first (ADR-016), and a save can never a
 
 - `guard` is `{ ifMatch: string; idempotencyKey: string; signal?: AbortSignal }`. A change of a
   settings file always sends all three. So does its check.
-- A read gives `{ settings, etag }` as its data. `useRead` takes an `Outcome<T>`, which has no
-  `etag`. So the tag travels inside the data.
+- A read gives `{ settings, etag }` as its data. The form reads it with `settingsQuery(file)`,
+  under the key `["settings", file]`. The data of a query has no tag of its own, so the tag
+  travels inside the data. Each new answer runs `takeRead` of `features/settings/reads.ts`.
 - Every setting is in the answer, with its default filled in. `root_hints` is the one exception.
   It is `null` while the file leaves it out.
 - The body of a `PATCH` is a JSON object of settings. A setting of `[zones]` goes by its dotted

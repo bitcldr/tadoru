@@ -5,8 +5,12 @@
 // and until then it answers 404 (ADR-036.6, ADR-040). Each read gives the tag of its revision in its ETag,
 // and each change sends that tag back in If-Match as it came (ADR-029).
 // Tests give their own fetch as the last parameter.
-import { type Result, request } from "./client.ts"
+import type { QueryFunctionContext } from "@tanstack/query-core"
+
+import { call, type Result, request, unwrap } from "./client.ts"
+import { readBlocking as getBlocking, readNode, readServer } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
+import { keys } from "./keys.ts"
 
 export type ServerSettings = Gen.Server
 export type NodeSettings = Gen.Node
@@ -14,9 +18,14 @@ export type BlockingSettings = Gen.Blocking
 export type Applied = Gen.Applied
 export type CheckedChange = Gen.CheckedChange
 
-// The settings and the tag of the answer. useRead takes an Outcome,
-// which has no tag, so the tag travels inside the data.
+// The settings and the tag of the answer. The data of a query has no tag of
+// its own, so the tag travels inside the data, and the two never part.
 export type Settings<T> = { settings: T; etag: string | undefined }
+
+// The settings of each file that a form reads. The devices of clients.toml
+// have their own query, in devices.ts.
+type Files = { server: ServerSettings; node: NodeSettings; blocking: BlockingSettings }
+type Read<T> = (signal?: AbortSignal, send?: typeof fetch) => Promise<Result<Settings<T>>>
 
 // One value in the body of a change. A null puts the setting back to its
 // default (C6). The server refuses an object, so this type keeps it out of
@@ -43,7 +52,7 @@ export function readServerSettings(
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Settings<ServerSettings>>> {
-  return readSettings<ServerSettings>("/api/server", signal, send)
+  return withTag(call(readServer({ signal, fetch: send })))
 }
 
 export function changeServerSettings(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
@@ -51,7 +60,7 @@ export function changeServerSettings(body: SettingsBody, guard: Guard, send?: ty
 }
 
 export function readNodeSettings(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Settings<NodeSettings>>> {
-  return readSettings<NodeSettings>("/api/node", signal, send)
+  return withTag(call(readNode({ signal, fetch: send })))
 }
 
 export function changeNodeSettings(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
@@ -61,7 +70,7 @@ export function changeNodeSettings(body: SettingsBody, guard: Guard, send?: type
 // blocking.toml: the sources, the rules and the single settings of blocking
 // (ADR-040). A list of tables goes whole in the body (ADR-033).
 export function readBlocking(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Settings<BlockingSettings>>> {
-  return readSettings<BlockingSettings>("/api/blocking", signal, send)
+  return withTag(call(getBlocking({ signal, fetch: send })))
 }
 
 export function changeBlocking(body: BlockingBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
@@ -91,12 +100,28 @@ export function checkNodeSettings(
   return checkSettings("/api/node/check", body, guard, send)
 }
 
-async function readSettings<T>(
-  path: string,
-  signal: AbortSignal | undefined,
-  send: typeof fetch | undefined,
-): Promise<Result<Settings<T>>> {
-  const result = await request<T>("GET", path, { signal }, send)
+const READS: { [F in keyof Files]: Read<Files[F]> } = {
+  server: readServerSettings,
+  node: readNodeSettings,
+  blocking: readBlocking,
+}
+
+// The query of a settings file, under ["settings", file]. Its data is the
+// settings with the tag of the read, so the form takes both from one answer.
+export function settingsQuery<F extends keyof Files>(file: F, send?: typeof fetch) {
+  // send is the fetch of a test. It does not change what the read means, so it stays out of the key.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return {
+    queryKey: keys.settings(file),
+    queryFn: async ({ signal }: QueryFunctionContext): Promise<Settings<Files[F]>> => {
+      const read: Read<Files[F]> = READS[file]
+      return unwrap(await read(signal, send))
+    },
+  }
+}
+
+async function withTag<T>(answer: Promise<Result<T>>): Promise<Result<Settings<T>>> {
+  const result = await answer
   if (!result.ok) return result
   return { ok: true, data: { settings: result.data, etag: result.etag }, etag: result.etag }
 }

@@ -284,8 +284,10 @@ read lands, as today. It shows no answer from the cache, and this holds for page
   "Read again" of today, `mergeAfterConflict` of `lib/drafts/merge.ts`, or the rule of ADR-038
   for the records. The base and the tag of the draft change together, in one step. So the draft
   never holds the values of one read and the tag of another.
-- `tests/lib/drafts/draft.test.ts` gets a test: a draft with an edit takes a new read, and keeps
-  its edit, the new base and the new tag together.
+- `tests/features/settings/reads.test.ts` holds the test: a draft with an edit takes a new read
+  with `takeRead`, and keeps its edit, the new base and the new tag together. `takeRead` lives
+  in `features/settings/`, because it runs the rule of the addresses of `blocking.toml`.
+  `tests/lib/api/settings.test.ts` opens a page again and finds no answer of the last visit.
 
 ### The end of a session
 
@@ -563,7 +565,7 @@ gives the new path of each file.
 - [x] Move the filter pages onto the server state: the blocklists page and its actions, the devices
       page under `["settings", "clients"]`, and the reads of the groups in the dialogs of the Rules
       page and the blocklists. (about 370)
-- [ ] Move the reads of `useSettingsForm` for each file and each scope: the loading state of a page opened again, and the merge of a new answer under a draft, with its
+- [x] Move the reads of `useSettingsForm` for each file and each scope: the loading state of a page opened again, and the merge of a new answer under a draft, with its
       test. (about 320)
 - [ ] Move the save and the dry run of `useSettingsForm` onto mutations, with their tests. (about 300)
 - [ ] Move the History page and the accounts: the revisions, the rollback, the accounts, their
@@ -593,8 +595,8 @@ gives the new path of each file.
   observer mounted.
 - `tests/lib/blocking/state.test.ts`: a read held over the `PUT` changes nothing after it.
 - `tests/features/query-log/reads.test.ts`: the older rows stay after a poll.
-- `tests/lib/drafts/draft.test.ts`: a new read under an edit keeps the edit and swaps the base
-  and the tag together.
+- `tests/features/settings/reads.test.ts`: a new read under an edit keeps the edit and swaps the
+  base and the tag together.
 - The tests of the rules, such as `save.test.ts`, `key.test.ts`, `check.test.ts`, `paging.test.ts`
   and `older-pages.test.ts`, stay and pass with no change. The one exception is `log.test.ts` of
   the query log: its three tests of `applyPoll` moved to `reads.test.ts`, because the poll merges
