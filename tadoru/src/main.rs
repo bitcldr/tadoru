@@ -379,9 +379,9 @@ thread_local! {
 /// server that will not start.
 /// A line at debug of target `tadoru::start` that names a step of the start, so a test reads
 /// their order from the log: the recovery done, the pass over the config root done, the revision
-/// published, the prunes of the start
+/// published, the moves of the serial witness run, the prunes of the start
 /// run, the updates answered, the timer of the checkpoints started (task 9b of `07-zone-types.md`,
-/// task L2c of `10-dynamic-updates-later.md`).
+/// task L2c of `10-dynamic-updates-later.md`, task 12b of `12-zone-replication/01-serial-witness.md`).
 fn start_step(step: &'static str) {
     tracing::debug!(target: "tadoru::start", step, "the start reached a step");
 }
@@ -1048,6 +1048,30 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // before the updates and the timer of the checkpoints start below (task 9b of
     // `07-zone-types.md`).
     start_step("published");
+    // The moves of the serial witness, right after the publish, each under its own hold of the
+    // lock of the applier: a zone whose serial must move past the serial that it served waits for
+    // it stopped, and serves once its move lands (`12-zone-replication/01-serial-witness.md`,
+    // "The start"). The adoption of the edits that wait came first, so a hand edit moves in its
+    // own text and gets no journal frame. Each move logs its own line. Nothing waits where the
+    // start holds no serial witness.
+    let moved = manager.run_serial_moves(unix_time());
+    if !moved.is_empty() {
+        let served = moved
+            .iter()
+            .filter(|(_, outcome)| {
+                matches!(
+                    outcome,
+                    config::MoveOutcome::Moved { .. } | config::MoveOutcome::Lifted
+                )
+            })
+            .count();
+        tracing::info!(
+            zones = moved.len(),
+            served,
+            "ran the moves of the serial witness of the start"
+        );
+    }
+    start_step("moved");
     let prune_warnings = record_prune::at_start(&manager);
     start_step("pruned");
     // The refresh of the stub zones that learn their servers, once the start published its
