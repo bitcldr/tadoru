@@ -33,6 +33,16 @@
 //!   some inputs, and then an update that its policy lets in is REFUSED, with
 //!   code 18 and the text `zone frozen` over a connection
 //!   (`09-authoritative-zones/06-freeze-thaw.md`).
+//! - A query over TCP or TLS whose first byte divided by 5 is odd goes through
+//!   `DnsService::handle_stream`, the entry of a stream transport, and divided
+//!   by 10 picks a client that the transfer rule of `home.arpa` names or a
+//!   stranger. Its answer keeps every rule above. A stranger never gets a
+//!   transfer, and gets REFUSED, FORMERR or BADVERS with every section empty
+//!   to one, the same answer as for a name outside every zone.
+//!   A transfer comes over TCP alone, and its messages read back through
+//!   `Reader` to the records of the zone. The checks live in
+//!   `crates/pipeline/src/transfer/fuzzing.rs`, so `cargo test` runs the seeds
+//!   through them (`12-zone-replication/02-axfr.md`).
 
 #![no_main]
 
@@ -42,10 +52,7 @@ use std::time::Instant;
 
 use std::sync::Arc;
 
-use dns_proto::{
-    Header, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, PADDING, Padding, Rcode,
-    RecordType, Update,
-};
+use dns_proto::{Header, Message, MessageKind, Name, Opcode, Rcode, RecordType, Update};
 use libfuzzer_sys::fuzz_target;
 use pipeline::{DnsService, QueryContext, Response, Transport};
 use tokio::runtime::Runtime;
@@ -130,6 +137,12 @@ fuzz_target!(|data: &[u8]| {
     if data.len() < 3 {
         return;
     }
+    if let Some(checked) = runtime().block_on(pipeline::stream_for_fuzzing(data)) {
+        if let Err(failure) = checked {
+            panic!("{failure}");
+        }
+        return;
+    }
     let transport = match data[0] % 5 {
         0 => Transport::Udp,
         1 => Transport::Tcp,
@@ -189,46 +202,17 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
 
-    let parsed = Message::parse(query);
-
     if outcome == Response::Drop {
         assert!(out.is_empty(), "a dropped query must leave nothing to send");
         return;
     }
 
-    // Anything we send has to be readable, or the client cannot use it.
-    let answer = Message::parse(&out).expect("an answer we wrote must parse");
-    let request = parsed.expect("a query we answered must have parsed");
-
-    assert_eq!(
-        request.flags.kind(),
-        MessageKind::Query,
-        "answering a response starts a loop between two servers"
-    );
-    assert_eq!(
-        answer.flags.kind(),
-        MessageKind::Response,
-        "an answer must carry the QR bit"
-    );
-    assert_eq!(
-        answer.id, request.id,
-        "the client matches answers on the id"
-    );
-    assert_eq!(
-        answer.questions, request.questions,
-        "the client matches answers on the question"
-    );
-
-    if transport.is_datagram() {
-        let budget = usize::from(request.effective_payload_size(server_limit));
-        assert!(
-            out.len() <= budget,
-            "wrote {} bytes into a budget of {budget}",
-            out.len()
-        );
+    // The rules of every answer, which the stream mode checks too: the query was a query, and the
+    // answer reads, carries the QR bit, echoes the id and the question, fits the budget of a
+    // datagram, and is padded as its transport asks.
+    if let Err(failure) = pipeline::answer_for_fuzzing(query, &out, transport, server_limit) {
+        panic!("{failure}");
     }
-
-    check_padding(&answer, &request, transport, out.len());
 });
 
 /// The rules of an update in the module documentation.
@@ -424,53 +408,9 @@ fn expected(
     }
 }
 
-/// The padding rules of the module documentation.
+/// The padding rules of the module documentation, which the crate holds for both modes.
 fn check_padding(answer: &Message<'_>, request: &Message<'_>, transport: Transport, len: usize) {
-    let options: Vec<u16> = answer
-        .edns
-        .iter()
-        .flat_map(|edns| edns.options())
-        .map(|(code, _)| code)
-        .collect();
-    let paddings: Vec<usize> = options
-        .iter()
-        .enumerate()
-        .filter(|(_, code)| **code == PADDING)
-        .map(|(index, _)| index)
-        .collect();
-    assert!(paddings.len() <= 1, "two padding options");
-    if let Some(&index) = paddings.first() {
-        assert_eq!(index + 1, options.len(), "the padding option is not last");
-    }
-    let padded = !paddings.is_empty();
-    let ceiling = match (transport, &request.edns) {
-        (Transport::Udp | Transport::Tcp, _) | (_, None) => {
-            assert!(
-                !padded,
-                "padding over {transport:?} or without an OPT record"
-            );
-            return;
-        }
-        (Transport::Tls, Some(edns)) => usize::from(edns.effective_payload_size(u16::MAX)),
-        (Transport::Https | Transport::Quic, Some(_)) => MAX_MESSAGE_LEN,
-    };
-    let block = usize::from(Padding::RESPONSE_BLOCK);
-    if padded {
-        assert!(
-            len <= ceiling,
-            "padded to {len} past a ceiling of {ceiling}"
-        );
-        assert!(
-            len % block == 0 || len == ceiling,
-            "padded to {len}, neither a block nor the ceiling of {ceiling}"
-        );
-    } else {
-        // No room for the option, or an exit of step 5, which needs a padded
-        // length past offset 16383.
-        let target = (len + 4).div_ceil(block).saturating_mul(block).min(ceiling);
-        assert!(
-            len + 4 > ceiling || target > 16383,
-            "an answer of {len} over {transport:?} went out unpadded under a ceiling of {ceiling}"
-        );
+    if let Err(failure) = pipeline::padding_for_fuzzing(answer, request, transport, len) {
+        panic!("{failure}");
     }
 }
