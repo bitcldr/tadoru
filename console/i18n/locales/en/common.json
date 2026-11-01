@@ -1536,7 +1536,8 @@
       "next": "Next",
       "changed_one": "Changes on page",
       "changed": "Changes on pages",
-      "goTo": "Go to page {{page}}"
+      "goTo": "Go to page {{page}}",
+      "size": "Rows per page"
     },
     "off": "Off",
     "owner": "Name",

@@ -1,13 +1,22 @@
 import { RiArrowLeftSLine, RiArrowRightSLine } from "@remixicon/react"
-import { useMemo, useRef, useState } from "react"
+import { useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Button } from "@/components/ui/button"
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { RecordActions } from "@/features/zones/record-actions"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
-import { changedPages, pageMoves, pagePlace, pagerShows, placePhrase } from "@/features/zones/record-pages"
+import {
+  changedPages,
+  PAGE_SIZES,
+  pageMoves,
+  pageOfRecord,
+  pagePlace,
+  pagerShows,
+  placePhrase,
+} from "@/features/zones/record-pages"
 import { editedData, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
 import { type RecordMenuItem, splitRecord } from "@/features/zones/view"
 
@@ -26,35 +35,43 @@ export type RecordsEditing = {
   onUndo: (line: RecordLine) => void
 }
 
-// The records of a zone in a real table, one page of 50 at a time, with
-// "Previous", "Next" and the place in the list under it. The table pages over
-// the records that the page loaded, so the draft sees every loaded line
-// (record-pages.ts). Names, types, TTLs and data use the mono face. On a
-// phone, each record stacks in two lines in one cell. With `editing`, a last
-// column holds the change of a row, "Undo" and the menu, and a line under the
-// table offers each other page that holds a change.
+// The records of a zone in a real table, `size` records a page, with
+// "Previous", "Next", the place in the list and the choice of the size under
+// it. The table pages over the records that the page loaded, so the draft
+// sees every loaded line (record-pages.ts). Names, types, TTLs and data use
+// the mono face. On a phone, each record stacks in two lines in one cell.
+// With `editing`, a last column holds the change of a row, "Undo" and the
+// menu, and a line under the table offers each other page that holds a
+// change.
 //
 // The page starts at the first page on each new read: "Read again" and a
 // save give the records a new key, and a read that starts again from the
-// first page shows the loading state, so the table mounts again.
+// first page shows the loading state, so the table mounts again. The size
+// lives in the page of the zone, so it stays.
 export function RecordsTable({
   records,
   apex,
   more,
+  size,
+  onSize,
   editing,
 }: {
   records: readonly RecordLine[]
   apex: string
   // The server holds more records than the page loaded.
   more: boolean
+  // The records a page, one of PAGE_SIZES, and the change of it.
+  size: number
+  onSize: (size: number) => void
   editing?: RecordsEditing
 }) {
   const { t } = useTranslation()
   const phone = useIsMobile()
   const box = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLDivElement>(null)
+  const sizeId = useId()
   const [page, setPage] = useState(0)
-  const place = pagePlace(page, records.length)
+  const place = pagePlace(page, records.length, size)
   const moves = pageMoves(place)
   const lines = useMemo<Line[]>(
     () =>
@@ -63,7 +80,7 @@ export function RecordsTable({
         .map((line) => ({ ...splitRecord(line.record, apex), off: line.off, source: line })),
     [records, apex, place.start, place.end],
   )
-  const changed = editing ? changedPages(records, editing.edits, place.index) : []
+  const changed = editing ? changedPages(records, editing.edits, place.index, size) : []
   // The new page starts at the top of the table, where the page had
   // scrolled past it. The focus goes to the table after React draws the
   // page, because the button that moved can be disabled or gone.
@@ -83,7 +100,28 @@ export function RecordsTable({
           <p aria-live="polite" className="text-muted-foreground text-sm tabular-nums">
             {textOf(placePhrase(place, more), t)}
           </p>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor={sizeId} className="text-muted-foreground text-sm">
+              {t("zones.pages.size")}
+            </label>
+            <NativeSelect
+              id={sizeId}
+              size="sm"
+              className="mr-2"
+              value={String(size)}
+              onChange={(event) => {
+                const next = Number(event.target.value)
+                // The first record of the page stays on screen.
+                setPage(pageOfRecord(place.start, next))
+                onSize(next)
+              }}
+            >
+              {PAGE_SIZES.map((each) => (
+                <NativeSelectOption key={each} value={each}>
+                  {each}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
             <Button
               variant="outline"
               size="sm"

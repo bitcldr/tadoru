@@ -152,6 +152,7 @@ test("the page and the table use the keys of the table", () => {
     "zones.pages.next",
     "zones.pages.changed",
     "zones.pages.goTo",
+    "zones.pages.size",
     "zones.off",
     "zones.owner",
     "zones.type",

@@ -12,6 +12,7 @@ import { AnameTable } from "@/features/zones/aname-table"
 import { NewRecords, NewTtls } from "@/features/zones/new-records"
 import { RecordDialog, type RecordDialogMode } from "@/features/zones/record-dialog"
 import { RecordsReview } from "@/features/zones/records-review"
+import { RECORDS_SHOWN } from "@/features/zones/record-pages"
 import { RecordsTable, type RecordsEditing } from "@/features/zones/records-table"
 import { StubPanel } from "@/features/zones/stub-panel"
 import { ReplaceDialog } from "@/features/zones/replace-dialog"
@@ -96,6 +97,9 @@ function ZoneBody({ id }: { id: string }) {
   const [dialog, setDialog] = useState<RecordDialogMode | null>(null)
   // The version of the records that the table shows, for If-Match.
   const [recordsTag, setRecordsTag] = useState<string | undefined>(undefined)
+  // The records a page of the table. It stays through "Read again" and a
+  // save, which mount the table again.
+  const [size, setSize] = useState(RECORDS_SHOWN)
   const save = useRecordsSave({ id, name: withoutFinalDot(zone?.data.name ?? id), etag: recordsTag, reload })
   const { draft, setDraft } = save
   const editable = zone !== null && canChangeRecords(zone.data, role)
@@ -227,6 +231,8 @@ function ZoneBody({ id }: { id: string }) {
           id={id}
           apex={zone.data.name}
           editing={editing}
+          size={size}
+          onSize={setSize}
           onTag={setRecordsTag}
           onRead={save.readRecords}
         />
@@ -346,6 +352,8 @@ type RecordsProps = {
   id: string
   apex: string
   editing?: RecordsEditing
+  size: number
+  onSize: (size: number) => void
   // Gets the version of the records that the table shows, for If-Match.
   onTag: (etag: string | undefined) => void
   // Gets each read of the lines, and whether it holds every line of the zone,
@@ -353,7 +361,7 @@ type RecordsProps = {
   onRead: (read: RecordsRead) => void
 }
 
-function Records({ id, apex, editing, onTag, onRead }: RecordsProps) {
+function Records({ id, apex, editing, size, onSize, onTag, onRead }: RecordsProps) {
   const { t } = useTranslation()
   const { records, pageSize, next, etag, problem, notice, loading, loadNext, restart } = useZoneRecords(id)
   useEffect(() => onTag(etag), [etag, onTag])
@@ -364,7 +372,7 @@ function Records({ id, apex, editing, onTag, onRead }: RecordsProps) {
   return (
     <>
       {notice ? <p className="text-muted-foreground text-sm">{textOf(notice, t)}</p> : null}
-      <RecordsTable records={records} apex={apex} more={next !== null} editing={editing} />
+      <RecordsTable records={records} apex={apex} more={next !== null} size={size} onSize={onSize} editing={editing} />
       <StaleProblem problem={problem} />
       {next ? (
         <div>

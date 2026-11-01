@@ -5,28 +5,38 @@
 import type { RecordLine } from "../../lib/api/zones.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 
-// The records on one page of the table. A route page of 1000 records is 20
-// pages of the table.
-export const RECORDS_SHOWN = 20
+// The records on one page of the table, until the user picks another count
+// in PAGE_SIZES. The maintainer asked for 10 on 2026-11-01.
+export const RECORDS_SHOWN = 10
+
+// The counts of records a page that the user can pick.
+export const PAGE_SIZES = [10, 20, 50, 100] as const
 
 // The page that the table shows. `start` is the index of its first record,
 // and `end` is one past its last.
 export type PagePlace = { index: number; pages: number; start: number; end: number; total: number }
 
-// The place of the page `index` in `total` records. The table goes back to
-// the first page because it mounts again on each new read, so this clamp is
-// only a defence: a page past the end is the last page.
-export function pagePlace(index: number, total: number): PagePlace {
-  const pages = Math.max(1, Math.ceil(total / RECORDS_SHOWN))
+// The place of the page `index` in `total` records, `size` a page. The
+// table goes back to the first page because it mounts again on each new read,
+// so this clamp is only a defence: a page past the end is the last page.
+export function pagePlace(index: number, total: number, size: number): PagePlace {
+  const pages = Math.max(1, Math.ceil(total / size))
   const shown = Math.min(Math.max(index, 0), pages - 1)
-  const start = shown * RECORDS_SHOWN
-  return { index: shown, pages, start, end: Math.min(total, start + RECORDS_SHOWN), total }
+  const start = shown * size
+  return { index: shown, pages, start, end: Math.min(total, start + size), total }
 }
 
-// The pager shows when the records fill more than one page, or when the
-// server holds more.
+// The pager shows when the records fill more than one page of the smallest
+// size, or when the server holds more. So the choice of a size stays on
+// screen after the user picks a larger one.
 export function pagerShows(total: number, more: boolean): boolean {
-  return total > RECORDS_SHOWN || more
+  return total > PAGE_SIZES[0] || more
+}
+
+// The page that holds the first record of the page that showed, after the
+// user picks `size` records a page. So that record stays on screen.
+export function pageOfRecord(start: number, size: number): number {
+  return Math.floor(start / size)
 }
 
 // The page that "Previous" and "Next" go to, or null where the button cannot
@@ -38,7 +48,7 @@ export function pageMoves(place: PagePlace): { previous: number | null; next: nu
   }
 }
 
-// "21–40 of 230", or "1–20 of 1000 loaded" while the server holds more.
+// "11–20 of 230", or "1–10 of 1000 loaded" while the server holds more.
 export function placePhrase(place: PagePlace, more: boolean): Phrase {
   const values = { first: place.total === 0 ? 0 : place.start + 1, last: place.end, total: place.total }
   return { key: more ? "zones.pages.placeMore" : "zones.pages.place", values }
@@ -51,10 +61,11 @@ export function changedPages(
   lines: readonly RecordLine[],
   changed: Pick<ReadonlySet<string>, "has">,
   shown: number,
+  size: number,
 ): number[] {
   const pages = new Set<number>()
   lines.forEach((line, at) => {
-    const page = Math.floor(at / RECORDS_SHOWN)
+    const page = Math.floor(at / size)
     if (page !== shown && changed.has(line.record)) pages.add(page)
   })
   return [...pages].sort((a, b) => a - b)
