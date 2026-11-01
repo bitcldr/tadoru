@@ -1,13 +1,29 @@
 // 07-server-state.md, "Query keys": the reads of the Accounts page and of Your account.
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { afterEach, test } from "node:test"
 
-import { InfiniteQueryObserver } from "@tanstack/query-core"
+import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstack/query-core"
 
-import { accountHistoryQuery, accountsQuery, tokensQuery } from "../../../features/accounts/reads.ts"
+import {
+  accountHistoryQuery,
+  accountsQuery,
+  editChange,
+  makeChange,
+  passwordChange,
+  removeChange,
+  takeSecret,
+  tokenAdd,
+  tokenRevoke,
+  tokensQuery,
+} from "../../../features/accounts/reads.ts"
 import type { AccountChangeRow } from "../../../lib/api/accounts.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
+import * as session from "../../../lib/session/store.ts"
 import { json, problem, stubFetch } from "../../helpers.ts"
+
+afterEach(() => {
+  session.clear()
+})
 
 const change = (seq?: number) =>
   ({ ...(seq === undefined ? {} : { seq }), at: 0, actor: "a", action: "password", account: "b" }) as AccountChangeRow
@@ -65,5 +81,163 @@ test("the history of a server with no seq offers no older page", async () => {
   const stop = history.subscribe(() => undefined)
   await pause()
   assert.equal(history.getCurrentResult().hasNextPage, false)
+  stop()
+})
+
+const ADMIN = { identity: { id: "1", user: "ada", role: "admin" as const }, csrf: "token-1" }
+
+// The Accounts page: the three lists, watched and read once, on a server that answers each change
+// with `answers` and each read again with an empty list.
+async function accountsPage(...answers: (() => Response)[]) {
+  session.set(ADMIN)
+  const reads = [() => json([]), () => json([]), () => json([])]
+  const { lines, send } = server(...reads, ...answers)
+  const client = makeQueryClient()
+  const stops = [
+    new QueryObserver(client, accountsQuery(send)).subscribe(() => undefined),
+    new QueryObserver(client, tokensQuery(send)).subscribe(() => undefined),
+    new InfiniteQueryObserver(client, accountHistoryQuery(send)).subscribe(() => undefined),
+  ]
+  await pause()
+  const stop = () => stops.forEach((end) => end())
+  // The reads after the changes, in a fixed order.
+  const after = () =>
+    lines()
+      .slice(3 + answers.length)
+      .sort()
+  return { client, send, lines, after, stop }
+}
+
+const ALL_THREE = ["GET /api/accounts", "GET /api/accounts/history?limit=200", "GET /api/tokens"]
+const ROW = { id: "2", name: "bob", role: "viewer" }
+const refused = () => problem(422, { type: "/problems/invalid-account", title: "Bad" })
+const noContent = () => new Response(null, { status: 204 })
+const offline = (): Response => {
+  throw new TypeError("Failed to fetch")
+}
+
+// Each change of an account or a token marks the three lists stale: a removed account takes its
+// tokens, and the history holds each change. A change that the server refused changes nothing.
+const CHANGES: [string, (() => Response)[], (send: typeof fetch) => object, unknown, string[]][] = [
+  [
+    "a new account",
+    [() => json(ROW, 201), noContent],
+    makeChange,
+    { account: { name: "bob", role: "viewer" }, password: "a long password" },
+    ALL_THREE,
+  ],
+  [
+    "a new account that the server refused",
+    [refused],
+    makeChange,
+    { account: { name: "bob", role: "viewer" }, password: "a long password" },
+    [],
+  ],
+  [
+    "a new account whose password the server refused",
+    [() => json(ROW, 201), refused],
+    makeChange,
+    { account: { name: "bob", role: "viewer" }, password: "a long password" },
+    ALL_THREE,
+  ],
+  ["an edit", [() => json(ROW)], editChange, { id: "2", change: { role: "operator" } }, ALL_THREE],
+  ["an edit that the server refused", [refused], editChange, { id: "2", change: { role: "operator" } }, []],
+  ["a password", [noContent], passwordChange, { id: "2", password: "a long password" }, ALL_THREE],
+  ["a removal", [noContent], removeChange, "2", ALL_THREE],
+  [
+    "a removal of an account that is gone",
+    [() => problem(404, { type: "about:blank", title: "Gone" })],
+    removeChange,
+    "2",
+    ALL_THREE,
+  ],
+  [
+    "a removal that the server refused",
+    [() => problem(409, { type: "/problems/last-admin", title: "No" })],
+    removeChange,
+    "2",
+    [],
+  ],
+  ["a removal with no answer", [offline], removeChange, "2", ALL_THREE],
+  ["a new token", [() => json({ id: "t2", token: "secret" }, 201)], tokenAdd, { label: "label" }, ALL_THREE],
+  ["a revoke", [noContent], tokenRevoke, "t2", ALL_THREE],
+  [
+    "a revoke of a token that is gone",
+    [() => problem(404, { type: "about:blank", title: "Gone" })],
+    tokenRevoke,
+    "t2",
+    ALL_THREE,
+  ],
+  [
+    "a revoke that the server refused",
+    [() => problem(403, { type: "/problems/forbidden", title: "No" })],
+    tokenRevoke,
+    "t2",
+    [],
+  ],
+]
+
+for (const [name, answers, options, variables, reads] of CHANGES) {
+  test(`${name} reads ${reads.length === 0 ? "nothing" : "the accounts, the tokens and the history"} again`, async () => {
+    const { client, send, after, stop } = await accountsPage(...answers)
+    const change = new MutationObserver(client, options(send) as never)
+    await change.mutate(variables as never)
+    await pause()
+    assert.deepEqual(after(), reads)
+    stop()
+  })
+}
+
+test("the dialog takes the secret of a new token out of the mutation, which leaves the cache", async () => {
+  const { client, send, stop } = await accountsPage(() => json({ id: "t2", token: "secret" }, 201))
+  const change = new MutationObserver(client, tokenAdd(send))
+  const answer = await change.mutate({ label: "label" })
+  assert.ok(answer.ok)
+  assert.equal(
+    takeSecret(answer, () => change.reset()),
+    "secret",
+  )
+  // No timer: the cache holds no mutation right after.
+  assert.equal(client.getMutationCache().getAll().length, 0)
+  assert.equal(change.getCurrentResult().data, undefined)
+  stop()
+})
+
+// The variables of these changes hold a password. Saved or refused, the change leaves the cache as
+// it settles, with no timer.
+const NEW_ACCOUNT = { account: { name: "bob", role: "viewer" }, password: "a long password" }
+const PASSWORDS: [string, (() => Response)[], (send: typeof fetch) => object, unknown][] = [
+  ["a new account", [() => json(ROW, 201), noContent], makeChange, NEW_ACCOUNT],
+  ["a refused new account", [refused], makeChange, NEW_ACCOUNT],
+  ["a new account whose password the server refused", [() => json(ROW, 201), refused], makeChange, NEW_ACCOUNT],
+  ["a password", [noContent], passwordChange, { id: "2", password: "a long password" }],
+  ["a refused password", [refused], passwordChange, { id: "2", password: "a long password" }],
+]
+
+for (const [name, answers, options, variables] of PASSWORDS) {
+  test(`${name} leaves the cache with its password as it settles`, async () => {
+    const { client, send, stop } = await accountsPage(...answers)
+    const change = new MutationObserver(client, options(send) as never)
+    const watching = change.subscribe(() => undefined)
+    await change.mutate(variables as never)
+    watching()
+    assert.equal(client.getMutationCache().getAll().length, 0)
+    stop()
+  })
+}
+
+test("a change that answers after the end of the session reads nothing", async () => {
+  let release: () => void = () => undefined
+  const held = new Promise<Response>((resolve) => (release = () => resolve(noContent())))
+  const { client, send, after, stop } = await accountsPage(() => held as unknown as Response)
+  const change = new MutationObserver(client, tokenRevoke(send))
+  const revoking = change.mutate("t2")
+  await pause()
+  session.clear()
+  session.set(ADMIN)
+  release()
+  await revoking
+  await pause()
+  assert.deepEqual(after(), [])
   stop()
 })

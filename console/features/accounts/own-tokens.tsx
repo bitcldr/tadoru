@@ -21,7 +21,7 @@ export function OwnTokens({ id }: { id: string }) {
   // The account of each token is the user, so the rows need no names.
   const rows = useMemo(() => (list ? tokenRows(ownTokens(list, id), []) : null), [list, id])
   const [making, setMaking] = useState(false)
-  const revoke = useRevoke(readAgain)
+  const revoke = useRevoke()
 
   return (
     <div className="flex flex-col gap-3">
@@ -43,7 +43,7 @@ export function OwnTokens({ id }: { id: string }) {
           <TokenTable rows={shown} onRevoke={revoke.ask} waiting={reading || revoke.busy} withAccount={false} />
         )}
       </PanelState>
-      <NewTokenDialog open={making} onOpenChange={setMaking} onDone={readAgain} />
+      <NewTokenDialog open={making} onOpenChange={setMaking} />
       {revoke.dialog}
     </div>
   )

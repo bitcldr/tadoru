@@ -51,8 +51,8 @@ const TABLE: [Change, Action[]][] = [
   [{ kind: "blocklists" }, [invalidate(["blocking", "sources"]), invalidate(["health"])]],
   [{ kind: "cache-flush" }, [reset(["cache"], false)]],
   [{ kind: "log-clear" }, [reset(["queries"], false), invalidate(["stats"], false)]],
-  [{ kind: "account" }, [invalidate(["accounts", "list"]), restart(["accounts", "history"])]],
-  [{ kind: "token" }, [invalidate(["tokens"])]],
+  [{ kind: "account" }, [invalidate(["accounts", "list"]), invalidate(["tokens"]), restart(["accounts", "history"])]],
+  [{ kind: "token" }, [invalidate(["accounts", "list"]), invalidate(["tokens"]), restart(["accounts", "history"])]],
   [{ kind: "zone-list" }, [invalidate(["zones", "list"]), restart(["revisions", "list"])]],
   [
     { kind: "zone", id: "z1" },

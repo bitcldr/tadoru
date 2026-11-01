@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
@@ -14,9 +14,8 @@ import { Failure, Loading, PanelState, StaleProblem } from "@/components/feedbac
 import { Button } from "@/components/ui/button"
 import { useSession } from "@/contexts/session"
 import { pagesHistory } from "@/features/accounts/paging"
-import { accountHistoryQuery, accountsQuery, seqOf, tokensQuery } from "@/features/accounts/reads"
+import { accountHistoryQuery, accountsQuery, removeChange, seqOf, tokensQuery } from "@/features/accounts/reads"
 import { accountRows, historyRows, tokenRows } from "@/features/accounts/view"
-import { removeAccount } from "@/lib/api/accounts"
 import { keys, restartPages } from "@/lib/api/keys"
 import { failed, saved } from "@/lib/feedback/toast"
 import { pagesLoaded } from "@/lib/older-pages"
@@ -73,11 +72,11 @@ export function Accounts() {
   const [settingPassword, setSettingPassword] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
   const [asking, setAsking] = useState(false)
-  const [removeBusy, setRemoveBusy] = useState(false)
+  const { mutateAsync: sendRemove, isPending: removeBusy } = useMutation(removeChange())
   const byId = (id: string | null) => (id === null ? null : (accounts?.find((account) => account.id === id) ?? null))
   const toRemove = byId(removing)
   // An admin revokes the token of any account.
-  const revoke = useRevoke(readAgain)
+  const revoke = useRevoke()
   const busy = removeBusy || revoke.busy
 
   const actions = useMemo<RowActions>(
@@ -96,12 +95,9 @@ export function Accounts() {
   // The tokens and the sessions of the account end with it. The server
   // refuses to remove the last administrator who can log in.
   const remove = async (id: string, name: string) => {
-    setRemoveBusy(true)
-    const answer = await removeAccount(id)
-    setRemoveBusy(false)
+    const answer = await sendRemove(id)
     if (answer.ok) saved(t("accounts.removed", { name }))
     else failed(answer.problem, t)
-    readAgain()
   }
 
   let body: React.ReactNode
@@ -179,9 +175,9 @@ export function Accounts() {
           )}
         </PanelState>
       </section>
-      <NewAccountDialog open={making} onOpenChange={setMaking} onDone={readAgain} />
-      <EditAccountDialog account={byId(editing)} onClose={() => setEditing(null)} onDone={readAgain} />
-      <PasswordDialog account={byId(settingPassword)} onClose={() => setSettingPassword(null)} onDone={readAgain} />
+      <NewAccountDialog open={making} onOpenChange={setMaking} />
+      <EditAccountDialog account={byId(editing)} onClose={() => setEditing(null)} />
+      <PasswordDialog account={byId(settingPassword)} onClose={() => setSettingPassword(null)} />
       {toRemove ? (
         <Ask
           open={asking}
