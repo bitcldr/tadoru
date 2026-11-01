@@ -8148,3 +8148,50 @@ found nothing.
     once, until a statement.
   - The binary opens the witness with tasks 13, 15 and 17 of `01-serial-witness.md`.
   - Task 15 reads the statements into the doubt of point 4.
+||||||| parent of de4b71fa (wip-t1a)
+
+||||||| base
+
+## ADR-310: In the rules of a zone, an empty list closes the zone and `null` gives it back the rules of `[zones]` (amends ADR-092 point 5 for `[[transfer.allow]]` of `zone.toml`)
+
+Decided 2026-11-01 by the maintainer, with the plan of the `PATCH` of the transfer rules in
+`12-zone-replication/02-axfr.md`.
+
+- **Context:**
+  - ADR-092 point 5 says that an empty array and `null` both take every block of an array of tables
+    out of the file. For `[[forward]]` and the other arrays of that time, the two are the same: a
+    file with no block holds no entry.
+  - The rules of `[[transfer.allow]]` in `zone.toml` say one of three things. Rules of its own. A
+    `[transfer]` table with no rule, which closes the zone to every client (ADR-190, review
+    AC-003). No `[transfer]` table at all, which gives the zone the rules of
+    `[[zones.transfer.allow]]` of `server.toml`.
+  - A form in the web console sends one `PATCH`, and it has two values to say the last two with: an
+    empty list and `null`. Under ADR-092 point 5 both give the same text, and what that text means
+    depends on whether the file held a `[transfer]` header before. The same body then closes one
+    zone and opens another to the rules of `[zones]`.
+- **Decision:**
+  1. For `transfer.allow` of `zone.toml`, an empty list takes every block out and keeps a
+     `[transfer]` table. Where the file holds no header of it, the write puts `[transfer]` where the
+     first block stood, or at the end of the file. The zone is closed.
+  2. For `transfer.allow` of `zone.toml`, `null` takes every block out and takes the `[transfer]`
+     table out with its header, and an `allow = []` with it. The zone takes the rules of `[zones]`.
+  3. The comment lines above the first block, and above a `[transfer]` header that point 2 takes
+     out, stay, as ADR-092 point 4 keeps them.
+  4. A stub zone takes no rules. On a stub, an empty list writes `[transfer]` as point 1 says, and
+     the check of the revision refuses it, with the message of a key of a primary zone. `null`
+     finds no table to take out, so it changes nothing.
+  5. ADR-092 point 5 stays as it is for every other array, `zones.transfer.allow` of `server.toml`
+     included. There a table with no rule and no table both mean no rule, which is the default.
+  6. The rule of an array says which of the two it follows (`config::rules::Emptied`), so the next
+     array whose table means something takes the rule of this decision by a word in its rule.
+- **Rejected:**
+  - *Both take the blocks out, as ADR-092 point 5.* The result of an empty list then depends on the
+    file, and a reader of the body cannot tell what it does.
+  - *An empty list refused, and `null` the only way to take the rules out.* A form then cannot close
+    a zone, and the operator edits the file for it.
+- **Consequences:**
+  - `PATCH /api/zones/{id}` says the three states with the two values and a list of rules.
+  - `manual/configuration.md` states both rules, with the task of `02-axfr.md` that opens the
+    route.
+  - The fuzz target `setting_write` holds them: an empty list leaves a `[transfer]` table, and an
+    `Unset` leaves none.
