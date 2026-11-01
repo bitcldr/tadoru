@@ -68,6 +68,25 @@ Crate: `server`.
   phase 08 with a TLS stream substituted - keep the logic generic over
   `AsyncRead + AsyncWrite`.
 
+### A zone transfer keeps a connection open, and a half-close drains
+
+Phase 12 sends a zone transfer over this loop (`12-zone-replication/02-axfr.md`, ADR-193). A
+transfer is many messages, which can take minutes, so the reader changed in three ways:
+
+- The read of the two-octet length is one future across every wake of the loop. A length whose
+  first octet arrived before a wake is read whole, so the framing never slips.
+- The idle timer is a sleep of its own beside that read. It is off while a transfer of the
+  connection streams, and starts again when the last one ends. An ordinary query in flight does not
+  stop it, as before.
+- A clean end of file between two messages is a half-close: the peer still reads. The loop reads no
+  query again, lets every admitted answer go out within its own deadline, and then closes. Before,
+  an end of file cancelled the queries in flight. A reset, a read error, an end of file inside a
+  message, and a write that fails still cancel every query of the connection. A write that fails
+  wakes the reader now, so the connection ends at once. The wait of a half-close has a hard
+  bound: 10 minutes after the end of file, or the latest deadline of a transfer, plus the write
+  timeout. At the bound the loop cancels what is left, and the writer and the close end by the
+  same bound.
+
 ### A failed accept does not end the listener
 
 The accept loop returned every error, and a listener that returns ends the process.

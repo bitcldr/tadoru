@@ -659,14 +659,27 @@ starts during the transfer ends it at the next message, as above.
 - One read of the two-octet length runs as one pinned future, across every tick of the idle timer.
   A prefix that arrives in two parts across a tick is never lost, and the framing never slips.
 - The idle timer is a separate sleep. The connection keeps a count of its transfers in flight, and a
-  change of the count fires a `Notify`. The loop waits on the read, the sleep and that notice
-  together. While the count is above zero, the sleep is off. When the count falls to zero, the
-  sleep starts again from that moment.
+  change of the count wakes the loop. The count is a `tokio::sync::watch` value: a count with a
+  notice. The loop waits on the read,
+  the sleep and that notice together. While the count is above zero, the sleep is off. When the
+  count falls to zero, the sleep starts again from that moment. The timer still starts anew at
+  each read, as before, and an ordinary query in flight does not stop it.
 - A clean end of file from the peer, a TCP half-close, drains every admitted answer: each transfer
   to its end within its deadline, and each ordinary query within its own. No new query is read. The
-  connection then closes as today.
+  gate stays open, because a query read just before the end of file may not have reached its
+  admission yet. The connection then closes as today. The wait has a hard bound too, so a task
+  that never ends cannot hold the connection: `HALF_CLOSED`, 10 minutes, after the end of file, or
+  the latest deadline of a transfer of the connection where that is later, plus `WRITE_TIMEOUT`.
+  At the bound the loop cancels what is left. The same absolute bound holds the writer, which
+  then sends what is queued, and the close, so no queued message gets a write timeout of its own
+  past it. A drain of the gate during a half-close keeps that bound where it comes first, so a
+  query admitted with a later deadline does not extend it.
 - A reset of the connection, or a write that fails, cancels every query and every transfer of the
-  connection at once.
+  connection at once. A write that fails now wakes the reader, so a peer that went away is seen at
+  the first write rather than at the next read.
+- An end of file after the first octet of a length, or inside a body, is a broken message, and
+  cancels as before. So does the end of a TLS stream without its `close_notify`, which rustls
+  reports as an error. Only an end of file between two messages is a half-close.
 
 The rule of the end of file changes ordinary queries too: today an end of file cancels them. A
 client that sends a query and then closes its half still waits for the answer. So the drain is the
@@ -688,6 +701,7 @@ meets one until `06-xfr-over-tls-quic.md` opens it.
 | `RETAINED_BUDGET`          | 256 MiB                      | `pipeline`  | The memory of those versions, by `Zone::footprint`          |
 | `TRANSFER_TIME`            | 10 min                       | `pipeline`  | A zone of 100,000 records is about 10 MB, about 80 s at 1 Mbit/s |
 | `WRITE_TIMEOUT`            | 10 s                         | `server`    | Already the bound of one message to the peer               |
+| `HALF_CLOSED`              | 10 min                       | `server`    | The hard bound of the drain at a half-close, beside the deadline of each transfer |
 | `TRANSFER_MESSAGE`         | 16,000                       | `dns-proto` | Every name of a message within the aim stays inside the reach of a pointer |
 | `QUEUED_PER_TRANSFER`      | 8                            | `server`    | About 128 KB of one transfer waits in the channel at most  |
 | `TRANSFER_KEYS`            | 4,096                        | `pipeline`  | The counts of addresses and prefixes, a bound on a flood (ADR-306) |
@@ -1283,14 +1297,16 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         At most 8 queued. A cancelled item is skipped, and an item whose write began goes out
         whole. A record too large ends with one SERVFAIL, and the connection goes on. No free slot
         for the terminator closes the connection.
-- [ ] `server`: the reader of a connection that carries a transfer. Split from the life of a
+- [x] `server`: the reader of a connection that carries a transfer. Split from the life of a
       transfer on 2026-10-31, by its size.
       - The pinned read of the length, the idle timer that the count of transfers holds, the drain
         at a half-close, and the cancel at a reset or a failed write.
       - Tests: a transfer of 30 seconds outlives the idle timeout. A prefix sent in two parts across
         a wake during a transfer is read whole.
       - Tests: after `SHUT_WR`, an AXFR and an ordinary query both get their answers. A reset
-        cancels both, and so does a failed write.
+        cancels an ordinary query in flight, and a failed write cancels a transfer and a query.
+        A half-close in front of a task that never ends closes by its hard bound, and so does one
+        whose writer holds answers for a slow client.
 - [ ] `server`: the end of a transfer.
       - The check of the gate before each message, a watcher that checks the trust in the relay
         each second while a transfer streams, whatever the reader waits on, the wake of a blocked
