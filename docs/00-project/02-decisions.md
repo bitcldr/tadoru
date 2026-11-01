@@ -7769,3 +7769,69 @@ pass of Codex (TS-001 to TS-010).
   - A chain of TLS 1.3 resumptions of DoQ and DoH3 still has no bound as a whole. A task of
     `03-doq.md` takes it.
 
+
+## ADR-306: The counts of a zone transfer sit in a table of 4,096 tagged keys that fails closed, the budget of retained memory reserves each version that a transfer holds, and the octets of an hour stop a stream that would pass them (amends ADR-190 point 8)
+
+Decided 2026-10-31 by Zeus, on the maintainer's instruction of 2026-10-30 to take the recommended
+option, and listed for the maintainer's review. Findings AP-002, AP-003 and AP-004 of the Codex
+plan pass on the pipeline tasks of `12-zone-replication/02-axfr.md`, and the review findings
+R-AP-001, R-AP-002, R-APA-002 and R-APA-003 of the code.
+
+- **Context:**
+  - ADR-190 point 8 gives a transfer limits of its own: starts a minute for an address and for a
+    prefix, places at once, octets an hour, and 2 versions and 256 MiB of retained memory. A
+    refusal counts as a start.
+  - Each count needs a key per address and per prefix. Every transfer query on plain TCP counts,
+    a stranger's too, so the keys need a bound. A table with a bound has to say what happens when
+    it is full, and an address equal to the first address of its prefix must not share a key with
+    that prefix (AP-002).
+  - ADR-190 bounds the memory of the versions held "after the live set moved on". A check at
+    admission that charges only those versions lets a live version that a transfer holds turn
+    retained at the next reload, with no check at all, so the sum passes the bound (AP-003).
+  - A check of the octets at admission alone lets a client one octet under its limit start a whole
+    transfer past it (AP-004).
+- **Decision:**
+  1. The counts sit in one table in `DnsService`, keyed by `Address(IpAddr)` and by
+     `Prefix(IpAddr)`, at most 4,096 keys. A full table first drops each count that holds no
+     place, whose minute is over, and whose hour holds no octets. A prefix holds no octets, so it
+     stays while a count of an address under it stays: a client that the table counts never loses
+     half of its count (R-APA-002).
+  2. A start that a full table cannot record is not recorded. It records the address and the
+     prefix together or not at all, so a start refused for want of room never counts against the
+     client once there is room (R-AP-001). A query that reaches the limits for a client with no
+     count gets SERVFAIL, as at any limit, with the outcome `busy` and the limit `keys`. A FORMERR
+     or a refusal decided before the limits still wins, so a stranger never sees it.
+  3. The budget of 256 MiB reserves the `Zone::footprint` of each version that a transfer holds,
+     live or not, from its first holder to its last. The sum changes only at an admission, which
+     checks it, and at a drop, so it holds at every moment, across any reload. The count of
+     versions keeps the bound of ADR-190, at most 2 of one zone held after the live set moved on.
+     Each held version is retained once the set moves past it, so the count takes each version of
+     the zone that a transfer holds once, this one included, at most 2. A live version that a
+     transfer holds has its turn reserved that way, and one that no transfer holds takes no room
+     (R-AP-002).
+  4. The octets of an hour are a bound. A transfer starts only where what is left of the hour
+     holds one message of 65,535 octets, the largest that the length of a TCP message carries. So
+     a transfer that runs alone for its address gives its first message, and a client with less
+     left gets the SERVFAIL of the limit `octets` at once (R-APA-003). Each message is charged
+     before the stream gives it, under the lock of the table, so two transfers of one address
+     share the count. A message that does not fit ends the stream, which the transport then ends
+     with SERVFAIL, the reason of the cut `octets`. The terminator is not charged, so every stream
+     can end.
+- **Why not a table with no bound:** a stranger on many addresses then grows it without end.
+- **Why not drop a busy count to make room:** a count that holds a place, or octets in its hour,
+  is what keeps those limits exact. Dropping it lets a client pass them.
+- **Why not a shared count for the keys that do not fit, as the rate table has:** under a flood it
+  denies a real secondary just as well, with more code.
+- **Why not charge only the versions that are retained, and check them at a reload:** a reload of
+  zones cannot be refused, so the check could only cut running transfers, a new way to end one.
+- **Why not reserve the octets of a whole stream at admission:** its length is known only once
+  `Pack` has written every message.
+- **Consequences:**
+  - A flood of 4,096 addresses that finish a TCP handshake within one minute can fill the table,
+    and an allowed client with no count then gets SERVFAIL until the minute ends.
+  - Two large live zones held at once can fill the budget, although the live set holds both. A zone
+    whose footprint alone passes 256 MiB never transfers. The largest zone of `MAX_RECORDS`
+    measured 96 MB (`docs/99-reference/benchmarks.md`).
+  - A transfer can end part way with the reason `octets`. The secondary keeps its copy and asks
+    again after its retry time. A client with less than 65,535 octets left of its hour starts no
+    transfer until the hour ends.
