@@ -8073,3 +8073,78 @@ mark and the start that reads it (`config`).
   - An archive from before migration 4 holds no mark. Its rows come in with none.
   - From task 11g2, the stop of a spent history lasts across a restart, until a reset with the
     server stopped. Until then the store holds the mark and nothing writes it.
+
+## ADR-309: A cut and a remake record whether they read the journal that they replaced, and the start reads a freeze state as uncertain from that record, from a journal that does not read, and from a journal that is gone (adds to ADR-079, amends ADR-194 Decision 9)
+
+Decided 2026-10-31, with task 12 of `12-zone-replication/01-serial-witness.md`: the maintainer takes
+the recommended option of each decision of the plan (D1, D2, D3 and D8), and the plan pass of Codex
+found nothing.
+
+- **Context:**
+  - ADR-194 Decision 9 stops a zone with `freeze-uncertain` where its freeze state is not certain: a
+    journal that does not read whole, a journal that is gone, and a remake that did not read the
+    journal that it replaced, or found it ended in a freeze. "The remake records which of these
+    held in its row of the ledger, so the start can tell."
+  - A cut takes a damaged journal, one that ends short, or a whole one that a change of records
+    stops (ADR-079, ADR-170). In the first two, the frames that it drops can hold a freeze. After
+    the cut the journal reads whole, so a start that reads only the journal finds the zone certain.
+    The test line "a cut does not lift it" asks for more.
+  - A remake or a cut can read the journal that it replaced whole, and that journal can itself be
+    the cut or the remake of one that did not read.
+  - The command applier makes a missing journal again in a process that holds the zone and knows
+    that it is not frozen (ADR-079, task 11f of `01-serial-witness.md`).
+  - The binary does not open the serial witness yet, and the way out of `freeze-uncertain`,
+    `tadoru zone journal settle-freeze`, is task 15.
+- **Decision:**
+  1. **The field.** Migration 19 of `control.sqlite` adds `journals.freeze_read`: `read`, `unread`
+     or `held`, written in the transaction of step 2 of ADR-079 with the journal and its link. It is
+     NULL for a first journal and for a row from before the migration. Every writer of a cut or a
+     remake states it: the type `state::FreezeRead` is an argument of the record of a replacement.
+  2. **`read`.** The writer read the journal that it replaced whole to its known end: a header of
+     this zone, no damage, its marks in order, and no pair of the ledger past its end. That journal
+     was itself certain by point 4. The new journal starts in the same freeze state: a remake keeps
+     only a thawed one, or the freeze that a thaw of the running generation follows, and a cut keeps
+     it where the frames that it drops hold no freeze and no thaw. Anything else is `unread`.
+  3. **`held`.** The command applier makes a missing journal again, in a process whose start found
+     no doubt for the zone, and which holds it not frozen. Where its start found one, it records
+     `unread`.
+  4. **The doubt.** At each start, for each zone of the operator of the running revision, the zone
+     is in doubt where:
+     - the reading of its journal stops it for its journal, except a thaw of the running generation
+       that the start could not append, whose state that generation holds;
+     - its journal is missing while the zone has a chain whose journal took a place, or the running
+       revision marks or lists it, or the ledger records a journal of the zone in place (ADR-079,
+       ADR-080), even where ADR-079 does not read it as lost;
+     - the journal that it reads is a remake or a cut whose field is `unread`, or NULL as a row of an
+       older build, or a cut with `read` whose own way back holds such a journal, back to the
+       journal that began its numbering. A journal with no row of the ledger, a row on that way
+       back that names another zone, a row behind the current journal that names none, or a read
+       of the ledger that fails, is a doubt too.
+     A generation finds the same doubt for each zone that it holds under an id that the process did
+     not read, whether the zone serves, is turned off or is stopped, and the process keeps that
+     reading with the witness held or not.
+  5. **The stop.** The start finds the doubts whether or not it holds the serial witness, for point
+     3. It stops a zone in doubt, with `freeze-uncertain`, only where it holds the witness, as every
+     stop of the witness. The stop lasts until the process ends, by the zone id, through a delete and
+     a make again of the zone. No serve gate judges such a zone, so no seed, no wait and no
+     `SerialMove` comes to it.
+- **Why it is safe:** a zone serves under the witness only where each frame that its chain of
+  journals ever held is read, or was read by a writer that recorded so, back to a first journal, or
+  where this process wrote the journal itself. A frame that can be gone makes a stop, never a
+  certain state. A row of an older build said nothing, so it is read as the case that says least.
+- **Rejected:**
+  - A field of the remake alone. A cut then drops a freeze with no word.
+  - Reading a row of an older build as `read`. The gap that ADR-194 closes stays open for the zones
+    that went through a cut or a remake before this build.
+  - The stop with no witness held. The binary of today would stop such zones with no way out but a
+    restore.
+  - The places of the freezes in the ledger as the record. A restore replaces the ledger, and the
+    typed witness of `06-freeze-thaw.md` stays parked.
+- **Consequences:**
+  - Under the witness, a zone that a cut or a remake of a damaged journal made, or whose journal is
+    gone, stops until `tadoru zone journal settle-freeze` states its freeze state. Phase 09 served
+    such a zone thawed, or at its files.
+  - After an upgrade, a zone whose current journal a cut or a remake of an older build made stops
+    once, until a statement.
+  - The binary opens the witness with tasks 13, 15 and 17 of `01-serial-witness.md`.
+  - Task 15 reads the statements into the doubt of point 4.

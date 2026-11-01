@@ -1649,8 +1649,9 @@ sees. Its line says so with "(ADR-194)".
         side.
 - [ ] 7. `config` and `tadoru`: the first start, a reconcile, a lost witness, and the settle at a
       start (ADR-194). The code of `state` and `config` is done. The call of the binary at the
-      start, with its text in `manual/`, waits for tasks 13 and 17, as the maintainer chose on
-      2026-10-29.
+      start, with its text in `manual/`, waits for tasks 13, 15 and 17. The maintainer chose 13
+      and 17 on 2026-10-29, and 15 with D5 of task 12: once the binary opens the witness,
+      `freeze-uncertain` stops zones, and only `settle-freeze` lifts it.
       - The durable order of the first start, with a new lineage, and the reconcile of a file with
         no mark.
       - An open of the store that reports `WitnessOpened::New` while the mark `witness_since`
@@ -2219,7 +2220,9 @@ sees. Its line says so with "(ADR-194)".
         that commits and then fails reads the mark back. A marked row with room stops its zone
         with a warning. A preview of a restore names a marked row. The control: a thaw to the last
         serial serves after a restart (10f).
-- [ ] 12. `config` and `tadoru`: the start and the freeze (ADR-194).
+- [ ] 12. `config` and `tadoru`: the start and the freeze (ADR-194, ADR-309). The plan pass of
+      Codex found nothing, and the maintainer took each decision of the plan (D1 to D13, with D4 as
+      B: the statement of a freeze state stays in task 15). It split the task into 12a to 12g.
       - The order of the start: the settle of the audit rows, the replay, the adoption of the edits
         that wait, the serve gate, then the moves.
       - `freeze-uncertain` from its three cases, and the field of the remake in the ledger.
@@ -2235,7 +2238,48 @@ sees. Its line says so with "(ADR-194)".
       logs. They log the line of "What an operator sees", "a zone serves nothing: its serial
       reaches half the serial space past its first serial", with its fields: the zone, the apex,
       the first serial, the serial and the way out. Test: each of the two gives the line with its
-      fields. The review of task 11 found it.
+      fields. The review of task 11 found it. The line of the start gate and of a rollback at the
+      bound take the same fields (D10).
+- [ ] 12b. `config` and `tadoru`: the moves at the end of the start and at each tick of the
+      checkpoints. They do nothing until the call of the binary opens the witness (D6).
+      - The binary runs `run_serial_moves` right after the publish of the start, at the step
+        `moved`, and at each tick, after the checkpoint and the prune of a journal. A tick does not
+        give way to a waiting update (D11). A zone whose adoption the start refused is moved by a
+        `SerialMove` (D7).
+      - Tests: a start with nothing changed writes no row, no journal frame and no revision, and
+        each SOA keeps its serial. Its control: a record changed by hand with the server stopped and
+        the serial kept, which the next start moves exactly once, in its text. A dynamic zone 2^31
+        from its row moves at its start by a plan of two steps. A frozen zone behind its row stays
+        stopped until `thaw --serial-bump`. A tick moves a wait that a generation let go. The order
+        of the steps of a start.
+- [ ] 12c. `state`: migration 19 of `control.sqlite`, the field `freeze_read` of the row of a journal
+      that a cut or a remake makes (ADR-309). Each writer records `unread` until task 12f.
+      - Tests: a ledger of migration 18 keeps its journals with no reading, each reading is kept as
+        it is written, and the ledger refuses a reading that it does not know.
+- [ ] 12d. `config`: `freeze-uncertain` for a journal that does not read and a journal that is gone.
+      The start always finds the doubt of each zone, and stops a zone with the witness held alone
+      (D3). The stop lasts until the process ends, by the zone id, through a delete and a make
+      again (D13). A thaw that the start could not append is no doubt (D12).
+      - Tests: a journal that is gone stops its zone, a journal that does not read adds the stop to
+        the stop of its journal, a generation keeps the stop, and a zone in doubt is neither judged
+        nor seeded. Each has its control, and a start with no witness held serves as phase 09 does.
+- [ ] 12e. `config`: `freeze-uncertain` for a cut or a remake that did not read the journal that it
+      replaced, and for one of an older build (D2).
+      - Tests: a remade journal whose old journal did not read stops its zone, no `SerialMove`
+        lifts it, and a cut does not lift it. A cut or a remake of an older build stops its zone. The
+        walk of the ledger, with a property. The test of task 8e that a cut and a remake each lead
+        to one move asserts the stop now, and task 16 brings its move back.
+- [ ] 12f. `config`: each writer of a replacement records what it read: the cut, the remake, and the
+      two remakes of the command applier (D1).
+      - Tests: a remake of a damaged journal records `unread`, and a remake of a whole journal with
+        no anchor records `read`. A replacement of a journal in doubt records `unread`. An update
+        that makes a missing journal again records `held`, and one in a process whose start found
+        the journal gone records `unread`.
+- [ ] 12g. `config`: a generation finds the doubt of a zone under an id that the start did not read
+      (D9).
+      - Tests: a zone made again over a kept journal that a remake left unread stops, and so does
+        one over a kept journal that is gone. An id that the start read keeps the answer of the
+        start.
 - [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
       (ADR-194).
       - The manual text that task 10 owes lands with the call of the binary, as D6 of task 10
@@ -2271,6 +2315,8 @@ sees. Its line says so with "(ADR-194)".
         or 2^31 ahead of H, no serial is one step ahead of both after it either, and `Exhausted`
         with W 2^31 - 1 ahead of H is the same case. This task chooses the way out of that case
         and names it in the refusal, and its test runs that way out and then thaws: the thaw lands.
+      - `accept` and `raise` read whether a zone is `freeze-uncertain` from the doubt of task 12,
+        called with the server stopped (`witness/freeze.rs`), and add that caller.
       - Tests: on a frozen zone and on a `freeze-uncertain` zone with head H, a `raise` to H plus
         2^31 and to H plus 2^31 plus 1 are refused and name the thaw, and a `raise` to H plus 2^31 -
         2 is taken. An `accept` there writes H, and one over a W 2^31 - 1 or more past H is refused.
@@ -2302,7 +2348,18 @@ sees. Its line says so with "(ADR-194)".
       - The freeze frame of `--frozen-at` with the id of the command, the row of the ledger, the
         refusals of its table with the check of W against H, and the read of the row at a start.
       - `manual/cli.md`, the way out in `manual/troubleshooting.md`, and the freeze in
-        `manual/zones.md`.
+        `manual/zones.md`. Both pages say that a cut or a remake under the witness leaves its zone
+        `freeze-uncertain` until a statement, and that a lost journal stops its zone so.
+      - The reasons of `freeze-uncertain` that task 12 writes name `tadoru zone journal
+        settle-freeze <id>` before the command exists. This task makes them name the command with
+        its flags, as it is built, before the call of the binary lands (task 7).
+      - This task decides the case of a journal that is gone of a zone that was frozen. A remake is
+        refused for a zone that the start serves at its files, and `--frozen-at` is refused on a
+        journal that does not read whole, so today only `--not-frozen` or a restore reaches it.
+      - It reads the statements into the doubt of task 12 (`witness/freeze.rs`), and decides
+        whether a cut that keeps the place of a `--not-frozen` statement carries it where the cut
+        drops frames appended after the statement. The rule of task 12f wants the journal that a
+        replacement replaced to be certain, and a statement makes it so.
       - Tests: a remade journal whose old journal did not read stops its zone with
         `freeze-uncertain`. `--not-frozen` with the server stopped records its row, and the next
         start serves the zone, past its row where it is behind. `--frozen-at` at the head serial
@@ -2316,6 +2373,8 @@ sees. Its line says so with "(ADR-194)".
         A pending change of records refuses the command. A cut that keeps the place carries the
         statement, and a cut below it drops it. A prune keeps it, and a remake after it stops the
         zone again. The success text names a stop that remains, such as `witness-fenced`.
+      - Test: a cut and a remake before the start, each followed by `--not-frozen`, lead to one move.
+        Task 12e turned the test of task 8e that held this without a statement.
 - [ ] 17. Backup and restore (ADR-194).
       - The call of the binary that task 7 left lands with this task and with task 13. Before it,
         a restore onto a new machine carries the mark of the witness in `control.sqlite` and no
