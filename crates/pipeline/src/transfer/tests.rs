@@ -653,3 +653,189 @@ async fn a_transfer_writes_one_row_and_counts_its_refusals() {
         vec![(252, 0, 0), (252, 1, 0), (252, 5, 0), (252, 9, 0)]
     );
 }
+
+/// The SOA record of a client of `example.test.` at `serial`.
+fn soa_at(owner: &str, class: Class, serial: u32) -> Record<'static> {
+    Record::new(
+        Name::from_text(owner).expect("a name"),
+        class,
+        Ttl::new(300).expect("a lifetime"),
+        RData::Soa(dns_proto::Soa {
+            mname: Name::from_text("ns.example.test.").expect("a name"),
+            rname: Name::from_text("admin.example.test.").expect("a name"),
+            serial,
+            refresh: 3600,
+            retry: 600,
+            expire: 604_800,
+            minimum: 300,
+        }),
+    )
+}
+
+/// An IXFR query for `example.test.` from a client at `serial`.
+fn ixfr(serial: u32) -> Message<'static> {
+    let mut message = query("example.test.", RecordType::IXFR, true);
+    message
+        .authorities
+        .push(soa_at("example.test.", Class::IN, serial));
+    message
+}
+
+/// The serial of `example.test.` in [`EXAMPLE`].
+const SERIAL: u32 = 7;
+
+/// An IXFR at the serial of the zone, or ahead of it inside half the serial space, gets one
+/// message with the SOA of the zone: NOERROR, AA set, RA clear, the question of type IXFR and an
+/// OPT record. The reader reads it as current. One behind gets the whole zone.
+#[tokio::test]
+async fn an_ixfr_at_or_ahead_of_the_serial_gets_one_soa() {
+    let service = example();
+    let allowed = || context("192.0.2.1", Transport::Tcp);
+    for client in [SERIAL, SERIAL + 1, SERIAL.wrapping_add((1 << 31) - 1)] {
+        let asked = ask(&service, &ixfr(client), allowed()).await;
+        let (message, codes) = single(&asked);
+        assert_eq!(
+            (message.rcode(), codes),
+            (Rcode::NOERROR, vec![]),
+            "{client}"
+        );
+        assert!(message.flags.authoritative() && !message.flags.recursion_available());
+        assert_eq!(message.questions[0].qtype, RecordType::IXFR);
+        assert!(message.edns.is_some());
+        let zone = service.settings().zones;
+        let zone = zone
+            .at_apex(&Name::from_text("example.test.").expect("a name"))
+            .expect("the zone");
+        assert_eq!(
+            message.answers.iter().collect::<Vec<_>>(),
+            zone.transfer_order().take(1).collect::<Vec<_>>()
+        );
+        let mode = Mode::Ixfr {
+            serial: client,
+            datagram: false,
+        };
+        let reader = Reader::new(
+            0x4242,
+            zone.apex().clone(),
+            mode,
+            Limits {
+                records: 10,
+                messages: 10,
+                octets: 1 << 20,
+            },
+        );
+        assert!(
+            matches!(
+                reader.read(&asked.1),
+                Ok(Step::Done(Transferred::Current { .. }))
+            ),
+            "{client}"
+        );
+    }
+    let behind = transfer(ask(&service, &ixfr(SERIAL - 1), allowed()).await);
+    assert_eq!(behind.kind(), crate::TransferKind::IxfrWhole);
+}
+
+/// An IXFR behind the serial gets the whole zone in the form of AXFR, with its question of type
+/// IXFR, and so does one at a distance of exactly 2^31, where neither serial is ahead.
+#[tokio::test]
+async fn an_ixfr_behind_or_half_the_space_away_gets_the_whole_zone() {
+    let service = example();
+    for client in [SERIAL - 1, SERIAL.wrapping_add(1 << 31)] {
+        let whole = transfer(
+            ask(
+                &service,
+                &ixfr(client),
+                context("192.0.2.1", Transport::Tcp),
+            )
+            .await,
+        );
+        assert_eq!(whole.kind(), crate::TransferKind::IxfrWhole, "{client}");
+        let first = whole
+            .messages()
+            .next()
+            .expect("a message")
+            .expect("no record too large");
+        let first = Message::parse(&first).expect("a message");
+        assert_eq!(first.questions[0].qtype, RecordType::IXFR);
+        let mode = Mode::Ixfr {
+            serial: client,
+            datagram: false,
+        };
+        let Transferred::Whole { soa, records } = read_back(&whole, mode) else {
+            panic!("not the whole zone for {client}");
+        };
+        let mut got = records;
+        got.push(soa);
+        let order: Vec<&Record<'static>> = whole.zone().transfer_order().collect();
+        assert_eq!(
+            sorted(&got),
+            sorted(order[..order.len() - 1].iter().copied())
+        );
+    }
+}
+
+/// The authority section of an IXFR holds exactly one SOA of class IN at the name of the question.
+/// None, two, an NS, an SOA at another name or of class CH, and a record in the answer section are
+/// FORMERR. The name in another case is the same name.
+#[tokio::test]
+async fn the_authority_of_an_ixfr_is_one_soa_at_its_name() {
+    let service = example();
+    let ns = Record::new(
+        Name::from_text("example.test.").expect("a name"),
+        Class::IN,
+        Ttl::new(300).expect("a lifetime"),
+        RData::Ns(Name::from_text("ns.example.test.").expect("a name")),
+    );
+    let with = |authorities: Vec<Record<'static>>, answers: Vec<Record<'static>>| {
+        let mut message = query("example.test.", RecordType::IXFR, true);
+        message.authorities = authorities;
+        message.answers = answers;
+        message
+    };
+    let soa = |owner: &str, class: Class| soa_at(owner, class, SERIAL);
+    let faults = [
+        with(vec![], vec![]),
+        with(
+            vec![
+                soa("example.test.", Class::IN),
+                soa("example.test.", Class::IN),
+            ],
+            vec![],
+        ),
+        with(vec![ns.clone()], vec![]),
+        with(vec![soa("other.test.", Class::IN)], vec![]),
+        with(vec![soa("example.test.", Class::CH)], vec![]),
+        with(vec![soa("example.test.", Class::IN)], vec![ns]),
+    ];
+    for (at, fault) in faults.iter().enumerate() {
+        let asked = ask(&service, fault, context("192.0.2.1", Transport::Tcp)).await;
+        assert_eq!(coded(&asked), (Rcode::FORMERR, vec![]), "case {at}");
+    }
+    let good = with(vec![soa("EXAMPLE.test.", Class::IN)], vec![]);
+    let asked = ask(&service, &good, context("192.0.2.1", Transport::Tcp)).await;
+    assert_eq!(coded(&asked), (Rcode::NOERROR, vec![]));
+}
+
+/// An IXFR over UDP is refused with no code, and over DNS over TLS with code 18, and a stranger
+/// learns no serial: REFUSED with code 18 at the serial of the zone.
+#[tokio::test]
+async fn an_ixfr_off_plain_tcp_or_from_a_stranger_is_refused() {
+    let service = example();
+    for (client, transport, codes) in [
+        ("192.0.2.1", Transport::Udp, (Rcode::REFUSED, vec![])),
+        ("192.0.2.1", Transport::Tls, prohibited()),
+        ("198.51.100.7", Transport::Tcp, prohibited()),
+    ] {
+        let asked = ask(&service, &ixfr(SERIAL), context(client, transport)).await;
+        assert_eq!(coded(&asked), codes, "{client} {transport:?}");
+        assert!(single(&asked).0.answers.is_empty());
+    }
+    let asked = ask(
+        &service,
+        &ixfr(SERIAL),
+        context("192.0.2.1", Transport::Tcp),
+    )
+    .await;
+    assert_eq!(single(&asked).0.answers.len(), 1);
+}
