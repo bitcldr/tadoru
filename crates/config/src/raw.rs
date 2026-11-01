@@ -482,6 +482,30 @@ pub struct ZoneDefaults {
     /// The networks whose clients get answers from a zone. Every address by default. 64 entries
     /// at most.
     pub query_from: Option<Vec<String>>,
+    /// Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`
+    /// rules, written after every other key of `[zones]`. No rule by default, so no address can
+    /// transfer a zone, loopback included. This release reads and checks the rules, and answers
+    /// no transfer yet. A later release acts on them.
+    pub transfer: Option<ZoneTransfer>,
+}
+
+/// `[transfer]` of `zone.toml`, and `[zones.transfer]` of `server.toml`: who can transfer a zone.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneTransfer {
+    /// The rules, one `[[transfer.allow]]` each, 16 at most. A client that one rule allows can
+    /// transfer the zone, where the `query_from` of the zone, and that of each zone of this
+    /// server below it, hold the client too. No rule allows nobody.
+    pub allow: Option<Vec<TransferAllow>>,
+}
+
+/// One `[[transfer.allow]]`: the conditions that a client must all match.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TransferAllow {
+    /// The networks a client comes from: 1 to 64 addresses or ranges, in the forms of
+    /// `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required.
+    pub from: Option<Vec<String>>,
 }
 
 /// One `[[forward]]`: a suffix, and where the names inside it go.
@@ -1194,9 +1218,14 @@ mod tests {
             expire: Some(1_209_600),
             minimum: Some(300),
             query_from: Some(vec![String::from("0.0.0.0/0")]),
+            transfer: Some(ZoneTransfer { allow: None }),
         };
         let mut out = vec![String::from("zones")];
         out.extend(settings(&example));
+        out.push(String::from("transfer.allow"));
+        out.extend(settings(&TransferAllow {
+            from: Some(vec![String::from("192.0.2.53")]),
+        }));
         out
     }
 
@@ -1244,7 +1273,7 @@ mod tests {
 
     /// Every key a zone's `zone.toml` can carry.
     ///
-    /// `name` and `kind`, `update`, the keys of one `[[update.allow]]` under it, and the keys of
+    /// `name` and `kind`, `update`, the keys of one `[[update.allow]]` under it, the keys of
     /// `[update.aging]`. The records
     /// beside it are a master file rather than TOML, so no key of this list is about them.
     fn zones_keys() -> Vec<String> {

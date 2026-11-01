@@ -1149,19 +1149,21 @@ responsible = "hostmaster"
 query_from = ["0.0.0.0/0", "::/0"]
 ```
 
-| Setting       | Default                 | Range                                     | What it does                                             |
-| ------------- | ----------------------- | ----------------------------------------- | -------------------------------------------------------- |
-| `zones`       |                         | A table                                   | The values a zone gets where nobody wrote one            |
-| `default_ttl` | `3600`                  | 0 to 2147483647 seconds                   | The lifetime of a record that the API adds without one   |
-| `serial`      | `"increment"`           | `increment`, `unixtime` or `date`         | How the server moves the serial on each change it makes  |
-| `name_server` |                         | A host name, not an IP                    | The primary name server of a zone that the API creates   |
-| `responsible` | `"hostmaster"`          | A local part, or an address               | The mailbox of the person responsible for a created zone |
-| `soa_ttl`     | `3600`                  | 0 to 2147483647 seconds                   | The lifetime of the SOA record of a created zone         |
-| `refresh`     | `3600`                  | 60 to 2147483647 seconds                  | How often a secondary checks the serial                  |
-| `retry`       | `900`                   | 0 to 2147483647 seconds                   | How long a secondary waits after a failed check          |
-| `expire`      | `1209600`               | `refresh` + `retry` to 2147483647 seconds | How long a secondary serves the zone without a check     |
-| `minimum`     | `300`                   | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
-| `query_from`  | `["0.0.0.0/0", "::/0"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
+| Setting          | Default                 | Range                                     | What it does                                             |
+| ---------------- | ----------------------- | ----------------------------------------- | -------------------------------------------------------- |
+| `zones`          |                         | A table                                   | The values a zone gets where nobody wrote one            |
+| `default_ttl`    | `3600`                  | 0 to 2147483647 seconds                   | The lifetime of a record that the API adds without one   |
+| `serial`         | `"increment"`           | `increment`, `unixtime` or `date`         | How the server moves the serial on each change it makes  |
+| `name_server`    |                         | A host name, not an IP                    | The primary name server of a zone that the API creates   |
+| `responsible`    | `"hostmaster"`          | A local part, or an address               | The mailbox of the person responsible for a created zone |
+| `soa_ttl`        | `3600`                  | 0 to 2147483647 seconds                   | The lifetime of the SOA record of a created zone         |
+| `refresh`        | `3600`                  | 60 to 2147483647 seconds                  | How often a secondary checks the serial                  |
+| `retry`          | `900`                   | 0 to 2147483647 seconds                   | How long a secondary waits after a failed check          |
+| `expire`         | `1209600`               | `refresh` + `retry` to 2147483647 seconds | How long a secondary serves the zone without a check     |
+| `minimum`        | `300`                   | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
+| `query_from`     | `["0.0.0.0/0", "::/0"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
+| `transfer`       |                         | A table that holds `allow`                | Who can transfer a zone. Without a rule, nobody          |
+| `transfer.allow` |                         | Up to 16 rules                            | The rules, one `[[zones.transfer.allow]]` each           |
 
 Each time is a number of seconds, and at most 2147483647, the largest lifetime a record can carry
 (RFC 2181). The timers of a SOA are 32-bit numbers, and this table holds them to the same bound by
@@ -1214,6 +1216,42 @@ zone:
 An update from a sender outside the list gets REFUSED with no code, as a sender that no rule names
 does. A change counts from the next query, with no restart. [Zones](zones.md) says what the list
 does not hide.
+
+`[[zones.transfer.allow]]` names who can transfer a zone. A zone transfer copies a whole zone to
+another server, a secondary. This release reads and checks the rules, and answers no transfer yet.
+A later release acts on them.
+
+No address can transfer a zone until a rule names it, loopback included. A rule is one block. A
+client that one rule allows can transfer the zone. Inside one rule, every condition must match.
+`from` is the one condition of this release. Write the blocks after every other key of `[zones]`.
+In TOML, a key written below a `[[zones.transfer.allow]]` block belongs to that rule, and the server
+refuses the file:
+
+```toml
+[zones]
+query_from = ["0.0.0.0/0", "::/0"]
+
+[[zones.transfer.allow]]
+from = ["192.0.2.53", "2001:db8::53"]
+
+[[zones.transfer.allow]]
+from = ["198.51.100.0/28"]
+```
+
+| Key    | Default | Range                       | What it does                     |
+| ------ | ------- | --------------------------- | -------------------------------- |
+| `from` |         | 1 to 64 addresses or ranges | The networks a client comes from |
+
+- `from` takes the forms of `query_from`: an address, or a range such as `198.51.100.0/28`. An
+  entry named twice is refused, and so is an IPv4 address or range written in IPv6 form. Unlike
+  `[[update.allow]]`, a rule takes `0.0.0.0/0` and `::/0`, so a zone can be open to every address.
+- A key that a rule does not take is refused, such as `key`, which a later release adds.
+- These rules cover every zone.
+
+`PATCH /api/server` does not change the rules yet. It refuses `zones.transfer.allow` and
+`zones.transfer` with 400, whatever their value: a list of rules, an empty list or `null`. Change them in the file, with `tadoru config edit`, or with `PUT /api/server`, which takes the
+whole text of `server.toml`. `GET /api/server` answers the rules as `zones.transfer.allow`, and
+`null` for `zones.transfer` where there is none.
 
 `PATCH /api/server` changes one key of the table by its dotted name, such as
 `{"zones.default_ttl": 600}`. The table sent whole as an object is refused.

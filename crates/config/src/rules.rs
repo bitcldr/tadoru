@@ -222,6 +222,19 @@ pub fn arrays_of(path: &std::path::Path) -> &'static [ArrayOfTables] {
     }
 }
 
+/// The arrays of tables inside a table of the file at `path`, by their dotted names, which the
+/// schema of the file holds and a `PATCH` does not write yet: `zones.transfer.allow` of
+/// `server.toml` and `transfer.allow` of `zone.toml` (`12-zone-replication/02-axfr.md`). The
+/// writer of blocks reads an array at the top of a file alone. The task of `02-axfr.md` that
+/// writes them under a table moves each name to [`arrays_of`]. A test holds every rule of
+/// [`Limit::Tables`] to one of the two lists.
+pub fn deferred_arrays_of(path: &std::path::Path) -> &'static [&'static str] {
+    match path.file_name().and_then(std::ffi::OsStr::to_str) {
+        Some(crate::server::FILE) => &["zones.transfer.allow"],
+        _ => &[],
+    }
+}
+
 /// The limit of a range of `u32` of the checks of a file.
 pub(crate) const fn between((least, most): (u32, u32)) -> Limit {
     Limit::Range {
@@ -269,10 +282,12 @@ mod tests {
         Clients,
         Client,
         Group,
+        ZoneTransfer,
+        TransferAllow,
     }
 
     impl Table {
-        const ALL: [Self; 12] = [
+        const ALL: [Self; 14] = [
             Self::File,
             Self::Zones,
             Self::Forward,
@@ -285,6 +300,8 @@ mod tests {
             Self::Clients,
             Self::Client,
             Self::Group,
+            Self::ZoneTransfer,
+            Self::TransferAllow,
         ];
 
         fn rules(self) -> &'static [Rule] {
@@ -301,6 +318,8 @@ mod tests {
                 Self::Clients => crate::clients::RULES,
                 Self::Client => raw::Client::RULES,
                 Self::Group => raw::Group::RULES,
+                Self::ZoneTransfer => raw::ZoneTransfer::RULES,
+                Self::TransferAllow => raw::TransferAllow::RULES,
             }
         }
 
@@ -323,7 +342,12 @@ mod tests {
                     blocking(text).map(drop)
                 }
                 Self::Clients | Self::Client | Self::Group => clients(text).map(drop),
-                Self::File | Self::Zones | Self::Forward | Self::Anchor => outcome(text).map(drop),
+                Self::File
+                | Self::Zones
+                | Self::Forward
+                | Self::Anchor
+                | Self::ZoneTransfer
+                | Self::TransferAllow => outcome(text).map(drop),
             }
         }
 
@@ -342,7 +366,9 @@ mod tests {
                 | Self::Regex
                 | Self::Clients
                 | Self::Client
-                | Self::Group => setting,
+                | Self::Group
+                | Self::ZoneTransfer
+                | Self::TransferAllow => setting,
             }
         }
 
@@ -374,6 +400,8 @@ mod tests {
                 Self::Forward => format!("forward[0].{setting}"),
                 Self::Anchor => format!("negative_trust_anchor[0].{setting}"),
                 Self::Regex => format!("regex[0].{setting}"),
+                Self::ZoneTransfer => format!("zones.transfer.{setting}"),
+                Self::TransferAllow => format!("zones.transfer.allow[0].{setting}"),
             }
         }
 
@@ -415,6 +443,12 @@ mod tests {
                             "addresses = [\"192.0.2.200\"]",
                         ),
                     ],
+                    lines,
+                ),
+                Self::ZoneTransfer => format!("[zones.transfer]\n{lines}"),
+                Self::TransferAllow => entry_of(
+                    "zones.transfer.allow",
+                    &[(&["from"], "from = [\"192.0.2.53\"]")],
                     lines,
                 ),
                 Self::Group => entry_of(
@@ -646,7 +680,8 @@ mod tests {
             | "proxy_protocol_from"
             | "api_trust"
             | "bypass"
-            | "subnets" => format!("\"10.{at}.0.0/16\""),
+            | "subnets"
+            | "from" => format!("\"10.{at}.0.0/16\""),
             "addresses" => format!("\"192.0.2.{}\"", at + 1),
             "arrived_on" => format!("\"198.51.100.{}\"", at + 1),
             "client" => format!(
@@ -705,8 +740,17 @@ mod tests {
         }
     }
 
-    fn tables(setting: &str, count: usize) -> String {
-        (0..count).map(|at| entry(setting, at)).collect()
+    /// `count` entries of the array of tables `setting` of `table`. The rules of a transfer are
+    /// `allow` of `[zones.transfer]`, which is not the `allow` of `blocking.toml`.
+    fn tables(table: Table, setting: &str, count: usize) -> String {
+        (0..count)
+            .map(|at| match (table, setting) {
+                (Table::ZoneTransfer, "allow") => {
+                    format!("[[zones.transfer.allow]]\nfrom = [\"10.{at}.0.0/16\"]\n")
+                }
+                _ => entry(setting, at),
+            })
+            .collect()
     }
 
     /// The start of every URL that the test writes, and so the shortest one.
@@ -899,8 +943,8 @@ mod tests {
                         Limit::Tables(most) => holds(
                             table,
                             setting,
-                            &tables(setting, most),
-                            &tables(setting, most + 1),
+                            &tables(table, setting, most),
+                            &tables(table, setting, most + 1),
                         ),
                         Limit::Bytes(most) => holds(
                             table,
@@ -963,6 +1007,8 @@ mod tests {
             Table::Entry,
             Table::Clients,
             Table::Client,
+            Table::ZoneTransfer,
+            Table::TransferAllow,
         ] {
             for rule in table.rules() {
                 assert_eq!(
@@ -1039,6 +1085,44 @@ mod tests {
         );
         properties.retain(|property| ruled.contains(property));
         assert_eq!(properties, ruled, "{table:?}: rules of no setting");
+    }
+
+    /// An array of tables inside a table of a file, such as `[[zones.transfer.allow]]`, is named
+    /// by `deferred_arrays_of` until a `PATCH` writes it, and never by `arrays_of` too. So the task
+    /// that writes it under a table cannot leave one out without a word (review AC-007).
+    #[test]
+    fn each_array_inside_a_table_is_deferred_by_name() {
+        // The tables inside a table of a file, by the dotted name of the inner table.
+        let inner: [(&str, &str, &[Rule]); 1] =
+            [("server.toml", "zones.transfer", raw::ZoneTransfer::RULES)];
+        assert!(
+            zone_defaults::RULES
+                .iter()
+                .any(|rule| rule.setting == "zones.transfer"),
+            "[zones] has no rule of its table of transfers"
+        );
+        for (file, table, rules) in inner {
+            let ruled: Vec<String> = rules
+                .iter()
+                .filter(|rule| rule.limits.iter().any(|l| matches!(l, Limit::Tables(_))))
+                .map(|rule| format!("{table}.{}", rule.setting))
+                .collect();
+            let deferred: Vec<String> = deferred_arrays_of(Path::new(file))
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(deferred, ruled, "{file}");
+            for array in arrays_of(Path::new(file)) {
+                assert!(
+                    !deferred.iter().any(|name| name == array.setting),
+                    "{file}: {} is written and deferred",
+                    array.setting
+                );
+            }
+        }
+        for file in ["node.toml", "blocking.toml", "clients.toml", "zone.toml"] {
+            assert!(deferred_arrays_of(Path::new(file)).is_empty(), "{file}");
+        }
     }
 
     /// `arrays_of` names each setting whose rule is `Limit::Tables`, and no other, for each file
@@ -1160,6 +1244,8 @@ mod tests {
         covers(Table::Clients, properties::<raw::Clients>());
         covers(Table::Client, properties::<raw::Client>());
         covers(Table::Group, properties::<raw::Group>());
+        covers(Table::ZoneTransfer, properties::<raw::ZoneTransfer>());
+        covers(Table::TransferAllow, properties::<raw::TransferAllow>());
         assert!(
             zone_defaults::RULES
                 .iter()
