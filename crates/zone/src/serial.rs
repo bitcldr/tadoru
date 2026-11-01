@@ -40,10 +40,9 @@ impl SerialScheme {
 
 /// Whether serial `new` is ahead of serial `old` by RFC 1982 section 3.2: the distance from `old` to
 /// `new`, modulo 2^32, is between 1 and 2^31 - 1. A distance of exactly 2^31 is no order, so it is
-/// not ahead either.
-pub fn is_ahead(new: u32, old: u32) -> bool {
-    new != old && new.wrapping_sub(old) < 1 << 31
-}
+/// not ahead either. The rule is the one of `dns-proto`, which the reader of a transfer reads too,
+/// so one rule of RFC 1982 exists (ADR-196).
+pub use dns_proto::is_ahead;
 
 /// The seconds since 1970 at `now`, or 0 before 1970.
 fn seconds(now: SystemTime) -> u64 {

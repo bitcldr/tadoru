@@ -133,8 +133,8 @@ again over TCP (section 2).
 
 A serial is a 32-bit number in a circle. Serial S2 is ahead of S1 where the difference S2 minus S1,
 modulo 2^32, is between 1 and 2^31 - 1. A difference of exactly 2^31 is undefined.
-`zone::is_ahead` holds this rule already (`09-authoritative-zones/08-zone-defaults.md`). The reader
-task moves it to `dns-proto`, and `zone` re-exports it (ADR-196).
+`dns_proto::is_ahead` holds this rule, and `zone::is_ahead` re-exports it
+(`09-authoritative-zones/08-zone-defaults.md`, ADR-196).
 
 A secondary polls the SOA of the zone at the refresh time, and transfers where the serial moved
 ahead (RFC 1034 section 4.3.5). It never transfers a serial that is equal or behind.
@@ -840,10 +840,9 @@ An SOA below the apex is `SoaMismatch` before any row, by the check of its shape
 the same class, TTL and data octet for octet, every name of the data in its case, because `Record ==`
 folds the case of names. The owner is the apex, in any case (`03-ixfr.md`).
 
-`is_ahead` moves from `zone` to `dns-proto` in the task of the reader, because the reader compares
-serials. `dns_proto::is_ahead` lands with the reader. `zone::is_ahead` becomes a re-export of it
-once `01-serial-witness.md` lands, because that work holds the file of `zone::is_ahead` now. Then
-one rule of RFC 1982 exists.
+`is_ahead` moved from `zone` to `dns-proto` with the reader, because the reader compares serials.
+`zone::is_ahead` is a re-export of `dns_proto::is_ahead`, so `zone` and `dns-proto` read one rule
+of RFC 1982. `state` keeps a private copy in `witness.rs`, which its own task line replaces.
 
 The checks, each a variant of `TransferError`, run in this order for each message. The first that
 fails ends the answer.
@@ -1203,8 +1202,10 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - Tests: a lone SOA at C, behind C, ahead of C and 2^31 from C, over TCP and over UDP. An SOA
         of the apex as the second record. A whole zone at C. TC over UDP is `Truncated`, and over
         TCP it reads.
-- [ ] `zone`: `is_ahead` becomes a re-export of `dns_proto::is_ahead` (needs the zone work of
+- [x] `zone`: `is_ahead` becomes a re-export of `dns_proto::is_ahead` (needs the zone work of
       `01-serial-witness.md` landed).
+- [ ] `state`: the private `is_ahead` of `witness.rs` reads `dns_proto::is_ahead`, so one rule of
+      RFC 1982 exists. Found by the plan of the `tadoru` task (D6), and left to the lane of `state`.
 - [x] `dns-proto`: the fuzz target `transfer_pack`.
       - `transfer_pack`: each message reads as a message, holds the records in their order, and
         stays inside 65,535 octets. Each message is what `Message::write` writes for its parts.
