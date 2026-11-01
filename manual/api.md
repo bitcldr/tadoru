@@ -4688,7 +4688,7 @@ answer has none.
 
 ### ServerPatch
 
-The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out.
+The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. The rules of `[[zones.transfer.allow]]` are not sent here yet: change them in the file.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -5040,6 +5040,16 @@ store having to know about schema documents.
 
 One of `domains`, `clients`.
 
+<a id="schema-transferallow"></a>
+
+### TransferAllow
+
+One `[[transfer.allow]]`: the conditions that a client must all match.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `from` | array of string | yes | The networks a client comes from: 1 to 64 addresses or ranges, in the forms of `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required. |
+
 <a id="schema-unreadcounts"></a>
 
 ### UnreadCounts
@@ -5088,6 +5098,7 @@ One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
 | `retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
 | `serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | `soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
+| `transfer` | [`ZoneTransfer`](#schema-zonetransfer) | no | Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]` rules, written after every other key of `[zones]`. No rule by default, so no address can transfer a zone, loopback included. This release reads and checks the rules, and answers no transfer yet. A later release acts on them. |
 
 <a id="schema-zoneedits"></a>
 
@@ -5158,3 +5169,13 @@ What a zone that takes no dynamic update as its journal says answers, and why, o
 `zone.toml` turns off.
 
 One of `off`, `stopped`, `at_files`, `unsettled`.
+
+<a id="schema-zonetransfer"></a>
+
+### ZoneTransfer
+
+`[transfer]` of `zone.toml`, and `[zones.transfer]` of `server.toml`: who can transfer a zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, one `[[transfer.allow]]` each, 16 at most. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |

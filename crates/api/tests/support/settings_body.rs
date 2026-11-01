@@ -25,7 +25,10 @@
 //! - Its detail is at most [`DETAIL_SLACK`] bytes longer than the body. The detail names at most
 //!   the setting and one key of an entry, which are parts of the body, around a fixed sentence.
 //! - A body sent as JSON that is a non-empty object of `null`, a string, a boolean, a number that
-//!   TOML holds, or a list of those with no `null` and no object, is not refused.
+//!   TOML holds, or a list of those with no `null` and no object, is not refused, unless a member
+//!   names a list of tables that no `PATCH` writes yet, a key under one, or the table that holds
+//!   one (`config::rules::deferred_arrays_of`). Such a member is refused whatever its value, and no
+//!   payload holds one.
 
 use axum::http::{HeaderMap, HeaderValue, header};
 use config::Payload;
@@ -125,6 +128,21 @@ fn carriable(value: &Value, top: bool) -> bool {
     }
 }
 
+/// Whether `name`, read as a TOML key path, is a list of tables of `file` that no `PATCH` writes
+/// yet, a key under one, or the table that holds one.
+fn deferred(file: &str, name: &str) -> bool {
+    let Ok(keys) = toml_edit::Key::parse(name) else {
+        return false;
+    };
+    let keys: Vec<&str> = keys.iter().map(toml_edit::Key::get).collect();
+    config::rules::deferred_arrays_of(std::path::Path::new(file))
+        .iter()
+        .any(|list| {
+            let list: Vec<&str> = list.split('.').collect();
+            keys.starts_with(&list) || list.split_last().is_some_and(|(_, table)| keys == table)
+        })
+}
+
 /// Run `settings_payload` on `input`, panic where its answer breaks a rule above, and give it.
 // The answer of `settings_payload` as it is, for the reason that `api` allows the lint.
 #[allow(clippy::result_large_err)]
@@ -145,7 +163,9 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
                 input.body.len()
             );
             let model = object.as_ref().filter(|object| {
-                !object.is_empty() && object.values().all(|value| carriable(value, true))
+                !object.is_empty()
+                    && object.values().all(|value| carriable(value, true))
+                    && !object.keys().any(|name| deferred(input.file, name))
             });
             assert!(
                 !input.json || model.is_none(),
@@ -165,6 +185,10 @@ pub fn check(input: &Input) -> Result<Payload, api::Problem> {
     };
     assert_eq!(members.len(), object.len(), "one change per member");
     for (member, (name, sent)) in members.iter().zip(&object) {
+        assert!(
+            !deferred(input.file, name),
+            "{name} is a list of tables that no PATCH writes, and it was taken"
+        );
         let (path, setting) = match member {
             Payload::Set { path, setting, .. } | Payload::Unset { path, setting } => {
                 (path, setting)

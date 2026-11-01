@@ -967,6 +967,17 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # query_from = ["0.0.0.0/0", "::/0"]
 
+#: Who can transfer a zone to a secondary, for every zone whose zone.toml names
+#: no rules of its own. No address can, by default, loopback included. Each rule
+#: is a block with the networks it allows, 1 to 64 entries, and a file holds 16
+#: rules at most. Write the blocks after every other key of [zones]: a key below
+#: a block belongs to that rule.
+#:
+#:     [[zones.transfer.allow]]
+#:     from = ["192.0.2.53", "2001:db8::53"]
+#:
+#: This release reads and checks the rules, and answers no transfer yet.
+
 #: }}}
 
 #: Suffix forwarding {{{

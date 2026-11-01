@@ -78,7 +78,7 @@ const fn seed(name: &'static str, choice: u8, body: &'static str, refused: Optio
 }
 
 /// A small body for each branch of `settings_payload`.
-const SEEDS: [Seed; 28] = [
+const SEEDS: [Seed; 29] = [
     seed("value", SERVER, r#"{"max_retries": 4}"#, None),
     seed("null", SERVER, r#"{"max_retries": null}"#, None),
     seed("list", NODE, r#"{"listen": ["127.0.0.1:53"]}"#, None),
@@ -91,6 +91,14 @@ const SEEDS: [Seed; 28] = [
     // An empty list holds no object, so it takes the path of a plain list by design, and goes
     // to the file as `[]`.
     seed("empty-list", SERVER, r#"{"forward": []}"#, None),
+    // The rules of transfers are a list of tables that no PATCH writes yet, so an empty list and
+    // `null` are refused, where `forward` takes them (review R-AC-001).
+    seed(
+        "deferred-empty-list",
+        SERVER,
+        r#"{"zones.transfer.allow": []}"#,
+        Some(400),
+    ),
     seed(
         "null-in-list",
         NODE,

@@ -5742,14 +5742,21 @@ impl utoipa::PartialSchema for ServerPatch {
                  `negative_trust_anchor` take the whole list and replace every block of it: the \
                  comment lines above each block stay by place, and those inside a block are \
                  lost. A list equal to the one that runs changes nothing, and an empty list or \
-                 `null` takes every block out.",
+                 `null` takes every block out. The rules of `[[zones.transfer.allow]]` are not \
+                 sent here yet: change them in the file.",
             ));
             object.properties.remove("zones");
             if let RefOr::T(Schema::Object(zones)) =
                 <config::raw::ZoneDefaults as utoipa::PartialSchema>::schema()
             {
                 for (key, value) in zones.properties {
-                    object.properties.insert(format!("zones.{key}"), value);
+                    let setting = format!("zones.{key}");
+                    // A table that holds a list of tables that no PATCH writes yet, such as
+                    // `zones.transfer`, stays out: this body takes no table.
+                    if crate::setting_rules::holds_deferred(&setting) {
+                        continue;
+                    }
+                    object.properties.insert(setting, value);
                 }
             }
         }
@@ -5827,6 +5834,10 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
 
     let mut members = Vec::with_capacity(object.len());
     for (setting, value) in object {
+        // Before the value is read, so an empty list and `null` are refused as a list of rules is.
+        if let Some(problem) = deferred_refusal(file, setting) {
+            return Err(problem);
+        }
         // `null` takes the setting out of the file, so its default applies (RFC 7396 section 2).
         if value.is_null() {
             members.push(Payload::Unset {
@@ -5894,6 +5905,36 @@ pub fn settings_payload(headers: &HeaderMap, file: &str, body: &str) -> Result<P
     } else {
         Payload::Batch(members)
     })
+}
+
+/// The refusal of `setting` of `file` where it is a list of tables that no `PATCH` writes yet, a key
+/// under one, or the table that holds one (`config::rules::deferred_arrays_of`), whatever its
+/// value. A list of rules, an empty list and `null` would each change the rules, and the last two
+/// write `allow = []` or take the blocks out with their comments (review R-AC-001). The setting is
+/// read as a TOML key path, as the applier reads it, so `"zones".transfer.allow` is refused too. A
+/// key that does not read is the applier's to refuse.
+fn deferred_refusal(file: &str, setting: &str) -> Option<Problem> {
+    let keys = toml_edit::Key::parse(setting).ok()?;
+    let keys: Vec<&str> = keys.iter().map(toml_edit::Key::get).collect();
+    let path = std::path::Path::new(file);
+    let deferred = config::rules::deferred_arrays_of(path)
+        .iter()
+        .find(|name| {
+            let name: Vec<&str> = name.split('.').collect();
+            keys.starts_with(&name) || name.split_last().is_some_and(|(_, table)| keys == table)
+        })?;
+    let file_name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(file);
+    let elsewhere = match file_name {
+        config::server::FILE => "with `tadoru config edit`, or with PUT /api/server",
+        _ => "or with `tadoru config edit`",
+    };
+    Some(Problem::bad_request(format!(
+        "{setting} holds the rules of zone transfers, {deferred}, which a PATCH does not change \
+         yet. Change them in {file_name}, {elsewhere}"
+    )))
 }
 
 /// A JSON list of objects as the TOML list of inline tables that a `Set` of an array of tables

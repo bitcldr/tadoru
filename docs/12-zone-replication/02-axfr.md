@@ -215,9 +215,17 @@ The rules:
 - No rule, no transfer. A server with no `[[transfer.allow]]` anywhere transfers no zone to any
   address, loopback included.
 - The rules of `zone.toml` replace the rules of `[zones]` whole, as `query_from` does. A
-  `[transfer]` table with `allow = []` closes one zone under the rules of `[zones]`.
+  `[transfer]` table with `allow = []` closes one zone under the rules of `[zones]`, and so does a
+  `[transfer]` table with no `allow`: a table that is there names the rules of the zone (review
+  AC-003). In `server.toml`, `[zones.transfer]` with no rule is the default, no rule.
 - A rule needs `from` in this feature, and `from` holds at least one entry. A file holds at most 16
-  rules, and a `from` at most 64 entries. `config` reads each entry with `node::client_ranges`.
+  rules, and a `from` at most 64 entries. `config` counts the entries against
+  `TransferRule::MAX_NETWORKS`, then reads each with `node::client_ranges`. `from` takes the forms
+  of `query_from`, so `0.0.0.0/0` and `::/0` pass, where `[[update.allow]]` refuses them.
+- The blocks of `[[zones.transfer.allow]]` go after every other key of `[zones]`. A key below a
+  block is a key of the rule in TOML, and the reader refuses it as a key that a rule does not take.
+- A refusal names the rule by its place, as `zones.transfer.allow[1].from` or
+  `transfer.allow[1].from`. `manual/troubleshooting.md` has each message.
 - The rules stand on a primary alone. A stub zone refuses them, with the message that names the key
   of a primary, as for `query_from`.
 - A client can transfer a zone where three things hold:
@@ -780,10 +788,18 @@ first message. A refusal is a row with its code. `handle_stream` writes the row 
 before the stream ends. So the row holds no end of the stream. The log line and the metrics hold
 it. `manual/query-log.md` says so.
 
-**API.** `PATCH /api/server` takes `zones.transfer.allow` as an array of tables, which it replaces
-whole (ADR-092), and `GET /api/server` answers it. `PATCH /api/zones/{id}` takes `transfer` as a key
-of `zone.toml`, and `GET /api/zones/{id}` answers it. Both come from the types of `config::raw`, so
-`manual/api.md` is generated again and nothing is written by hand. No route is new. This covers the
+**API.** `GET /api/server` answers `zones.transfer.allow`, and `null` for `zones.transfer` where
+there is no rule. The schema of the read holds it, from the types of `config::raw`, so
+`manual/api.md` is generated again and nothing is written by hand. No route is new.
+
+A `PATCH` does not write the rules yet. The writer of blocks (ADR-092) reads an array of tables at
+the top of a file alone, and the rules are an array inside a table. `PATCH /api/zones/{id}` takes no
+array of tables at all. So `config::rules::deferred_arrays_of` names `zones.transfer.allow` of
+`server.toml` and `transfer.allow` of `zone.toml`, the body of `PATCH /api/server` leaves out
+`zones.transfer`, and a list of rules sent to either route is refused with 400. Until the task that
+writes them, an operator changes the rules in the file or with `tadoru config edit`, and
+`PUT /api/server` takes the whole of `server.toml`. `GET /api/zones/{id}` answers `ZoneRow`, which
+holds no key of `zone.toml`, so it does not answer the rules of a zone. That task covers the
 transfer part of the API criterion of the phase.
 
 **Manual pages.**
@@ -1061,21 +1077,45 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         the commit hash.
 - [x] `dns-proto`: the property test of `IpNet::union_covers` against a walk over small
       prefixes, in both families and at both ends of each.
-- [ ] `config`: `[[transfer.allow]]` in `[zones]` of `server.toml` and in `zone.toml`.
-      - `from` in the forms of `query_from`, 16 rules, 64 entries, a rule with no `from`, and the
-        refusal on a stub.
-      - `manual/configuration.md` gains both entries. `manual/api.md` is generated again.
-      - Tests: each refusal with its control, and `allow = []` in `zone.toml` under rules of
-        `[zones]`. The API schema holds `zones.transfer.allow`.
-      - Required test, through to the decision of the pipeline (review AZ-005): a zone with no
-        rules of its own takes the rules of `[zones]`, rules of `zone.toml` replace them whole, and
-        `allow = []` closes the zone under open rules of `[zones]`. Each case uses an address that
-        only the rules of `[zones]` allow, and one that only the rules of `zone.toml` allow.
-- [ ] `config`: the five warnings of a revision.
-      - The reach of a whole family, the coverage by `query_from`, the coverage by the `query_from`
-        of a descendant, the ANAME, and the record too large for any message.
-      - Tests: each warning with its control. A union of `0.0.0.0/1` and `128.0.0.0/1` warns, and so
-        does `10.0.0.0/8` against a `query_from` of `10.0.0.0/16`.
+- [x] `config`: `[[zones.transfer.allow]]` in `[zones]` of `server.toml`, read and checked.
+      - One reader of a `[transfer]` table for both files: `from` in the forms of `query_from`, 16
+        rules, 64 entries, and a rule with no `from`.
+      - `manual/configuration.md` gains the entry, `manual/troubleshooting.md` the refusals, and
+        `manual/api.md` is generated again. The read schema holds `zones.transfer.allow`, and the
+        body of `PATCH /api/server` leaves it out until its own task (`deferred_arrays_of`).
+      - Tests: each refusal with its control.
+- [ ] `config`: `[[transfer.allow]]` in `zone.toml`, which replaces the rules of `[zones]` whole.
+      - The refusal on a stub, and `[transfer]` with no `allow`, which closes the zone.
+      - `manual/configuration.md` gains the entry.
+      - Tests: each refusal with its control, through the check of `zone.toml`.
+- [ ] `config`: the rules of a zone replace those of `[zones]` whole, in a config root read as the
+      start reads it. A zone with no rules takes the rules of `[zones]`, rules of `zone.toml`
+      replace them, and `allow = []` closes the zone, each with an address that only `[zones]`
+      allows and one that only `zone.toml` allows. `GET /api/server` answers the rules. This is
+      the config half of review AZ-005, which the `tadoru` line closes.
+- [ ] `config`: the warnings of the addresses of a rule: a whole family, `query_from`, and a
+      descendant (ADR-303).
+      - Each `query_from` of the set becomes merged intervals once, and each network is one search
+        in them, held to `IpNet::union_covers` by a property test (review AC-001). A test counts the
+        work of the largest legal set.
+      - One warning of the descendants per zone, with capped lists (review AC-002).
+      - Tests: each warning with its control, in both families. A union of `0.0.0.0/1` and
+        `128.0.0.0/1` warns, and so does `10.0.0.0/8` against a `query_from` of `10.0.0.0/16`. A
+        zone of the server's own warns nothing.
+- [ ] `config`: the warnings of an ANAME and of a record too large for any message, and the
+      warnings in the log once per new revision, at most 64 and a summary.
+      - The edge of a message is the one of `Pack`. The decision that a revision is new is made under
+        the publishing lock, and the lines come after the publication (review AC-005).
+      - Tests: each warning with its control, a record of an `$INCLUDE` file, two publishers of one
+        revision, and a publisher held behind another writer.
+- [ ] `config` and `api`: `PATCH /api/server` takes `zones.transfer.allow`, and `PATCH
+      /api/zones/{id}` takes `transfer.allow`, as `[[...]]` blocks (ADR-092).
+      - The writer of blocks reads an array of tables under a table (`command/blocks.rs`), and the
+        names move from `deferred_arrays_of` to `arrays_of`. The body schema gains
+        `zones.transfer.allow`, and the refusal "it takes no tables" goes for them.
+      - A `null` takes the whole `[transfer]` table out, since a table with no rule closes a zone.
+      - Tests: a `PATCH` writes the blocks after every key of `[zones]`, keeps the comments above
+        each block by place, and an equal list keeps the text.
 - [ ] `pipeline`: the decision for AXFR.
       - `DnsService::handle_stream`, `Streamed`, and `Transfer` with the kind `Axfr`. `handle` asks
         for no transfer.
@@ -1085,6 +1125,9 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - Tests, the denial first: a client that no rule allows, one outside `query_from`, and one
         outside the `query_from` of a descendant, at a cut, below a cut and with no cut. Each has
         its control.
+      - Required test (review AZ-005, the composition): with `zone_transfer` allowing A, a zone with
+        no rules of its own transfers to A and refuses B, a zone whose rules allow B transfers to B
+        and refuses A, and a zone with no rule refuses both.
       - Required test (review AZ-006): the requester is `Requester::new(context.client_ip())`.
         Behind a trusted PROXY header, a relay that no rule allows with a claimed client that a rule
         allows gets the zone, and the inverse is refused. A claimed client in its IPv4-mapped form
@@ -1134,6 +1177,12 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
 - [ ] `tadoru`: `Settings::zone_transfer` from the checked configuration, which opens transfers.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
         `manual/query-log.md` and `manual/rfcs.md`.
+      - Required test (review AZ-005), the one that closes it: a built server loads the
+        configuration of the config test, a `[zones]` rule that allows A, a zone with no rules, a
+        zone whose rules allow B alone, and a zone with `allow = []`. All six decisions of A and B
+        run through `Policy::may_transfer`, and each matches the table of the config test.
+      - The words "answers no transfer yet" go from `raw.rs`, the default `server.toml` and
+        `manual/configuration.md`.
       - RFC 5936 and RFC 1995 become `partial` in the RFC index, with this file as their owner.
       - Tests: a built server answers `dig axfr` from an allowed address, and refuses another. The
         manual tests pass.

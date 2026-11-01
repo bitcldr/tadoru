@@ -365,6 +365,28 @@ tadoru: ./data/config/zones/home/zone.toml, setting names: "laptop.example.net" 
 | `*` with another entry in `types`                        | `*` already covers every type                               |
 | A type that only a question, a message or a signer makes | An update never writes such a record                        |
 
+## A transfer rule the server will not take
+
+A rule of `[[zones.transfer.allow]]` in `server.toml` is checked when the file is read and by
+`tadoru config validate`. A refusal names the rule by its
+place, counted from 0, and the last good configuration keeps serving:
+
+```
+tadoru: ./data/config/server.toml, setting zones.transfer.allow[1].from: names no network. A rule names the networks that can transfer the zone, one at least
+```
+
+| The refusal says                              | What to change                                                       |
+| --------------------------------------------- | -------------------------------------------------------------------- |
+| `holds 17 rules, and a file holds 16 at most` | Join rules: one rule holds up to 64 networks                         |
+| `names no network`                            | Write `from` with one address or range at least                      |
+| `holds 65 entries, and this file carries 64`  | Write a wider range, or split the rule in two                        |
+| `is not an address or a subnet`               | Write `192.0.2.53` or `198.51.100.0/28`, with no bit past the prefix |
+| `writes an IPv4 address as an IPv6 one`       | Write the IPv4 form. A client of it arrives as an IPv4 address       |
+| `::/96 or a range inside it`                  | Write the IPv4 form of the range                                     |
+| `is named twice`                              | Delete one of the two entries                                        |
+| ``unknown field `query_from` ``               | Move the key above the first `[[zones.transfer.allow]]` block        |
+| ``unknown field `key` ``                      | Delete the key. This release takes `from` alone                      |
+
 ## An update that is refused
 
 A client such as `nsupdate` or a DHCP server reads the answer code. NOERROR means that the server
@@ -1337,6 +1359,16 @@ before those names. So where a forward with `dnssec = "validate"` takes the name
 accepted. Delete an entry that is refused.
 
 ## A list of tables that a `PATCH` does not write
+
+The rules of zone transfers are a list of tables that no `PATCH` writes yet. `PATCH /api/server`
+refuses `zones.transfer.allow` and `zones.transfer`, and `PATCH /api/zones/{id}` refuses
+`transfer.allow` and `transfer`, with 400, whatever the value, an empty list and `null` included:
+
+```
+zones.transfer.allow holds the rules of zone transfers, zones.transfer.allow, which a PATCH does not change yet. Change them in server.toml, with `tadoru config edit`, or with PUT /api/server
+```
+
+Change the rules in the file, or with `tadoru config edit`.
 
 A `PATCH` that sends a list of tables writes one block per entry in the place of the blocks of the
 file. These lists are `forward` and `negative_trust_anchor` in `server.toml`, `source`,
