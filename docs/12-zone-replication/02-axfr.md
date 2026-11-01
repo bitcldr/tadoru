@@ -799,6 +799,8 @@ pub enum Transferred {
     Current { soa: Record<'static> },
     /// RFC 1995 section 2: an answer over UDP that did not fit. Ask again over TCP.
     OverTcp { soa: Record<'static> },
+    /// The changes since the serial of the client, oldest first (`03-ixfr.md`).
+    Incremental { soa: Record<'static>, differences: Vec<Difference> },
 }
 
 impl Reader {
@@ -811,7 +813,8 @@ impl Reader {
 ```
 
 `Transferred::Whole` holds the SOA record and every other record, with no duplicate and without the
-closing SOA. `Current` and `OverTcp` hold the SOA alone. `03-ixfr.md` adds the form `Incremental`.
+closing SOA. `Current` and `OverTcp` hold the SOA alone. `Incremental` holds the differences, and
+`03-ixfr.md` designs it.
 
 `Limits` holds the most records, the most messages and the most octets that the caller takes. The
 octets count each whole message as it arrives, not only its records. The records count both SOA
@@ -828,11 +831,14 @@ first SOA, and C the serial of the mode. The first row that matches decides:
 | Nothing, Z is ahead of C or 2^31 away, over UDP                      | `OverTcp`                               |
 | Nothing in the first message, Z is ahead of C or 2^31 away, over TCP | The answer goes on, in the next message |
 | The same SOA as the first record, in full                            | `Whole`: a zone of one SOA              |
-| An SOA of the apex with the serial C                                 | `Sequence` here. `03-ixfr.md` makes it the incremental form |
+| An SOA of the apex with the serial C, and Z is ahead of C            | `Incremental` (`03-ixfr.md`)            |
+| An SOA of the apex with the serial C, and Z is not ahead of C        | `SerialOrder`                           |
 | Another SOA of the apex                                              | `Sequence`                              |
 | A record that is not an SOA of the apex                              | `Whole`, with the checks below, whatever Z and C are |
 
-An SOA below the apex is `SoaMismatch` before any row, by the check of its shape.
+An SOA below the apex is `SoaMismatch` before any row, by the check of its shape. "In full" means
+the same class, TTL and data octet for octet, every name of the data in its case, because `Record ==`
+folds the case of names. The owner is the apex, in any case (`03-ixfr.md`).
 
 `is_ahead` moves from `zone` to `dns-proto` in the task of the reader, because the reader compares
 serials. `dns_proto::is_ahead` lands with the reader. `zone::is_ahead` becomes a re-export of it
@@ -860,8 +866,8 @@ fails ends the answer.
 | 14    | Each other record has a type that holds data: not 0, 65535, OPT, or 128 to 255 (RFC 6895 section 3.1) | `NotData` |
 | 15    | An SOA record is at the apex                                                            | `SoaMismatch`   |
 | 16    | The records received stay inside the limit, each one counted as it passes 10 to 15      | `TooLarge`      |
-| 17    | In the mode `Ixfr`, the answer takes one form of the table above                        | `Sequence`      |
-| 18    | The SOA of the apex that comes next ends the answer, and equals the first in full: owner, class, TTL and data | `SoaMismatch` |
+| 17    | In the mode `Ixfr`, the answer takes one form of the table above. In the incremental form, each difference ends ahead of where it starts and not past Z, and the next one starts with an SOA equal in full to the newer SOA before it (`03-ixfr.md`) | `Sequence`, `SerialOrder` |
+| 18    | The SOA of the apex that ends the answer equals the first in full: class, TTL and data octet for octet, every name of the data in its case, and the owner in any case. In the incremental form, so does the newer SOA of the difference at Z, and the SOA after its added records ends the answer | `SoaMismatch` |
 | 19    | Over UDP, the one message holds the whole answer                                        | `Unfinished`    |
 | 20    | The stream does not end before the answer is whole: `finish`                            | `Unfinished`    |
 

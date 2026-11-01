@@ -27,16 +27,33 @@
 //!        and an SOA there is at the apex (`SoaMismatch`).
 //!     3. The record counts against the limit of records: `TooLarge`.
 //!     4. In the mode `Ixfr`, the record after the first SOA decides the form, and the first row
-//!        that matches wins: the first SOA again, equal in full, ends a zone of one SOA; any other
-//!        SOA of the apex is `Sequence` (`03-ixfr.md` reads the incremental form there); any other
-//!        record begins the whole zone.
-//!     5. An SOA of the apex ends the answer where it equals the first in full, owner, class, TTL
-//!        and data, and else is `SoaMismatch`. Any other record is kept, or merged into the copy
-//!        of it that came first.
+//!        that matches wins. Z is the serial of the first SOA, and C the serial of the client:
+//!        1. The first SOA again, equal in full, ends a zone of one SOA.
+//!        2. An SOA of the apex at C begins the incremental form where Z is ahead of C, and is
+//!           `SerialOrder` where it is not.
+//!        3. Any other SOA of the apex is `Sequence`.
+//!        4. Any other record begins the whole zone.
+//!     5. In the form of AXFR, an SOA of the apex ends the answer where it equals the first in
+//!        full, and else is `SoaMismatch`. Any other record is kept, or merged into the copy of it
+//!        that came first.
+//!     6. In the incremental form, every SOA of the apex ends a part of a difference:
+//!        1. The SOA after the deleted records is the newer SOA. It is ahead of the older SOA and
+//!           not past Z, or `SerialOrder`. At Z it equals the first SOA in full, or `SoaMismatch`.
+//!        2. The SOA after the added records of a difference below Z begins the next difference,
+//!           and equals the newer SOA before it in full, or `Sequence`.
+//!        3. The SOA after the added records of the difference at Z ends the answer, and equals
+//!           the first SOA in full, or `SoaMismatch`.
+//!
+//!        Any other record is kept in the list of its part, or merged into the copy of it that
+//!        came first there.
 //! 11. In the mode `Ixfr`, a first message that holds its SOA alone: `Current` where the serial of
 //!     the server is the one of the client or behind it, `OverTcp` over UDP where it is ahead or
 //!     2^31 away, and else the next message decides.
 //! 12. Over UDP, an answer that its one message did not finish: `Unfinished`.
+//!
+//! Two SOA records are equal in full where their class, TTL and data are the same octets, every
+//! name of the data in its case. The owner is the apex, in any case. `Record ==` folds the case of
+//! the names of the data, so it does not decide there.
 //!
 //! Two records are one where their owner, type, class and data match in canonical form (RFC 4034
 //! section 6.2), without the TTL, which is no part of what a record is (RFC 2181 section 5). The
@@ -51,7 +68,7 @@ use core::fmt;
 use std::collections::HashMap;
 
 use crate::message::MAX_MESSAGE_LEN;
-use crate::transfer::identity;
+use crate::transfer::{Difference, identity, same_in_full};
 use crate::{
     Class, Message, MessageKind, Name, Opcode, ProtoError, Question, RData, Rcode, Record,
     RecordType, is_ahead,
@@ -69,7 +86,8 @@ pub enum Mode {
 
 /// The most that a reader takes. Each bound is inclusive, and counts what arrives: every message
 /// whole, every answer record, duplicates and both SOA records included. A caller that takes a
-/// zone of `n` records passes at least `n + 1` records, for the closing SOA.
+/// zone of `n` records passes at least `n + 1` records, for the closing SOA. An incremental
+/// answer counts its two SOA records and the two of each difference.
 ///
 /// Memory follows both the records and the octets: a name of two octets on the wire, a pointer,
 /// is up to 255 octets once read.
@@ -121,6 +139,14 @@ pub enum Transferred {
     /// RFC 1995 section 2: an answer over UDP that did not fit, the SOA of the server alone. Ask
     /// again over TCP.
     OverTcp { soa: Record<'static> },
+    /// The changes since the serial of the client, oldest first (RFC 1995 section 4). `soa` is the
+    /// SOA of the server, the first and the last record of the answer. The first difference starts
+    /// at the serial of the client, each next one starts with the newer SOA of the one before, in
+    /// full, and the newer SOA of the last one is `soa`, in full.
+    Incremental {
+        soa: Record<'static>,
+        differences: Vec<Difference>,
+    },
 }
 
 /// Why an answer failed. Each variant is a check of the order in the module documentation.
@@ -152,6 +178,11 @@ pub enum TransferError {
     SoaMismatch,
     #[error("an IXFR answer takes no form that this reader reads")]
     Sequence,
+    #[error(
+        "the serials of an IXFR answer do not climb from the serial of the client to the serial of \
+         the server"
+    )]
+    SerialOrder,
     #[error("a message after the first of the transfer holds no record")]
     Empty,
     #[error("a record follows the closing SOA record in its message")]
@@ -182,11 +213,47 @@ enum State {
     Deciding { soa: Record<'static>, serial: u32 },
     /// The form of AXFR: records until the SOA again.
     Whole(Box<Whole>),
+    /// The incremental form: differences until the SOA of the server again.
+    Incremental(Box<Incremental>),
 }
 
 #[derive(Debug)]
 struct Whole {
     soa: Record<'static>,
+    records: List,
+}
+
+#[derive(Debug)]
+struct Incremental {
+    /// The first SOA of the answer, the SOA of the server.
+    soa: Record<'static>,
+    /// Its serial, Z.
+    server: u32,
+    differences: Vec<Difference>,
+    part: Part,
+}
+
+/// The part of a difference that the reader reads now. Each SOA of the apex ends a part.
+#[derive(Debug)]
+enum Part {
+    /// After the older SOA: the deleted records, until the newer SOA.
+    Deleted {
+        older: Record<'static>,
+        deleted: List,
+    },
+    /// After the newer SOA: the added records, until the next SOA.
+    Added {
+        older: Record<'static>,
+        deleted: Vec<Record<'static>>,
+        newer: Record<'static>,
+        newer_serial: u32,
+        added: List,
+    },
+}
+
+/// Records, each once: a copy merges into the first one.
+#[derive(Debug, Default)]
+struct List {
     records: Vec<Record<'static>>,
     /// The place in `records` of each record, by its [`identity`].
     kept: HashMap<Box<[u8]>, usize>,
@@ -277,7 +344,11 @@ impl Reader {
         match (ended, self.state) {
             (true, State::Whole(whole)) => Ok(Step::Done(Transferred::Whole {
                 soa: whole.soa,
-                records: whole.records,
+                records: whole.records.records,
+            })),
+            (true, State::Incremental(incremental)) => Ok(Step::Done(Transferred::Incremental {
+                soa: incremental.soa,
+                differences: incremental.differences,
             })),
             (false, State::Deciding { soa, serial }) if first => {
                 let Mode::Ixfr { serial: client, .. } = self.mode else {
@@ -348,7 +419,7 @@ impl Reader {
         Ok(())
     }
 
-    /// Checks 10.4 and 10.5 of the order: take a record that passed its shape. True where it ends
+    /// Checks 10.4 to 10.6 of the order: take a record that passed its shape. True where it ends
     /// the answer. On an error the state does not matter, because the reader is gone.
     fn take(&mut self, record: Record<'_>) -> Result<bool, TransferError> {
         match core::mem::replace(&mut self.state, State::Start) {
@@ -358,27 +429,19 @@ impl Reader {
                         serial: data.serial,
                         soa: record.into_owned(),
                     },
-                    _ => State::Whole(Box::new(Whole::new(record.into_owned()))),
+                    _ => State::Whole(Box::new(Whole {
+                        soa: record.into_owned(),
+                        records: List::default(),
+                    })),
                 };
                 Ok(false)
             }
-            State::Deciding { soa, .. } => {
-                let ends = record == soa;
-                if !ends && record.record_type() == RecordType::SOA {
-                    return Err(TransferError::Sequence);
-                }
-                let mut whole = Whole::new(soa);
-                if !ends {
-                    whole.keep(record);
-                }
-                self.state = State::Whole(Box::new(whole));
-                Ok(ends)
-            }
+            State::Deciding { soa, serial } => self.decide(soa, serial, record),
             State::Whole(mut whole) => {
                 let ends = if record.record_type() != RecordType::SOA {
-                    whole.keep(record);
+                    whole.records.keep(record);
                     false
-                } else if record == whole.soa {
+                } else if same_in_full(&record, &whole.soa) {
                     true
                 } else {
                     return Err(TransferError::SoaMismatch);
@@ -386,19 +449,132 @@ impl Reader {
                 self.state = State::Whole(whole);
                 Ok(ends)
             }
+            State::Incremental(mut incremental) => {
+                let ends = incremental.take(record)?;
+                self.state = State::Incremental(incremental);
+                Ok(ends)
+            }
+        }
+    }
+
+    /// Check 10.4: the record after the first SOA `soa`, at the serial `server`, decides the form
+    /// of an IXFR answer. The first row that matches wins.
+    fn decide(
+        &mut self,
+        soa: Record<'static>,
+        server: u32,
+        record: Record<'_>,
+    ) -> Result<bool, TransferError> {
+        let client = match self.mode {
+            Mode::Ixfr { serial, .. } => serial,
+            Mode::Axfr => return Err(TransferError::Sequence),
+        };
+        if same_in_full(&record, &soa) {
+            self.state = State::Whole(Box::new(Whole {
+                soa,
+                records: List::default(),
+            }));
+            return Ok(true);
+        }
+        let Some(serial) = soa_serial(&record) else {
+            if record.record_type() == RecordType::SOA {
+                return Err(TransferError::Sequence);
+            }
+            let mut records = List::default();
+            records.keep(record);
+            self.state = State::Whole(Box::new(Whole { soa, records }));
+            return Ok(false);
+        };
+        if serial != client {
+            return Err(TransferError::Sequence);
+        }
+        if !is_ahead(server, client) {
+            return Err(TransferError::SerialOrder);
+        }
+        self.state = State::Incremental(Box::new(Incremental {
+            soa,
+            server,
+            differences: Vec::new(),
+            part: Part::Deleted {
+                older: record.into_owned(),
+                deleted: List::default(),
+            },
+        }));
+        Ok(false)
+    }
+}
+
+impl Incremental {
+    /// Check 10.6: take a record of the incremental form. Every SOA of the apex ends a part. True
+    /// where the record is the closing SOA.
+    fn take(&mut self, record: Record<'_>) -> Result<bool, TransferError> {
+        let Some(serial) = soa_serial(&record) else {
+            if record.record_type() == RecordType::SOA {
+                return Err(TransferError::Sequence);
+            }
+            match &mut self.part {
+                Part::Deleted { deleted: list, .. } | Part::Added { added: list, .. } => {
+                    list.keep(record)
+                }
+            }
+            return Ok(false);
+        };
+        let empty = Part::Deleted {
+            older: self.soa.clone(),
+            deleted: List::default(),
+        };
+        match core::mem::replace(&mut self.part, empty) {
+            Part::Deleted { older, deleted } => {
+                // 10.6.1: the newer SOA, ahead of the older one, and not past the server.
+                let from = soa_serial(&older).unwrap_or(serial);
+                let on_arc = serial == self.server || is_ahead(self.server, serial);
+                if !is_ahead(serial, from) || !on_arc {
+                    return Err(TransferError::SerialOrder);
+                }
+                if serial == self.server && !same_in_full(&record, &self.soa) {
+                    return Err(TransferError::SoaMismatch);
+                }
+                self.part = Part::Added {
+                    older,
+                    deleted: deleted.records,
+                    newer: record.into_owned(),
+                    newer_serial: serial,
+                    added: List::default(),
+                };
+                Ok(false)
+            }
+            Part::Added {
+                older,
+                deleted,
+                newer,
+                newer_serial,
+                added,
+            } => {
+                // 10.6.2 and 10.6.3: the next older SOA is the newer one again, or the end.
+                let ends = newer_serial == self.server;
+                if ends && !same_in_full(&record, &self.soa) {
+                    return Err(TransferError::SoaMismatch);
+                }
+                if !ends && !same_in_full(&record, &newer) {
+                    return Err(TransferError::Sequence);
+                }
+                // The checks above hold every rule of `Difference::new`, so it cannot refuse here.
+                let difference = Difference::new(older, newer, deleted, added.records)
+                    .map_err(|_| TransferError::Sequence)?;
+                self.differences.push(difference);
+                if !ends {
+                    self.part = Part::Deleted {
+                        older: record.into_owned(),
+                        deleted: List::default(),
+                    };
+                }
+                Ok(ends)
+            }
         }
     }
 }
 
-impl Whole {
-    fn new(soa: Record<'static>) -> Self {
-        Self {
-            soa,
-            records: Vec::new(),
-            kept: HashMap::new(),
-        }
-    }
-
+impl List {
     /// Keep `record`, or lower the TTL of its first copy to the lower of the two.
     fn keep(&mut self, record: Record<'_>) {
         let key = identity(&record);
@@ -409,6 +585,14 @@ impl Whole {
                 self.records.push(record.into_owned());
             }
         }
+    }
+}
+
+/// The serial of an SOA record, and `None` for any other record.
+fn soa_serial(record: &Record<'_>) -> Option<u32> {
+    match &record.rdata {
+        RData::Soa(soa) => Some(soa.serial),
+        _ => None,
     }
 }
 

@@ -688,18 +688,30 @@ messages and the octets of every whole message, beside the records. So a primary
 messages without end reaches a limit.
 
 The form comes from the first records of the answer. Z is the serial of its first SOA, and C the
-serial of the mode:
+serial of the mode. The first row that matches decides. Where Z equals C, the answer `[SOA, SOA]`
+matches the row of the same SOA and the row of an SOA at the serial C, so the row of the same SOA
+comes first, as in `02-axfr.md` (F7 of the plan of the reader):
 
 | The answer, after its first SOA                                        | Form                                    |
 | ---------------------------------------------------------------------- | --------------------------------------- |
 | Nothing, and Z equals C or C is ahead of Z                             | `Current`                               |
 | Nothing, Z is ahead of C or 2^31 away, over UDP                        | `OverTcp`                               |
 | Nothing in the first message, Z is ahead of C or 2^31 away, over TCP   | The answer goes on, in the next message |
-| An SOA of the apex with the serial C, and Z is ahead of C              | Incremental                             |
+| The same SOA as the first record, in full                              | Whole: a zone of one SOA                |
+| An SOA of the apex with the serial C, and Z is ahead of C              | `Incremental`                           |
 | An SOA of the apex with the serial C, and Z is not ahead of C          | `SerialOrder`                           |
-| The same SOA as the first record                                       | Whole: a zone of one SOA                |
 | Another SOA of the apex                                                | `Sequence`                              |
 | A record that is not an SOA of the apex                                | Whole, with the checks of `02-axfr.md`  |
+
+"In full" means the same class, TTL and data, octet for octet, every name of the data in its case.
+The owner compares in any case, because the check of its shape holds it to the apex already, and
+the apex compares in any case (R-IXA-002 of the review). `Record ==` folds the case of the names of
+the data (RFC 4343), so the reader compares by its own rule, `same_in_full`, for the same SOA, each
+boundary, the newer SOA at Z and the closing SOA. Else a primary can send two SOA records that
+differ only in the case of MNAME under one serial (IX-001 of the plan pass). The closing SOA of the
+form of AXFR takes the same rule, so "in full" means one thing in the reader (D14 of the plan). A
+closing SOA that differs from the first in the case of its owner alone reads, and one that differs
+in the case of MNAME is `SoaMismatch`.
 
 In the incremental form, every SOA of the apex ends a part. The other checks, each a variant of
 `TransferError`, beside those of `02-axfr.md`:
@@ -707,9 +719,9 @@ In the incremental form, every SOA of the apex ends a part. The other checks, ea
 | Check                                                                       | Error         |
 | --------------------------------------------------------------------------- | ------------- |
 | The first difference starts at serial C                                     | `Sequence`    |
-| Each next difference starts with an SOA equal in full to the `to` of the one before: owner, class, lifetime and data | `Sequence` |
+| Each next difference starts with an SOA equal in full to the newer SOA of the one before: owner, class, lifetime and data | `Sequence` |
 | Each difference ends at a serial ahead of where it starts, on the arc from C to Z | `SerialOrder` |
-| The `to` of the last difference, at Z, equals the first record in full, and so does the closing SOA after it | `SoaMismatch` |
+| The newer SOA of the last difference, at Z, equals the first record in full, and so does the closing SOA after it | `SoaMismatch` |
 | No record follows the closing SOA in its message                            | `AfterEnd`    |
 | Over UDP, the one message holds the whole answer                            | `Unfinished`  |
 | The records, the messages and the octets received stay inside the limits, the SOA records included | `TooLarge` |
@@ -722,13 +734,23 @@ The equality of each boundary in full keeps one serial from naming two SOA recor
 
 What the reader leaves alone, beside the list of `02-axfr.md`:
 
-- A record twice in one list of one difference, which it drops by the canonical form.
+- A record twice in one list of one difference, which it drops by the canonical form. The first
+  copy stays, in its case and its place, with the lowest TTL, as in the whole form.
 - A record in both lists of one difference. That is a change, such as a new lifetime.
 - Whether a deleted record exists in the copy of the client, and whether an added one does not. The
   reader holds no copy. `09-secondary-zone-types.md` applies the differences strictly, and falls
   back to AXFR where an apply fails.
 - Whether the serial of a whole answer is ahead of C. `09-secondary-zone-types.md` refuses to load a
   copy behind the one it holds.
+- The older SOA of the first difference beyond its serial. The reader holds no copy to compare it
+  with. `09-secondary-zone-types.md` compares it with the SOA that it holds.
+- A difference with no record but its two SOA records, such as the change of a record held off.
+- An incremental answer over UDP that its one message holds whole. This server never sends one
+  (ADR-195 point 10). Another server can (RFC 1995 section 2).
+
+Each difference that the reader gives is a `transfer::Difference`, built with `Difference::new`.
+The checks of the reader hold each rule of `new`, so it cannot refuse there. Where it does, the
+answer fails with `Sequence`, and the fuzz target reports it as a failure.
 
 ### Failure and crash points
 
@@ -925,16 +947,17 @@ A task that needs an ADR says so.
         the example of RFC 1995 section 7. Each refusal of `new` with its control, and the earlier
         check of two faults. `heap_size` grows with a longer name and with longer data, and
         `heap_bound` by the blocks of the allocator.
-- [ ] 2. `dns-proto`: the forms of an IXFR answer in `Reader`, and the reading of the incremental
+- [x] 2. `dns-proto`: the forms of an IXFR answer in `Reader`, and the reading of the incremental
       form with its checks (ADR-196).
       - The table of forms, with `Incremental` and `SerialOrder`, and the rules at 2^31. Where Z
         equals C, the answer `[SOA, SOA]` matches two rows of the table: "the same SOA as the first
         record" and "an SOA of the apex with the serial C". The first row that matches decides, and
         the row of the same SOA comes first, as `02-axfr.md` has it. The plan of the reader found it
         (F7).
-      - "Equal in full" is octet for octet: the class, the TTL, and every name in its case, for the
-        same SOA, each boundary, the newer SOA at Z and the closing SOA, in both forms. `Record ==`
-        folds the case of names, so it does not decide (IX-001 of the plan pass).
+      - "Equal in full" is octet for octet for the class, the TTL and the data, every name of the
+        data in its case, and the owner in any case. It holds for the same SOA, each boundary, the
+        newer SOA at Z and the closing SOA, in both forms. `Record ==` folds the case of the names
+        of the data, so it does not decide (IX-001 of the plan pass).
       - The order of the checks in the module documentation and in `02-axfr.md`.
       - Tests: the four answers of the example of RFC 1995 section 7, written by hand. A lone SOA at
         C, behind C and 2^31 from C, over TCP and over UDP. A zone of one SOA. Each with its control.
