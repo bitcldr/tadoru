@@ -1975,7 +1975,7 @@ sees. Its line says so with "(ADR-194)".
         stop of one zone refuses nothing. With no witness held, phase 09 holds.
       - Tests: each case stops the zone, the rows of two apexes are held apart, a fenced row and a row past the bound
         keep their stop, and an offline rollback leaves the judgment to the next start.
-- [ ] 10a3. `config`: tests of the order of the stops of a rollback. A lost history with no row and an owed seed win
+- [x] 10a3. `config`: tests of the order of the stops of a rollback. A lost history with no row and an owed seed win
       over a stop of the rollback. A zone that its row stops keeps that stop, its text moves past what it served, and
       after the way out it serves past it. A stop of the rollback outlasts a wait. An adoption whose text does not
       fit stops with the restart.
