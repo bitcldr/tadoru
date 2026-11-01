@@ -309,6 +309,18 @@ pub enum Source {
 }
 
 impl Source {
+    /// Every source, in the order the manual lists them. A new source stops the match of the
+    /// test `every_source_reads_back_from_its_label` from building, so this list gains it too.
+    pub const ALL: [Self; 7] = [
+        Self::Cache,
+        Self::Stale,
+        Self::Synthesized,
+        Self::Forwarded,
+        Self::Recursed,
+        Self::Local,
+        Self::Blocked,
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Cache => "cache",
@@ -361,6 +373,14 @@ pub enum Policy {
 }
 
 impl Policy {
+    /// Every policy, in the order the manual lists them, held as [`Source::ALL`] is.
+    pub const ALL: [Self; 4] = [
+        Self::Applied,
+        Self::Bypassed,
+        Self::Disabled,
+        Self::GroupOff,
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Applied => "applied",
@@ -3580,18 +3600,8 @@ mod tests {
         );
     }
 
-    /// Every value of `Source`. A new value stops the match in `named` from building, and that
-    /// match stands beside this list so the list gains the value too.
-    const SOURCES: [Source; 7] = [
-        Source::Cache,
-        Source::Stale,
-        Source::Synthesized,
-        Source::Forwarded,
-        Source::Recursed,
-        Source::Local,
-        Source::Blocked,
-    ];
-
+    // A new value of `Source` stops the match in `named` from building, and that match stands
+    // beside `Source::ALL` so the list gains the value too.
     const fn named(source: Source) -> bool {
         match source {
             Source::Cache
@@ -3608,7 +3618,7 @@ mod tests {
     #[test]
     fn every_source_reads_back_from_its_label() {
         assert_eq!(Source::Synthesized.label(), "synthesized");
-        for source in SOURCES {
+        for source in Source::ALL {
             assert!(named(source));
             assert_eq!(Source::from_label(source.label()), Some(source));
         }
@@ -3624,7 +3634,7 @@ mod tests {
             .expect("the workspace root is two directories up")
             .join("manual/query-log.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
-        for source in SOURCES {
+        for source in Source::ALL {
             let word = format!("`{}`", source.label());
             assert!(text.contains(&word), "the manual does not name {word}");
         }
@@ -4339,16 +4349,15 @@ mod tests {
     /// Every `Policy` value reads back as itself.
     ///
     /// A value added without its label writes a row this build cannot read afterwards, and the
-    /// row becomes `unreadable` rather than a policy nobody recognizes. Listed by hand, because
-    /// the point is to fail when somebody adds a variant and forgets one of the two matches.
+    /// row becomes `unreadable` rather than a policy nobody recognizes. The match below fails to
+    /// build when somebody adds a variant, so `Policy::ALL` and both matches gain it.
     #[test]
     fn every_policy_survives_its_label() {
-        for policy in [
-            Policy::Applied,
-            Policy::Bypassed,
-            Policy::Disabled,
-            Policy::GroupOff,
-        ] {
+        for policy in Policy::ALL {
+            // A new value stops this match from building, so `Policy::ALL` gains it too.
+            match policy {
+                Policy::Applied | Policy::Bypassed | Policy::Disabled | Policy::GroupOff => {}
+            }
             assert_eq!(
                 Policy::from_label(policy.label()),
                 Some(policy),
