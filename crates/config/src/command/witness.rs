@@ -28,12 +28,14 @@ mod gate;
 mod generation;
 mod serial_move;
 mod thaw;
+mod writer;
 
 pub(super) use gate::reason_word;
 use gate::{Wait, WaitKind};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};
+pub(super) use writer::{Written, log_moved};
 
 /// The reason of a stop for a row past the bound.
 pub const STOP_BOUND: &str = "witness-bound";
@@ -148,7 +150,46 @@ enum Stop {
     Waits(String),
 }
 
+/// The reason of a stop of a zone whose write of the serial witness failed and whose rows did not
+/// read back after it, as `read` says.
+fn unread_reason(read: &state::StoreError) -> String {
+    format!(
+        "{STOP_WAITS}: a write of the serial witness failed, and its rows did not read back, so \
+         nothing says which serial the zone served last. Restart the server: {read}"
+    )
+}
+
 impl Held {
+    /// Take `row`, which the store wrote, into the rows held, with the larger EXPIRE of the row
+    /// that it replaces: a write never lowers `max_expire`.
+    fn take_written(&mut self, row: &WitnessRow) {
+        let kept = self.rows.get(&row.apex).and_then(|old| old.max_expire);
+        let mut row = row.clone();
+        row.max_expire = row.max_expire.max(kept);
+        self.rows.insert(row.apex.clone(), row);
+    }
+
+    /// Read every row again from the store, after a write that failed and can still be on the
+    /// disk (W9-004).
+    ///
+    /// # Errors
+    ///
+    /// The read that failed. The rows held then stay as they were.
+    fn reload(&mut self) -> Result<(), state::StoreError> {
+        let rows = self.store.read_all()?;
+        self.rows = rows
+            .rows
+            .into_iter()
+            .map(|row| (row.apex.clone(), row))
+            .collect();
+        self.past_bound = rows
+            .past_bound
+            .into_iter()
+            .map(|row| (row.apex.clone(), row))
+            .collect();
+        Ok(())
+    }
+
     /// The stop of `zone` that its row gives, with its reason, or `None`.
     fn stop_of(&self, zone: &zone::Zone) -> Option<Stop> {
         let apex = apex_of(zone);

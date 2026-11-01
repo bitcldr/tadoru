@@ -668,10 +668,7 @@ impl ConfigManager {
             .collect();
         let Err(error) = held.store.record(&writes) else {
             for row in &gate.writes {
-                let kept = held.rows.get(&row.apex).and_then(|old| old.max_expire);
-                let mut row = row.clone();
-                row.max_expire = row.max_expire.max(kept);
-                held.rows.insert(row.apex.clone(), row);
+                held.take_written(row);
             }
             return Ok(());
         };
@@ -679,34 +676,16 @@ impl ConfigManager {
             operation: "writing the serial witness of the zones of a generation",
             problem: error.to_string(),
         });
-        match held.store.read_all() {
-            Ok(rows) => {
-                held.rows = rows
-                    .rows
-                    .into_iter()
-                    .map(|row| (row.apex.clone(), row))
-                    .collect();
-                held.past_bound = rows
-                    .past_bound
-                    .into_iter()
-                    .map(|row| (row.apex.clone(), row))
-                    .collect();
-            }
-            Err(read) => {
-                drop(witness);
-                let reason = format!(
-                    "{}: a write of the serial witness failed, and its rows did not read back, so \
-                     nothing says which serial the zone served last. Restart the server: {read}",
-                    super::STOP_WAITS
-                );
-                for id in gate
-                    .writes
-                    .iter()
-                    .filter_map(|row| row.zone_id.as_deref())
-                    .filter_map(|id| zone::ZoneId::new(id).ok())
-                {
-                    self.stop_zone(&id, &reason);
-                }
+        if let Err(read) = held.reload() {
+            drop(witness);
+            let reason = super::unread_reason(&read);
+            for id in gate
+                .writes
+                .iter()
+                .filter_map(|row| row.zone_id.as_deref())
+                .filter_map(|id| zone::ZoneId::new(id).ok())
+            {
+                self.stop_zone(&id, &reason);
             }
         }
         Err(refusal)
