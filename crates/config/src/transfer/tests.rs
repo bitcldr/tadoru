@@ -224,7 +224,7 @@ mod warnings {
     use dns_proto::{IpNet, Name};
     use zone::{Overrides, TransferRule, TransferRules, Zone, ZoneId, Zones};
 
-    use super::super::{Coverage, Family, Listed, TransferWarning, Work, warnings_with};
+    use super::super::{Coverage, Family, Listed, Refusing, TransferWarning, Work, warnings_with};
     use crate::zone_defaults::ZoneDefaults;
 
     pub(super) fn nets(list: &[&str]) -> Vec<IpNet> {
@@ -408,6 +408,86 @@ mod warnings {
         );
     }
 
+    /// A hosted zone below the zone, at a cut, below a cut that this server does not hold, or
+    /// with no cut, whose `query_from` does not hold a network of the rules whole, warns in one
+    /// line for the zone (ADR-303, review AC-002). A stopped zone below counts, and a zone turned
+    /// off does not.
+    #[test]
+    fn a_rule_past_a_descendant_warns() {
+        let parent = "lab IN NS ns.lab\nns.lab IN A 192.0.2.7\nedge IN NS ns.edge\n\
+                      ns.edge IN A 192.0.2.8\n";
+        let narrow: &[&str] = &["10.1.0.0/24"];
+        let wide: &[&str] = &["10.0.0.0/8"];
+        // Closed, so the zones below warn nothing of their own.
+        let closed: &[&[&str]] = &[];
+        let below = |list: &[&str]| {
+            vec![
+                zone("lab", "lab.example.com", "", Some(list), Some(closed)),
+                zone("deep", "x.edge.example.com", "", Some(list), Some(closed)),
+                zone("loose", "loose.example.com", "", Some(list), Some(closed)),
+            ]
+        };
+        let of = |zones: Vec<Zone>| {
+            let mut all = vec![zone("top", "example.com", parent, None, None)];
+            all.extend(zones);
+            warned(&defaults(EVERY, &[&["10.0.0.0/8"]]), &set(all))
+        };
+        let refusing = |ids: &[&str]| TransferWarning::PastDescendants {
+            id: id("top"),
+            below: Listed {
+                shown: ids
+                    .iter()
+                    .map(|child| Refusing {
+                        id: id(child),
+                        networks: listed(&["10.0.0.0/8"]),
+                    })
+                    .collect(),
+                more: 0,
+            },
+        };
+        assert_eq!(of(below(narrow)), [refusing(&["lab", "deep", "loose"])]);
+        assert_eq!(of(below(wide)), [], "each zone below holds the rule");
+
+        // Turned off, a zone below does not count. Stopped, it does.
+        let mut zones = below(wide);
+        zones.push(
+            zone("off", "off.example.com", "", Some(narrow), Some(closed)).with_enabled(false),
+        );
+        assert_eq!(of(zones), []);
+        let mut all = vec![zone("top", "example.com", parent, None, None)];
+        all.extend(below(wide));
+        all.push(zone(
+            "held",
+            "held.example.com",
+            "",
+            Some(narrow),
+            Some(closed),
+        ));
+        let stopped = set(all).with_stopped(&[(id("held"), std::sync::Arc::from("a test"))]);
+        assert_eq!(
+            warned(&defaults(EVERY, &[&["10.0.0.0/8"]]), &stopped),
+            [refusing(&["held"])]
+        );
+
+        // IPv6, with two ranges below that meet as the control.
+        let six = |list: &[&str]| {
+            warned(
+                &defaults(EVERY, &[&["2001:db8::/32"]]),
+                &set(vec![
+                    zone("top", "example.com", "", None, None),
+                    zone("lab", "lab.example.com", "", Some(list), Some(closed)),
+                ]),
+            )
+        };
+        assert_eq!(six(&["2001:db8::/33", "2001:db8:8000::/33"]), []);
+        assert_eq!(six(&["2001:db8::/33"]).len(), 1);
+        assert_eq!(
+            refusing(&["lab"]).to_string(),
+            "zone top transfers to ranges that zones below it refuse in part, so the transfer is \
+             refused there: lab (10.0.0.0/8)"
+        );
+    }
+
     /// A zone that no rule reaches warns nothing: one closed by `allow = []` under open rules of
     /// `[zones]`, a zone turned off, and the zones that this build serves itself (review AC-009).
     /// The control is the same zone open.
@@ -447,7 +527,8 @@ mod warnings {
         assert_eq!(warned(&open, &built_in), []);
     }
 
-    /// A long list names eight and counts the rest.
+    /// A long list names eight and counts the rest, and the zones below a zone are listed with four
+    /// ranges each.
     #[test]
     fn a_long_list_names_eight_and_counts_the_rest() {
         let ten: Vec<String> = (0..10).map(|at| format!("10.{at}.0.0/16")).collect();
@@ -469,6 +550,26 @@ mod warnings {
               10.4.0.0/16, 10.5.0.0/16, 10.6.0.0/16, 10.7.0.0/16 and 2 more, and query_from \
               refuses part of each"
             ]
+        );
+
+        let mut zones = vec![zone("top", "example.com", "", None, None)];
+        let closed: &[&[&str]] = &[];
+        for at in 0..10 {
+            zones.push(zone(
+                &format!("z{at}"),
+                &format!("z{at}.example.com"),
+                "",
+                Some(&["192.0.2.0/24"]),
+                Some(closed),
+            ));
+        }
+        let warnings = warned(&defaults(EVERY, &[&ten[..6]]), &set(zones));
+        let line = warnings.last().unwrap().to_string();
+        assert!(
+            line.ends_with(
+                "z7 (10.0.0.0/16, 10.1.0.0/16, 10.2.0.0/16, 10.3.0.0/16 and 2 more) and 2 more"
+            ),
+            "{line}"
         );
     }
 
@@ -548,6 +649,84 @@ mod warnings {
         ] {
             assert!(every.holds(&IpNet::parse(net).unwrap()), "{net}");
         }
+    }
+
+    /// The work of the largest legal set is bounded, for warnings that run once per revision
+    /// (reviews AC-001 and R-AC-002). A zone searches its networks in its own list and in that of
+    /// each zone below it, so the work grows with the zones above each zone. A name holds 127
+    /// labels at most (255 octets), so a zone has 126 zones above it at most. The largest sum
+    /// takes 126 zones nested as `a`, `a.a` and so on, and the 74 left as zones of one octet of a
+    /// label each below the deepest, at the deepest name. Each zone has 16 rules of 64 networks,
+    /// 1,024 in all, and its own `query_from` of 64 entries. Each list becomes intervals once, so
+    /// the builds are 200. The zone of the chain at depth d searches in 1 + (126 - d) + 74 lists,
+    /// which is 201 - d, and each leaf in its own: 1,024 x ((200 + 199 + ... + 75) + 74) =
+    /// 1,024 x (17,325 + 74) = 17,816,576 probes. Where every zone takes the list of `[zones]`, one
+    /// list serves every zone: one build, and 1,024 probes per zone.
+    #[test]
+    fn the_work_of_the_largest_set_is_bounded() {
+        let rule_nets: Vec<Vec<String>> = (0..16)
+            .map(|rule| (0..64).map(|at| format!("10.{rule}.{at}.0/24")).collect())
+            .collect();
+        let rule_nets: Vec<Vec<&str>> = rule_nets
+            .iter()
+            .map(|rule| rule.iter().map(String::as_str).collect())
+            .collect();
+        let each: Vec<&[&str]> = rule_nets.iter().map(Vec::as_slice).collect();
+        let lists: Vec<Vec<String>> = (0..200)
+            .map(|zone| {
+                (0..64)
+                    .map(|at| format!("172.{}.{at}.0/24", zone % 200))
+                    .collect()
+            })
+            .collect();
+        let build = |own_lists: bool| {
+            let mut zones = Vec::new();
+            for depth in 1..=126usize {
+                let apex = vec!["a"; depth].join(".");
+                let list: Vec<&str> = lists[depth - 1].iter().map(String::as_str).collect();
+                zones.push(zone(
+                    &format!("chain-{depth}"),
+                    &apex,
+                    "",
+                    own_lists.then_some(list.as_slice()),
+                    Some(&each),
+                ));
+            }
+            let deepest = vec!["a"; 126].join(".");
+            for leaf in 0..74usize {
+                let list: Vec<&str> = lists[126 + leaf].iter().map(String::as_str).collect();
+                // One octet outside ASCII, so no two labels fold to one.
+                let apex = format!("\\{:03}.{deepest}", 128 + leaf);
+                assert_eq!(Name::from_text(&apex).unwrap().wire().len(), 255, "{apex}");
+                zones.push(zone(
+                    &format!("leaf-{leaf}"),
+                    &apex,
+                    "",
+                    own_lists.then_some(list.as_slice()),
+                    Some(&each),
+                ));
+            }
+            set(zones)
+        };
+        let table = defaults(EVERY, &[]);
+        let mut work = Work::default();
+        warnings_with(&table, &build(true), &mut work);
+        assert_eq!(
+            work,
+            Work {
+                builds: 200,
+                probes: 17_816_576
+            }
+        );
+        let mut work = Work::default();
+        warnings_with(&table, &build(false), &mut work);
+        assert_eq!(
+            work,
+            Work {
+                builds: 1,
+                probes: 1_024 * 200
+            }
+        );
     }
 
     /// The path of a warning about rules is the file that holds them.

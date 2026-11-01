@@ -265,6 +265,7 @@ way, as `config` reads a revision.
 | The networks of the rules of a zone, together, hold a whole family | zone `<id>` can be transferred by every address of IPv4 (or IPv6) |
 | Else, a network of IPv4 shorter than `/8`, or of IPv6 shorter than `/16` | zone `<id>` can be transferred by `<range>`, a network wider than a /8 of IPv4 (a /16 of IPv6) |
 | Networks of the rules that the `query_from` of the zone does not cover whole | zone `<id>` transfers to `<ranges>`, and query_from refuses part of it (part of each) |
+| Zones below the zone whose `query_from` does not cover networks of the rules whole | zone `<id>` transfers to ranges that zones below it refuse in part, so the transfer is refused there: `<child>` (`<ranges>`), ... |
 | A zone with an ANAME that a rule reaches                             | zone `<id>` holds an ANAME, and no transfer carries it          |
 | A record of a zone that a rule reaches, which fits no message on its own | zone `<id>` holds a `<type>` record at `<owner>` too large for a transfer |
 
@@ -272,7 +273,10 @@ The rules are OR'd, so the reach of a zone is the union of the networks of all i
 first two rows warn once per family. `05-tsig.md` decides what a rule with a key reaches, and tests
 the family warning with keyed rules.
 
-A list names 8 ranges at most and counts the rest, as "10.0.0.0/16, ... and 2 more".
+A list names 8 ranges at most and counts the rest, as "10.0.0.0/16, ... and 2 more". The zones
+below a zone share one warning for the zone, with 8 zones at most and 4 ranges for each (review
+AC-002). So a zone gives at most four lines here. A zone below is one of `Zones::descendants`: at
+a cut or not, at any depth, a stopped one included, and none turned off.
 
 "Covers whole" is a set question over prefixes: the union of the networks of `query_from` holds
 every address of the network of the rule. It is the question of
@@ -282,7 +286,12 @@ networks of rules and 64 entries of `query_from` each, make more than 17 million
 AC-001). So `config::transfer` makes each list of `query_from` into sorted, merged intervals once,
 `Coverage`, and answers each question with one binary search and no allocation. A property test
 holds `Coverage::holds` to
-`union_covers` in both families and at both ends of each.
+`union_covers` in both families and at both ends of each. A list that a zone and the zones below
+it share is searched once for the zone. A test counts the work of that largest set: 200 builds and
+17,816,576 searches (review R-AC-002). That set nests 126 zones, as deep as a name of 127 labels
+allows, and puts the other 74 below the deepest, which is the largest count of zones above zones
+that 200 zones can make. Each search is a binary search over 64 intervals at most: some 100 million
+steps, once per revision, for a set that nobody writes.
 
 The check counts the size of such a record with three more parts: the question at the apex, an OPT
 record, and the room that `Pack` keeps for the additional section. That room grows with
@@ -1114,7 +1123,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - Each `query_from` of the set becomes intervals once.
       - Tests: each warning with its control, in both families. `10.0.0.0/8` against a
         `query_from` of `10.0.0.0/16` warns, and a list names 8 ranges and counts the rest.
-- [ ] `config`: the warning of the zones below a zone whose `query_from` refuses part of a rule
+- [x] `config`: the warning of the zones below a zone whose `query_from` refuses part of a rule
       (ADR-303).
       - One warning per zone, with capped lists (review AC-002). A test counts the work of the
         largest legal set (review AC-001).
