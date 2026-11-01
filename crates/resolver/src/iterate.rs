@@ -3065,11 +3065,13 @@ impl Iteration {
                 qtype: rtype,
                 qclass: Class::IN,
             });
+            let mut untraced = crate::Path::off();
             let asked = forwarders.resolution.resolve_spending(
                 &request,
                 &forwarders.upstreams,
                 &forwarders.health,
                 Some(walk.budget()),
+                &mut untraced,
             );
             let replied = tokio::time::timeout_at(until, asked).await;
             let reply = match replied {
