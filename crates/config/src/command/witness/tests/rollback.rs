@@ -1,5 +1,5 @@
-//! The rollback counts from the row of the apex put back (task 10a of `01-serial-witness.md`,
-//! ADR-194 Decision 7).
+//! The rollback counts from the row of the apex put back, and its four cases that kept a serial stop
+//! the zone (task 10a of `01-serial-witness.md`, ADR-194 Decision 7).
 
 use super::generation::{manager_rows, records_at, replaced, running};
 use super::*;
@@ -37,6 +37,13 @@ pub(super) fn rollback_bounds<T>(bounds: (u64, u64), body: impl FnOnce() -> T) -
     let ran = body();
     crate::command::rollback::LOWERED.with(|lowered| lowered.set(None));
     ran
+}
+
+/// The stop of `lab-test` as `live` serves it, which the test expects to be there.
+pub(super) fn lab_stop(live: &Live) -> String {
+    stop_in(live, "lab-test")
+        .flatten()
+        .expect("the zone is stopped")
 }
 
 /// A rollback that brings back a zone deleted since counts from the row of its apex: the zone
@@ -147,7 +154,7 @@ fn a_rollback_at_the_serial_of_the_row_keeps_it_only_with_its_digest() {
         }
         let current = manager.generations.current().unwrap();
         let files = manager.files_of(at_five).unwrap();
-        let notes = manager.rollback_serials(files, current, NOW + 20).1;
+        let notes = manager.rollback_serials(files, current, NOW + 20).1.notes;
         assert_eq!(
             notes.iter().any(|note| matches!(
                 note,
@@ -173,6 +180,244 @@ fn a_rollback_at_the_serial_of_the_row_keeps_it_only_with_its_digest() {
             "{case}"
         );
     }
+}
+
+/// No served serial is ahead of the others: a rollback whose text cannot take its serial left the
+/// zone with its files at 5 + 2^31, and the row of its apex holds 5, which is 2^31 from it. After a
+/// restart, which holds the zone stopped for its move, the next rollback, to the revision at 5,
+/// stops the zone with the served serials and the restart, writes no row and leaves its text at
+/// 5. The control: with the first revision at 6, both rollbacks move, and the zone serves past
+/// each serial.
+#[test]
+fn a_rollback_with_no_order_among_the_served_serials_stops_the_zone() {
+    for far in [5 + (1 << 31), 6] {
+        let (dir, manager, _live) = serving();
+        add_zone(&manager, "lab", far, 100);
+        let at_far = running_revision(&manager);
+        generation(
+            &manager,
+            "five",
+            replaced(records_at("lab.test", 5, 9)),
+            110,
+        );
+        let at_five = running_revision(&manager);
+        drop(manager);
+        let (manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        rollback_bounds((u64::MAX, 1), || {
+            generation(&manager, "far", Payload::Rollback { to: at_far }, NOW + 10);
+        });
+        let first = stop_in(&live, "lab-test").unwrap();
+        match far {
+            6 => assert_eq!(first, None, "{far}"),
+            _ => assert!(
+                first
+                    .as_deref()
+                    .is_some_and(|stop| stop.starts_with("witness: the rollback cannot write")),
+                "{first:?}"
+            ),
+        }
+        drop((manager, live));
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        let before = manager_rows(&manager);
+        generation(
+            &manager,
+            "back",
+            Payload::Rollback { to: at_five },
+            NOW + 110,
+        );
+        if far == 6 {
+            assert_eq!(stop_in(&live, "lab-test"), Some(None));
+            assert_eq!(served(&live, "lab-test").0, 7);
+            continue;
+        }
+        let stop = lab_stop(&live);
+        assert!(
+            stop.starts_with("witness: the rollback puts zone lab-test back at serial 5")
+                && stop.contains(&format!("({far}, {far}, 5)"))
+                && stop.contains("Restart the server")
+                && stop.contains("past 5 where it is not ahead of it"),
+            "{stop}"
+        );
+        assert_eq!(manager_rows(&manager), before);
+        let text = String::from_utf8(
+            manager.files_of(running_revision(&manager)).unwrap()
+                [&path_of("lab-test", "records.zone")]
+                .0
+                .clone(),
+        )
+        .unwrap();
+        assert!(text.contains("(5 3600"), "{text}");
+        drop(manager);
+    }
+}
+
+/// A rollback that puts a zone back at another apex than the running revision serves it at stops
+/// the zone (Q1), and changes neither row: the row of the apex put back is read, never the row of
+/// the running apex (WR-P01). A zone beside it that the rollback moves serves past its row, so the
+/// stop of one zone refuses nothing (WR-P10). The control: the same rollback at the same apex
+/// counts from the row of that apex, 3, and serves 4, not past the 50 of the other apex.
+#[test]
+fn a_rollback_over_another_apex_stops_the_zone_alone() {
+    for moved_apex in [true, false] {
+        let (_dir, manager, live) = running(1);
+        add_zone(&manager, "oth", 1, NOW + 1);
+        let before = running_revision(&manager);
+        generation(
+            &manager,
+            "three",
+            Payload::Batch(vec![
+                replaced(records_at("lab.test", 3, 9)),
+                Payload::ReplaceFile {
+                    path: path_of("oth-test", "records.zone"),
+                    content: records_at("oth.test", 3, 9),
+                },
+            ]),
+            NOW + 10,
+        );
+        add_zone(&manager, "far", 50, NOW + 11);
+        if moved_apex {
+            generation(
+                &manager,
+                "apex",
+                Payload::ReplaceFile {
+                    path: path_of("lab-test", "zone.toml"),
+                    content: String::from("name = \"other.test\"\nkind = \"primary\"\n"),
+                },
+                NOW + 12,
+            );
+            assert_eq!(stop_in(&live, "lab-test"), Some(None));
+            // The row of the running apex lies far from the row of the apex put back, so the way
+            // out names the one that counts (WR-A05).
+            set_row(&manager, "other.test", |row| row.serial = 50);
+        }
+        let rows = manager_rows(&manager);
+        generation(&manager, "back", Payload::Rollback { to: before }, NOW + 20);
+        assert_eq!(stop_in(&live, "oth-test"), Some(None), "{moved_apex}");
+        assert_eq!(served(&live, "oth-test").0, 4, "{moved_apex}");
+        match moved_apex {
+            true => {
+                let stop = lab_stop(&live);
+                assert!(
+                    stop.starts_with("witness: the rollback puts zone lab-test back at lab.test")
+                        && stop.contains("serves it at other.test")
+                        && stop.contains("past 3 where it is not ahead of it")
+                        && !stop.contains("past 50"),
+                    "{stop}"
+                );
+                let after = manager_rows(&manager);
+                for apex in ["lab.test", "other.test", "far.test"] {
+                    assert_eq!(row(&after, apex), row(&rows, apex), "{apex}");
+                }
+            }
+            false => {
+                assert_eq!(stop_in(&live, "lab-test"), Some(None));
+                assert_eq!(served(&live, "lab-test").0, 4);
+            }
+        }
+    }
+}
+
+/// A rollback whose text cannot take its new serial inside the bounds stops the zone, and lands.
+/// A stop of the row comes first, with its own way out: a fenced row and a row past the bound keep
+/// their stop, and the stop of the rollback does not replace it (WR-P08). The control: the bounds
+/// as they are move the zone.
+#[test]
+fn a_rollback_whose_text_does_not_fit_stops_the_zone_after_the_stops_of_its_row() {
+    for case in ["fits", "unwritten", "fenced", "past"] {
+        let (_dir, manager, live) = running(1);
+        let at_one = running_revision(&manager);
+        generation(
+            &manager,
+            "three",
+            replaced(records_at("lab.test", 3, 9)),
+            NOW + 10,
+        );
+        match case {
+            "fenced" => set_row(&manager, "lab.test", |row| row.state = WitnessState::Fenced),
+            "past" => set_row(&manager, "lab.test", |row| {
+                row.serial = row.first.wrapping_add(1 << 31);
+            }),
+            _ => {}
+        }
+        if case == "past" {
+            // A row past the bound reads apart from the good rows, as the start reads it.
+            let mut witness = manager.witness_lock();
+            let held = witness.as_mut().unwrap();
+            let rows = held.store.read_all().unwrap();
+            held.rows = rows
+                .rows
+                .into_iter()
+                .map(|row| (row.apex.clone(), row))
+                .collect();
+            held.past_bound = rows
+                .past_bound
+                .into_iter()
+                .map(|row| (row.apex.clone(), row))
+                .collect();
+        }
+        let bounds = match case {
+            "fits" => (u64::MAX, u64::MAX),
+            _ => (u64::MAX, 1),
+        };
+        rollback_bounds(bounds, || {
+            generation(&manager, "back", Payload::Rollback { to: at_one }, NOW + 20);
+        });
+        let stop = stop_in(&live, "lab-test").unwrap();
+        let starts = match case {
+            "fits" => {
+                assert_eq!(stop, None);
+                assert_eq!(served(&live, "lab-test").0, 4);
+                continue;
+            }
+            "unwritten" => "witness: the rollback cannot write serial 4",
+            "fenced" => "witness-fenced: ",
+            _ => "witness-bound: ",
+        };
+        assert!(
+            stop.as_deref().is_some_and(|stop| stop.starts_with(starts)),
+            "{case}: {stop:?}"
+        );
+    }
+}
+
+/// With no witness held, as the command line with the server stopped, a rollback of a deleted zone
+/// keeps the serial put back, as phase 09 does, and the next start judges it before it serves: it
+/// waits for its move, and its move serves past the row (Q5). The control is the first test of
+/// this file, where the process holds the witness and the rollback moves the text.
+#[test]
+fn a_rollback_with_no_witness_held_leaves_the_judgment_to_the_next_start() {
+    let (dir, manager, live) = running(1);
+    drop(live);
+    let at_one = running_revision(&manager);
+    generation(
+        &manager,
+        "three",
+        replaced(records_at("lab.test", 3, 9)),
+        NOW + 10,
+    );
+    let gone = |name: &str| Payload::DeleteFile {
+        path: path_of("lab-test", name),
+    };
+    generation(
+        &manager,
+        "delete",
+        Payload::Batch(vec![gone("zone.toml"), gone("records.zone")]),
+        NOW + 20,
+    );
+    drop(manager);
+    offline(&dir, NOW + 30, |manager| {
+        generation(manager, "back", Payload::Rollback { to: at_one }, NOW + 30);
+    });
+    assert!(root_records(&dir).contains("(1 3600"));
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    assert!(lab_stop(&live).starts_with("witness: "));
+    manager.run_serial_moves(NOW + 150);
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    assert_eq!(served(&live, "lab-test").0, 4);
+    drop(manager);
 }
 
 /// A rollback past a row near the bound from its first serial moves to the row plus 1 where the
@@ -255,11 +500,12 @@ fn a_journal_head_ahead_of_the_row_gives_the_serial_after_the_head() {
             Some(1),
             "{updated}"
         );
-        let (files, _notes) = manager.rollback_serials(
+        let (files, serials) = manager.rollback_serials(
             manager.files_of(at_one).unwrap(),
             manager.generations.current().unwrap(),
             NOW + 20,
         );
+        assert!(serials.stops.is_empty(), "{:?}", serials.stops);
         let text =
             String::from_utf8(files[&path_of("example-test", "records.zone")].0.clone()).unwrap();
         assert!(
