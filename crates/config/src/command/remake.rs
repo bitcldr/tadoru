@@ -23,6 +23,9 @@ pub struct Remake {
     pub waiting: Vec<CommandId>,
     /// What the zone loses.
     pub gone: Gone,
+    /// What the remake read of the journal that it replaces (ADR-309), which the ledger keeps:
+    /// `read` where it read that journal whole, that journal was certain, and it ended thawed.
+    pub freeze_read: state::FreezeRead,
 }
 
 /// What a remake takes from a zone, as the command names it (ADR-079).
@@ -653,6 +656,11 @@ impl ConfigManager {
                 },
                 None => Gone::Nothing,
             };
+            // A remake that replaces no journal of the zone loses nothing of it (ADR-309).
+            let freeze_read = match from {
+                Some(journal) => self.remake_read(id, journal, bytes),
+                None => state::FreezeRead::Read,
+            };
             self.check_after(&read, read.served.clone(), Work::Remake)?;
             return Ok(RemakeDecision::Remake(Remake {
                 zone: id.clone(),
@@ -660,12 +668,15 @@ impl ConfigManager {
                 from,
                 waiting: self.waiting_for(id, &read)?,
                 gone,
+                freeze_read,
             }));
         };
         let reading = self.read_of_start(&read);
         if let Err(super::updates::Stop::Failed(reason)) = reading {
             return Err(JournalCommandError::Unreadable(reason));
         }
+        // Only a zone that the start does not stop for its journal can be read whole (ADR-309).
+        let journal_read = reading.is_ok();
         // The recovery of the start stops the zone for a change of records, and a remake is a way
         // out (ADR-170, R8AA-002).
         if let Ok(one) = reading
@@ -707,6 +718,10 @@ impl ConfigManager {
             ));
         }
         self.check_after(&read, read.served.clone(), Work::Remake)?;
+        let freeze_read = match journal_read {
+            true => self.remake_read(id, from, bytes),
+            false => state::FreezeRead::Unread,
+        };
         Ok(RemakeDecision::Remake(Remake {
             zone: id.clone(),
             revision,
@@ -715,11 +730,38 @@ impl ConfigManager {
             gone: Gone::PastTheFloor {
                 count: known.saturating_sub(floor),
             },
+            freeze_read,
         }))
     }
 }
 
 impl ConfigManager {
+    /// What a remake of journal `from` of zone `id`, whose file holds `bytes`, records of it
+    /// (ADR-309): `read` where `bytes` hold that journal whole to its known end, the ledger gives it
+    /// no doubt, and no freeze stands at its end, or one stands that a thaw of the running
+    /// generation follows, which `standing_freeze` reads as none. A remake starts thawed, so a
+    /// freeze at the end of the old journal would be lost.
+    fn remake_read(
+        &self,
+        id: &zone::ZoneId,
+        from: [u8; 16],
+        bytes: Option<&[u8]>,
+    ) -> state::FreezeRead {
+        let whole = self.whole_state(id, from, bytes);
+        let kept = match whole {
+            Some(zone::journal::Freezing::Thawed) => true,
+            Some(zone::journal::Freezing::Frozen(_)) => {
+                matches!(self.standing_freeze(id, bytes), Ok(None))
+            }
+            None => false,
+        };
+        super::witness::read_of(
+            whole.is_some(),
+            self.replacement_doubt(id, from).is_none(),
+            kept,
+        )
+    }
+
     /// Make the remake that [`ConfigManager::decide_remake`] decided, with the audit row of
     /// `command`, in the order of ADR-079: the new journal in `updates.jnl.new`; the journal, its
     /// link and the row in one transaction of the ledger; the old file, where there is one, to
@@ -770,7 +812,7 @@ impl ConfigManager {
                 [0; 32],
                 remake.revision,
                 state::Replacement::Remake { from: remake.from },
-                state::FreezeRead::Unread,
+                remake.freeze_read,
             )
             .map_err(|error| Work::Remake.uncertain(zone, &error))?;
         self.put_in_place(Work::Remake, zone, journal, last)?;

@@ -684,3 +684,229 @@ fn the_walk_reads_a_row_with_no_zone_only_as_the_current_journal() {
     no_zone(cut);
     assert_eq!(manager.replacement_doubt(&mine, cut), None);
 }
+
+/// What the ledger keeps of the reading of journal `journal`.
+fn reading_of(dir: &tempfile::TempDir, journal: [u8; 16]) -> Option<state::FreezeRead> {
+    ControlStore::open(&state_root(dir))
+        .unwrap()
+        .journal(journal)
+        .unwrap()
+        .unwrap()
+        .freeze_read
+}
+
+/// The rule of what a cut or a remake records (ADR-309 point 2), over every case by hand: `read`
+/// only where it read the journal whole, that journal was certain, and the freeze state carried
+/// over.
+#[test]
+fn a_replacement_records_read_only_where_all_three_hold() {
+    use crate::command::witness::read_of;
+    use state::FreezeRead::{Read, Unread};
+    let cases = [
+        ((true, true, true), Read),
+        ((false, true, true), Unread),
+        ((true, false, true), Unread),
+        ((true, true, false), Unread),
+        ((false, false, true), Unread),
+        ((false, true, false), Unread),
+        ((true, false, false), Unread),
+        ((false, false, false), Unread),
+    ];
+    for ((whole, certain, kept), want) in cases {
+        assert_eq!(
+            read_of(whole, certain, kept),
+            want,
+            "{whole} {certain} {kept}"
+        );
+    }
+}
+
+/// A remake of a damaged journal records `unread`, and the next start stops its zone. A remake of
+/// a whole journal of a zone with no anchor, which a generation lists after a hand edit of the
+/// dynamic zone, records `read`, and the next start serves its zone: it read every frame of the
+/// journal that it replaced, a first journal, and that journal ended thawed.
+#[test]
+fn a_remake_records_what_it_read() {
+    let dir = seeded_pair();
+    let journal = remade(&dir);
+    assert_eq!(reading_of(&dir, journal), Some(state::FreezeRead::Unread));
+
+    crate::command::hand_edit::uncheck_hand_edits();
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(command("u1", add("a", 1)), 200)
+        .unwrap();
+    generation(
+        &manager,
+        "records",
+        Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/records.zone"),
+            content: format!("{ZONE_RECORDS}host IN A 192.0.2.80\n"),
+        },
+        210,
+    );
+    drop(manager);
+    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+    let crate::command::RemakeDecision::Remake(made) =
+        manager.decide_remake(&super::waits::example()).unwrap()
+    else {
+        panic!("a listed zone takes a remake");
+    };
+    assert!(
+        matches!(made.gone, crate::command::Gone::Replaced { .. }),
+        "{made:?}"
+    );
+    let id = crate::command::tests::id("remake-listed");
+    let origin = crate::command::tests::by_hand();
+    let command = state::JournalCommand {
+        id: &id,
+        origin: &origin,
+        summary: "zone journal remake example-test",
+        now: 250,
+    };
+    let journal = manager.make_remake(made, &command).unwrap();
+    drop(manager);
+    assert_eq!(reading_of(&dir, journal), Some(state::FreezeRead::Read));
+    let (_manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    assert_eq!(stop_in(&live, "example-test"), Some(None));
+}
+
+/// A cut of a damaged tail records `unread`, so the cut of a remade journal does not lift a doubt
+/// that the remake left, nor make one go: the test of a remade journal above holds the stop after
+/// it.
+#[test]
+fn a_cut_of_a_damaged_tail_records_unread() {
+    let dir = seeded_pair();
+    cut_after_damage(&dir);
+    let current = ControlStore::open(&state_root(&dir))
+        .unwrap()
+        .journals_of("example-test", &[])
+        .unwrap()
+        .last()
+        .unwrap()
+        .journal;
+    assert_eq!(reading_of(&dir, current), Some(state::FreezeRead::Unread));
+}
+
+/// A listed `example.test`, as a hand edit of the dynamic zone leaves it with no anchor, remade
+/// with the server stopped, with the reading of its remake set to `unread` where `doubt`, and a
+/// second hand edit and remake. Gives the reading of the second remake.
+#[cfg(debug_assertions)]
+fn remade_twice(doubt: bool) -> state::FreezeRead {
+    crate::command::hand_edit::uncheck_hand_edits();
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(command("u1", add("a", 1)), 200)
+        .unwrap();
+    let edit = |manager: &ConfigManager, host: u8, now: i64| {
+        generation(
+            manager,
+            &format!("records-{now}"),
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from("zones/example-test/records.zone"),
+                content: format!("{ZONE_RECORDS}host IN A 192.0.2.{host}\n"),
+            },
+            now,
+        );
+    };
+    edit(&manager, 80, 210);
+    drop(manager);
+    let remake = |name: &str, now: i64| {
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        let crate::command::RemakeDecision::Remake(made) =
+            manager.decide_remake(&super::waits::example()).unwrap()
+        else {
+            panic!("a listed zone takes a remake");
+        };
+        let id = crate::command::tests::id(name);
+        let origin = crate::command::tests::by_hand();
+        let command = state::JournalCommand {
+            id: &id,
+            origin: &origin,
+            summary: "zone journal remake example-test",
+            now,
+        };
+        manager.make_remake(made, &command).unwrap()
+    };
+    let first = remake("remake-1", 250);
+    if doubt {
+        ControlStore::open(&state_root(&dir))
+            .unwrap()
+            .lock_for_tests()
+            .execute(
+                "UPDATE journals SET freeze_read = 'unread' WHERE journal = ?1",
+                rusqlite::params![first.as_slice()],
+            )
+            .unwrap();
+    }
+    let (manager, _live) = started_without_witness(&dir, 300);
+    manager
+        .submit_update(command("u2", add("b", 2)), 310)
+        .unwrap();
+    edit(&manager, 81, 320);
+    drop(manager);
+    let second = remake("remake-2", 350);
+    reading_of(&dir, second).unwrap()
+}
+
+/// A replacement that reads a whole journal still records `unread` where that journal is itself in
+/// doubt (ADR-309 point 2): the second remake of a listed zone reads every frame of the journal of
+/// the first, and records `unread` where the first recorded `unread`. The control: where the first
+/// recorded `read`, the second records `read` too.
+#[cfg(debug_assertions)]
+#[test]
+fn a_replacement_of_a_journal_in_doubt_records_unread() {
+    assert_eq!(remade_twice(true), state::FreezeRead::Unread);
+    assert_eq!(remade_twice(false), state::FreezeRead::Read);
+}
+
+/// The command applier records `held` where it makes a missing journal again in a process whose
+/// start read the zone with no doubt (ADR-309 point 3): the journal goes while the server runs,
+/// and an update makes it again. The next start serves the zone. The control: a start with no
+/// witness that finds the journal gone serves the zone at its files, and its first update makes
+/// the journal again as `unread`, which a later start with the witness stops.
+#[test]
+fn an_update_that_makes_a_missing_journal_again_records_held() {
+    for at_start in [false, true] {
+        let dir = seeded_pair();
+        let (manager, live) = match at_start {
+            false => {
+                let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+                replayed.unwrap();
+                std::fs::remove_file(example_journal(&dir)).unwrap();
+                (manager, live)
+            }
+            true => {
+                std::fs::remove_file(example_journal(&dir)).unwrap();
+                started_without_witness(&dir, NOW + 100)
+            }
+        };
+        manager
+            .submit_update(command("u2", add("b", 2)), NOW + 150)
+            .unwrap();
+        assert_eq!(stop_in(&live, "example-test"), Some(None));
+        let current = manager
+            .control
+            .journals_of("example-test", &[])
+            .unwrap()
+            .last()
+            .unwrap()
+            .journal;
+        drop(manager);
+        let want = match at_start {
+            false => state::FreezeRead::Held,
+            true => state::FreezeRead::Unread,
+        };
+        assert_eq!(reading_of(&dir, current), Some(want));
+        let (_manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
+        replayed.unwrap();
+        let stop = stop_in(&live, "example-test").unwrap();
+        assert_eq!(
+            stop.as_deref()
+                .is_some_and(|stop| stop.starts_with(STOP_FREEZE_UNCERTAIN)),
+            at_start,
+            "{stop:?}"
+        );
+    }
+}
