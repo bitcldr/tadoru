@@ -32,6 +32,10 @@ use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 
 #[path = "routes/query_cursor.rs"]
 mod query_cursor;
+#[path = "routes/query_filter.rs"]
+mod query_filter;
+
+pub use query_filter::{QueryPolicy, QuerySource};
 
 /// Every route under `/api`.
 pub fn router() -> Router<ApiState> {
@@ -4255,6 +4259,40 @@ pub struct Range {
     /// One client's address. Leave it out for every client.
     #[param(example = "192.0.2.10")]
     pub client: Option<String>,
+    /// One name, in any case: the log holds each name in lower case. Letters outside ASCII are
+    /// refused: send the `xn--` form of the name. With `store_names` off, a new row holds no
+    /// name, and this does not find it.
+    pub name: Option<String>,
+    /// With `name`: `true` finds the names under it too, on a boundary of labels. `false` by
+    /// default. Not without `name`, and not with the root.
+    #[param(value_type = Option<bool>)]
+    pub subtree: Option<String>,
+    /// Record types by name, such as `AAAA` or `TYPE65`, or by number, separated by commas: any of
+    /// them matches. 16 at most.
+    #[param(value_type = Option<Vec<String>>, style = Form, explode = false)]
+    pub qtype: Option<String>,
+    /// Response codes by name, such as `SERVFAIL` or `RCODE23`, or by number up to 4095,
+    /// separated by commas: any of them matches. 16 at most.
+    #[param(value_type = Option<Vec<String>>, style = Form, explode = false)]
+    pub rcode: Option<String>,
+    /// `true` finds the failed answers: a query, not blocked, with a code other than NOERROR and
+    /// NXDOMAIN. `false` finds every other row.
+    #[param(value_type = Option<bool>)]
+    pub failure: Option<String>,
+    /// Sources, separated by commas: any of them matches. `cache`, `stale`, `synthesized`,
+    /// `forwarded`, `recursed`, `local` or `blocked`. 16 at most.
+    #[param(value_type = Option<Vec<QuerySource>>, style = Form, explode = false)]
+    pub source: Option<String>,
+    /// Policies, separated by commas: any of them matches. `applied`, `bypassed`, `disabled`
+    /// or `group-off`. 16 at most.
+    #[param(value_type = Option<Vec<QueryPolicy>>, style = Form, explode = false)]
+    pub policy: Option<String>,
+    /// One group, as `client_group` names it. A row of a build before that column has none, and
+    /// neither has a new row written with `store_clients` off, so this does not find them.
+    pub group: Option<String>,
+    /// One client, as `client_name` names it. A new row written with `store_clients` off has
+    /// none, so this does not find it.
+    pub client_name: Option<String>,
     /// How many rows at most, newest first, from 1 to 1000. A thousand by default. 0 reads as 1,
     /// and more than 1000 as 1000. The answer says the number it used in `limit`.
     #[param(example = 100)]
@@ -4427,7 +4465,7 @@ pub struct Queries {
     params(Range),
     responses(
         (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"id": 99, "at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0, "after": "v1.130", "caught_up": true, "limit": 100, "unreadable": 0})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a client this cannot read, a cursor that is not one of this server (`bad-cursor`), or both `before` and `after`"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a filter this cannot read, with what the filter takes, `subtree` without `name` or with the root, a cursor that is not one of this server (`bad-cursor`), or both `before` and `after`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
@@ -4449,8 +4487,7 @@ async fn queries(
     // number, is a problem document too, and it comes after the credentials.
     let Ok(axum::extract::Query(asked)) = asked else {
         return Problem::bad_request(
-            "the query log is asked with from, to, client, limit, before and after, each once \
-             and each a value of its kind",
+            "each parameter of the query log comes once, and from, to and limit are numbers",
         )
         .into_response();
     };
@@ -4468,12 +4505,9 @@ async fn queries(
         return Problem::bad_request(format!("{from} is after {to}, so that range holds nothing"))
             .into_response();
     }
-    let client = match asked.client.as_deref().map(str::parse) {
-        None => None,
-        Some(Ok(address)) => Some(address),
-        Some(Err(_)) => {
-            return Problem::bad_request("the client has to be an IP address").into_response();
-        }
+    let filter = match query_filter::filter_of(&asked) {
+        Ok(filter) => filter,
+        Err(problem) => return problem.into_response(),
     };
     let cursor = match query_cursor::cursor_of(asked.before.as_deref(), asked.after.as_deref()) {
         Ok(cursor) => cursor,
@@ -4485,9 +4519,10 @@ async fn queries(
     // On a blocking thread, and through the read-only connection: a month of
     // history is a slow query and it must not stall ingestion
     // (`08-state-stores.md`).
-    let read =
-        tokio::task::spawn_blocking(move || store.reader()?.page(from, to, client, cursor, limit))
-            .await;
+    let read = tokio::task::spawn_blocking(move || {
+        store.reader()?.filtered(from, to, &filter, cursor, limit)
+    })
+    .await;
 
     match read {
         Ok(Ok(page)) => Json(Queries {
@@ -6695,6 +6730,8 @@ pub(crate) fn now_seconds() -> i64 {
         Created,
         NewPassword,
         TopKind,
+        QuerySource,
+        QueryPolicy,
         crate::info::Info,
         crate::search::Search,
         crate::search::SearchRule,
@@ -12975,7 +13012,7 @@ mod tests {
         drop(writer);
     }
 
-    /// The six parameters of the query log are optional query parameters in the OpenAPI
+    /// The parameters of the query log are optional query parameters in the OpenAPI
     /// document. A handler that takes a `Result` of its query lost the `in` of them once, and the
     /// document then listed them as required path parameters. Found by review.
     #[test]
@@ -12990,10 +13027,117 @@ mod tests {
             .iter()
             .filter_map(|parameter| parameter["name"].as_str())
             .collect();
-        assert_eq!(names, ["from", "to", "client", "limit", "before", "after"]);
+        assert_eq!(
+            names,
+            [
+                "from",
+                "to",
+                "client",
+                "name",
+                "subtree",
+                "qtype",
+                "rcode",
+                "failure",
+                "source",
+                "policy",
+                "group",
+                "client_name",
+                "limit",
+                "before",
+                "after"
+            ]
+        );
         for parameter in &parameters {
             assert_eq!(parameter["in"], "query", "{parameter}");
             assert_ne!(parameter["required"], true, "{parameter}");
+        }
+    }
+
+    /// Each filter of the query log on the two rows of the test server: a blocked query for
+    /// `one.example.` at 1000 and a forwarded one for `two.example.` at 2000, both type A,
+    /// NOERROR, `applied`, from `kids-tablet` of the group `kids` (`06-query-log.md`, "The
+    /// filters"). The matching of each column is the test of `state`; this one holds the wiring.
+    #[tokio::test]
+    async fn the_query_log_reads_each_filter() {
+        let (_dir, router, _) = served();
+        for (query, want) in [
+            ("name=TWO.Example", &["two.example."][..]),
+            (
+                "name=example&subtree=true",
+                &["two.example.", "one.example."],
+            ),
+            ("name=example", &[]),
+            ("qtype=A,AAAA", &["two.example.", "one.example."]),
+            ("qtype=28", &[]),
+            ("rcode=NOERROR", &["two.example.", "one.example."]),
+            ("rcode=SERVFAIL,REFUSED", &[]),
+            ("failure=true", &[]),
+            ("failure=false", &["two.example.", "one.example."]),
+            ("source=blocked", &["one.example."]),
+            ("source=cache,forwarded", &["two.example."]),
+            ("policy=applied", &["two.example.", "one.example."]),
+            ("policy=bypassed,group-off", &[]),
+            ("group=kids", &["two.example.", "one.example."]),
+            ("group=adults", &[]),
+            (
+                "client_name=kids-tablet&source=forwarded",
+                &["two.example."],
+            ),
+            ("client_name=laptop", &[]),
+            ("client=192.0.2.7&name=one.example.", &["one.example."]),
+        ] {
+            let page = page_of(&router, &format!("/api/queries?{query}")).await;
+            assert_eq!(names_of(&page), want, "{query}");
+        }
+
+        // A value that does not read is a 400 that names the words of the filter.
+        for (query, says) in [
+            ("source=cached", "cache, stale, synthesized"),
+            ("rcode=SERVFAILED", "by number, from 0 to 4095"),
+            ("subtree=true", "subtree goes with name"),
+            ("name=.&subtree=true", "the root with subtree=true"),
+            ("failure=maybe", "true or false"),
+            (
+                "qtype=1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1",
+                "16 values at most",
+            ),
+        ] {
+            let (status, body) = call(&router, get(&format!("/api/queries?{query}"))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+            assert!(body.contains(says), "{query}: {body}");
+        }
+
+        // The closed words are enums of the document, written with commas.
+        use utoipa::OpenApi as _;
+        let document = serde_json::to_value(ApiDoc::openapi()).unwrap();
+        let parameters = document["paths"]["/api/queries"]["get"]["parameters"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let source = parameters
+            .iter()
+            .find(|parameter| parameter["name"] == "source")
+            .unwrap();
+        assert_eq!(source["style"], "form", "{source}");
+        assert_eq!(source["explode"], false, "{source}");
+        assert_eq!(
+            source["schema"]["items"]["$ref"], "#/components/schemas/QuerySource",
+            "{source}"
+        );
+        let subtree = parameters
+            .iter()
+            .find(|parameter| parameter["name"] == "subtree")
+            .unwrap();
+        assert_eq!(subtree["schema"]["type"], "boolean", "{subtree}");
+        // The open lists are arrays of text, written with commas too.
+        for name in ["qtype", "rcode"] {
+            let list = parameters
+                .iter()
+                .find(|parameter| parameter["name"] == name)
+                .unwrap();
+            assert_eq!(list["style"], "form", "{list}");
+            assert_eq!(list["explode"], false, "{list}");
+            assert_eq!(list["schema"]["items"]["type"], "string", "{list}");
         }
     }
 

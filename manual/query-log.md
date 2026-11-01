@@ -165,6 +165,30 @@ policy that ran, and [Clients](clients.md) has what each group tests against.
 Every role reads the log and the statistics. [API Reference](api.md) has each parameter, its
 range, and what the answer carries.
 
+Filters narrow the rows. A row has to match each filter that you send. A filter takes several
+values separated by commas, 16 at most, and a row matches if it matches one of them:
+
+```bash
+# The failed answers of one device, for a name and the names under it.
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/queries?client_name=kids-tablet&name=example.com&subtree=true&failure=true"
+
+# Two response codes, and then the blocked rows of one group.
+curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?rcode=SERVFAIL,REFUSED"
+curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?group=kids&source=blocked"
+```
+
+`failure=true` finds the answers that failed: a query that was not blocked, with a code other
+than NOERROR and NXDOMAIN. `name` finds the name in any case, and `subtree=true` adds the names
+under it. Send a name with letters outside ASCII in its `xn--` form, such as
+`xn--mnchen-3ya.de`: `name=münchen.de` is refused. `qtype` and `rcode` take a name, such as
+`AAAA` or `SERVFAIL`, or a number. A filter does not find a new row that was written with its
+privacy setting off. With `store_names` off, `name` finds no new row, and with `store_clients`
+off, `client`, `client_name` and `group` find no new row. Older rows keep those values until a
+redaction clears them, as [Privacy](#privacy) says. A row from before this version has no group,
+so `group` does not find it. A value that does not read
+is a `400`, and the problem says what the filter takes.
+
 An answer holds 1000 rows at most, and `limit` in the answer says how many it holds at most. To read
 more, page with the cursors of the answer, not by moving `to`:
 
@@ -179,7 +203,7 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?after=$AFTER"
 Each row comes once across the pages, while the server writes new rows. A row that the server
 wrote late, with an older `at` than rows already read, comes with `after`. An answer without
 `before` is the oldest page. The `after` of a `before` answer is that of the first page, so a
-poll keeps the `after` of its own last answer. A cursor carries no filter, so a change of `client`, `from` or `to`
+poll keeps the `after` of its own last answer. A cursor carries no filter, so a change of a filter, `from` or `to`
 reads the new filter from the place of the cursor. Send `before` or `after`, not both: both is a
 `400`, and so is a cursor that this server did not write, with the type `/problems/bad-cursor`.
 After a restore of the query log, start again without a cursor. `unreadable` counts the rows that

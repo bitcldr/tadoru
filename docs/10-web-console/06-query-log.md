@@ -667,7 +667,7 @@ what it adds too.
 - [x] The bounded walk of the filters in `state`: steps over the index of the design table, 65,536 rows
       read at most for a page, and the cursor where the bound stops.
 - [x] `Rcode::parse` in `dns-proto`, with a test over every code that `Display` writes.
-- [ ] The filters in `api`: their parsing, and `failure`. (#340)
+- [x] The filters in `api`: their parsing, and `failure`. (#340)
 - [ ] `resolver::Path`, `Step`, `Path::off`, `nested` and `absorb`, and `Resolution::resolve_traced`
       with the steps of the forwarding mode. `resolve` calls it with `Path::off()`.
 - [ ] `DnsService::forward` passes the path of the query, and the chase passes a child through
