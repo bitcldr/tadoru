@@ -2136,12 +2136,17 @@ sees. Its line says so with "(ADR-194)".
       - What it built. The test `a_rollback_counts_past_the_update_of_a_zone_deleted_since` holds
         it, with no update as its control. The doc of `rollback.rs` and the case B text of
         `08-zone-defaults.md` say that the update counts through its row.
-- [ ] 11f. `config`: the remake of a missing journal moves the head of its zone.
+- [x] 11f. `config`: the remake of a missing journal moves the head of its zone.
       - After an owed wake, a move that makes a missing journal again (ADR-079) stopped its zone
         with "the journal ... is lost or differs": the head named the journal that a cut left, and
         the journal made again has a new id. `remake_missing` moves the head to the new journal.
         Test: an owed wake over a cut journal with no frame ends in a served move. The fix round of
         task 9 found it.
+      - What it built. Where the zone holds `Head::At`, `remake_missing` sets it at the start of
+        the journal that it makes, under the revision that runs. The test of R-W92-004 now asserts
+        the move and the zone that serves its serial. An update does not meet the case: a start
+        gives no head to a zone whose journal holds no frame past its files, and a journal with
+        such a frame reads as lost where it goes, so nothing is made again.
 - [ ] 11g. `state` and `config`: the stop of a spent history across a restart (needs a decision:
       the durable mark of a spent history). 11d stops the zone for as long as the process runs, by
       its apex, and the durable mark keys by the apex too (R-W11-001). A

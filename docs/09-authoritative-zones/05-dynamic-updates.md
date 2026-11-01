@@ -1215,7 +1215,11 @@ What is built (`crates/zone/src/journal.rs`, `crates/config/src/journal.rs` and 
   recovery and the marks of a generation read too) include the highest sequence of each journal of
   the chain, a journal that the ledger places with no row of its own too. The remake has no frame,
   base 0 and a checksum of zeros, and replaces the current journal by a link. It goes through the
-  steps of `made_journal`, and logs one line. Where a check fails, nothing is written, and the
+  steps of `made_journal`, and logs one line. Where the zone holds a head at the journal that the
+  remake replaces, the head moves to the start of the new journal, which the zone that serves holds
+  whole, so `bound` takes it
+  ([The Serial Witness](../12-zone-replication/01-serial-witness.md), task 11f). Where a check
+  fails, nothing is written, and the
   update takes the path of today: `bound` refuses a missing current journal of a zone with an
   anchor. The start serves the files of such a zone, marked or not, with the reason that the next
   update makes the journal again. The waiting commands that the check reads are every command at
