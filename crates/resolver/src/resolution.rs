@@ -23,6 +23,7 @@ use crate::allowance::{Allowance, BoundStep, Budget, Ceiling};
 use crate::client::{Exchange, Sends, UpstreamClient};
 use crate::error::UpstreamError;
 use crate::health::{Heard, Probe, UpstreamHealth};
+use crate::path::{Outcome, Path, Purpose, Step};
 use crate::request::Request;
 use crate::telemetry::{UPSTREAM_REJECTIONS, UPSTREAM_RETRIES};
 use crate::upstream::Upstream;
@@ -101,6 +102,96 @@ fn heard_from(outcome: &Exchange, full: bool) -> Option<Heard> {
         Err(UpstreamError::TimedOut { .. }) if full => Some(Heard::Silence(None)),
         Err(_) => None,
     }
+}
+
+/// What the reply of one exchange of the forwarding mode was, as the path of an answer records it
+/// (`10-web-console/06-query-log.md`, "The path of an answer").
+///
+/// A reply is read by [`Outcome::of_reply`], so a failure code such as SERVFAIL is its code. An
+/// error is a timeout, a reply that the rules refused, or a connection that failed. A reply the
+/// rules refused is one that did not parse, a stream reply with TC, a referral, a reply in another
+/// case, a chain that cannot be walked, a refusal of EDNS, or a truncated datagram whose stream the
+/// bound of queries withheld. A cause on this machine sends nothing, so [`record`] keeps no step of
+/// it.
+pub(crate) fn outcome_of(reply: &Result<Message<'_>, UpstreamError>) -> Outcome {
+    match reply {
+        Ok(reply) => Outcome::of_reply(reply.rcode(), !reply.answers.is_empty()),
+        Err(UpstreamError::TimedOut { .. }) => Outcome::Timeout,
+        Err(
+            UpstreamError::Unparsable { .. }
+            | UpstreamError::TruncatedOverStream { .. }
+            | UpstreamError::CaseMismatch { .. }
+            | UpstreamError::SubnetMismatch { .. }
+            | UpstreamError::Referral { .. }
+            | UpstreamError::Unwalkable { .. }
+            | UpstreamError::EdnsRefused { .. }
+            | UpstreamError::Bounded { replied: true, .. },
+        ) => Outcome::Unusable,
+        Err(_) => Outcome::Failed,
+    }
+}
+
+/// Whether an exchange is a step of the path: a query left, a reply came, or the server cost the
+/// exchange its wait before any query could leave. A stream or an encrypted transport counts a
+/// query as sent once the connection is up, so a connect that timed out, a handshake that failed
+/// and a refused certificate sent nothing and still spent the time of the client. The health of the
+/// upstream counts each of them too. A shortage of this machine sends nothing and waits for
+/// nothing, so it is no step: no socket, a busy connection, a key known to be down, the bound of
+/// queries before the first one, and a socket error before anything left.
+pub(crate) fn is_step(exchange: &Exchange) -> bool {
+    exchange.used.total() > 0
+        || exchange.replied
+        || matches!(
+            exchange.reply,
+            Err(UpstreamError::TimedOut { .. }
+                | UpstreamError::Handshake { .. }
+                | UpstreamError::Certificate { .. }
+                | UpstreamError::ConnectionLost { .. }
+                | UpstreamError::Protocol { .. }
+                | UpstreamError::Http { .. })
+        )
+}
+
+/// The transport that carried the last query of an exchange over `protocol`. A truncated
+/// datagram sends the question again over TCP inside the same exchange, so where a query left over
+/// TCP, the step names TCP, and its `queries` says that a datagram came first. A stream whose query
+/// never left keeps the datagram's transport.
+pub(crate) fn carried_by(
+    protocol: crate::UpstreamProtocol,
+    used: crate::allowance::Used,
+) -> crate::UpstreamProtocol {
+    match protocol {
+        crate::UpstreamProtocol::Udp if used.on(crate::UpstreamProtocol::Tcp) > 0 => {
+            crate::UpstreamProtocol::Tcp
+        }
+        other => other,
+    }
+}
+
+/// Record the step of one exchange with `server` over `protocol`, where [`is_step`] says it is one,
+/// with the transport that carried its last query ([`carried_by`]).
+fn record(
+    path: &mut Path,
+    exchange: &Exchange,
+    (server, protocol): (SocketAddr, crate::UpstreamProtocol),
+    question: &dns_proto::Question<'_>,
+    elapsed: Duration,
+    purpose: Purpose,
+) {
+    if !is_step(exchange) {
+        return;
+    }
+    path.record(|| Step {
+        server,
+        protocol: carried_by(protocol, exchange.used),
+        zone: None,
+        name: question.name.clone().into_owned(),
+        qtype: question.qtype,
+        outcome: outcome_of(&exchange.reply),
+        queries: exchange.queries,
+        elapsed,
+        purpose,
+    });
 }
 
 /// The claims of one probe, given back where it is dropped before it was kept: a probe that was
@@ -227,21 +318,37 @@ impl Resolution {
         upstreams: &[Upstream],
         health: &UpstreamHealth,
     ) -> Result<Message<'static>, UpstreamError> {
-        self.resolve_spending(request, upstreams, health, None)
+        self.resolve_traced(request, upstreams, health, &mut Path::off())
+            .await
+    }
+
+    /// [`Resolution::resolve`], recording each exchange in `path`: each attempt that sent a query,
+    /// a failure that every upstream caused included, and the server's own probe of an upstream at
+    /// rest, with the purpose `probe` (`10-web-console/06-query-log.md`, "The path of an answer").
+    pub async fn resolve_traced(
+        &self,
+        request: &Request<'_>,
+        upstreams: &[Upstream],
+        health: &UpstreamHealth,
+        path: &mut Path,
+    ) -> Result<Message<'static>, UpstreamError> {
+        self.resolve_within(request, upstreams, health, None, None, path)
             .await
     }
 
     /// The same, ending at `until` at the latest, where that comes before the deadline. An attempt
     /// that `until` cuts short ends as any attempt that its deadline cuts short does, with its
-    /// error and its sample (ADR-179).
+    /// error and its sample (ADR-179). Each exchange is recorded in `path`, as
+    /// [`Resolution::resolve_traced`] records it.
     pub async fn resolve_before(
         &self,
         request: &Request<'_>,
         upstreams: &[Upstream],
         health: &UpstreamHealth,
         until: Instant,
+        path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
-        self.resolve_within(request, upstreams, health, None, Some(until))
+        self.resolve_within(request, upstreams, health, None, Some(until), path)
             .await
     }
 
@@ -250,15 +357,16 @@ impl Resolution {
     /// bound of the walk query by query, and a lookup the deadline cut short leaves counted what it
     /// sent. Charging the most they could cost left a walk with nothing for the server after them,
     /// and charging what they cost after the fact charged nothing for a lookup cut short. Both found
-    /// by review.
+    /// by review. Each exchange is recorded in `path`, as [`Resolution::resolve_traced`] records it.
     pub async fn resolve_spending(
         &self,
         request: &Request<'_>,
         upstreams: &[Upstream],
         health: &UpstreamHealth,
         budget: Option<&Budget>,
+        path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
-        self.resolve_within(request, upstreams, health, budget, None)
+        self.resolve_within(request, upstreams, health, budget, None, path)
             .await
     }
 
@@ -276,13 +384,16 @@ impl Resolution {
     /// resolution kept it back, gives its claims back and answers why. That is this machine's
     /// cause, and the question says so rather than `resting`. A probe that is cancelled gives its
     /// claims back too (R-UF2-001).
+    ///
+    /// A probe that sent something is a step of `path`, with the purpose `probe`: it costs the
+    /// client its time and counts in the budget.
     async fn probe(
         &self,
         claimed: Claimed<'_>,
         upstreams: &[Upstream],
         budget: Option<&Budget>,
-        started: Instant,
-        until: Option<Instant>,
+        (started, until): (Instant, Option<Instant>),
+        path: &mut Path,
     ) -> Result<(), UpstreamError> {
         let probe = claimed.probe;
         let (upstream, address) = upstreams
@@ -305,10 +416,19 @@ impl Resolution {
             Some(budget) => Sends::within(Allowance::FULL).spending(budget),
             None => Sends::within(Allowance::FULL),
         };
+        let probe_started = std::time::Instant::now();
         let outcome = self
             .client
             .resolve_within(&question, upstream, deadline, &sends)
             .await;
+        record(
+            path,
+            &outcome,
+            (address.socket(), upstream.protocol()),
+            &question.question,
+            probe_started.elapsed(),
+            Purpose::Probe,
+        );
         let heard = match (heard_from(&outcome, full), outcome.reply) {
             (Some(Heard::Silence(None)), _) => Heard::Silence(Some(probe)),
             (Some(heard), _) => heard,
@@ -332,7 +452,8 @@ impl Resolution {
         Ok(())
     }
 
-    /// [`Resolution::resolve_spending`], ending at `until` at the latest where there is one.
+    /// [`Resolution::resolve_spending`], ending at `until` at the latest where there is one, and
+    /// recording each exchange in `path`.
     async fn resolve_within(
         &self,
         request: &Request<'_>,
@@ -340,6 +461,7 @@ impl Resolution {
         health: &UpstreamHealth,
         budget: Option<&Budget>,
         until: Option<Instant>,
+        path: &mut Path,
     ) -> Result<Message<'static>, UpstreamError> {
         if upstreams.is_empty() {
             return Err(UpstreamError::NoAddresses);
@@ -371,8 +493,8 @@ impl Resolution {
                     Claimed::new(health, probe),
                     upstreams,
                     budget,
-                    started,
-                    until,
+                    (started, until),
+                    path,
                 )
                 .await;
             order = match (health.order(upstreams, Instant::now(), None), sent) {
@@ -523,6 +645,16 @@ impl Resolution {
                     .resolve_within(request, &rotated, deadline, &sends)
                     .await
             };
+            // The step of this attempt, at the address and over the transport it went to. A failure
+            // that every upstream caused has its steps too.
+            record(
+                path,
+                &outcome,
+                (target, protocol),
+                &request.question,
+                attempt_started.elapsed(),
+                Purpose::Answer,
+            );
 
             // What that attempt left the address, from what the exchange sent over each transport
             // rather than this guessing from the reply. A stream after a truncated datagram and a
@@ -922,6 +1054,7 @@ pub(crate) mod tests {
                 &[silent.upstream()],
                 &measured,
                 started + Duration::from_millis(100),
+                &mut Path::off(),
             )
             .await;
         assert!(
@@ -951,6 +1084,7 @@ pub(crate) mod tests {
                 &[silent.upstream()],
                 &fresh,
                 started + Duration::from_secs(30),
+                &mut Path::off(),
             )
             .await;
         let took = started.elapsed();
@@ -1593,13 +1727,25 @@ pub(crate) mod tests {
             let failed = match cause {
                 "bounded" => {
                     quick()
-                        .resolve_spending(&request, &upstreams, &health, Some(&spent))
+                        .resolve_spending(
+                            &request,
+                            &upstreams,
+                            &health,
+                            Some(&spent),
+                            &mut Path::off(),
+                        )
                         .await
                 }
                 "no_sockets_left" => socketless.resolve(&request, &upstreams, &health).await,
                 _ => {
                     quick()
-                        .resolve_before(&request, &upstreams, &health, Instant::now())
+                        .resolve_before(
+                            &request,
+                            &upstreams,
+                            &health,
+                            Instant::now(),
+                            &mut Path::off(),
+                        )
                         .await
                 }
             };
@@ -3242,6 +3388,432 @@ pub(crate) mod tests {
             .await
             .expect_err("this client has no encrypted transports");
         assert_eq!(error.label(), "no_transport");
+    }
+    /// The server, the outcome and the purpose of each step of `path`, in order.
+    fn steps_of(path: &Path) -> Vec<(SocketAddr, Outcome, Purpose)> {
+        path.steps()
+            .iter()
+            .map(|step| (step.server, step.outcome, step.purpose))
+            .collect()
+    }
+
+    /// Each attempt is a step: the upstream that failed with its code, and the one that answered,
+    /// at its address, over UDP, for the question asked, charged one query each. The answered step
+    /// is the second. The control is the same resolution with a path that is off, which keeps
+    /// nothing. Break: record the step after the match that returns the answer.
+    #[tokio::test]
+    async fn each_attempt_of_the_forwarding_mode_is_a_step() {
+        let failing = Counting::bind(Reply::Code(Rcode::SERVFAIL)).await;
+        let good = Counting::bind(Reply::Address([2, 2, 2, 2])).await;
+        let upstreams = [failing.upstream(), good.upstream()];
+        let mut path = Path::new();
+        let answer = quick()
+            .resolve_traced(&Request::new(question()), &upstreams, &health(), &mut path)
+            .await
+            .unwrap();
+        assert_eq!(answer.answers[0].rdata, RData::A([2, 2, 2, 2].into()));
+        assert_eq!(
+            steps_of(&path),
+            vec![
+                (
+                    failing.address,
+                    Outcome::Code(Rcode::SERVFAIL),
+                    Purpose::Answer
+                ),
+                (good.address, Outcome::Answer, Purpose::Answer),
+            ]
+        );
+        for step in path.steps() {
+            assert_eq!(step.protocol, crate::UpstreamProtocol::Udp);
+            assert_eq!(step.zone, None);
+            assert_eq!(step.name.to_string(), "example.com.");
+            assert_eq!(step.qtype, RecordType::A);
+            assert_eq!(step.queries, 1);
+        }
+        assert_eq!(path.answered().map(|step| step.server), Some(good.address));
+        assert_eq!(path.left_out(), 0);
+
+        let mut off = Path::off();
+        quick()
+            .resolve_traced(&Request::new(question()), &upstreams, &health(), &mut off)
+            .await
+            .unwrap();
+        assert!(off.steps().is_empty());
+    }
+
+    /// A resolution that every upstream failed keeps the steps of its failure: a silent upstream
+    /// is a timeout, and the reply the client gets is the one of the answered step, whose code it
+    /// carries. Break: return before the step of an attempt that failed.
+    #[tokio::test]
+    async fn a_failure_of_every_upstream_keeps_its_steps() {
+        let refusing = Counting::bind(Reply::Code(Rcode::REFUSED)).await;
+        let silent = Counting::bind(Reply::Silence).await;
+        let upstreams = [refusing.upstream(), silent.upstream()];
+        let mut path = Path::new();
+        let reply = quick()
+            .resolve_traced(&Request::new(question()), &upstreams, &health(), &mut path)
+            .await
+            .expect("the code of the refusal");
+        assert_eq!(reply.rcode(), Rcode::REFUSED);
+        assert_eq!(
+            steps_of(&path),
+            vec![
+                (
+                    refusing.address,
+                    Outcome::Code(Rcode::REFUSED),
+                    Purpose::Answer
+                ),
+                (silent.address, Outcome::Timeout, Purpose::Answer),
+                (
+                    refusing.address,
+                    Outcome::Code(Rcode::REFUSED),
+                    Purpose::Answer
+                ),
+            ]
+        );
+        let answered = path.answered().unwrap();
+        assert_eq!(answered.outcome, Outcome::Code(reply.rcode()));
+        assert_eq!(answered.server, refusing.address);
+    }
+
+    /// A turn that comes back to an address whose answer cannot be walked sends nothing, so it
+    /// records no step: three turns, two steps. Break: record a step for a turn that is skipped.
+    #[tokio::test]
+    async fn a_turn_that_sends_nothing_is_no_step() {
+        let broken = Counting::bind(Reply::Broken(Broken::Crowded)).await;
+        let silent = Counting::bind(Reply::Silence).await;
+        let upstreams = [broken.upstream(), silent.upstream()];
+        let mut path = Path::new();
+        let error = quick()
+            .resolve_traced(&Request::new(question()), &upstreams, &health(), &mut path)
+            .await
+            .expect_err("nobody answered");
+        assert!(matches!(error, UpstreamError::Unwalkable { .. }), "{error}");
+        assert_eq!(broken.asked(), 1);
+        assert_eq!(
+            steps_of(&path),
+            vec![
+                (broken.address, Outcome::Unusable, Purpose::Answer),
+                (silent.address, Outcome::Timeout, Purpose::Answer),
+            ]
+        );
+    }
+
+    /// The server's own probe of an upstream whose rest is over is a step with the purpose
+    /// `probe`, for `. NS`, before the step of the question. The answered step is the question's.
+    /// Break: record the probe with the purpose `answer`.
+    #[tokio::test]
+    async fn the_probe_of_an_upstream_at_rest_is_a_step() {
+        let only = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let upstreams = [only.upstream()];
+        let due = rest_over(&upstreams, 0);
+        let mut path = Path::new();
+        quick()
+            .resolve_traced(&Request::new(question()), &upstreams, &due, &mut path)
+            .await
+            .expect("the probe answers, and so does the question");
+        assert_eq!(only.probed(), 1);
+        assert_eq!(
+            steps_of(&path),
+            vec![
+                (only.address, Outcome::Answer, Purpose::Probe),
+                (only.address, Outcome::Answer, Purpose::Answer),
+            ]
+        );
+        let probe = &path.steps()[0];
+        assert_eq!(probe.name, Name::root());
+        assert_eq!(probe.qtype, RecordType::NS);
+        let answered = path.answered().unwrap();
+        assert_eq!(answered.qtype, RecordType::A);
+    }
+
+    /// Which exchanges are steps, and over which transport. A query that left, or a reply, makes a
+    /// step. So does a wait that the server cost before any query left: a connect that timed out,
+    /// a failed handshake and a refused certificate. A shortage of this machine makes none. A
+    /// datagram followed by a stream is one step over TCP with 2 queries, and a stream that never
+    /// left keeps UDP. Breaks: keep the old check of what left, and the timeout and the handshake
+    /// make no step. Name the protocol of the attempt, and the stream reads as UDP.
+    #[test]
+    fn an_exchange_is_a_step_where_it_sent_heard_or_waited() {
+        use crate::UpstreamProtocol::{Tcp, Tls, Udp};
+        use crate::allowance::Used;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 53));
+        let io = || std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        let none = Used::default();
+        let datagram = Used::one(Udp);
+        let both = Used::one(Udp).and(Used::one(Tcp));
+        /// A case, the transport of its attempt, its exchange, and the step it makes, if any.
+        type Case = (
+            &'static str,
+            crate::UpstreamProtocol,
+            Exchange,
+            Option<(crate::UpstreamProtocol, Outcome)>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "a datagram that timed out",
+                Udp,
+                Exchange {
+                    queries: 1,
+                    used: datagram,
+                    reply: Err(UpstreamError::TimedOut { address }),
+                    replied: false,
+                },
+                Some((Udp, Outcome::Timeout)),
+            ),
+            (
+                "a connect that timed out",
+                Tcp,
+                Exchange {
+                    queries: 1,
+                    used: none,
+                    reply: Err(UpstreamError::TimedOut { address }),
+                    replied: false,
+                },
+                Some((Tcp, Outcome::Timeout)),
+            ),
+            (
+                "a handshake that failed",
+                Tls,
+                Exchange {
+                    queries: 1,
+                    used: none,
+                    reply: Err(UpstreamError::Handshake {
+                        address,
+                        source: io(),
+                    }),
+                    replied: false,
+                },
+                Some((Tls, Outcome::Failed)),
+            ),
+            (
+                "a truncated datagram, then a stream that timed out",
+                Udp,
+                Exchange {
+                    queries: 2,
+                    used: both,
+                    reply: Err(UpstreamError::TimedOut { address }),
+                    replied: true,
+                },
+                Some((Tcp, Outcome::Timeout)),
+            ),
+            (
+                "a truncated datagram whose stream never left",
+                Udp,
+                Exchange {
+                    queries: 2,
+                    used: datagram,
+                    reply: Err(UpstreamError::Socket {
+                        address,
+                        source: io(),
+                    }),
+                    replied: true,
+                },
+                Some((Udp, Outcome::Failed)),
+            ),
+            (
+                "a truncated datagram whose stream the bound withheld",
+                Udp,
+                Exchange {
+                    queries: 1,
+                    used: datagram,
+                    reply: Err(UpstreamError::Bounded {
+                        address,
+                        replied: true,
+                        ceiling: Ceiling::Resolution,
+                    }),
+                    replied: true,
+                },
+                Some((Udp, Outcome::Unusable)),
+            ),
+            (
+                "no socket over TCP",
+                Tcp,
+                Exchange {
+                    queries: 1,
+                    used: none,
+                    reply: Err(UpstreamError::NoSocketsLeft { limit: 1 }),
+                    replied: false,
+                },
+                None,
+            ),
+            (
+                "a busy connection",
+                Tls,
+                Exchange {
+                    queries: 1,
+                    used: none,
+                    reply: Err(UpstreamError::Busy { address }),
+                    replied: false,
+                },
+                None,
+            ),
+            (
+                "a socket error before anything left",
+                Udp,
+                Exchange {
+                    queries: 1,
+                    used: none,
+                    reply: Err(UpstreamError::Socket {
+                        address,
+                        source: io(),
+                    }),
+                    replied: false,
+                },
+                None,
+            ),
+            (
+                "the bound before the first query",
+                Udp,
+                Exchange {
+                    queries: 0,
+                    used: none,
+                    reply: Err(UpstreamError::Bounded {
+                        address,
+                        replied: false,
+                        ceiling: Ceiling::Resolution,
+                    }),
+                    replied: false,
+                },
+                None,
+            ),
+        ];
+        for (case, protocol, exchange, expected) in cases {
+            let mut path = Path::new();
+            record(
+                &mut path,
+                &exchange,
+                (address, protocol),
+                &question(),
+                Duration::ZERO,
+                Purpose::Answer,
+            );
+            let got = path
+                .steps()
+                .first()
+                .map(|step| (step.protocol, step.outcome));
+            assert_eq!(got, expected, "{case}");
+            if let Some(step) = path.steps().first() {
+                assert_eq!(step.queries, exchange.queries, "{case}");
+            }
+        }
+    }
+
+    /// A datagram with TC, then the stream on the same port that answers, is one step: TCP, 2
+    /// queries, an answer. The stream that accepts and stays silent is one step too, over TCP, a
+    /// timeout and not a reply the rules refused. An upstream of TCP alone is a step over TCP.
+    /// Break: name the protocol of the attempt.
+    #[tokio::test]
+    async fn a_truncated_datagram_and_its_stream_are_one_step_over_tcp() {
+        use crate::UpstreamProtocol::Tcp;
+        for (answers, outcome) in [(true, Outcome::Answer), (false, Outcome::Timeout)] {
+            let at = serve_tc_then_stream(answers).await;
+            let mut path = Path::new();
+            let _ = quick()
+                .resolve_traced(
+                    &Request::new(question()),
+                    &[Upstream::udp([at])],
+                    &health(),
+                    &mut path,
+                )
+                .await;
+            let first = path
+                .steps()
+                .first()
+                .map(|step| (step.server, step.protocol, step.outcome, step.queries));
+            assert_eq!(
+                first,
+                Some((at, Tcp, outcome, 2)),
+                "the stream answers: {answers}"
+            );
+        }
+        let at = serve_tc_then_stream(true).await;
+        let mut path = Path::new();
+        quick()
+            .resolve_traced(
+                &Request::new(question()),
+                &[Upstream::tcp([at])],
+                &health(),
+                &mut path,
+            )
+            .await
+            .unwrap();
+        let steps: Vec<_> = path
+            .steps()
+            .iter()
+            .map(|step| (step.protocol, step.outcome, step.queries))
+            .collect();
+        assert_eq!(steps, vec![(Tcp, Outcome::Answer, 1)]);
+    }
+
+    /// A server whose datagram side answers with TC and nothing else, and whose TCP side on the
+    /// same port answers an address, or accepts and says nothing.
+    async fn serve_tc_then_stream(answers: bool) -> SocketAddr {
+        use crate::dot::tests::{read_frame, write_frame};
+        let (socket, listener) = 'pair: {
+            for _ in 0..20 {
+                let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                let port = socket.local_addr().unwrap().port();
+                if let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                    break 'pair (socket, listener);
+                }
+            }
+            panic!("no port was free for both UDP and TCP");
+        };
+        let at = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.flags = reply.flags.with_truncated(true);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    while let Some(frame) = read_frame(&mut stream).await {
+                        if !answers {
+                            continue;
+                        }
+                        let query = Message::parse(&frame).unwrap();
+                        let mut reply = Message::response_to(&query, 65535).into_owned();
+                        reply.answers.push(Record::new(
+                            query.questions[0].name.clone().into_owned(),
+                            Class::IN,
+                            Ttl::new(300).unwrap(),
+                            RData::A([3, 3, 3, 3].into()),
+                        ));
+                        let mut out = Vec::new();
+                        reply.write(&mut out).unwrap();
+                        write_frame(&mut stream, &out).await;
+                    }
+                });
+            }
+        });
+        at
+    }
+
+    /// A probe that the budget kept back sent nothing, so the path has no step of it, and the
+    /// question that cannot follow has none either. The control is the same probe with room in the
+    /// budget, which is a step. Break: drop the check of what left in `record`.
+    #[tokio::test]
+    async fn a_probe_that_sent_nothing_is_no_step() {
+        let only = Counting::bind(Reply::Address([1, 1, 1, 1])).await;
+        let upstreams = [only.upstream()];
+        let request = Request::new(question());
+        for (room, steps) in [(0, 0), (8, 2)] {
+            let due = rest_over(&upstreams, 0);
+            let budget = crate::allowance::Budget::new(room);
+            let mut path = Path::new();
+            let _ = quick()
+                .resolve_spending(&request, &upstreams, &due, Some(&budget), &mut path)
+                .await;
+            assert_eq!(path.steps().len(), steps, "room {room}");
+        }
     }
 }
 
