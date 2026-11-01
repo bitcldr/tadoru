@@ -366,8 +366,7 @@ The list of a zone changes only together with the zone, in one call:
 
 ```rust
 pub struct Published<'a> {
-    pub zone: Zone,
-    pub digest: ContentDigest,
+    pub id: &'a ZoneId,
     pub how: Publish<'a>,
 }
 
@@ -384,22 +383,41 @@ pub enum Publish<'a> {
 pub enum Fresh { Start, ServedNothing, Move, WholeZoneTime }
 
 impl Zones {
-    pub fn with_published(&self, published: Published<'_>) -> Result<Self, ZoneError>;
+    pub fn with_published(&self, before: &Zones, published: &[Published<'_>])
+        -> Result<Publishing, PublishError>;
 }
 ```
 
-`with_published` decides the list from the zone that the set holds at the id, the zone before.
+`self` is the set after, built and checked by any setter: `with_zone` on the journal path, the
+check of a generation, the start (ADR-311). `before` is the set that serves now. The call decides
+the list of each zone that `published` names, gives the set with those lists in
+`Publishing::zones`, and names each list that started empty with its reason in
+`Publishing::emptied`. A zone that it does not name keeps what `self` holds for it, but for the
+total budget, which the call runs at its end over every list of the set ("The bounds"). A publish of a
+zone that `self` does not hold as an operator's zone, or of one zone twice, is refused whole with
+`PublishError`, before any list changes (IX2P-002 of the plan pass). The call computes the digest of
+each zone after itself, but where the zone after is the zone before, the same `Arc` (IX2P-001). The
+design first gave the call one zone, which it put in place through `with_zone`. That cannot publish
+a generation, which can add, drop and change many zones at once.
+
+`with_published` decides the list from the zone that `before` holds at the id, the zone before.
 The zone before served where it is turned on, not stopped, and at the same apex. A frozen zone
 serves. The rules, in this order of precedence:
 
+0. A zone after that does not serve, stopped or turned off: no list.
 1. `Fresh(_)`: an empty list at the new SOA.
-2. No zone before, or one that did not serve, or one at another apex: an empty list.
+2. No zone before, one that did not serve, or no list beside it: an empty list, with the reason
+   `served-nothing`. One at another apex: an empty list, with the reason `apex`.
 3. The same SOA record and the same digest as the list: the list as it is.
 4. The same serial with another SOA record or another digest: an empty list, and a warning line. The
    witness never lets one through (`01-serial-witness.md`).
 5. `Journal`: the list before, with `before.difference(after, Owners::Of(owners), limit)`.
 6. `Generation`: the list before, with `before.difference(after, Owners::All, limit)`.
-7. A `DifferenceError` of either: an empty list.
+7. A `DifferenceError` of either: an empty list. `TooLarge`, and a difference past the room of the
+   list, give the reason `bound`, and any other the reason `refused`. The limit of the walk is the
+   room of a list that holds the new difference alone: the octets of a whole answer of the zone
+   after, less its SOA twice. A journal publish counts those octets from the list before and the
+   records at its owners, and a generation from one pass over the zone after.
 8. Then the bounds of the zone, and then the total budget ("The bounds").
 
 Every other setter of `Zones` that replaces or stops a zone drops its list: `with_zone`,
@@ -444,8 +462,10 @@ middle serial can land on a serial that the apex served with other content (`01-
 middle serial, because the list starts empty at N. A client at the serial of a middle step holds no
 older serial of the list, and gets the whole zone.
 
-The digest is the one that `01-serial-witness.md` computes for each publish, so rule 3 costs
-nothing more. A generation walks every owner up to the bound. A benchmark measures that walk, and
+`with_published` computes the digest of each zone after itself, as ADR-311 decides, but where the
+zone after is the zone before, the same `Arc`. So each publish computes the digest once beside the
+one that `01-serial-witness.md` computes for the witness, which task 19 measures (C-002 of the
+review). A generation walks every owner up to the bound. A benchmark measures that walk, and
 how long it holds the lock of the publish ("Tasks").
 
 ### The witness rules
@@ -1090,7 +1110,7 @@ A task that needs an ADR says so.
         `Zones::new`, `Zones::unchecked` and `UncheckedZones::check` start with none.
         `Zones::differences` reads one, through its zone.
       - Tests: each setter with its control.
-- [ ] 7a2. `zone`: `Zones::with_published`, `Published`, `Publish`, `Fresh` and the rules of
+- [x] 7a2. `zone`: `Zones::with_published`, `Published`, `Publish`, `Fresh` and the rules of
       precedence (ADR-195, ADR-311).
       - Each rule in order, through `apply_strict`, each with its control. A `Fresh(Move)` onto a
         zone that served still empties the list. The digest of the zone after is computed, not
@@ -1262,4 +1282,4 @@ A task that needs an ADR says so.
 - `09-authoritative-zones/07-zone-types.md` - records turned off.
 - `06-advanced-cache/` - how the cache counts memory with `heap_size`.
 - ADR-007, ADR-068, ADR-069, ADR-070, ADR-079, ADR-095, ADR-151, ADR-156, ADR-170, ADR-172,
-  ADR-190, ADR-192, ADR-193, ADR-194, ADR-195 and ADR-196.
+  ADR-190, ADR-192, ADR-193, ADR-194, ADR-195, ADR-196 and ADR-311.
