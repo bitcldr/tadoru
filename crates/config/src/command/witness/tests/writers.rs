@@ -194,6 +194,41 @@ fn an_update_that_sends_a_serial_behind_the_row_gets_the_next_one() {
     }
 }
 
+/// An SOA that an update sends past the bound gets the serial after the row, where that has room
+/// (D7 of task 10, RFC 2136 section 3.6). The zone serves 1000, and the row holds F = 1 and W =
+/// 1000. An SOA sent at 1000 + 2^31 - 500 is ahead of the row and past the bound, and the change
+/// serves 1001, with no line of a move past the row. The control: an SOA sent at
+/// 1000 + 2^31 - 1500, inside the bound, serves as sent.
+#[test]
+fn a_sent_serial_past_the_bound_gets_the_serial_after_the_row() {
+    const HALF: u32 = 1 << 31;
+    for (sent, expected) in [
+        (1000 + HALF - 500, 1001),
+        (1000 + HALF - 1500, 1000 + HALF - 1500),
+    ] {
+        let (_dir, manager, _live) = example();
+        let before = zone::Zone::read(
+            zone::ZoneId::new("example-test").unwrap(),
+            dns_proto::Name::from_text("example.test").unwrap(),
+            &crate::command::tests::ZONE_RECORDS.replace("( 1 3600", "( 1000 3600"),
+        )
+        .unwrap();
+        set_row(&manager, (1, 1000), before.digest().octets());
+        let scheme = zone::SerialScheme::Increment;
+        let at = super::super::gate::system_time(NOW);
+        let change = before.update(&sends_soa(sent), scheme, at).unwrap();
+        assert_eq!(change.zone.soa().serial, sent);
+        let (moved, written) = manager
+            .judge_writer(&before, change, scheme, (NOW, NOW))
+            .unwrap();
+        assert_eq!(moved.zone.soa().serial, expected, "sent {sent}");
+        assert!(
+            matches!(&written, Written::Row { row, moved: None } if row.serial == expected),
+            "{written:?}"
+        );
+    }
+}
+
 /// The row of `example.test` in the memory of `manager`.
 fn row_of(manager: &ConfigManager) -> Option<WitnessRow> {
     manager
@@ -276,11 +311,13 @@ fn a_change_of_times_alone_judges_same() {
     );
 }
 
-/// The row of `example.test` in the memory of `manager`: F, W, and the digest `digest`.
+/// The row of `example.test` in the memory of `manager`: F, W, and the digest `digest`. A history
+/// that an earlier writer found spent is a mark of the row it had, so it goes too.
 fn set_row(manager: &ConfigManager, (first, serial): (u32, u32), digest: [u8; 32]) {
     let mut witness = manager.witness_lock();
     let held = witness.as_mut().unwrap();
     let apex = wire("example.test");
+    held.spent.remove(&apex);
     let mut row = held.rows.get(&apex).unwrap().clone();
     row.first = first;
     row.serial = serial;
@@ -532,4 +569,416 @@ fn a_failed_row_refuses_an_acme_record_for_a_retry() {
     );
     assert!(serves_challenge(&live));
     assert_eq!(served(&live, "example-test").0, 2);
+}
+
+/// The id of `example-test`.
+fn example_id() -> zone::ZoneId {
+    zone::ZoneId::new("example-test").unwrap()
+}
+
+/// A writer whose history has no next serial inside the bound stops its zone with `witness-bound`
+/// (ADR-194 Decision 1, W11-002). `example.test` has F = 1 and serves 1, and a restore raises its
+/// row to the last serial, F + 2^31 - 1. An update is then refused with SERVFAIL, the zone serves
+/// nothing, its reason names the reset, and no journal is made. The control: a row at
+/// F + 2^31 - 2, and the update serves the last serial.
+#[test]
+fn a_writer_at_the_end_of_its_history_stops_its_zone() {
+    const LAST: u32 = 1 << 31;
+    for last in [true, false] {
+        let (dir, manager, live) = example();
+        let edited = if last { LAST } else { LAST - 1 };
+        super::thaws::raise_row(&manager, "example.test", edited);
+        assert_eq!(row_serial(&manager), Some(edited));
+        let answered = manager.submit_update(command("u1", add("a", 1)), NOW + 20);
+        match last {
+            true => {
+                let refused = answered.unwrap_err();
+                assert_eq!(refused.rcode(), dns_proto::Rcode::SERVFAIL);
+                let reason = refused.to_string();
+                assert!(reason.starts_with("witness-bound: "), "{reason}");
+                assert!(
+                    reason.contains("tadoru zone witness reset example.test"),
+                    "{reason}"
+                );
+                assert_eq!(stop_in(&live, "example-test"), Some(Some(reason)));
+                assert!(!crate::command::updates::tests::journal(&dir).exists());
+                assert_eq!(row_serial(&manager), Some(LAST));
+            }
+            false => {
+                answered.unwrap();
+                assert_eq!(stop_in(&live, "example-test"), Some(None));
+                assert_eq!(served(&live, "example-test").0, LAST);
+                assert_eq!(row_serial(&manager), Some(LAST));
+            }
+        }
+    }
+}
+
+/// A clock of `unixtime` that jumps past the bound gives a writer the serial after the row. With
+/// F = 1, W = 1000 and the zone at 1, an update at the clock 1 + 2^31 + 10 serves 1001: the clock
+/// is not ahead of the zone, so the scheme gives 2, behind the row, and the move past the row takes
+/// W + 1, since the clock past W lies past the bound. The control: at the clock 1 + 2^31 - 10,
+/// inside the bound, the update serves the clock.
+#[test]
+fn a_clock_past_the_bound_gives_a_writer_the_serial_after_the_row() {
+    let (_dir, manager, live) = example();
+    generation(
+        &manager,
+        "unixtime",
+        Payload::ReplaceFile {
+            path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+            content: crate::command::tests::ZONE_META.replace(
+                "kind = \"primary\"\n",
+                "kind = \"primary\"\nserial = \"unixtime\"\n",
+            ),
+        },
+        NOW + 10,
+    );
+    super::thaws::raise_row(&manager, "example.test", 1000);
+    let jumped: i64 = 1 + (1 << 31) + 10;
+    manager
+        .submit_update_while(command("u1", add("a", 1)), NOW + 20, &|| true, &|| jumped)
+        .unwrap();
+    assert_eq!(served(&live, "example-test").0, 1001);
+    assert_eq!(row_serial(&manager), Some(1001));
+    let inside: i64 = 1 + (1 << 31) - 10;
+    manager
+        .submit_update_while(command("u2", add("b", 2)), NOW + 30, &|| true, &|| inside)
+        .unwrap();
+    assert_eq!(served(&live, "example-test").0, 2_147_483_639);
+}
+
+/// A row out of reach of one frame from the zone stops it for as long as the process runs, with a
+/// reason that names a restart (W11-002). No real path leaves a row there while its zone serves:
+/// the test sets it in the memory of the process, with F = 101 and W = 2^31, while the zone
+/// serves 1. The update is refused with SERVFAIL. The control: a row at 6, and the update serves
+/// 7.
+#[test]
+fn a_row_out_of_reach_stops_its_zone_and_names_a_restart() {
+    for far in [true, false] {
+        let (_dir, manager, live) = example();
+        match far {
+            true => set_row(&manager, (101, 1 << 31), [0xab; 32]),
+            false => set_row(&manager, (1, 6), [0xab; 32]),
+        }
+        let answered = manager.submit_update(command("u1", add("a", 1)), NOW + 20);
+        match far {
+            true => {
+                let reason = answered.unwrap_err().to_string();
+                assert!(reason.starts_with("witness: "), "{reason}");
+                assert!(reason.contains("Restart the server"), "{reason}");
+                assert_eq!(stop_in(&live, "example-test"), Some(Some(reason)));
+            }
+            false => {
+                answered.unwrap();
+                assert_eq!(served(&live, "example-test").0, 7);
+            }
+        }
+    }
+}
+
+/// A crash between the row of an update and its append costs one serial and no more. The next
+/// start finds the zone at 1 behind its row at 2, holds it in a wait, and its move serves 3. The
+/// command settles failed, as its change is not in the journal. The control: a crash after the
+/// append, where the next start serves 2 with no move, and the command is activated.
+#[test]
+fn a_crash_between_the_row_and_the_append_costs_one_serial() {
+    use crate::command::witness::writer::{WRITER_CRASH, WriterCrash};
+    for step in [WriterCrash::Row, WriterCrash::Append] {
+        let (dir, manager, _live) = example();
+        WRITER_CRASH.with(|crash| crash.set(Some(step)));
+        let crashed = manager.submit_update(command("u1", add("a", 1)), NOW + 10);
+        WRITER_CRASH.with(|crash| crash.set(None));
+        assert!(
+            matches!(crashed, Err(UpdateFailed::Abandoned)),
+            "{crashed:?}"
+        );
+        drop(manager);
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        let state = |manager: &ConfigManager| {
+            manager
+                .control
+                .get(&crate::command::tests::id("u1"))
+                .unwrap()
+                .unwrap()
+                .state
+        };
+        match step {
+            WriterCrash::Row => {
+                assert!(stop_in(&live, "example-test").unwrap().is_some());
+                let moved = manager.run_serial_moves(NOW + 110);
+                assert!(
+                    matches!(
+                        moved.as_slice(),
+                        [(_, MoveOutcome::Moved { from: 1, to: 3, .. })]
+                    ),
+                    "{moved:?}"
+                );
+                assert_eq!(served(&live, "example-test").0, 3);
+                assert_eq!(row_serial(&manager), Some(3));
+                assert_eq!(changes(&dir), [(1, 3)]);
+                assert_eq!(state(&manager), tadoru_core::CommandState::Failed);
+            }
+            WriterCrash::Append => {
+                assert_eq!(stop_in(&live, "example-test"), Some(None));
+                assert_eq!(manager.run_serial_moves(NOW + 110), []);
+                assert_eq!(served(&live, "example-test").0, 2);
+                assert_eq!(row_serial(&manager), Some(2));
+                assert_eq!(state(&manager), tadoru_core::CommandState::Activated);
+            }
+        }
+    }
+}
+
+/// The same for a change of records: a crash after its row and before its pending row costs one
+/// serial, and the same key lands after the move. The control: a crash after the append, where the
+/// recovery of the next start applies the change at 2, with no move.
+#[test]
+fn a_crash_of_a_change_between_its_row_and_its_append_costs_one_serial() {
+    use crate::command::record_submit::tests::{landed, submission};
+    use crate::command::record_submit::{CRASH_AFTER, LandStep};
+    for step in [LandStep::SerialWitness, LandStep::Append] {
+        let (dir, manager, _live) = example();
+        let sent = submission("example-test", "k1", None, "op");
+        CRASH_AFTER.with(|crash| crash.set(Some(step)));
+        let crashed = answer(&manager, &sent, NOW + 10);
+        CRASH_AFTER.with(|crash| crash.set(None));
+        assert!(!landed(&crashed), "{crashed:?}");
+        drop(manager);
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+        replayed.unwrap();
+        match step {
+            LandStep::SerialWitness => {
+                let moved = manager.run_serial_moves(NOW + 110);
+                assert!(
+                    matches!(
+                        moved.as_slice(),
+                        [(_, MoveOutcome::Moved { from: 1, to: 3, .. })]
+                    ),
+                    "{moved:?}"
+                );
+                let again = answer(&manager, &sent, NOW + 120);
+                assert!(landed(&again), "{again:?}");
+                assert_eq!(served(&live, "example-test").0, 4);
+                assert_eq!(row_serial(&manager), Some(4));
+            }
+            _ => {
+                assert_eq!(manager.run_serial_moves(NOW + 110), []);
+                assert_eq!(served(&live, "example-test").0, 2);
+                assert_eq!(row_serial(&manager), Some(2));
+            }
+        }
+    }
+}
+
+/// A failed write whose rows do not read back stops the zone of the writer, as nothing then says
+/// which serial it served last. The control: the same failed write whose rows read back leaves the
+/// zone serving.
+#[cfg(debug_assertions)]
+#[test]
+fn a_row_that_does_not_read_back_stops_its_zone() {
+    for reads in [true, false] {
+        let (_dir, manager, live) = example();
+        fail_next(&manager, true);
+        if !reads {
+            manager
+                .witness_lock()
+                .as_ref()
+                .unwrap()
+                .store
+                .fail_next_read();
+        }
+        manager
+            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .unwrap_err();
+        match reads {
+            true => assert_eq!(stop_in(&live, "example-test"), Some(None)),
+            false => {
+                let reason = stop_in(&live, "example-test").flatten().unwrap();
+                assert!(
+                    reason.starts_with(
+                        "witness: a write of the serial witness failed, and its rows did not \
+                         read back"
+                    ),
+                    "{reason}"
+                );
+            }
+        }
+    }
+}
+
+/// The same for a generation, whose zones of the batch stop. The control is
+/// `a_write_that_fails_after_its_commit_reads_its_rows_back`, whose rows read back.
+#[cfg(debug_assertions)]
+#[test]
+fn a_generation_whose_rows_do_not_read_back_stops_its_zones() {
+    use super::generation::{records_at, replaced, running};
+    let (_dir, manager, live) = running(1);
+    {
+        let witness = manager.witness_lock();
+        let store = &witness.as_ref().unwrap().store;
+        store.fail_next_write_after_commit();
+        store.fail_next_read();
+    }
+    let refused = manager.submit(
+        crate::command::tests::command("edit", replaced(records_at("lab.test", 5, 9))),
+        NOW + 10,
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    let reason = stop_in(&live, "lab-test").flatten().unwrap();
+    assert!(reason.contains("did not read back"), "{reason}");
+}
+
+/// A checkpoint that builds the zone that serves keeps a row that lies ahead of it (D14 of task
+/// 11). Update `u1` serves 2. Update `u2`, whose row commits and fails, leaves the row at 3. A
+/// checkpoint by hand then lands, writes no row, and the zone serves 2. The next update serves 4.
+/// The control: with no `u2`, the checkpoint lands with the row at 2, and the next update serves
+/// 3.
+#[cfg(debug_assertions)]
+#[test]
+fn a_checkpoint_keeps_a_row_ahead_of_what_it_serves() {
+    for ahead in [true, false] {
+        let (_dir, manager, live) = example();
+        manager
+            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .unwrap();
+        if ahead {
+            fail_next(&manager, true);
+            manager
+                .submit_update(command("u2", add("b", 2)), NOW + 20)
+                .unwrap_err();
+        }
+        let row = if ahead { 3 } else { 2 };
+        assert_eq!(row_serial(&manager), Some(row));
+        manager
+            .checkpoint(&example_id(), crate::command::tests::by_hand(), NOW + 30)
+            .unwrap();
+        assert_eq!(served(&live, "example-test").0, 2);
+        assert_eq!(row_serial(&manager), Some(row));
+        manager
+            .submit_update(command("u3", add("c", 3)), NOW + 40)
+            .unwrap();
+        assert_eq!(served(&live, "example-test").0, row + 1, "ahead: {ahead}");
+    }
+}
+
+/// The records of `example.test` at `serial` with the record `a` that `add("a", 1)` adds, as a
+/// file writes them.
+fn records_with_a(serial: u32) -> String {
+    format!(
+        "{}a 300 IN A 192.0.2.1\n",
+        crate::command::tests::ZONE_RECORDS.replace("( 1 3600", &format!("( {serial} 3600"))
+    )
+}
+
+/// The stop of a spent history holds the apex, whichever zone serves it, and not the id of the
+/// zone that met it (R-W11-001). `example-test` reaches the last serial F + 2^31 - 1 with the record
+/// `a`, and the next update stops it. A generation deletes it and makes `b-test` at the same apex,
+/// with the same records at the same serial, which the row names: `b-test` stays stopped with
+/// `witness-bound`, though its judgment alone gives `Same`. A generation then makes a zone with the
+/// id `example-test` at `other.test`, and it serves: the id does not carry the stop. The control:
+/// with no spent history, `b-test` at the same apex and serial serves.
+#[test]
+fn a_spent_history_stops_whichever_zone_serves_its_apex() {
+    const LAST: u32 = 1 << 31;
+    for spent in [true, false] {
+        let (_dir, manager, live) = example();
+        super::thaws::raise_row(&manager, "example.test", LAST - 1);
+        manager
+            .submit_update(command("u1", add("a", 1)), NOW + 10)
+            .unwrap();
+        assert_eq!(served(&live, "example-test").0, LAST);
+        if spent {
+            manager
+                .submit_update(command("u2", add("b", 2)), NOW + 20)
+                .unwrap_err();
+        }
+        let file = |id: &str, name: &str, content: String| Payload::CreateFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
+            content,
+        };
+        let gone = |id: &str, name: &str| Payload::DeleteFile {
+            path: std::path::PathBuf::from(format!("zones/{id}/{name}")),
+        };
+        generation(
+            &manager,
+            "b-at-x",
+            Payload::Batch(vec![
+                gone("example-test", "zone.toml"),
+                gone("example-test", "records.zone"),
+                file(
+                    "b-test",
+                    "zone.toml",
+                    String::from("name = \"example.test\"\nkind = \"primary\"\n"),
+                ),
+                file("b-test", "records.zone", records_with_a(LAST)),
+            ]),
+            NOW + 30,
+        );
+        let stop = stop_in(&live, "b-test").unwrap();
+        match spent {
+            true => assert!(
+                stop.as_deref()
+                    .is_some_and(|reason| reason.starts_with("witness-bound: ")),
+                "{stop:?}"
+            ),
+            false => {
+                assert_eq!(stop, None);
+                assert_eq!(served(&live, "b-test").0, LAST);
+            }
+        }
+        generation(
+            &manager,
+            "old-id-elsewhere",
+            Payload::Batch(vec![
+                file(
+                    "example-test",
+                    "zone.toml",
+                    String::from("name = \"other.test\"\nkind = \"primary\"\n"),
+                ),
+                file(
+                    "example-test",
+                    "records.zone",
+                    super::generation::records_at("other.test", 7, 9),
+                ),
+            ]),
+            NOW + 40,
+        );
+        assert_eq!(stop_in(&live, "example-test"), Some(None), "spent: {spent}");
+        assert_eq!(served(&live, "example-test").0, 7);
+    }
+}
+
+/// With the row at the zone, C = W = 1000 and F = 1, a clock of `unixtime` past the bound reaches
+/// the bound arm of the judgment: the scheme gives the clock, which is ahead of the zone and of
+/// the row and past the bound, so the change takes W + 1, 1001, with no line of a move past the
+/// row (R-W11A-001). The control: a clock inside the bound serves as the scheme gives it.
+#[test]
+fn a_clock_past_the_bound_at_the_row_takes_the_serial_after_it() {
+    let (_dir, manager, _live) = example();
+    let before = zone::Zone::read(
+        zone::ZoneId::new("example-test").unwrap(),
+        dns_proto::Name::from_text("example.test").unwrap(),
+        &crate::command::tests::ZONE_RECORDS.replace("( 1 3600", "( 1000 3600"),
+    )
+    .unwrap();
+    set_row(&manager, (1, 1000), before.digest().octets());
+    let scheme = zone::SerialScheme::UnixTime;
+    for (clock, expected) in [
+        (1 + (1_i64 << 31) + 10, 1001),
+        (1 + (1_i64 << 31) - 10, 2_147_483_639),
+    ] {
+        let at = super::super::gate::system_time(clock);
+        let change = before.update(&add("a", 1), scheme, at).unwrap();
+        assert_eq!(i64::from(change.zone.soa().serial), clock);
+        let (moved, written) = manager
+            .judge_writer(&before, change, scheme, (clock, NOW))
+            .unwrap();
+        assert_eq!(moved.zone.soa().serial, expected, "clock {clock}");
+        assert!(
+            matches!(&written, Written::Row { row, moved: None } if row.serial == expected),
+            "{written:?}"
+        );
+    }
 }

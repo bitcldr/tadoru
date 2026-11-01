@@ -420,6 +420,19 @@ fn a_batch_is_written_whole_or_not_at_all() {
     assert_eq!(rows(&store), [a, b]);
 }
 
+/// The seam of a failed read fails the next read alone, and the rows stay on the disk: the read
+/// after it gives them. The control: the read before the seam is armed gives them too.
+#[test]
+fn a_read_that_fails_through_the_seam_fails_once() {
+    let (_dir, store) = store();
+    let a = served("a.test", 3, 3);
+    store.record(&[WitnessWrite::Serve(a.clone())]).unwrap();
+    assert_eq!(rows(&store), std::slice::from_ref(&a));
+    store.fail_next_read();
+    assert!(matches!(store.read_all(), Err(StoreError::Failed { .. })));
+    assert_eq!(rows(&store), [a]);
+}
+
 /// A serve that goes back, that moves F, that reaches the bound, that lifts a fence or that
 /// carries no digest is refused, and the row stays as it was. The controls: a serial ahead, the
 /// last serial inside the bound, and a new row each pass.

@@ -1771,6 +1771,11 @@ impl ConfigManager {
                 ))
             })?;
         }
+        // A crash leaves the command at `received`, which the recovery of the next start settles.
+        #[cfg(test)]
+        if super::witness::writer::crashes_after(super::witness::writer::WriterCrash::Row) {
+            return Err(UpdateFailed::Abandoned);
+        }
         // The place the journal holds before this append. Where the append fails, the head of the
         // zone keeps it.
         let held = JournalPlace {
@@ -1789,6 +1794,10 @@ impl ConfigManager {
                 }
                 Err(Append::Refused(reason)) => return Err(UpdateFailed::failed(reason)),
             };
+        #[cfg(test)]
+        if super::witness::writer::crashes_after(super::witness::writer::WriterCrash::Append) {
+            return Err(UpdateFailed::Abandoned);
+        }
 
         self.serve_append(
             live,
@@ -2529,6 +2538,13 @@ impl ConfigManager {
             .map(|(id, reason)| (id.clone(), Arc::clone(reason)))
             .collect();
         drop(stopped);
+        // A spent history stops whichever zone serves its apex, by the apex and never by an id
+        // that the process keeps (R-W11-001).
+        for (id, reason) in self.witness_spent_of(&snapshot.zones) {
+            if !stops.iter().any(|(stopped, _)| *stopped == id) {
+                stops.push((id, reason));
+            }
+        }
         // A wait does not mask a stop that the generation's own reading gave the zone, such as
         // one for its journal (R-W9-003).
         let read_stopped: Vec<zone::ZoneId> = snapshot
