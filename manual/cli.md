@@ -304,6 +304,17 @@ the audit row for a change outlives its files. `GET /api/revisions` lists the hi
 `GET /api/revisions/N/difference` says what a rollback to revision N changes, and a rollback to a
 revision whose content is gone is refused with the name of the missing directory.
 
+While the server runs, each run of `rollback` sends one random `Idempotency-Key` of its own, and no
+message shows it. The command sends the same rollback again, with the same key, where the answer is
+lost, where the server answers `503`, except `503 stopping`, and where it answers `500`. It tries
+four times at most, a second apart. The server answers a try after one that landed with the answer
+of that one, so one run makes one rollback at most. A try after one that was refused gets the reason
+of the first, from a `409` with the type `/problems/already-refused`. Where no try settles, the
+command says that the rollback can have landed, and `GET /api/revisions` shows whether it did. It
+says the same, and stops at once, where the server stops or names a change that it has not settled
+after a try whose answer was lost, because that try can have landed. A new run has a new key, so
+where the first run landed, a new run makes a second revision with the same content.
+
 `apply` means "make this file the configuration", whatever is current, so a change that
 landed since you read the file is replaced. `edit` is the stricter one: it sends the
 revision it started from, and a change that arrived while you were typing is refused with

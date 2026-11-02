@@ -72,6 +72,10 @@ pub enum ConfigCommand {
     ///
     /// This is the way out of a generation that no longer matches what was recorded
     /// for it: a start refuses one of those, so the API is not there to do it with.
+    ///
+    /// While the server runs, each run sends one key of its own, and sends the rollback
+    /// again with it where an answer is lost, so a run makes one rollback at most. A
+    /// new run has a new key, and makes a rollback of its own.
     Rollback {
         /// The revision whose content to run again.
         revision: u64,
@@ -6366,16 +6370,108 @@ fn shell_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// How many times `config rollback` sends its rollback to a running server, with the one key of
+/// its run, where the answer is lost, is a 503 other than `stopping`, or is a 500.
+const ROLLBACK_TRIES: usize = 4;
+
+/// How long `config rollback` waits before it sends its rollback again.
+const ROLLBACK_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// `rollback`, against a server that is running.
 fn rollback_online(server: &crate::socket::Running, revision: u64) -> Result<(), String> {
+    let key = random_key("config-rollback")?;
+    println!(
+        "{}",
+        rolled_back_online(server, revision, &key, ROLLBACK_PAUSE)?
+    );
+    Ok(())
+}
+
+/// Everything `rollback_online` does with the key `key` of its run, with the line that it prints
+/// as the result, so a test reads it. `pause` is the wait between two sends.
+///
+/// Each send carries the same key, the same route and no `If-Match`. The server names a keyed
+/// command by the caller, the key and the change, and not by the revision that runs, so a send
+/// after one that landed gets the answer of that one, and the run makes one rollback at most. A
+/// rollback with no key was named by the revision that runs, which the first rollback moved, so a
+/// run again after a lost answer made a second one (ADR-200).
+///
+/// So any answer that does not settle the run is safe to send again: a lost one, a 503, and a
+/// 500, whatever was recorded before it. A 503 `stopping` ends the run, because the server took no
+/// change and is going away. On a later try, a stop and a row that recovery has not settled end
+/// the run as an outcome that is not known, because a try before can have landed. The run never
+/// falls back to the path with no server: a rollback there
+/// is named by the revision that runs, which a send of this run can have moved.
+fn rolled_back_online(
+    server: &crate::socket::Running,
+    revision: u64,
+    key: &str,
+    pause: std::time::Duration,
+) -> Result<String, String> {
     let route = format!("/api/revisions/{revision}/rollback");
-    let answer = asking(server.change("POST", &route, "", None))?;
-    if !answer.ok() {
-        return Err(answer.problem());
+    let mut last = String::new();
+    for attempt in 0..ROLLBACK_TRIES {
+        if attempt > 0 {
+            eprintln!(
+                "tadoru config rollback: {last}. Sending it again with the same key, which \
+                 answers what a try that landed got"
+            );
+            std::thread::sleep(pause);
+        }
+        match asking(server.change_keyed("POST", &route, "", None, key)) {
+            // A stop, or a row that recovery has not settled, says that this try changed nothing.
+            // After a try whose answer was lost, that try can have landed, so the run ends with
+            // the words of an outcome that is not known. Review found a stop after a lost try
+            // read as "took no change", and a run again then made a second rollback.
+            Ok(answer)
+                if attempt > 0
+                    && matches!(
+                        problem_type(&answer).as_deref(),
+                        Some("/problems/stopping" | "/problems/unfinished")
+                    ) =>
+            {
+                let why = match problem_type(&answer).as_deref() {
+                    Some("/problems/stopping") => {
+                        "the server is stopping, after a try of this run whose answer was lost"
+                    }
+                    _ => "a try of this run has not settled, and recovery has not finished it",
+                };
+                return Err(not_known(revision, why, &answer.problem()));
+            }
+            Ok(answer) if answer.status == 503 || answer.status == 500 => {
+                if problem_type(&answer).as_deref() == Some("/problems/stopping") {
+                    return Err(answer.problem());
+                }
+                last = answer.problem();
+            }
+            Ok(answer) if !answer.ok() => return Err(answer.problem()),
+            Ok(answer) => return rolled_back(revision, &answer),
+            Err(lost) => last = lost,
+        }
     }
-    // A 200 with no revision in it is not a rollback this command can confirm. Printing
-    // the body and exiting zero said "done" about an answer nobody had read. Found by
-    // review.
+    Err(not_known(
+        revision,
+        &format!("the server gave no settled answer in {ROLLBACK_TRIES} tries"),
+        &last,
+    ))
+}
+
+/// What a rollback to `revision` says where a try of its run can have landed and no try settled:
+/// `why`, where to look, what a new run does, and `last`, the last answer.
+fn not_known(revision: u64, why: &str, last: &str) -> String {
+    format!(
+        "{why}, so the rollback to revision {revision} can have landed. GET /api/revisions lists \
+         the revisions, and a row of a rollback to revision {revision} after the one that ran \
+         says whether it did. A new run sends a key of its own, so where this one landed, a new \
+         run makes a second revision with the same content. The last answer: {last}"
+    )
+}
+
+/// The line that a rollback to `revision` prints for `answer`, a success of the server.
+///
+/// A 200 with no revision in it is not a rollback this command can confirm. Printing the body and
+/// exiting zero said "done" about an answer nobody had read. Found by review.
+fn rolled_back(revision: u64, answer: &crate::socket::Answer) -> Result<String, String> {
     let Some(applied) = revision_of(&answer.body) else {
         return Err(format!(
             "the server answered {} and said nothing about a revision, so this cannot \
@@ -6384,8 +6480,9 @@ fn rollback_online(server: &crate::socket::Running, revision: u64) -> Result<(),
             answer.body.trim()
         ));
     };
-    println!("revision {applied} holds what revision {revision} held");
-    Ok(())
+    Ok(format!(
+        "revision {applied} holds what revision {revision} held"
+    ))
 }
 
 /// What the server said about a change, as the line the offline path prints.
@@ -8471,6 +8568,240 @@ mod tests {
             );
             assert!(put.ends_with("2 3600 600 604800 300\n"), "{put}");
         }
+    }
+
+    /// The server that answers on the socket of the fake roots in `dir`.
+    fn fake_running(dir: &Path) -> crate::socket::Running {
+        super::answering(&fake_roots(dir))
+            .unwrap()
+            .expect("the fake server answers")
+    }
+
+    /// The answer of the fake server to a rollback that landed as revision 9.
+    fn rolled_back_as_9() -> String {
+        http(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            r#"{"revision": 9, "command": "api:first"}"#,
+        )
+    }
+
+    /// `config rollback` beside a running server posts to the route of the revision, with a key of
+    /// its run, made at random, and no `If-Match`.
+    #[test]
+    fn a_rollback_sends_a_key_of_its_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |_| rolled_back_as_9());
+        super::rollback_online(&fake_running(dir.path()), 4).unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let post = &requests[0];
+        assert!(
+            post.starts_with("POST http://localhost/api/revisions/4/rollback "),
+            "{post}"
+        );
+        assert!(header_of(post, "if-match").is_none(), "{post}");
+        let key = key_of(post).expect("a key");
+        assert!(
+            key.starts_with("config-rollback-") && key.len() == 48,
+            "{key}"
+        );
+    }
+
+    /// A rollback whose answer is lost, or is a 503 or a 500 that settles nothing, is sent again,
+    /// with the same key to the same route each time, and the run prints the answer of the try
+    /// that settled. So a try after one that landed gets the answer of that one, and the run makes
+    /// one rollback. Without the key, a send again after the first landed was named by the
+    /// revision that it moved, and made a second rollback (ADR-200).
+    #[test]
+    fn a_rollback_whose_answer_is_lost_is_sent_again_with_the_same_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let seen = fake_server_of(dir.path(), move |_| {
+            match tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                // The answer is lost: the connection closes with nothing sent.
+                0 => String::new(),
+                1 => problem(
+                    "503 Service Unavailable",
+                    "too-many-changes",
+                    "8 changes are already waiting for the write path. Try again in a moment",
+                ),
+                2 => problem(
+                    "500 Internal Server Error",
+                    "storage",
+                    "the ledger could not be written",
+                ),
+                _ => rolled_back_as_9(),
+            }
+        });
+        let server = fake_running(dir.path());
+        let said =
+            super::rolled_back_online(&server, 4, "config-rollback-one", std::time::Duration::ZERO)
+                .expect("the fourth try");
+        assert_eq!(said, "revision 9 holds what revision 4 held");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 4, "{requests:?}");
+        for request in &requests {
+            assert!(
+                request.starts_with("POST http://localhost/api/revisions/4/rollback "),
+                "{request}"
+            );
+            assert_eq!(
+                key_of(request).as_deref(),
+                Some("config-rollback-one"),
+                "{request}"
+            );
+        }
+    }
+
+    /// A run that gets no settled answer in its tries says that the rollback can have landed,
+    /// where to look, and that a new run sends a key of its own and so can make a second revision.
+    #[test]
+    fn a_rollback_with_no_settled_answer_says_it_can_have_landed() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |_| {
+            problem(
+                "503 Service Unavailable",
+                "still-writing",
+                "the write path has held this for 20 seconds",
+            )
+        });
+        let said = super::rolled_back_online(
+            &fake_running(dir.path()),
+            4,
+            "config-rollback-one",
+            std::time::Duration::ZERO,
+        )
+        .expect_err("no try settled");
+        assert!(
+            said.contains("the rollback to revision 4 can have landed")
+                && said.contains("GET /api/revisions")
+                && said.contains("A new run sends a key of its own")
+                && said.contains("a second revision")
+                && said.ends_with("the write path has held this for 20 seconds"),
+            "{said}"
+        );
+        // Four tries, as `manual/cli.md` says.
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    /// A refusal of the rollback, and a 503 that says the server is stopping and took no change,
+    /// end the run after one send, with the words of the server. Its control is the test above,
+    /// where a 503 that settles nothing is sent again.
+    #[test]
+    fn a_rollback_that_is_refused_or_meets_a_stop_is_sent_once() {
+        for (answer, words) in [
+            (
+                problem(
+                    "422 Unprocessable Entity",
+                    "invalid-configuration",
+                    "revision 4 failed, so a rollback cannot reach it",
+                ),
+                "revision 4 failed, so a rollback cannot reach it",
+            ),
+            (
+                problem(
+                    "503 Service Unavailable",
+                    "stopping",
+                    "the server is stopping and took no change",
+                ),
+                "the server is stopping and took no change",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let seen = fake_server_of(dir.path(), move |_| answer.clone());
+            let said = super::rolled_back_online(
+                &fake_running(dir.path()),
+                4,
+                "config-rollback-one",
+                std::time::Duration::ZERO,
+            )
+            .expect_err(words);
+            assert_eq!(said, words);
+            assert_eq!(seen.lock().unwrap().len(), 1, "{words}");
+        }
+    }
+
+    /// A stop of the server after a try whose answer was lost ends the run at once, and says that
+    /// the rollback can have landed, with the words of the server last. The lost try can have
+    /// landed, so "took no change" alone sent the operator to a run again that made a second
+    /// rollback. Review found it (RK-A01). Its control is the test above, where a stop on the
+    /// first try is the refusal of the server alone.
+    #[test]
+    fn a_stop_after_a_lost_answer_says_the_rollback_can_have_landed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let seen = fake_server_of(dir.path(), move |_| {
+            match tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => String::new(),
+                _ => problem(
+                    "503 Service Unavailable",
+                    "stopping",
+                    "the server is stopping and took no change",
+                ),
+            }
+        });
+        let said = super::rolled_back_online(
+            &fake_running(dir.path()),
+            4,
+            "config-rollback-one",
+            std::time::Duration::ZERO,
+        )
+        .expect_err("a stop after a lost answer");
+        assert!(
+            said.contains("the rollback to revision 4 can have landed")
+                && said.contains("GET /api/revisions")
+                && said.ends_with("the server is stopping and took no change"),
+            "{said}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    /// A row that recovery has not settled, met by a later try, ends the run the same way: the
+    /// try before can have landed (RK-A02).
+    #[test]
+    fn an_unsettled_row_after_a_failed_try_says_the_rollback_can_have_landed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let seen = fake_server_of(dir.path(), move |_| {
+            match tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => problem(
+                    "500 Internal Server Error",
+                    "storage",
+                    "the ledger could not be written",
+                ),
+                _ => problem(
+                    "409 Conflict",
+                    "unfinished",
+                    "it is at staged, and recovery has not finished it",
+                ),
+            }
+        });
+        let said = super::rolled_back_online(
+            &fake_running(dir.path()),
+            4,
+            "config-rollback-one",
+            std::time::Duration::ZERO,
+        )
+        .expect_err("an unsettled row");
+        assert!(
+            said.contains("the rollback to revision 4 can have landed")
+                && said.ends_with("it is at staged, and recovery has not finished it"),
+            "{said}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    /// Each run makes a key of its own, at random.
+    #[test]
+    fn each_rollback_run_makes_a_key_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |_| rolled_back_as_9());
+        super::rollback_online(&fake_running(dir.path()), 4).unwrap();
+        super::rollback_online(&fake_running(dir.path()), 4).unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert_ne!(key_of(&requests[0]), key_of(&requests[1]));
     }
 
     /// Each run makes a key of its own, at random.

@@ -151,7 +151,9 @@ impl Running {
     /// does nothing. Without a key the server derives the identifier from the change and
     /// the revision that is running, which is the same rule and has the time in it. A
     /// bare retry against an unmoved revision is still one command
-    /// (`09-http-api.md`). Found by review, after the first version sent a key.
+    /// (`09-http-api.md`). Found by review, after the first version sent a key. A command
+    /// that sends its change again in the same run, such as `config rollback`, uses
+    /// [`Running::change_keyed`] with a key of that run instead.
     pub async fn change(
         &self,
         method: &str,
