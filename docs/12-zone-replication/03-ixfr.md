@@ -448,12 +448,12 @@ the command applier after the append of a journal command onto a zone that serve
 | --------------------------------------------------------------------- | ------------------------- |
 | The command applier, after the append of a journal command onto a zone that serves | `Journal`, with the owners of the records of its frames |
 | A change of times alone, at an equal serial                           | `Journal`. Rule 3 keeps the list. No writer of the applier makes one yet: the aging sweep of A6b will |
-| The serve gate at the start, for each zone                            | `Fresh(Start)`            |
+| The serve gate at the start, for each zone, and the first generation of a process | `Fresh(Start)` |
 | The serve gate of a generation, for a zone whose content changed      | `Generation`. Rule 2 empties the list where the zone before did not serve |
-| The serve gate of a generation, for a zone turned on                  | `Fresh(ServedNothing)`    |
-| The serve gate of a thaw                                              | `Generation`              |
-| The serve gate of the settle of an owed result of a change of records (ADR-095, ADR-170) | `Fresh(ServedNothing)`. The zone before was stopped |
-| The serve gate of each stop of ADR-170 and ADR-172 that lifts in the process | `Fresh(ServedNothing)` |
+| The serve gate of a generation, for a zone turned on                  | `Generation`. Rule 2 empties the list with `served-nothing`, as `Fresh(ServedNothing)` would |
+| The serve gate of a thaw                                              | `Generation`. A thaw with no edit keeps its serial and the list, with `--serial-bump` too |
+| The settle of an owed result of a change of records (ADR-095, ADR-170) | It wakes a waiting move, which lands as a `SerialMove` (`Fresh(Move)`) or as the lift of the wait (`Fresh(ServedNothing)`). The zone before was stopped |
+| A stop of ADR-170 and ADR-172                                         | No path lifts one inside the process (W8-007 of `01-serial-witness.md`). The zone leaves and comes back through a later generation, where rule 2 empties the list, or a start |
 | The serve gate of a `SerialMove` that lands                           | `Fresh(Move)`, always     |
 | A generation that leaves the records of the zone as they were, a checkpoint included | `Generation`. Rule 3 keeps the list |
 | A freeze                                                              | `Zones::with_frozen`, which keeps the list |
@@ -487,6 +487,13 @@ set is the one that the publish replaces.
   exact for any two versions. Under the lock of the applier the two are always one.
 - **The start** (task 9c): `replay_and_publish` names `Start` for every zone, just before its
   publish, so each list starts empty at the head that the start replays.
+- **A generation** (task 10a): `apply_named` names `Generation` for every zone, after the stops of
+  the process took the zones that they hold, just before `publish_after`. A zone turned on, or one
+  that a stop held until it left and came back, gets its empty list from rule 2. The first
+  generation of a process, which the reconcile of the start publishes onto nothing, names `Start`.
+  A thaw with `--serial-bump` and no edit moves no serial, because the bump moves only records that
+  changed, so the difference of the SOA alone needs a serial written ahead (IX3P-003 of the plan
+  pass first named the bump for it).
 - **Every other zone** is `Generation` (ADR-316). It is the zone that serves, the same `Arc`, so
   rule 3 keeps its list at the cost of two SOA records compared. `set_with` puts a held zone back
   with `with_zones_from`, which drops its list, and a held zone whose head did not settle still
@@ -1209,12 +1216,13 @@ A task that needs an ADR says so.
       - `replay_and_publish` names `Start` before its publish.
       - Tests: a start publishes an empty list at the head, with the reason `start`, and the next
         update adds one difference.
-- [ ] 10a. `config`: the lists of a generation (ADR-195).
+- [x] 10a. `config`: the lists of a generation (ADR-195).
       - `apply_named` names `Generation` for every operator's zone, and `Start` where nothing is
         published yet. A zone turned on gets an empty list from rule 2.
       - Tests: a hand edit of a static zone, a thaw and a rollback each add one difference over
-        every owner. A `thaw --serial-bump` with no edit adds the difference of the SOA alone, and
-        a thaw with no edit keeps the list as it is.
+        every owner. A thaw whose only edit is a serial written ahead adds the difference of the
+        SOA alone. A thaw with no edit, with `--serial-bump` or not, keeps its serial and the list
+        as it is.
 - [ ] 10b. `config`: the generations that keep or empty a list (ADR-195).
       - Tests: a checkpoint and a freeze keep the list. A zone turned off and on, a zone at a new
         apex, and a zone that a stop held until it left and came back each start empty. The first
