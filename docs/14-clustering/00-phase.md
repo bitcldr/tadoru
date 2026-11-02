@@ -70,6 +70,13 @@ caches, fast purge propagation.
       listeners. Decide before replication how a generation is judged: a preflight against every
       node, a rule that reads no node-local file for shared content, or a node that stops the
       owner zone rather than the generation. Test two nodes with different `allow_recursion`.
+- [ ] Which node of a cluster sends NOTIFY (`12-zone-replication/04-notify.md`, ADR-313 point 9).
+      Until this phase decides, each node notifies the lists of its own revision, from the source
+      that its own `outbound_addresses` gives (the system picks where the list is empty). Every node
+      that sends multiplies the traffic, and a secondary refuses a NOTIFY from a node address that
+      it does not know as a primary. Decide one sender, or every node with each address a known
+      primary. Test two nodes and one secondary: one change sends the NOTIFY that the decision
+      names, and the secondary takes it.
 
 ## Key design notes
 
