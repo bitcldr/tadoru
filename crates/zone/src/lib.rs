@@ -94,7 +94,7 @@ pub use update::{
 };
 pub use witness::{
     Judgment, MovePlan, MoveReason, MoveStep, RowState, ThawStop, WitnessError, WitnessStop,
-    Witnessed, is_inside_bound, thaws_past,
+    Witnessed, is_inside_bound, thaw_reaches, thaws_past,
 };
 
 use std::borrow::Cow;

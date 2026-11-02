@@ -349,17 +349,15 @@ fn accepted_write(
             ));
         }
         if serial != row.serial && !zone::is_ahead(serial, row.serial) {
+            let way = way_past(id, &apex.to_string(), (row.first, row.serial), frozen);
             return Err(match frozen {
                 Some(head) => format!(
                     "zone {id} is frozen at serial {head}, and {apex} served serial {}, ahead of \
-                     it. Thaw the zone first: with the server stopped, `tadoru zone thaw {id} \
-                     --serial-bump`, then start the server, stop it, and accept again",
+                     it. {way}",
                     row.serial
                 ),
                 None => format!(
-                    "zone {id} serves serial {serial}, and {apex} served serial {}. Run `tadoru \
-                     zone witness raise {apex} <serial>` with the serial that its secondaries \
-                     hold",
+                    "zone {id} serves serial {serial}, and {apex} served serial {}. {way}",
                     row.serial
                 ),
             });
@@ -388,6 +386,88 @@ fn accepted_write(
         head: held.head,
         stated_expire: Some(max_expire.unwrap_or(zone.soa().expire)),
     })
+}
+
+/// The first and the last serial that a `raise` past the row of F `first` and W `witness` can take,
+/// for a zone frozen at `head` where it is: ahead of W, with room for one more serial inside the
+/// bound from F, and one thaw frame from H. Each rule is an arc of the circle of serials, and any
+/// two of them are shorter together than the circle, so the serials that keep all three are one arc, which can cross the wrap of
+/// 2^32 and can begin at H rather than at W plus 1, where W lies behind H (R-W13-C3). `None` where
+/// no serial keeps all three.
+pub(in crate::command) fn raise_room(
+    first: u32,
+    witness: u32,
+    head: Option<u32>,
+) -> Option<(u32, u32)> {
+    // Ahead of W: W + 1 to W + 2^31 - 1. Room for one more: F - 1 to F + 2^31 - 2. One frame
+    // from H: H to H + 2^31 - 2. Each as its first serial and its count.
+    let mut room = (witness.wrapping_add(1), (1u32 << 31) - 1);
+    for arc in [
+        Some((first.wrapping_sub(1), 1u32 << 31)),
+        head.map(|head| (head, (1u32 << 31) - 1)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        room = overlap(room, arc)?;
+    }
+    Some((room.0, room.0.wrapping_add(room.1 - 1)))
+}
+
+/// The overlap of two arcs of serials, each as its first serial and its count, shorter together
+/// than the circle, so the overlap is one arc or none.
+fn overlap((a, a_len): (u32, u32), (b, b_len): (u32, u32)) -> Option<(u32, u32)> {
+    let from_a = b.wrapping_sub(a);
+    if from_a < a_len {
+        return Some((b, b_len.min(a_len - from_a)));
+    }
+    let from_b = a.wrapping_sub(b);
+    if from_b < b_len {
+        return Some((a, a_len.min(b_len - from_b)));
+    }
+    None
+}
+
+/// The way past the row of F `first` and W `witness` for the zone `id` at `apex`, frozen at
+/// `head` where it is, as `accept` and `raise` name it (R-W13-C3, A1, A2). Where a `raise` past W
+/// has room, it names that raise, and then the start, or the start and the thaw. Where none has
+/// room, it names the reset first, which lifts a fence and gives the history room, then the thaw
+/// with the server stopped or in the server, as `zone::thaw_reaches` says, or the start alone.
+fn way_past(
+    id: &zone::ZoneId,
+    apex: &str,
+    (first, witness): (u32, u32),
+    head: Option<u32>,
+) -> String {
+    let reset = format!("`tadoru zone witness reset {apex}`");
+    let thaw = format!("`tadoru zone thaw {id} --serial-bump`");
+    match (raise_room(first, witness, head), head) {
+        (Some((lowest, highest)), None) => format!(
+            "Run `tadoru zone witness raise {apex} <serial>` with the serial that its secondaries \
+             hold, from {lowest} to {highest}, and start the server: the start moves the zone past \
+             it"
+        ),
+        (Some((lowest, highest)), Some(_)) => format!(
+            "Run `tadoru zone witness raise {apex} <serial>` with the serial that its secondaries \
+             hold, from {lowest} to {highest}, start the server, and thaw it with {thaw}"
+        ),
+        (None, None) => format!(
+            "No raise past {witness} has room inside 2^31 from the first serial {first}. Run \
+             {reset} to start its history again on purpose, and start the server: the start \
+             moves the zone past {witness}"
+        ),
+        (None, Some(head)) if zone::thaw_reaches(head, witness) => format!(
+            "No raise past {witness} has room inside 2^31 from the first serial {first} and one \
+             thaw frame from {head}. Run {reset} to start its history again on purpose, start the \
+             server, and thaw it with {thaw}"
+        ),
+        (None, Some(head)) => format!(
+            "No raise past {witness} has room inside 2^31 from the first serial {first} and one \
+             thaw frame from {head}. Run {reset} to start its history again on purpose, then run \
+             {thaw} with the server still stopped, and start the server: the start moves the \
+             serial past {witness} in more than one step"
+        ),
+    }
 }
 
 /// The refusal of a write on zone `id` whose freeze state is not certain and whose head does not
@@ -509,6 +589,33 @@ impl ConfigManager {
         let head = at_apex.map_or(state::FreezeHead::NotFrozen, |held| held.head);
         let id = at_apex.map(|held| held.zone.id().to_string());
         let zone_word = id.clone().unwrap_or_default();
+        // A row that no raise can pass names the reset first, whatever the serial (A1, R-W13-C3).
+        if let Some(row) = rows.rows.iter().find(|row| row.apex == wire) {
+            let frozen = match head {
+                state::FreezeHead::FrozenAt(frozen) => Some(frozen),
+                state::FreezeHead::NotFrozen | state::FreezeHead::Unknown => None,
+            };
+            if raise_room(row.first, row.serial, frozen).is_none() {
+                let way = match at_apex {
+                    Some(held) => way_past(
+                        held.zone.id(),
+                        &name.to_string(),
+                        (row.first, row.serial),
+                        frozen,
+                    ),
+                    None => format!(
+                        "No raise past {} has room inside 2^31 from the first serial {}. Run \
+                         `tadoru zone witness reset {name}` to start its history again on \
+                         purpose, then raise again",
+                        row.serial, row.first
+                    ),
+                };
+                return Err(WitnessCommandError::Refused(format!(
+                    "{name} served serial {}, and no raise can pass it. {way}",
+                    row.serial
+                )));
+            }
+        }
         match head {
             state::FreezeHead::FrozenAt(frozen) if !zone::thaws_past(frozen, serial) => {
                 return Err(WitnessCommandError::Refused(format!(
