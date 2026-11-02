@@ -624,6 +624,77 @@ fn the_target_folds_the_names_of_each_opaque_layout() {
     assert_eq!(folded(1, &host), None);
 }
 
+/// The duplicate check of the target finds two copies of an opaque record whose names differ in
+/// case alone, for each layout that folds: AFSDB (TYPE18), RT, SIG, PX, NXT, KX and A6 (RFC 4034
+/// section 6.2, RFC 3597 section 7). Another name in the same layout is another record. The
+/// controls are an NSEC whose next name differs in case, which keeps its case (RFC 6840 section
+/// 5.1), and an opaque type of no such layout, which compares octet for octet (R-AX2-001). Two
+/// copies that differ in the case of an octet outside the names are two records (A-AXG-001).
+/// Breaks: drop the arm of A6 (38) from `folded`; fold the whole data in `one_record`.
+#[test]
+fn the_duplicate_check_folds_each_opaque_layout() {
+    let wire = |text: &str| {
+        let mut out = Vec::new();
+        name(text).write(&mut out);
+        out
+    };
+    let opaque = |rtype: u16, data: &[u8]| {
+        let rdata = RData::Unknown(crate::UnknownRdata::new(RecordType::new(rtype), data).unwrap());
+        Record::new(
+            name("www.example.com."),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            rdata,
+        )
+        .into_owned()
+    };
+    // Each layout holds a letter outside its names, in capitals, so a fold of the whole data
+    // shows (A-AXG-001).
+    let a6_head = [64, 0x20, 0x01, 0x0d, 0x41, 0, 0, 0, 1];
+    let layouts: [(u16, &[u8], usize, &[u8]); 7] = [
+        (18, b"\x00A", 1, b""),
+        (21, b"\x00A", 1, b""),
+        (24, &[b'K'; 18], 1, b"SIG"),
+        (26, b"\x00A", 2, b""),
+        (30, b"", 1, b"\x40Z"),
+        (36, b"\x00A", 1, b""),
+        (38, &a6_head, 1, b""),
+    ];
+    for (rtype, head, names, tail) in layouts {
+        let around = |head: &[u8], host: &str, tail: &[u8]| {
+            let data = [head, &wire(host).repeat(names), tail].concat();
+            opaque(rtype, &data)
+        };
+        let with = |host: &str| around(head, host, tail);
+        let low = with("afs.example.net.");
+        assert!(twice(&[low.clone(), with("AFS.Example.NET.")]), "{rtype}");
+        assert!(!twice(&[low.clone(), with("db.example.net.")]), "{rtype}");
+        let (head_low, tail_low) = (head.to_ascii_lowercase(), tail.to_ascii_lowercase());
+        assert!((head_low.as_slice(), tail_low.as_slice()) != (head, tail));
+        let other_octets = around(&head_low, "afs.example.net.", &tail_low);
+        assert!(!twice(&[low, other_octets]), "{rtype}");
+    }
+    let nsec = |next: &str| {
+        let bitmap = crate::TypeBitmap::new(b"\x00\x01\x40".to_vec()).unwrap();
+        let rdata = RData::Nsec(crate::Nsec {
+            next_domain_name: name(next),
+            type_bit_maps: bitmap,
+        });
+        Record::new(
+            name("www.example.com."),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            rdata,
+        )
+    };
+    assert!(!twice(&[nsec("b.example.com."), nsec("B.example.com.")]));
+    let private = |host: &str| opaque(65_280, &[b"\x00\x01".as_slice(), &wire(host)].concat());
+    assert!(!twice(&[
+        private("afs.example.net."),
+        private("AFS.Example.NET.")
+    ]));
+}
+
 /// `check_done` holds the question of each message on its own: one question of the apex, class IN
 /// and the type of the mode in the first, none or that one in a later one. A first question of
 /// type A fails it, and so does a second question in a later message. The control is the apex in
