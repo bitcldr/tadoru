@@ -21,6 +21,25 @@ const FIRST: &str = "v1";
 /// The version of `before` in every other order.
 const SORTED: &str = "v2";
 
+/// A word of `sort`: the column that the rows are sorted by.
+// The words of the schema. The handler reads the text with `sort_of`, and
+// `the_words_are_enums_of_the_schema` holds the two lists together.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuerySort {
+    Time,
+    Duration,
+}
+
+/// A word of `order`: which way the rows run.
+// Held to `DIRECTIONS` as `QuerySort` is to `SORTS`.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum QueryOrder {
+    Desc,
+    Asc,
+}
+
 /// Each sort, in the order of its schema.
 const SORTS: [Sort; 2] = [Sort::Time, Sort::Duration];
 /// Each direction, in the order of its schema.
@@ -50,6 +69,29 @@ fn direction_of(word: &str) -> Option<Direction> {
     DIRECTIONS
         .into_iter()
         .find(|direction| direction_word(*direction) == word)
+}
+
+/// The order of one request, from `sort` and `order`, or the 400 of the first that does not read.
+/// Newest first where both are left out.
+pub(super) fn order_of(sort: Option<&str>, order: Option<&str>) -> Result<Order, Problem> {
+    let sort = match sort {
+        None => Sort::Time,
+        Some(text) => sort_of(text)
+            .ok_or_else(|| unknown_word("sort", text, &SORTS.map(sort_word).join(", ")))?,
+    };
+    let direction = match order {
+        None => Direction::Descending,
+        Some(text) => direction_of(text).ok_or_else(|| {
+            unknown_word("order", text, &DIRECTIONS.map(direction_word).join(", "))
+        })?,
+    };
+    Ok(Order { sort, direction })
+}
+
+fn unknown_word(parameter: &str, text: &str, takes: &str) -> Problem {
+    Problem::bad_request(format!(
+        "{parameter}: {text:?} cannot be read. It takes one of {takes}"
+    ))
 }
 
 /// The text of a `before` cursor.
@@ -188,6 +230,16 @@ fn another_order(text: &str, cursor: Order, asked: Order) -> Problem {
     )
 }
 
+/// The 400 of a position that `state` refused, with what it says.
+pub(super) fn refused(problem: &str) -> Problem {
+    Problem::new(
+        StatusCode::BAD_REQUEST,
+        "bad-cursor",
+        "The cursor cannot be read",
+        format!("before: {problem}"),
+    )
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -211,6 +263,61 @@ mod tests {
         sort: Sort::Duration,
         direction: Direction::Descending,
     };
+
+    /// The words read to their order, both left out read as newest first, and a word that does
+    /// not read is refused by name with the words it takes. Break: a default of another order,
+    /// or `Desc` read as ascending.
+    #[test]
+    fn sort_and_order_read_their_words() {
+        assert_eq!(order_of(None, None).unwrap(), Order::NEWEST_FIRST);
+        assert_eq!(
+            order_of(Some("time"), Some("desc")).unwrap(),
+            Order::NEWEST_FIRST
+        );
+        assert_eq!(order_of(Some("duration"), None).unwrap(), SLOWEST_FIRST);
+        assert_eq!(
+            order_of(None, Some("asc")).unwrap(),
+            Order {
+                sort: Sort::Time,
+                direction: Direction::Ascending
+            }
+        );
+        for (sort, order, says) in [
+            (
+                Some("took"),
+                None,
+                "sort: \"took\" cannot be read. It takes one of time, duration",
+            ),
+            (Some("Duration"), None, "sort: \"Duration\""),
+            (Some(""), None, "sort: \"\""),
+            (Some("name"), None, "sort: \"name\""),
+            (
+                None,
+                Some("descending"),
+                "order: \"descending\" cannot be read. It takes one of desc, asc",
+            ),
+            (None, Some("ASC"), "order: \"ASC\""),
+        ] {
+            let problem = order_of(sort, order).unwrap_err();
+            assert_eq!(problem.kind, "/problems/bad-request", "{says}");
+            assert!(problem.detail.starts_with(says), "{}", problem.detail);
+        }
+    }
+
+    /// The words of each schema are the words that the handler reads, in the same order.
+    #[test]
+    fn the_words_are_enums_of_the_schema() {
+        use utoipa::PartialSchema as _;
+        let words = |schema| serde_json::to_value(schema).unwrap()["enum"].clone();
+        assert_eq!(
+            words(QuerySort::schema()),
+            serde_json::json!(SORTS.map(sort_word))
+        );
+        assert_eq!(
+            words(QueryOrder::schema()),
+            serde_json::json!(DIRECTIONS.map(direction_word))
+        );
+    }
 
     /// Newest first keeps the `v1` text of every cursor before the sort. Every other order writes
     /// `v2` with its words, and reads back under that order only. Break: a `v2` for newest first,

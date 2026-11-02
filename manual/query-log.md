@@ -200,7 +200,7 @@ An answer holds 1000 rows at most, and `limit` in the answer says how many it ho
 more, page with the cursors of the answer, not by moving `to`:
 
 ```bash
-# The next older page: send back the before of the answer, as it came.
+# The next page, older rows newest first: send back the before of the answer, as it came.
 curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?limit=100&before=$BEFORE"
 
 # The rows written since: send back its after. Ask again at once while caught_up is false.
@@ -209,7 +209,7 @@ curl -s --unix-socket $S -H "$A" "http://localhost/api/queries?after=$AFTER"
 
 Each row comes once across the pages, while the server writes new rows. A row that the server
 wrote late, with an older `at` than rows already read, comes with `after`. An answer without
-`before` is the oldest page. The `after` of a `before` answer is that of the first page, so a
+`before` is the last page. The `after` of a `before` answer is that of the first page, so a
 poll keeps the `after` of its own last answer. A cursor carries no filter, so a change of a filter, `from` or `to`
 reads the new filter from the place of the cursor. Send `before` or `after`, not both: both is a
 `400`, and so is a cursor that this server did not write, with the type `/problems/bad-cursor`.
@@ -229,6 +229,34 @@ reports what it lost.
 The hourly buckets carry the counts and the latency at the middle and at the tail. A
 bucket is kept for 400 days after the hour it counts, so it outlives the rows it was
 folded from. A question about last month has an answer after those rows are gone.
+
+### Sort by time taken
+
+The rows come newest first. `sort=duration` sorts them by the time that the answer took, and
+`order=asc` turns any sort round:
+
+```bash
+# The slowest answers of one hour first.
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/queries?sort=duration&order=desc&from=1788900000000&to=1788903600000"
+```
+
+`sort` takes `time`, the default, or `duration`. `order` takes `desc`, the default, or `asc`.
+Answers of the same duration come newest first with `desc`, and oldest first with `asc`. The
+answer names the `sort` and `order` that it used. Filters work with every sort. No other column
+sorts.
+
+The cursors work in every order, and each row still comes once. Send `before` back with the same
+`sort` and `order`. A `before` of another sort is a `400` with the type `/problems/bad-cursor`.
+When you change the sort, start again without a cursor. `after` works in every order too. It takes
+the rows written since in the order that the server wrote them, `limit` at a time, and sorts each
+answer in the order that you ask for.
+
+With `sort=duration`, a range of 32 768 rows or fewer gives full answers. With `client` or an
+exact `name`, it counts only the rows of that client or name. With `subtree`, a range of more than
+about 21 800 rows can give an answer with fewer rows than `limit`, and `before`. In a larger range, the bound of
+65 536 rows counts the rows outside the range too. So an answer can hold few rows, or none, with
+`before`: send it back to go on.
 
 ## Privacy
 

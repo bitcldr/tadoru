@@ -2598,6 +2598,10 @@ next older page, and its `after` to poll for the rows written since. Each row co
 across the pages of one walk. A cursor carries no filter: change a filter, and an old cursor
 reads the new filter from its place.
 
+`sort` and `order` give another order, such as the slowest answers first with
+`sort=duration`. A `before` walks on in the order it was made in, so send it back with the
+same `sort` and `order`. An `after` reads the rows written since under any order.
+
 Role: any role.
 
 | In | Name | Type | Required | Description |
@@ -2614,14 +2618,16 @@ Role: any role.
 | query | `policy` | array of [`QueryPolicy`](#schema-querypolicy) | no | Policies, separated by commas: any of them matches. `applied`, `bypassed`, `disabled` or `group-off`. 16 at most. |
 | query | `group` | string | no | One group, as `client_group` names it. A row of a build before that column has none, and neither has a new row written with `store_clients` off, so this does not find them. |
 | query | `client_name` | string | no | One client, as `client_name` names it. A new row written with `store_clients` off has none, so this does not find it. |
-| query | `limit` | integer | no | How many rows at most, newest first, from 1 to 1000. A thousand by default. 0 reads as 1, and more than 1000 as 1000. The answer says the number it used in `limit`. |
-| query | `before` | string | no | Walk on to older rows: the `before` of the answer before, sent back as it came. It holds the place that the walk reached and the newest row it can give, so a row written since is left to `after`, and each row comes once. Not with `after`. |
-| query | `after` | string | no | Read the rows written since: the `after` of the answer before, sent back as it came. A row that the server wrote late comes here whatever its `at`. Not with `before`. |
+| query | `limit` | integer | no | How many rows at most, in the order of `sort` and `order`, from 1 to 1000. A thousand by default. 0 reads as 1, and more than 1000 as 1000. The answer says the number it used in `limit`. |
+| query | `sort` | [`QuerySort`](#schema-querysort) | no | What the rows are sorted by: `time`, when the query arrived, or `duration`, how long the answer took. `time` by default. Rows of equal duration are sorted by time, in the same direction. |
+| query | `order` | [`QueryOrder`](#schema-queryorder) | no | Which way the rows run: `desc`, the newest or the slowest first, or `asc`, the oldest or the fastest first. `desc` by default. |
+| query | `before` | string | no | Walk on to the next page, in the order of `sort` and `order`: the `before` of the answer before, sent back as it came. Newest first, that is the older rows. It holds the place that the walk reached and the newest row it can give, so a row written since is left to `after`, and each row comes once. A cursor of another `sort` or `order` is refused (`bad-cursor`). Not with `after`. |
+| query | `after` | string | no | Read the rows written since: the `after` of the answer before, sent back as it came. A row that the server wrote late comes here whatever its `at`. It reads under any `sort` and `order`, and its rows come in that order. Not with `before`. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Queries`](#schema-queries) as `application/json` | The rows, newest first |
-| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range or a filter this cannot read, with what the filter takes, `subtree` without `name` or with the root, a cursor that is not one of this server (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 200 | [`Queries`](#schema-queries) as `application/json` | The rows, in the order of `sort` and `order` |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
@@ -2638,6 +2644,7 @@ curl -s --unix-socket $S -H "$A" \
   "caught_up": true,
   "dropped_in_range": 0,
   "limit": 100,
+  "order": "desc",
   "rows": [
     {
       "answers": 2,
@@ -2654,6 +2661,7 @@ curl -s --unix-socket $S -H "$A" \
       "source": "forwarded"
     }
   ],
+  "sort": "time",
   "unreadable": 0
 }
 ```
@@ -4353,11 +4361,13 @@ What a range query answered, and whether it is the whole answer.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `after` | string | yes | Send this as `after` to read the rows written since this answer. On a `before` read, it is the `after` of the first page of the walk, so a client that polls keeps the `after` of its own last poll rather than take this one. |
-| `before` | string | no | Send this as `before` for the next older page. Absent where the walk reached `from`, and in the answer of an `after` read, which keeps the `before` it had. Present where the walk stopped at the rows that one answer reads, with no row or a few. |
+| `before` | string | no | Send this as `before`, with the same `sort` and `order`, for the next page: the next older one newest first. Absent where the walk reached its end, and in the answer of an `after` read, which keeps the `before` it had. Present where the walk stopped at the rows that one answer reads, with no row or a few. |
 | `caught_up` | boolean | yes | Whether the log held no row past `after` at this read, so a poll with `after` has nothing more to read yet. `false` means more rows wait: ask again with `after` at once. An `after` read that stopped at the rows that one answer reads answers `false`, though it can hold no row. On a `before` read, it says so of the `after` of the first page of the walk. |
 | `dropped_in_range` | integer | yes | How many rows were dropped inside the interval asked for. Not zero means the answer is incomplete, and by how much. A log with gaps and no way to know is worse than one that says how many rows it lost. |
 | `limit` | integer | yes | The most rows that this answer holds, from 1 to 1000: the `limit` asked for, as the server read it. |
-| `rows` | array of [`Query`](#schema-query) | yes | The rows, newest first. One answer reads 65 536 rows of the log at most, so it can hold fewer rows than `limit`, or none, and still carry `before`. |
+| `order` | [`QueryOrder`](#schema-queryorder) | yes | Which way the rows run, as the server read `order`. |
+| `rows` | array of [`Query`](#schema-query) | yes | The rows, in the order of `sort` and `order`. One answer reads 65 536 rows of the log at most, so it can hold fewer rows than `limit`, or none, and still carry `before`. |
+| `sort` | [`QuerySort`](#schema-querysort) | yes | What the rows are sorted by, as the server read `sort`. |
 | `unreadable` | integer | yes | How many rows this answer passed over because this build cannot read them, such as a row that a newer build wrote. The cursors still move past them. Not zero means the rows are incomplete, and by how much. |
 
 <a id="schema-query"></a>
@@ -4391,6 +4401,14 @@ One row of the query log, as the API answers it.
 | `upstream` | string | no | Which upstream answered a forwarded or a recursed query: the address and port of the server whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed query it is the server whose reply ended the walk, not one that referred the walk on. Absent where no upstream replied, for an answer this server gave from its cache or its zones, for a failure that this server wrote, for a walk with more steps than its path keeps, for a row written with `store_names` off, and for a row an older build wrote. It follows `store_names`, because the servers of a `[[forward]]` name the suffix that the name is under, and the redaction of `name` clears it. |
 | `via` | string | no | The machine that relayed the query, where a load balancer or a proxy named the client in `client`. Absent for a query that came from its client, for a row written with `store_clients` off, and for a row an older build wrote. |
 
+<a id="schema-queryorder"></a>
+
+### QueryOrder
+
+A word of `order`: which way the rows run.
+
+One of `desc`, `asc`.
+
 <a id="schema-querypolicy"></a>
 
 ### QueryPolicy
@@ -4398,6 +4416,14 @@ One row of the query log, as the API answers it.
 A word of `policy`: whether the blocking policy ran for a query.
 
 One of `applied`, `bypassed`, `disabled`, `group-off`.
+
+<a id="schema-querysort"></a>
+
+### QuerySort
+
+A word of `sort`: the column that the rows are sorted by.
+
+One of `time`, `duration`.
 
 <a id="schema-querysource"></a>
 
