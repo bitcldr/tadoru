@@ -3119,6 +3119,19 @@ impl ConfigManager {
         Ok(())
     }
 
+    /// Whether the ledger records a journal of zone `id` in place, which a zone that nothing
+    /// places against a journal had all the same: a zone made again over the journal of its id,
+    /// which went (ADR-309, task 12g). Where the ledger cannot say, it did, so the doubt stands.
+    pub(super) fn had_journal(&self, id: &zone::ZoneId) -> bool {
+        self.control
+            .journals_of(id.as_str(), &[])
+            .map_or(true, |journals| {
+                journals.iter().any(|journal| {
+                    journal.row.in_place && journal.row.zone.as_deref() == Some(id.as_str())
+                })
+            })
+    }
+
     /// The journal of `served` replayed onto it, the reason the zone serves its files
     /// ([`OneReplay::at_files`]), or why the zone is stopped: for its journal, or for a read of
     /// the ledger that failed ([`Stop`]).
@@ -3346,18 +3359,9 @@ impl ConfigManager {
             }
             // A zone that nothing places against a journal, whose journal the ledger records in
             // place all the same, had one: a zone made again over the journal of its id, which
-            // went. A freeze in it can be lost (ADR-309, task 12g). Where the ledger cannot say,
-            // the doubt stands.
-            let had_one = self
-                .control
-                .journals_of(id.as_str(), &[])
-                .map_or(true, |journals| {
-                    journals.iter().any(|journal| {
-                        journal.row.in_place && journal.row.zone.as_deref() == Some(id.as_str())
-                    })
-                });
+            // went. A freeze in it can be lost (ADR-309, task 12g).
             return Ok(OneReplay {
-                gone: had_one,
+                gone: self.had_journal(id),
                 ..OneReplay::default()
             });
         }

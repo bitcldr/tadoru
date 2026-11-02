@@ -2521,7 +2521,7 @@ sees. Its line says so with "(ADR-194)".
         kept frozen journal (tasks 9g and 10f) wrote its file with no row of the ledger, which is
         now a doubt of the freeze state, so the helper records the journal in place as its writer
         does.
-- [ ] 12h. `config`: the start holds the edit of a frozen zone until the replay finds the doubt of
+- [x] 12h. `config`: the start holds the edit of a frozen zone until the replay finds the doubt of
       its freeze state. The pass of the start adopts an edit that waits in the configuration root
       before the replay, so the edit of a zone whose freeze a remake dropped reaches a revision
       before the start finds the doubt (O-1 of the plan of task 15). A prerequisite of the batch
@@ -2529,6 +2529,34 @@ sees. Its line says so with "(ADR-194)".
       - Test: a frozen zone with an edit that waits, whose freeze a remake of a damaged journal
         dropped: no edit of the zone reaches the revision that the start adopts. The control: the
         same edit of a zone that was never frozen goes in.
+      - What it built. `Held::Doubted` holds the files of a zone that its journal does not freeze
+        and whose freeze state is in doubt, as `Held::Frozen` holds those of a frozen zone, where
+        the process holds the serial witness (D7 of the plan of the batch). Before the first replay,
+        a journal that is there holds the files as `Held::Unread` until the replay reads it, whole
+        or not, since only the replay checks its chain, its marks and its base against the ledger
+        (A-001, A-005). A journal that is not there holds them where the replay would read it as
+        gone: the running revision marks or lists the zone, or the ledger records one in place
+        (`had_journal`, which the replay shares), and no statement over a gone journal binds it
+        (`gone_before_replay`). After a replay, the doubt that the process holds says, so a pass of
+        the watcher takes the edit of a zone that the replay found certain, and holds the edit of a
+        zone in doubt until a statement and a start (D7a). Every writer of the files of a zone meets
+        the hold as it meets a freeze, before and after the replay: the pass over the configuration
+        root, an edit, a delete, an import and a rollback, each refused with the way out of the stop
+        (decision 93, which replaced D7b of the first build). So the test of R-W12-001 turns its
+        zone on with the server stopped. Each wait logs once by its kind, so the doubt that the
+        replay finds logs after the wait for the replay (A-006), and a vanished zone in doubt names
+        the statement. Tests (`witness/tests/held_edits.rs`): the edit of a frozen static zone whose
+        damaged freeze frame a remake dropped waits through the start and a pass of the watcher
+        while the zone stops `freeze-uncertain`, with the control of the zone never frozen, whose
+        edit moves its serial once; `settle-freeze --not-frozen` with the server stopped lets the
+        next start take it, with the control of no statement; a journal deleted after a freeze holds
+        the edit; a start with no witness held takes it, as phase 09 does; a whole thawed journal
+        and a torn one hold the edit at the start and give it to the watcher after the replay, and
+        an old journal put back over its cut holds it on; a command that edits or deletes a zone in
+        doubt is refused, with the control after a statement; the line of the doubt logs once after
+        the wait for the replay; before the replay, a delete, a change that does not build, a zone
+        made while the directory is gone and a rollback are each refused, with the control after the
+        replay; and a moved zone in doubt gets one line of its own, which names the statement.
 - [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
       (ADR-194, ADR-312). The plan pass of Codex (W13P-001 to W13P-007) split it into 13a to 13j.
       13a to 13f land before the call of the binary of task 7. No path of the binary reaches them,

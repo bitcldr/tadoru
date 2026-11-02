@@ -99,6 +99,16 @@ impl ConfigManager {
                         ),
                     ));
                 }
+                // Before the replay of a process that holds the serial witness, every zone with a
+                // journal waits for the replay to read it, for each writer of its files (A-001,
+                // decision 93).
+                Held::Unread(why) if self.holds_witness() => {
+                    let what = match stays {
+                        true => "takes no change of its files",
+                        false => "is not deleted",
+                    };
+                    return Err(refusal(self, &id, &unreplayed(&id, what, &why)));
+                }
                 Held::Unread(why) if stays => {
                     return Err(refusal(
                         self,
@@ -109,6 +119,15 @@ impl ConfigManager {
                              with tadoru zone journal cut or tadoru zone journal remake"
                         ),
                     ));
+                }
+                // A zone whose freeze state is in doubt can be frozen, so a command meets the hold
+                // of its files as it meets a freeze, before and after the replay (decision 93).
+                Held::Doubted(way_out) => {
+                    let what = match stays {
+                        true => "takes no change of its files",
+                        false => "is not deleted",
+                    };
+                    return Err(refusal(self, &id, &doubted(&id, what, &way_out)));
                 }
                 Held::Unread(_) | Held::Free => {}
             }
@@ -182,15 +201,32 @@ impl ConfigManager {
             {
                 continue;
             }
-            if let Held::Frozen(_) = self.files_held(&id) {
-                return Err(frozen(
-                    self,
-                    &id,
-                    &format!(
-                        "zone {id} is frozen: edit the files in the configuration root, then \
-                         tadoru zone thaw {id}"
-                    ),
-                ));
+            match self.files_held(&id) {
+                Held::Frozen(_) => {
+                    return Err(frozen(
+                        self,
+                        &id,
+                        &format!(
+                            "zone {id} is frozen: edit the files in the configuration root, then \
+                             tadoru zone thaw {id}"
+                        ),
+                    ));
+                }
+                Held::Doubted(way_out) => {
+                    return Err(refusal(
+                        self,
+                        &id,
+                        &doubted(&id, "takes no change of its files", &way_out),
+                    ));
+                }
+                Held::Unread(why) if self.holds_witness() => {
+                    return Err(refusal(
+                        self,
+                        &id,
+                        &unreplayed(&id, "takes no change of its files", &why),
+                    ));
+                }
+                Held::Unread(_) | Held::Free => {}
             }
         }
         Ok(())
@@ -212,9 +248,17 @@ impl ConfigManager {
             .filter(|entry| entry.path.ends_with(crate::zones::META))
             .filter_map(|entry| zone_of(&entry.path));
         for id in frozen {
-            if !matches!(self.files_held(&id), Held::Frozen(_)) {
-                continue;
-            }
+            let held = self.files_held(&id);
+            let doubted = match &held {
+                Held::Frozen(_) => None,
+                Held::Doubted(way_out) => Some(way_out.clone()),
+                // Before the replay, a zone with a journal can still be frozen (A-001).
+                Held::Unread(why) if self.holds_witness() => Some(format!(
+                    "Nothing of it is taken before the replay of the start reads its journal \
+                     ({why}): make the zone again once the start has replayed the journals"
+                )),
+                Held::Unread(_) | Held::Free => continue,
+            };
             let there = super::freeze::directory_there(root, &id).map_err(|error| {
                 refusal(
                     self,
@@ -227,15 +271,19 @@ impl ConfigManager {
                 )
             })?;
             if !there {
-                return Err(refusal(
-                    self,
-                    &id,
-                    &format!(
+                let problem = match doubted {
+                    None => format!(
                         "zone {new} is new while the directory of frozen zone {id} is gone from \
                          the configuration root, so it can be that zone moved. Move the directory \
                          back to zones/{id}/ and thaw it first with tadoru zone thaw {id}"
                     ),
-                ));
+                    Some(way_out) => format!(
+                        "zone {new} is new while the directory of zone {id}, whose freeze state is \
+                         not certain, is gone from the configuration root, so it can be that zone \
+                         moved. Move the directory back to zones/{id}/ first. {way_out}"
+                    ),
+                };
+                return Err(refusal(self, &id, &problem));
             }
         }
         Ok(())
@@ -366,6 +414,17 @@ impl ConfigManager {
                             format!("has a journal that does not say whether it is frozen ({why})");
                         return Err(refusal(self, &id, &blind(&id, &why)));
                     }
+                    Held::Doubted(way_out) => {
+                        return Err(refusal(
+                            self,
+                            &id,
+                            &format!(
+                                "zone {id} has a freeze state that is not certain, and the record \
+                                 of the running revision cannot be read, so nothing proves that \
+                                 this rollback leaves its files: {way_out}"
+                            ),
+                        ));
+                    }
                     Held::Free => {}
                 }
             }
@@ -414,15 +473,32 @@ impl ConfigManager {
             }
         }
         for id in ids {
-            if let Held::Frozen(_) = self.files_held(&id) {
-                return Err(frozen(
-                    self,
-                    &id,
-                    &format!(
-                        "zone {id} is frozen, and this rollback changes its files: thaw it first \
-                         with tadoru zone thaw {id}, then roll back"
-                    ),
-                ));
+            match self.files_held(&id) {
+                Held::Frozen(_) => {
+                    return Err(frozen(
+                        self,
+                        &id,
+                        &format!(
+                            "zone {id} is frozen, and this rollback changes its files: thaw it \
+                             first with tadoru zone thaw {id}, then roll back"
+                        ),
+                    ));
+                }
+                Held::Doubted(way_out) => {
+                    return Err(refusal(
+                        self,
+                        &id,
+                        &doubted(&id, "takes no rollback of its files", &way_out),
+                    ));
+                }
+                Held::Unread(why) if self.holds_witness() => {
+                    return Err(refusal(
+                        self,
+                        &id,
+                        &unreplayed(&id, "takes no rollback of its files", &why),
+                    ));
+                }
+                Held::Unread(_) | Held::Free => {}
             }
         }
         Ok(())
@@ -742,6 +818,21 @@ fn zone_of(path: &Path) -> Option<zone::ZoneId> {
 /// The refusal of a hand edit of zone `id`, naming its directory in the configuration root.
 fn refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Invalid(refused(manager, id, problem))
+}
+
+/// The words of a refusal of zone `id`, whose freeze state is in doubt (decision 93): `what` it
+/// takes not, then the way out of its stop, `way_out`.
+fn doubted(id: &zone::ZoneId, what: &str, way_out: &str) -> String {
+    format!("zone {id} {what} while its freeze state is not certain: {way_out}")
+}
+
+/// The words of a refusal of zone `id` before the replay of a process that holds the serial
+/// witness has read its journal: `what` it takes not, and `why` it waits (A-001, decision 93).
+fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
+    format!(
+        "zone {id} {what} before the replay of the start reads its journal ({why}). Try again once \
+         the start has replayed the journals"
+    )
 }
 
 /// The refusal of a change of the files of zone `id`, which is frozen: [`CommandError::Frozen`].
