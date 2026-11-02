@@ -1,11 +1,13 @@
 // The members of a [[block]] or [[allow]] name and of a [[regex]] pattern of
-// blocking.toml, the inputs of their dialogs, the entries that the dialogs
-// give back, and the filter of the rows. A test holds the members to the
+// blocking.toml, the inputs of the dialog of a pattern, the entry that it
+// gives back, and the filter of the rows. The dialog of a name is in the core
+// (lib/blocking/names.ts). A test holds the members to the
 // schemas BlockingEntry and BlockingRegex of tests/fixtures/openapi.json. The
 // design is in docs/03-filter/04-rules.md (ADR-040).
 
 import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Problem } from "../../lib/api/problem.ts"
+import { type Built, putMember as put, textOf, typed } from "../../lib/blocking/names.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { Entry, Keyed } from "../../lib/drafts/list-changes.ts"
 
@@ -44,10 +46,6 @@ export const PATTERN_MEMBERS: readonly RuleMember[] = [
   { key: "note", kind: "text" },
 ]
 
-export type Built = { ok: true; entry: Entry } | { ok: false; errors: Record<string, Phrase> }
-
-export type NameInputs = { name: string; note: string }
-
 // `mode` is empty for the answer of the group. `qtype` holds one query type
 // on each line, and `groups` the checked groups.
 export type PatternInputs = {
@@ -60,42 +58,6 @@ export type PatternInputs = {
   qtype: string
   groups: string[]
   note: string
-}
-
-export function nameInputs(entry: Entry = {}): NameInputs {
-  return { name: textOf(entry.name), note: textOf(entry.note) }
-}
-
-// The entry of a name. `taken` holds the other names of its list, and
-// `removed` those of them that the draft struck out, whose error points to
-// their "Undo". A name differs from another only by its letters, not by
-// their case or a trailing dot. The server checks the rest.
-export function nameEntryOf(
-  inputs: NameInputs,
-  taken: readonly string[],
-  before?: Entry,
-  removed: readonly string[] = [],
-): Built {
-  const entry: Record<string, unknown> = { ...before }
-  const errors: Record<string, Phrase> = {}
-  const name = inputs.name.trim()
-  // An edit that keeps its name, in any case, is not a second name.
-  const same = before !== undefined && bare(name) === bare(textOf(before.name))
-  if (name === "") errors.name = phrase("settings.table.required")
-  else if (same) entry.name = name
-  else if (holds(removed, name)) errors.name = phrase("rules.dialog.nameRemoved")
-  else if (holds(taken, name)) errors.name = phrase("rules.dialog.nameTaken")
-  else entry.name = name
-  put(entry, "note", typed(inputs.note), undefined, before?.note, false)
-  return Object.keys(errors).length > 0 ? { ok: false, errors } : { ok: true, entry }
-}
-
-// The line of the dialog of a name that the other list holds too, or null.
-// An allowed name wins over every block.
-export function otherListLine(list: "block" | "allow", name: string, other: readonly string[]): Phrase | null {
-  const shown = name.trim()
-  if (shown === "" || !holds(other, shown)) return null
-  return { key: list === "block" ? "rules.dialog.allowWins" : "rules.dialog.blockedToo", values: { name: shown } }
 }
 
 export function patternInputs(entry: Entry = {}): PatternInputs {
@@ -221,45 +183,9 @@ export function filterRows<T extends Keyed>(rows: readonly T[], list: RuleList, 
   )
 }
 
-// Set one member: `value` is undefined where the input is empty.
-function put(
-  entry: Record<string, unknown>,
-  key: string,
-  value: unknown,
-  fallback: unknown,
-  old: unknown,
-  added: boolean,
-): void {
-  const leaveOut = value === undefined || (value === fallback && (added || old === undefined || old === null))
-  if (leaveOut) {
-    if (old === null && !added) entry[key] = null
-    else delete entry[key]
-  } else if (JSON.stringify(value) !== JSON.stringify(old)) {
-    entry[key] = value
-  }
-}
-
-function holds(names: readonly string[], name: string): boolean {
-  const wanted = bare(name)
-  return names.some((other) => bare(other) === wanted)
-}
-
-function bare(name: string): string {
-  return name.trim().toLowerCase().replace(/\.$/, "")
-}
-
 function empty(text: string): string | undefined {
   const trimmed = text.trim()
   return trimmed === "" ? undefined : trimmed
-}
-
-// The text as the user typed it, or undefined where it holds only spaces.
-function typed(text: string): string | undefined {
-  return text.trim() === "" ? undefined : text
-}
-
-function textOf(value: unknown): string {
-  return typeof value === "string" ? value : ""
 }
 
 function strings(value: unknown): string[] {

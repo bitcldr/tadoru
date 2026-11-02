@@ -10,9 +10,6 @@ import {
   toggleGroup,
   type MemberKind,
   NAME_MEMBERS,
-  nameEntryOf,
-  nameInputs,
-  otherListLine,
   PATTERN_MEMBERS,
   patternInputs,
   patternOf,
@@ -61,43 +58,6 @@ test("the members of a pattern follow the schema BlockingRegex", () => {
   holdsToSchema(PATTERN_MEMBERS, schemas.BlockingRegex as Schema)
 })
 
-const NAME = { name: "ads.example.com", note: null }
-
-test("a name of the read that the user did not change equals the read", () => {
-  assert.deepEqual(nameEntryOf(nameInputs(NAME), [], NAME), { ok: true, entry: NAME })
-})
-
-test("a new name leaves out an empty note, and an edit can change the name", () => {
-  assert.deepEqual(nameEntryOf({ name: " tracker.example.net ", note: "" }, ["ads.example.com"]), {
-    ok: true,
-    entry: { name: "tracker.example.net" },
-  })
-  const built = nameEntryOf({ name: "ads.example.org", note: "the banner" }, [], NAME)
-  assert.deepEqual(built, { ok: true, entry: { name: "ads.example.org", note: "the banner" } })
-})
-
-test("a name that its list holds is refused, in any case and with a trailing dot", () => {
-  const built = nameEntryOf({ name: "Ads.Example.com.", note: "" }, ["ads.example.com"])
-  assert.ok(!built.ok)
-  assert.equal(built.errors.name?.key, "rules.dialog.nameTaken")
-  const empty = nameEntryOf({ name: " ", note: "" }, [])
-  assert.ok(!empty.ok)
-  assert.equal(empty.errors.name?.key, "settings.table.required")
-})
-
-test("a name in the other list says which name wins", () => {
-  assert.deepEqual(otherListLine("block", "ads.example.com", ["ADS.example.com"]), {
-    key: "rules.dialog.allowWins",
-    values: { name: "ads.example.com" },
-  })
-  assert.deepEqual(otherListLine("allow", "ads.example.com", ["ads.example.com"]), {
-    key: "rules.dialog.blockedToo",
-    values: { name: "ads.example.com" },
-  })
-  assert.equal(otherListLine("block", "ads.example.com", ["other.example.com"]), null)
-  assert.equal(otherListLine("block", "", [""]), null)
-})
-
 // A pattern as the read gives it: each member present, null where the file
 // leaves it out.
 const READ = {
@@ -128,8 +88,6 @@ test("a new pattern with no groups and no types leaves out both keys and every d
 test("a read with a type named twice and a note with spaces, left unchanged, equals the read", () => {
   const before = { ...READ, pattern: " ^ad\\. ", qtype: ["A", "A"], note: " the banner\n" }
   assert.deepEqual(patternOf(patternInputs(before), before), { ok: true, entry: before })
-  const name = { name: "ads.example.com", note: " the banner\n" }
-  assert.deepEqual(nameEntryOf(nameInputs(name), [], name), { ok: true, entry: name })
 })
 
 test("the types are one on each line, and the server checks their count", () => {
@@ -196,7 +154,7 @@ test("a member that the console does not know stays", () => {
 })
 
 test("the text of an entry is its name, or its pattern", () => {
-  assert.equal(entryText("block")(NAME), "ads.example.com")
+  assert.equal(entryText("block")({ name: "ads.example.com", note: null }), "ads.example.com")
   assert.equal(entryText("regex")(READ), "^ad[sx]?\\.")
   assert.equal(entryText("allow")({}), "")
 })
@@ -218,18 +176,6 @@ test("the filter keeps the rows whose name, pattern or note holds the text, in a
   assert.equal(filterRows(rows, "block", ""), rows)
   const patterns = [{ key: "regex-1", entry: READ }]
   assert.equal(filterRows(patterns, "regex", "ad[sx]").length, 1)
-})
-
-test("a name that its list holds struck out points to Undo", () => {
-  const built = nameEntryOf({ name: "ads.example.com", note: "" }, ["ads.example.com"], undefined, ["ADS.example.com."])
-  assert.ok(!built.ok)
-  assert.equal(built.errors.name?.key, "rules.dialog.nameRemoved")
-})
-
-test("an edit that keeps its name is no taken or removed name", () => {
-  const before = { name: "ads.example.com", note: null }
-  const built = nameEntryOf({ name: "Ads.example.com.", note: "new" }, ["ads.example.com"], before, ["ads.example.com"])
-  assert.ok(built.ok)
 })
 
 test("the groups of the dialog are those of the read, then those that only the entry names", () => {

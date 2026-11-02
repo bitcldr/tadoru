@@ -1,7 +1,7 @@
 import { type FormEvent, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { EditTitle } from "@/features/rules/edit-title"
+import { EditTitle } from "@/components/forms/edit-title"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -14,7 +14,7 @@ import {
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import type { Phrase } from "@/lib/phrase"
-import { nameEntryOf, nameInputs, otherListLine } from "@/features/rules/entries"
+import { nameEntryOf, nameInputs, otherListLine } from "@/lib/blocking/names"
 import type { Entry } from "@/lib/drafts/list-changes"
 
 type NameDialogProps = {
