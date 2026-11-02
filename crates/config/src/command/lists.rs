@@ -10,6 +10,12 @@
 //! A manager keeps no list until [`ConfigManager::with_difference_lists`] turns them on. The
 //! binary does that with the gate of the pipeline, so nothing pays for a list that no answer
 //! reads.
+//!
+//! An apex inside its whole-zone time, after `reset`, `accept` or `raise`, publishes
+//! `Fresh(WholeZoneTime)` at every publish, whatever else the publish is (`03-ixfr.md`, "The
+//! whole-zone time", task 11a). The manager keeps the `until` of each quarantine row that the start
+//! read ([`ConfigManager::hold_whole_zone_times`]). Every writer of the table runs with the server
+//! stopped, so nothing reads it again before the next start.
 
 use dns_proto::Name;
 use zone::{Emptied, Fresh, Origin, Publish, Published, Zone, ZoneId, Zones};
@@ -165,6 +171,19 @@ impl EmptiedLists {
 }
 
 impl ConfigManager {
+    /// Keep `rows`, the quarantine rows that the start read, as the deadline of each apex: the
+    /// whole map is replaced, once `open_witness` has opened the witness.
+    pub(in crate::command) fn hold_whole_zone_times(&self, rows: &[state::QuarantineRow]) {
+        let deadlines = rows
+            .iter()
+            .map(|row| (row.apex.clone(), row.until))
+            .collect();
+        *self
+            .whole_zone_times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = deadlines;
+    }
+
     /// Keep the differences of each zone beside it, or not (`03-ixfr.md`).
     #[must_use]
     pub fn with_difference_lists(mut self, lists: DifferenceLists) -> Self {
@@ -198,14 +217,36 @@ impl ConfigManager {
             how => how,
         };
         let owners = how.owners();
+        // The clock first, which takes the lock of the checkpoints, then the leaf lock of the
+        // deadlines. An apex before its `until` publishes `Fresh(WholeZoneTime)` before every
+        // other `Publish`, `Move` included: only that reason sends the whole zone to a client at
+        // the serial of the zone, which a new history can reuse (IX5P-001 of the plan pass).
+        let now = self.wall_now();
+        let deadlines = self
+            .whole_zone_times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let waits = |zone: &Zone| {
+            !deadlines.is_empty()
+                && deadlines
+                    .get(&zone.apex().wire().to_ascii_lowercase())
+                    .is_some_and(|until| now < *until)
+        };
+        // A zone that serves already, the same `Arc`, with its list inside the whole-zone time,
+        // keeps that list through its own `Publish`: rule 3 keeps it with no walk, and no line
+        // says again that it starts empty (R-IX15A-002 of the review).
         let named: Vec<Published<'_>> = after
             .iter()
             .filter(|zone| zone.origin() == Origin::Operator)
             .map(|zone| Published {
                 id: zone.id(),
-                how: how.of(zone, &before.zones, &owners),
+                how: match waits(zone) && !before.zones.in_whole_zone_time(zone) {
+                    true => Publish::Fresh(Fresh::WholeZoneTime),
+                    false => how.of(zone, &before.zones, &owners),
+                },
             })
             .collect();
+        drop(deadlines);
         match after.with_published(&before.zones, &named) {
             Ok(publishing) => {
                 let emptied = EmptiedLists::of(&publishing.zones, publishing.emptied);
