@@ -3129,14 +3129,22 @@ sees. Its line says so with "(ADR-194)".
         with no stop, and after the adoption one serial further at most. Breaks run: the preflight
         on the stores in place of their copies, the revision without the witness, no preflight
         before the mark, and a run again without the copy.
-- [ ] 17f. `tadoru`: a test of the built binary, after the call: a zone backed up at 100 serves 105,
+- [x] 17f. `tadoru`: a test of the built binary, after the call: a zone backed up at 100 serves 105,
       and is restored on the same node. Its SOA answers 106 at once. A restore onto an empty state
       root stops each restored zone until `accept`. `manual/backup.md` with the line of "What the
       guarantee covers" and the two losses, and a node with no witness of its own, an archive of a
       node whose witness was lost, and the later whole-zone time that a restore keeps (ADR-195).
       `manual/troubleshooting.md` names each refusal of the merge. The pages land in the commit of
       the call, and the first test of this line is one of its two tests (decision 91). The call
-      landed the pages and the first test (`tests/witness_start.rs`); the rest of the tests wait.
+      landed the pages and the first test (`tests/witness_start.rs`).
+      - What came after the call (`tests/witness_restore.rs`). An archive of two zones at 7
+        restored onto an empty data directory says that the node had no witness of its own. `list`
+        then gives the mark of a lost history and each row of the copy fenced, each SOA answers
+        SERVFAIL, and after `accept` each serves 7. The control: a state root with one adopted
+        revision and no witness, as a build before the witness leaves it, backed up by this build,
+        carries no copy and no mark, and on an empty data directory the restore says that the next
+        start is a first start, which serves each zone at once. Break run: a store made again with
+        no mark of a lost history.
 - [ ] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
       preflight of 17b (W17P-004). Its check lands before the call (18a), and its call in the
       restore in the commit of the call (18b, decision 91).
