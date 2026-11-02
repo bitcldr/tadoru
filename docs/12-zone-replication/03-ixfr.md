@@ -319,7 +319,11 @@ difference and its index, and one octet below it holds nothing but the index. Be
 charges, a walk holds two buffers that a comparison writes the data of two records into, each of
 the longest data that it compared, at most 65,535 octets: 128 KiB at most, whatever the zone. A
 test of thirty records of 60,000 octets of data each, which do not change, holds the walk to those
-buffers and 32 KiB (R-IX5-001 of the review, its short check).
+buffers and 32 KiB (R-IX5-001 of the review, its short check). A walk of `Owners::Of` also holds
+the key of each owner that it is given, outside the limit, built once before both passes and then
+sorted and deduped: at most 254 octets each, so about the octets of the owners given, some 25 MiB
+for 100,000 owners. The change of a journal command holds those owners already (R-IX9A-001 and
+R-IX10-001 of the review of task 9a).
 
 `Owners::Of` is the cheap path of a journal command. It is exact, for one reason. Every record of
 `Zone::holds` is a record that a writer put in a set: the records of a name, the NS and DS sets of a
