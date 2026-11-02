@@ -28,6 +28,7 @@ mod heap;
 pub mod ip_net;
 mod message;
 mod name;
+pub mod notify;
 mod nsec;
 mod opcode;
 mod padding;
