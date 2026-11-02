@@ -35432,6 +35432,43 @@ mod tests {
             );
         }
 
+        /// The row of a stale answer holds a path only where the refresh of this query failed: it
+        /// is the work that the answer stands for. Where the wait ran out while the refresh still
+        /// ran, the row has none, because the refresh had not ended. Break: give the stale answer of
+        /// the ended wait the path of the refresh in flight, and the first row holds one. The control
+        /// is a refresh that fails inside the wait, whose row holds its `SERVFAIL` step.
+        #[tokio::test]
+        async fn a_stale_row_holds_the_path_of_a_failed_refresh_alone() {
+            for (mode, attempt, holds) in [
+                (SILENT, Duration::from_secs(2), false),
+                (FAIL, Duration::from_millis(100), true),
+            ] {
+                let (upstream, switch, _) = switchable([192, 0, 2, 7]).await;
+                let dir = tempfile::tempdir().unwrap();
+                let telemetry = query_log(dir.path());
+                let service = serving_stale_within(upstream, true, attempt)
+                    .with_query_log(telemetry.log.clone());
+                assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
+                tokio::time::sleep(Duration::from_millis(1_100)).await;
+                switch.store(mode, Ordering::SeqCst);
+                let reply = ask(&service).await;
+                assert_eq!(address_in(&reply), Some(([192, 0, 2, 7].into(), 30)));
+
+                let rows = wait_for_rows(&telemetry.store, 2);
+                let stale = rows
+                    .iter()
+                    .find(|row| row.source == state::telemetry::Source::Stale)
+                    .expect("a stale row");
+                match holds {
+                    true => {
+                        let path = stale.path.as_deref().expect("the path of the refresh");
+                        assert!(path.contains(r#""answer":"SERVFAIL""#), "{path}");
+                    }
+                    false => assert_eq!(stale.path, None, "the wait ran out"),
+                }
+            }
+        }
+
         /// A refresh that fails inside the wait sends the stale answer at once, and writes the
         /// recheck entry, so the next query is answered stale with no query upstream.
         #[tokio::test]
