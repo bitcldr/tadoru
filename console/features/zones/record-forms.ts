@@ -3,6 +3,7 @@
 // the form that the server writes back, and reads that data back into its
 // fields. The design is in docs/06-serve/03-record-fields.md.
 import type { Phrase } from "../../lib/phrase.ts"
+import { isPem, type Made } from "./certificate.ts"
 import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"
 import { absoluteName, ipv6 } from "./records-draft.ts"
 import { relativeOwner } from "./view.ts"
@@ -29,7 +30,7 @@ export type RecordForm =
   | { type: "URI"; priority: string; weight: string; uri: string }
   | { type: "DS"; keyTag: string; algorithm: string; digestType: string; digest: string }
   | { type: "SSHFP"; algorithm: string; fingerprintType: string; fingerprint: string }
-  | { type: "TLSA"; usage: string; selector: string; matching: string; association: string }
+  | TlsaForm
   | AplForm
   | { type: "DHCID"; identity: string }
 
@@ -113,6 +114,17 @@ export type CaaTag = (typeof CAA_TAGS)[number]
 // The flag of a critical CAA property (RFC 8659 section 4.1).
 const CAA_CRITICAL = 128
 
+// Certificate data holds hex, or PEM text. `made` is the data that the
+// console makes from PEM text, and null for hex.
+export type TlsaForm = {
+  type: "TLSA"
+  usage: string
+  selector: string
+  matching: string
+  association: string
+  made: Made | null
+}
+
 // The strings of a TXT record, one for each row, in the order of the rows.
 export type TxtForm = { type: "TXT"; strings: string[] }
 
@@ -192,7 +204,7 @@ export function emptyForm(type: string): RecordForm | null {
     case "SSHFP":
       return { type, algorithm: "", fingerprintType: "2", fingerprint: "" }
     case "TLSA":
-      return { type, usage: "3", selector: "1", matching: "1", association: "" }
+      return { type, usage: "3", selector: "1", matching: "1", association: "", made: null }
     case "APL":
       return { type, networks: [{ network: "", leaveOut: false }] }
     case "DHCID":
@@ -235,7 +247,7 @@ export function formData(form: RecordForm, apex: string): string {
     case "SSHFP":
       return leading([form.algorithm, form.fingerprintType, hexData(form.fingerprint)])
     case "TLSA":
-      return leading([form.usage, form.selector, form.matching, hexData(form.association)])
+      return leading([form.usage, form.selector, form.matching, hexData(associationHex(form))])
     case "APL":
       return leading(form.networks.map(aplItem))
     case "DHCID":
@@ -291,7 +303,7 @@ export function formOf(type: string, data: string, apex: string): RecordForm | n
       const matching = choiceOf(third, TLSA_MATCHING)
       const association = hexOf(hex)
       if (usage === null || selector === null || matching === null || association === null) return null
-      return { type, usage, selector, matching, association }
+      return { type, usage, selector, matching, association, made: null }
     }
     case "APL": {
       // A record with no networks opens as text, because each row needs a
@@ -428,7 +440,10 @@ export function formErrors(form: RecordForm): FormErrors {
       add("fingerprint", hexError(form.fingerprint, FINGERPRINT_TYPES, form.fingerprintType))
       break
     case "TLSA":
-      add("association", hexError(form.association, TLSA_MATCHING, form.matching))
+      // A problem of PEM text is the error. While the data is still to
+      // come, there is none, because the dialog waits for it.
+      if (!isPem(form.association)) add("association", hexError(form.association, TLSA_MATCHING, form.matching))
+      else if (form.made?.kind === "problem") add("association", form.made.phrase)
       break
     case "APL":
       form.networks.forEach((row, index) => add(`networks.${index}`, networkError(row.network)))
@@ -472,19 +487,27 @@ export function entryAfterType(
 
 // "Write the data as text" and "Use the fields". The text gets the data that
 // the fields build. The fields read the text, and empty text gives the empty
-// form. Text that the fields cannot hold stays, with a note.
+// form. Text that the fields cannot hold stays, with a note. While the data
+// of PEM text is still to come, the fields stay, so the paste is not lost.
 export function entryAfterSwitch(
   current: Entry,
   type: string,
   data: string,
   apex: string,
 ): { entry: Entry; data: string } {
+  if (current.entry.kind === "fields" && formWaits(current.entry.form)) return { entry: current, data }
   if (current.entry.kind === "fields") {
     return { entry: { entry: { kind: "text" }, note: null }, data: formData(current.entry.form, apex) }
   }
   const form = data.trim() === "" ? emptyForm(type) : formOf(type, data, apex)
   if (form === null) return { entry: { entry: current.entry, note: "cannotHold" }, data }
   return { entry: { entry: { kind: "fields", form }, note: null }, data }
+}
+
+// True while the console still makes the data of PEM text. "Add to changes"
+// waits for it.
+export function formWaits(form: RecordForm): boolean {
+  return form.type === "TLSA" && form.made?.kind === "waiting"
 }
 
 // "Split into strings of 255 bytes": the row at `index` becomes rows of 255
@@ -541,6 +564,13 @@ function hexData(text: string): string {
 // where a word holds another character.
 function hexOf(words: string[]): string | null {
   return words.every((word) => /^[0-9A-Fa-f]+$/.test(word)) ? words.join("") : null
+}
+
+// The hex of Certificate data: the hex that the user typed, or the data that
+// the console made from PEM text. PEM text with no data yet gives none.
+function associationHex(form: TlsaForm): string {
+  if (!isPem(form.association)) return form.association
+  return form.made?.kind === "data" ? form.made.hex : ""
 }
 
 // Hex has two digits for each byte, and the length that the type of its

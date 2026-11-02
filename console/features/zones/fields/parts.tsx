@@ -129,13 +129,24 @@ export function RecordSelect({ field, label, choices, value, onChange, error }: 
   )
 }
 
-type HexInputProps = Omit<RecordInputProps, "hint" | "numeric"> & { help: string }
+type HexInputProps = Omit<RecordInputProps, "hint" | "numeric"> & {
+  help: string
+  // A short phrase of what the console makes from the text, such as the data
+  // of PEM text. The element stays mounted, so a screen reader reads each
+  // new phrase.
+  status?: ReactNode
+  // What the phrase is about, such as the hex, shown under it. It is not
+  // live, so a screen reader does not read a long value on each change.
+  result?: ReactNode
+}
 
 // A text box of hex or base64. It wraps a long value rather than scroll the
 // dialog sideways. Pasted text can hold line ends, which the line leaves out.
-export function HexInput({ field, label, help, value, onChange, error }: HexInputProps) {
+export function HexInput({ field, label, help, value, onChange, error, status, result }: HexInputProps) {
   const id = useId()
-  const described = [`${id}-help`, error ? `${id}-error` : null].filter(Boolean).join(" ")
+  const described = [`${id}-help`, status === undefined ? null : `${id}-status`, error ? `${id}-error` : null]
+    .filter(Boolean)
+    .join(" ")
   return (
     <Field data-invalid={error ? true : undefined}>
       <FieldLabel htmlFor={id}>{label}</FieldLabel>
@@ -161,6 +172,12 @@ export function HexInput({ field, label, help, value, onChange, error }: HexInpu
         aria-describedby={described}
       />
       <FieldDescription id={`${id}-help`}>{help}</FieldDescription>
+      {status === undefined ? null : (
+        <div id={`${id}-status`} aria-live="polite" className="flex flex-col gap-1 text-sm empty:sr-only">
+          {status}
+        </div>
+      )}
+      {result}
       {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
     </Field>
   )

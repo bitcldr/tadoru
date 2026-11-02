@@ -1876,7 +1876,12 @@
       "selector": "Selector",
       "matching": "Matching type",
       "association": "Certificate data",
-      "associationHelp": "In hex: the certificate or its public key, in full or as a hash. SHA2-256 makes 32 bytes, SHA2-512 makes 64."
+      "associationHelp": "In hex, or as a certificate or a public key in PEM form. SHA2-256 makes 32 bytes, SHA2-512 makes 64.",
+      "made": "The console made these {{bytes}} bytes from the PEM text:",
+      "pemBad": "Paste one whole CERTIFICATE or PUBLIC KEY block, from its BEGIN line to its END line. This text is not one.",
+      "pemPrivate": "The text holds a private key. The console sends none of it. Paste the certificate or the public key.",
+      "pemKey": "A public key has no whole certificate. Choose the selector SPKI (1), or paste the certificate.",
+      "noHash": "A hash needs HTTPS or localhost. Choose Full (0), enter the hash in hex, or run tadoru zone tlsa on the server."
     }
   },
   "settingsTableMembers": {

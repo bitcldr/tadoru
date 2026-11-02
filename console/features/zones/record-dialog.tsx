@@ -24,6 +24,7 @@ import {
   type FormErrors,
   formData,
   formErrors,
+  formWaits,
   hasForm,
   type RecordForm,
 } from "@/features/zones/record-forms"
@@ -115,6 +116,9 @@ function DialogForm({
     document.querySelector<HTMLElement>(`[data-record-field^="${focusAfterSwitch.current}"]`)?.focus()
     focusAfterSwitch.current = null
   }, [entry.kind])
+  const formElement = useRef<HTMLFormElement>(null)
+  // Set by "Add to changes" while the data of PEM text is still to come.
+  const submitWhenMade = useRef(false)
 
   const set = (key: keyof RecordFields) => (value: string) => {
     setFields({ ...fields, [key]: value })
@@ -122,6 +126,7 @@ function DialogForm({
     if (key === "data" && note === "cannotHold") setEntry({ entry, note: null })
   }
   const setType = (type: string) => {
+    submitWhenMade.current = false
     const next = entryAfterType({ entry, note }, fields.type, type, fields.data)
     setFields({ ...fields, type, data: next.data })
     setErrors({ ...errors, data: undefined })
@@ -129,12 +134,30 @@ function DialogForm({
     setEntry(next.entry)
   }
   const setForm = (form: RecordForm) => {
+    submitWhenMade.current = false
     setEntry({ entry: { kind: "fields", form }, note: null })
     setFormErrors({})
   }
+  // A change that comes later, such as the data of PEM text. It reads the
+  // form of the moment, not the form of the click that started it.
+  const setLater = (update: (form: RecordForm) => RecordForm | null) =>
+    setEntry((current) => {
+      if (current.entry.kind !== "fields") return current
+      const form = update(current.entry.form)
+      return form === null ? current : { entry: { kind: "fields", form }, note: current.note }
+    })
+  // "Add to changes" while the data of PEM text is still to come: the
+  // dialog adds the record when the data comes. Only `setLater` changes the
+  // entry with the wait kept, because a change of the user drops it.
+  useEffect(() => {
+    if (!submitWhenMade.current || (entry.kind === "fields" && formWaits(entry.form))) return
+    submitWhenMade.current = false
+    formElement.current?.requestSubmit()
+  }, [entry])
   const data = entry.kind === "fields" ? formData(entry.form, apex) : fields.data
 
   function onSwitch() {
+    submitWhenMade.current = false
     const next = entryAfterSwitch({ entry, note }, fields.type, fields.data, apex)
     setFields({ ...fields, data: next.data })
     setErrors({ ...errors, data: undefined })
@@ -146,6 +169,10 @@ function DialogForm({
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (entry.kind === "fields" && formWaits(entry.form)) {
+      submitWhenMade.current = true
+      return
+    }
     const found = recordFieldErrors(
       { ...fields, data },
       !editing,
@@ -192,7 +219,7 @@ function DialogForm({
   const preview =
     fields.name.trim() === "" ? null : newRecordLine({ ...fields, data, ttl: editing ? "" : fields.ttl }, apex).trim()
   return (
-    <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
+    <form ref={formElement} onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
       {editing ? (
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
           <dt className="text-muted-foreground">{t("zones.owner")}</dt>
@@ -225,7 +252,13 @@ function DialogForm({
       />
       {entry.kind === "fields" ? (
         <>
-          <RecordFormFields form={entry.form} apex={apex} errors={formErrorsFound} onChange={setForm} />
+          <RecordFormFields
+            form={entry.form}
+            apex={apex}
+            errors={formErrorsFound}
+            onChange={setForm}
+            onLater={setLater}
+          />
           {preview === null ? null : (
             <div className="flex flex-col gap-1 text-sm">
               <p className="text-muted-foreground">{t("zones.fields.line")}</p>
