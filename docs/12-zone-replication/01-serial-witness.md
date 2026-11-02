@@ -2762,7 +2762,7 @@ sees. Its line says so with "(ADR-194)".
         below the root that keeps its case. `ſerials.sqlite`, `auth.locK` and `prune.locK` are
         refused at stage, and the witness and the lock keep their octets and inodes, with the
         control of `generations/1/notes-é.md`, which stages.
-- [ ] 17a2. `state`: the restore side of the store (W17P-002, W17P-003).
+- [x] 17a2. `state`: the restore side of the store (W17P-002, W17P-003).
       - `SerialWitness::check_names` holds the three names of the store to a regular file of one name.
         `read_at_restore` reads what stands with no remake. `open_at_restore` opens as a start does,
         and where neither the mark nor a store stands it makes nothing with no copy, and with a copy
