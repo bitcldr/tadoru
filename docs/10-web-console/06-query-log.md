@@ -385,7 +385,7 @@ The rules:
    carries the position that the walk reached, and `ceiling`. `after` carries `ceiling`.
 2. An older read sends `before`. It answers the rows after that position in the same order, with
    `id <= ceiling` still. It answers a new `before`, and leaves `before` out where the walk reached
-   `from`.
+   its end: `from` newest first, and the last row of the range in every other order.
 3. A newer read sends `after`. It answers the rows with `id > after`, in the order of `id`, up to
    `limit` and the bound of rows read. It answers the new `after` and `caught_up`.
 
@@ -420,9 +420,16 @@ log: a backup can hold a lower sequence, so a held cursor reads as from another 
 rows of the restored log again. That fails safe, as a repeat and never a loss, and a restore runs
 with the server stopped, so the console starts a fresh read.
 
-A cursor is text that the server writes and reads back: `v1.` and then decimal numbers with dots
-between them. It is opaque to a caller. Text that does not read is 400 `bad-cursor`. Both `before`
-and `after` in one request is 400. A cursor carries no filter, so a caller that changes a filter and
+A cursor is text that the server writes and reads back. It is opaque to a caller. Newest first,
+`before` is `v1.at.id.ceiling`, as before the sort, so a cursor that a console held reads as it
+did. Every other order writes `v2.sort.order.value.at.id.ceiling`: the words of `sort` and `order`,
+the value of the column of the sort, and then the place and the ceiling. A time sort repeats `at`
+as its value. `after` is `v1.id` in every order, because an `id` is the same place in every order.
+Each cursor has one spelling. A number reads only as the server writes it, newest first reads only
+as `v1`, and a time sort reads only with its value equal to `at`. Text that does not read is 400
+`bad-cursor`. A `before` that reads, but in another order than the request asks for, is 400
+`bad-cursor` too, and its detail says that the cursor is "of another sort". Both `before` and
+`after` in one request is 400. A cursor carries no filter, so a caller that changes a filter and
 sends an old cursor gets the new filter from that position. A row that pruning removed between two
 reads is not in the second one. A redaction between two reads shows in the rows that the second one
 reads.
@@ -862,8 +869,10 @@ what it adds too.
       duration index, and the time sort oldest first. A position of another order is refused.
 - [x] The read of a small range whole for a sort in `state`: a count of the index alone, and a
       read that SQLite sorts, both inside the bound of 65,536 rows.
-- [ ] The sort in `api`: `sort` and `order` in `GET /api/queries`, the cursor of a sort, and its
-      refusals.
+- [x] The cursor of a sort in `api`: the `v2` text with its order and value, its parse and its
+      refusals, with newest first still `v1`.
+- [ ] The sort in `api`: `sort` and `order` in `GET /api/queries`, the answer fields, and the
+      refusal of a cursor of another sort.
 - [ ] The health report says the state of the query log: `opening`, `ready` or `off`, from
       `TelemetryStore::lifecycle`, in `GET /api/health` and in `tadoru health`.
 
