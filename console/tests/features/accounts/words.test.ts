@@ -166,7 +166,6 @@ test("the page and its dialogs use the keys of the table", () => {
     "accounts.displayHelp",
     "accounts.role",
     "accounts.password",
-    "accounts.passwordLine",
     "accounts.changed",
     "accounts.yourAccount",
     "accounts.actions",

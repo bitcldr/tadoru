@@ -823,7 +823,6 @@
     "password": "Password",
     "passwordSet": "Set",
     "passwordNone": "None",
-    "passwordLine": "Password: {{state}}",
     "changed": "Changed",
     "you": "{{name}} (you)",
     "yourAccount": "Your account",

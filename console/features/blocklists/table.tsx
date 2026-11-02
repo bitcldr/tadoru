@@ -2,6 +2,7 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { type ReactNode, useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { PhoneLabel } from "@/components/tables/phone-label"
 import type { SourceReport } from "@/lib/api/blocklists"
 import type { JoinedRow, Mark, SourceRefusal } from "@/features/blocklists/edits"
 import { problemText } from "@/lib/feedback/problem-message"
@@ -132,7 +133,12 @@ export function BlocklistTable({
           id: "size" satisfies ColumnId,
           header: t("blocklists.size"),
           cell: ({ row }) =>
-            row.original.report === null ? null : formatBytes(row.original.report.serving?.bytes ?? 0, lang),
+            row.original.report === null ? null : (
+              <>
+                <PhoneLabel text={t("blocklists.size")} />
+                {formatBytes(row.original.report.serving?.bytes ?? 0, lang)}
+              </>
+            ),
         }),
         helper.display({
           id: "lastRead" satisfies ColumnId,
@@ -143,8 +149,13 @@ export function BlocklistTable({
             const attempt = attemptOf(last)
             const time = lastReadTime(last)
             return (
-              <div className="flex flex-col max-md:flex-row max-md:gap-x-2">
-                {time ? <span className="tabular-nums">{time}</span> : null}
+              <div className="flex flex-col max-md:flex-row max-md:flex-wrap max-md:gap-x-2">
+                {time ? (
+                  <span className="tabular-nums">
+                    <PhoneLabel text={t("blocklists.lastRead")} />
+                    {time}
+                  </span>
+                ) : null}
                 <span className="text-muted-foreground text-sm">{t(attempt.key, attempt.values)}</span>
               </div>
             )

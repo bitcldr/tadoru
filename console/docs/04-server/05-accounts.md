@@ -277,7 +277,6 @@ script.
 | `accounts.password`            | Password                                                       |
 | `accounts.passwordSet`         | Set                                                            |
 | `accounts.passwordNone`        | None                                                           |
-| `accounts.passwordLine`        | Password: {{state}}                                            |
 | `accounts.changed`             | Changed                                                        |
 | `accounts.you`                 | {{name}} (you)                                                 |
 | `accounts.yourAccount`         | Your account                                                   |

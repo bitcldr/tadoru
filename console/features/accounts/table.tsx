@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import type { AccountViewRow } from "@/features/accounts/view"
 import { ACCOUNT_PATH } from "@/lib/navigation"
+import { PhoneLabel } from "@/components/tables/phone-label"
 import { textOf } from "@/lib/phrase"
 
 type ColumnId = "name" | "display" | "role" | "password" | "changed" | "actions"
@@ -59,10 +60,24 @@ export function AccountTable({ rows, actions }: { rows: AccountViewRow[]; action
               <span className="font-mono font-medium max-md:break-all">{textOf(account.label, t)}</span>
               {/* On a phone, the other columns follow on a second line. */}
               <span className="text-muted-foreground flex flex-wrap gap-x-3 text-sm md:hidden">
-                {account.display !== null ? <span className="break-words">{account.display}</span> : null}
-                <span>{textOf(account.role, t)}</span>
-                <span>{t("accounts.passwordLine", { state: textOf(account.password, t) })}</span>
-                <span className="tabular-nums">{account.changed}</span>
+                {account.display !== null ? (
+                  <span className="break-words">
+                    <PhoneLabel text={t("accounts.display")} />
+                    {account.display}
+                  </span>
+                ) : null}
+                <span>
+                  <PhoneLabel text={t("accounts.role")} />
+                  {textOf(account.role, t)}
+                </span>
+                <span>
+                  <PhoneLabel text={t("accounts.password")} />
+                  {textOf(account.password, t)}
+                </span>
+                <span className="tabular-nums">
+                  <PhoneLabel text={t("accounts.changed")} />
+                  {account.changed}
+                </span>
               </span>
             </div>
           )

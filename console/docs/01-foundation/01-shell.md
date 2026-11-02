@@ -250,6 +250,18 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - [x] Add the link "Help" to <https://tadorudns.com/> above the user menu, in a new tab.
 - [ ] Audit every page against the labels rule of `03-design-system.md`, and fix the values that
       stand without a label.
+  - [x] Label the cells of the tables that hide their header row on a phone, with one
+        `PhoneLabel` of `components/tables/phone-label.tsx`: the accounts, the tokens, the history
+        of the accounts, the revisions, the blocklists, the devices groups, the zones and the
+        ANAME records.
+        (about 250)
+  - [ ] Label the bare values of the headers and the cards. These are the overview cards, the
+        totals of the blocklists and of the cache, the file of a settings form, the note of a rule,
+        and the time left, the SOA record and the addresses of the cache and of the stub panel.
+        (about 300)
+  - [ ] Describe the record types, the response codes and the codes of the column headers in a
+        tooltip that touch and keyboard can open: the query log, the cache, and the records of a
+        zone, and the labels Type and TTL of a record on a phone. (about 350)
 
 ## Testing
 
@@ -262,6 +274,8 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
   the words table, and the tagline marks the word in Japanese.
 - `tests/lib/help.test.ts`: the help link opens `HELP_URL` in a new tab with
   `rel="noopener noreferrer"`, and its words match the words table.
+- `tests/components/phone-label.test.ts`: each table that hides its header row on a phone imports
+  `PhoneLabel` and uses it, and no file keeps a copy of its own.
 - After `pnpm build`, each path is a folder with `index.html` in `out/`.
 - By hand: 360 px and wide, both themes, the keyboard only, and the focus ring on each control.
   The sidebar opens as a sheet on a narrow screen.

@@ -2,6 +2,7 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { PhoneLabel } from "@/components/tables/phone-label"
 import { type DeviceRow, type GroupRow } from "@/features/devices/view"
 import { formatCount } from "@/lib/format"
 
@@ -80,11 +81,6 @@ const COLUMN_CLASS: Readonly<Record<GroupColumn, { head: string; cell: string }>
   lists: { head: "", cell: "min-w-0 max-md:basis-full" },
   rules: { head: "", cell: "whitespace-nowrap tabular-nums" },
   answer: { head: "", cell: "min-w-0" },
-}
-
-// The label of a cell on a phone, where the header row is gone.
-function PhoneLabel({ text }: { text: string }) {
-  return <span className="text-muted-foreground mr-1.5 md:hidden">{text}</span>
 }
 
 // Each group and its policy, in the order of the server, `default` first.
