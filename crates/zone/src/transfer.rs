@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use dns_proto::{IpNet, Name, Record, RecordType};
 
-use crate::{KEY, Origin, Zone, Zones, key_in};
+use crate::{Origin, Zone, Zones};
 
 #[cfg(test)]
 mod tests;
@@ -119,10 +119,7 @@ impl Zone {
     /// names, and no sort runs. A zone that holds no SOA record, which is a stopped zone, gives
     /// nothing, so no stream can lack the SOA at either end.
     pub fn transfer_order(&self) -> impl Iterator<Item = &Record<'static>> {
-        let soa = self
-            .names
-            .get(key_in(&self.apex, &mut [0; KEY]))
-            .and_then(|held| held.of(RecordType::SOA).first());
+        let soa = self.soa_record();
         // By type, so no SOA sits between the two ends whatever the zone holds. A zone holds one.
         let middle = self
             .holds()

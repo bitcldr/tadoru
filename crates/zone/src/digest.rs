@@ -87,7 +87,7 @@ fn hash_part(hasher: &mut blake3::Hasher, forms: &[Vec<u8>]) {
 /// The uncompressed wire form of `record`, as [`Record::write`] writes it. It cannot fail: an
 /// RDATA past 65,535 octets, which the reader of a zone refuses, writes 65,535 as its length.
 /// The length in front of each form keeps such a form apart from every other.
-fn wire_form(record: &Record<'_>) -> Vec<u8> {
+pub(crate) fn wire_form(record: &Record<'_>) -> Vec<u8> {
     let mut form = Vec::with_capacity(record.name.wire_len() + 32);
     record.name.write(&mut form);
     form.extend_from_slice(&record.record_type().value().to_be_bytes());
