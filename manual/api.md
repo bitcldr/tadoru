@@ -3999,6 +3999,7 @@ Whether the server is answering, and what it is answering with.
 | `last_failure` | [`Failure`](#schema-failure) | no | The newest change that was refused, when there is one. A monitoring system asks this: something tried to change the configuration and the server would not have it. Without it, a refusal lives only in a log line nobody is reading. |
 | `listen` | array of string | yes | The addresses this node answers DNS on. |
 | `live` | boolean | yes | Always `true` in a response: a server that cannot answer this does not answer at all, which is the only honest liveness check. |
+| `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the database opens, `ready` once it is open, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A write that fails after `ready` shows as lost rows in the server log, not in this field. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `upstreams` | integer | yes | How many upstreams are configured. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
@@ -4400,6 +4401,14 @@ One row of the query log, as the API answers it.
 | `source` | string | yes | `cache`, `stale`, `synthesized`, `forwarded`, `recursed`, `local` or `blocked`. |
 | `upstream` | string | no | Which upstream answered a forwarded or a recursed query: the address and port of the server whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed query it is the server whose reply ended the walk, not one that referred the walk on. Absent where no upstream replied, for an answer this server gave from its cache or its zones, for a failure that this server wrote, for a walk with more steps than its path keeps, for a row written with `store_names` off, and for a row an older build wrote. It follows `store_names`, because the servers of a `[[forward]]` name the suffix that the name is under, and the redaction of `name` clears it. |
 | `via` | string | no | The machine that relayed the query, where a load balancer or a proxy named the client in `client`. Absent for a query that came from its client, for a row written with `store_clients` off, and for a row an older build wrote. |
+
+<a id="schema-queryloghealth"></a>
+
+### QueryLogHealth
+
+Where the query log is, as the health report says it.
+
+One of `opening`, `ready`, `off`.
 
 <a id="schema-queryorder"></a>
 
