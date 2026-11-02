@@ -396,12 +396,14 @@ commits its batches in order, and `AUTOINCREMENT` gives no `id` twice. A slow an
 server writes late has a large `id`, so a newer read finds it whatever its `at`. That is the part of
 D10 that this closes: the console sees every row, at the cost of one poll of delay.
 
-The rows of a newer read are answered newest first by `at` too, like every answer. The order of the
-walk is in the cursor, not in the list.
+The rows of a newer read are answered in the order of the page, like every answer: newest first by
+`at` unless a sort asks for another ("The sort"). The order of the walk is in the cursor, not in the
+list.
 
 In `state`, `Reader::page` takes the range, the client, a `Cursor` and `limit`. `Cursor` is
 `Newest`, `Before(Position)` or `After(id)`, so a read with both cursors cannot be asked of it, and
-`Position` holds `at`, `id` and `ceiling`. The older walk names its index, `queries_by_time` or
+`Position` holds `at`, `id`, `ceiling` and the order of its walk ("The sort"). The older walk
+names its index, `queries_by_time` or
 `queries_by_client`, and binds one upper end on `at`, the smaller of `to` and the position. With two
 upper ends, SQLite started the range at `to`, and a deep page read every row above it. The newer
 read names no index, so it walks the primary key: with a range of `at`, SQLite took
@@ -432,12 +434,56 @@ first: `before` and `limit`.
 `limit` above 1000 is still read as 1000. The answer gains `limit`, the number that the server used,
 so the change is no longer silent.
 
+### The sort
+
+The console loads one page at a time, newest first, so it cannot sort rows that it has not loaded.
+So the server sorts. The maintainer chose this on 2026-11-01, "definitely by time taken".
+
+Two columns sort, each in two directions:
+
+| Sort       | Key                     | Index                 |
+| ---------- | ----------------------- | --------------------- |
+| `time`     | `(at, id)`              | The index of the walk |
+| `duration` | `(elapsed_us, at, id)`  | `queries_by_duration` |
+
+Every part of a key runs in one direction, so one index serves it with no sort. Descending gives
+the slowest first and, among equal durations, the newest. Ascending gives the fastest first and,
+among equal durations, the oldest. Neither `at` nor `elapsed_us` changes after the write: no switch
+and no redaction touches them. So a row keeps its place in the order across the pages of a walk,
+and each row comes once, as for the cursor of today.
+
+The other columns do not sort. `name` and `client` have indexes, but a redaction sets them to NULL,
+so a row would move between two pages. It would come twice in one direction and never in the
+other. `qtype`, `rcode` and the rest have a few common values, and the filters already give the
+group. Each would need an index too.
+
+In `state`, `Order` is a `Sort`, `Time` or `Duration`, and a `Direction`. `Reader::sorted` takes it
+beside the `Cursor`, and `Reader::filtered` is `sorted` with `Order::NEWEST_FIRST`. `Position`
+carries its `Order`, and `value`, the value of the column of the sort, beside `at`, `id` and
+`ceiling`. A page refuses a `Before` position of another order with `StoreError::Refused`, because
+its place means nothing there. So a cursor is never read under an order that it was not made in,
+whatever the caller checks. An `After` is an `id`, the same in every order. The newer read takes
+the rows past it along the primary key as today, and only their order on the page follows the
+sort.
+
+The walk keeps its bound. A time sort walks the index of the filter, ascending as descending. A
+duration sort walks `queries_by_duration` from its position, as one comparison of row values,
+`(elapsed_us, at, id) < (?, ?, ?)`. SQLite reads it as a range of the index. The range of `at`,
+the ceiling and every filter apply inside the walk. Its bound counts every entry that it reads,
+the ones outside the range too. So a narrow range in a large log can give a page with few rows,
+or none, and a `before`. Each such page moves the walk past the entries that it read, and a walk
+of `before` cursors reaches every row and ends. A later task reads a small range whole and sorts
+it, so a short page stays rare.
+
+The plan of the sort was challenged once by Codex before the code. Its findings shaped the check
+of the order in `state`, the room of the index, and the property test, which compares the pages
+of every order with the sorted rows.
+
 ### The index of the sort by time taken
 
-Migration 12 builds `queries_by_duration ON queries (elapsed_us, at)`, for a sort of the query log
-by the time an answer took, which the next task of this file adds. The maintainer chose that sort
-on 2026-11-01. The index ends in `id` like every index, so it holds the whole key
-`(elapsed_us, at, id)` of that sort. `at` in it lets a step drop the rows outside the
+Migration 12 builds `queries_by_duration ON queries (elapsed_us, at)`, for the sort by the time an
+answer took ("The sort"). The maintainer chose that sort on 2026-11-01. The index ends in `id`
+like every index, so it holds the whole key `(elapsed_us, at, id)`. `at` in it lets a step drop the rows outside the
 range before it reads them. The prepare of the step checks its room in `room.rs`:
 
 1. A stop that gave up on the open refuses it, as for the copy and the fold.
@@ -821,7 +867,7 @@ what it adds too.
       moves to a console release that has them (needs the release workflow).
 - [x] Migration 12 in `state`: `queries_by_duration`, the check of its room from the count of the
       rows and the free pages of the file, and the note of a restore of an archive at version 11.
-- [ ] The sort in `state`: `Sort`, `Direction`, `Order` and `Reader::sorted`, the walk of the
+- [x] The sort in `state`: `Sort`, `Direction`, `Order` and `Reader::sorted`, the walk of the
       duration index, and the time sort oldest first. A position of another order is refused.
 - [ ] The read of a small range whole for a sort in `state`: a count of the index alone, and a
       read that SQLite sorts, both inside the bound of 65,536 rows.
