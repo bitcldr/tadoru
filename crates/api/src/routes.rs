@@ -34,9 +34,12 @@ use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 mod query_cursor;
 #[path = "routes/query_filter.rs"]
 mod query_filter;
+#[path = "routes/query_path.rs"]
+mod query_path;
 
 pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
+pub use query_path::{QueryPath, QueryStep, QueryStepProtocol, QueryStepPurpose};
 
 /// Every route under `/api`.
 pub fn router() -> Router<ApiState> {
@@ -4463,6 +4466,18 @@ pub struct Query {
     /// answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build
     /// before this field wrote is a `query`. Neither privacy setting clears it.
     pub kind: String,
+    /// The path of the answer: each exchange that forwarding or recursion had with a server for
+    /// this query, in the order they started, and how many steps were left out. A query that
+    /// coalesced with another holds the path of the one resolution that answered both. A stale
+    /// answer that went out because its refresh failed holds the path of that refresh. A stale
+    /// answer that went out while its refresh still ran, one whose refresh did not start, and one
+    /// held after a failure have none. Absent where no resolution sent anything, such as an
+    /// answer from the cache or from a zone of this server, for a row written
+    /// with `store_names` off, and for a row an older build wrote. It follows `store_names`,
+    /// because its steps name the zones that a walk crossed and the servers of a `[[forward]]`,
+    /// and the redaction of `name` clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<QueryPath>,
 }
 
 /// What a range query answered, and whether it is the whole answer.
@@ -4628,6 +4643,9 @@ async fn queries(
                         .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
                     extended_errors: row.extended_errors,
                     kind: row.kind.label().to_string(),
+                    // An object here, for the reason `chain` gives, and absent where the text does
+                    // not read.
+                    path: row.path.as_deref().and_then(query_path::path_of),
                 })
                 .collect(),
             dropped_in_range: page.dropped_in_range,
@@ -5824,8 +5842,8 @@ pub(crate) fn waits_for_restart(state: &ApiState, node: &config::Node) -> Vec<St
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct StillStored {
     /// `name` or `client`. `name` covers the name asked for, the rule and the name that matched,
-    /// the alias chain, and the upstream that answered. `client` covers the address, the client's
-    /// name, the relay and the group.
+    /// the alias chain, the upstream that answered, and the path of the answer. `client` covers
+    /// the address, the client's name, the relay and the group.
     pub column: String,
     /// How many rows still carry it. Absent where the count is not known: the query log is
     /// still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with
@@ -6815,6 +6833,10 @@ pub(crate) fn now_seconds() -> i64 {
         QueryPolicy,
         QuerySort,
         QueryOrder,
+        QueryPath,
+        QueryStep,
+        QueryStepProtocol,
+        QueryStepPurpose,
         crate::info::Info,
         crate::search::Search,
         crate::search::SearchRule,
@@ -12993,6 +13015,26 @@ mod tests {
             "{body}"
         );
         assert_eq!(rows[0]["extended_errors"], serde_json::json!([]), "{body}");
+
+        // The path answers as an object rather than the JSON text that the column holds, and a
+        // step of the forwarding mode has no zone. The blocked row holds a text that does not
+        // read, and answers no path rather than an error.
+        assert_eq!(
+            rows[0]["path"],
+            serde_json::json!({
+                "steps": [
+                    {"server": "192.0.2.53:53", "protocol": "udp", "name": "two.example.",
+                     "qtype": 1, "answer": "timeout", "queries": 1, "elapsed_us": 2000000,
+                     "for": "answer"},
+                    {"server": "192.0.2.54:853", "protocol": "tls", "zone": "example.",
+                     "name": "two.example.", "qtype": 1, "answer": "answer", "queries": 2,
+                     "elapsed_us": 9000, "for": "chain"}
+                ],
+                "left_out": 1
+            }),
+            "{body}"
+        );
+        assert!(rows[1].get("path").is_none(), "{body}");
 
         // A range that holds one of them.
         let (_, body) = call(&router, get("/api/queries?from=1500&to=2500")).await;
