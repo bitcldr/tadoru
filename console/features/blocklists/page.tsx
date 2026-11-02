@@ -43,7 +43,7 @@ export function Blocklists() {
   const query = useQuery(sourcesQuery())
   const reading = query.isFetching
   const readAgain = () => void query.refetch()
-  const edit = useListsEdit(SOURCES, "source", readAgain)
+  const edit = useListsEdit(SOURCES, "source")
   // The dialog of a source: the key of the row, or "new".
   const [dialog, setDialog] = useState<string | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)

@@ -296,6 +296,12 @@ read lands, as today. It shows no answer from the cache, and this holds for page
   outcome. A save and a pick stop the read in flight with `dropListsRead`, so a read that started
   before them drops its answer (ADR-036.9). "Read again" of the Blocklists page waits while a save
   runs. `tests/lib/drafts/lists-read.test.ts` holds the tests.
+- The save and the dry run of those lists are mutations, `listsSave` and `listsCheck` of
+  `lib/drafts/lists-save.ts`, as the save of a settings form is. The step of the page puts the
+  outcome into the draft first. Then a saved save runs the actions of the row "Save of
+  `blocking.toml`" of "Changes": they mark the file, the rest of `["blocking"]` (the sources and the
+  switch) and the health stale, and read the history again. A 409 marks the file stale, so the
+  merge runs on the new read. `tests/lib/drafts/lists-save.test.ts` holds the tests.
 
 ### The end of a session
 
@@ -629,7 +635,7 @@ gives the new path of each file.
 - [x] Move the lists of `hooks/use-lists-edit.ts` (the Blocklists and Rules pages) onto
       `settingsQuery("blocking")`, then remove `useRead`, `nextPanel` and `EMPTY_PANEL`.
       (about 300)
-- [ ] Move the save and the dry run of the lists of `blocking.toml` onto mutations with
+- [x] Move the save and the dry run of the lists of `blocking.toml` onto mutations with
       `afterChange`.
 
 ## Testing
