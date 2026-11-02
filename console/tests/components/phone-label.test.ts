@@ -1,0 +1,76 @@
+// On a phone, a table that hides its header row loses the label of each
+// cell. The rule of labels (03-design-system.md, "Words") then needs a label
+// in the cell. Each such table uses the one PhoneLabel of the core, with the
+// keys of the table below, and each key is a header of its table. No file
+// keeps a label of its own.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { relative } from "node:path"
+import { test } from "node:test"
+
+import { ROOT, sourceFiles } from "../helpers.ts"
+
+// The header row goes on a phone, or stays for a screen reader alone.
+const HIDDEN_HEADER = /<thead[^>]*max-md:(hidden|sr-only)/
+const IMPORT = 'import { PhoneLabel } from "@/components/tables/phone-label"'
+
+// The labels of each table, by its file. A value that names itself, or that
+// leads the row, has none.
+const LABELS: Readonly<Record<string, readonly string[]>> = {
+  "features/accounts/history.tsx": ["accounts.historyWhen", "accounts.historyWho"],
+  "features/accounts/table.tsx": ["accounts.display", "accounts.role", "accounts.password", "accounts.changed"],
+  "features/accounts/tokens.tsx": ["tokens.label", "tokens.account", "tokens.made"],
+  "features/blocklists/table.tsx": ["blocklists.size", "blocklists.lastRead"],
+  "features/devices/tables.tsx": [
+    "devices.groups.devices",
+    "devices.groups.blocking",
+    "devices.groups.lists",
+    "devices.groups.rules",
+    "devices.groups.answer",
+  ],
+  "features/history/table.tsx": ["revisions.revision", "revisions.when", "revisions.who"],
+  "features/zones/aname-table.tsx": ["zones.aname.checked", "zones.aname.succeeded"],
+  "features/zones/table.tsx": ["zones.kind", "zones.records", "zones.serial"],
+}
+
+const files = sourceFiles().filter((path) => path.endsWith(".tsx"))
+const sourceOf = (path: string) => readFileSync(path, "utf8")
+const name = (path: string) => relative(ROOT, path)
+
+// The keys of the headers of a file: `header: t("key")` of TanStack Table, and
+// t("key") inside a <th>.
+function headerKeys(source: string): Set<string> {
+  const keys = [...source.matchAll(/header: (?:\(\) => [^\n]*)?t\("([^"]+)"\)/g)].map((match) => match[1] ?? "")
+  for (const cell of source.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)) {
+    for (const match of (cell[1] ?? "").matchAll(/t\("([^"]+)"\)/g)) keys.push(match[1] ?? "")
+  }
+  return new Set(keys)
+}
+
+test("each table that hides its header on a phone is in the table of labels", () => {
+  const tables = files.filter((path) => HIDDEN_HEADER.test(sourceOf(path))).map(name)
+  assert.deepEqual(tables.sort(), Object.keys(LABELS).sort())
+})
+
+for (const [file, wanted] of Object.entries(LABELS)) {
+  test(`${file} labels its cells with PhoneLabel and the keys of its headers`, () => {
+    const source = sourceOf(`${ROOT}/${file}`)
+    assert.ok(source.includes(IMPORT), file)
+    const used = [...source.matchAll(/<PhoneLabel text=\{t\("([^"]+)"\)/g)].map((match) => match[1] ?? "")
+    assert.deepEqual([...new Set(used)].sort(), [...wanted].sort(), file)
+    const headers = headerKeys(source)
+    for (const key of wanted) assert.ok(headers.has(key), `${file}: ${key} is no header`)
+  })
+}
+
+test("no file keeps its own label of a phone cell", () => {
+  for (const path of files) {
+    if (path.endsWith("components/tables/phone-label.tsx")) continue
+    const source = sourceOf(path)
+    assert.ok(!/function (PhoneLabel|Labeled)\b/.test(source), name(path))
+    // A span shown only on a phone that holds a bare word of i18next is a
+    // label outside PhoneLabel.
+    assert.ok(!/className="[^"]*\bmd:hidden[^"]*">\s*\{t\("[^"]+"\)\}/.test(source), name(path))
+    assert.ok(!/className="[^"]*\bmd:hidden[^"]*">\s*\{label\}/.test(source), name(path))
+  }
+})

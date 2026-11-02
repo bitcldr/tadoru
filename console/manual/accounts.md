@@ -50,7 +50,8 @@ At the end of each row is a menu button with three dots. It holds "Edit", "Set p
 own password.
 
 On a phone, the name and the menu are on the first line of each row. The shown name, the role, the
-password, such as "Password: Set", and the time are on the second line.
+password and the time of the last change are on the second line. Each one has its label, such as
+"Role Admin" or "Password Set".
 
 ## Make a new account
 

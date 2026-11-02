@@ -3,6 +3,7 @@ import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
+import { PhoneLabel } from "@/components/tables/phone-label"
 import { ZoneRowMenu } from "@/features/zones/row-menu"
 import { STATE_CLASS } from "@/features/zones/state-class"
 import { textOf } from "@/lib/phrase"
@@ -28,16 +29,6 @@ const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, ZoneListRow>()
 
 const DASH = "–"
-
-// On a phone the header is gone, so a number says what it is.
-function Labeled({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <>
-      <span className="text-muted-foreground mr-1.5 font-sans md:hidden">{label}</span>
-      {children}
-    </>
-  )
-}
 
 // The zones, sorted by name. A zone that is not served as usual shows the
 // words of the server under it, and a forgotten freeze shows its line.
@@ -71,7 +62,12 @@ export function ZoneTable({
         helper.display({
           id: "kind" satisfies ColumnId,
           header: t("zones.kind"),
-          cell: ({ row }) => <Labeled label={t("zones.kind")}>{textOf(row.original.kind, t)}</Labeled>,
+          cell: ({ row }) => (
+            <>
+              <PhoneLabel text={t("zones.kind")} />
+              {textOf(row.original.kind, t)}
+            </>
+          ),
         }),
         helper.display({
           id: "state" satisfies ColumnId,
@@ -89,9 +85,10 @@ export function ZoneTable({
           cell: ({ row }) => {
             const { records } = row.original
             return (
-              <Labeled label={t("zones.records")}>
+              <>
+                <PhoneLabel text={t("zones.records")} />
                 {records === null ? DASH : typeof records === "number" ? records : textOf(records, t)}
-              </Labeled>
+              </>
             )
           },
         }),
@@ -99,7 +96,10 @@ export function ZoneTable({
           id: "serial" satisfies ColumnId,
           header: t("zones.serial"),
           cell: ({ row }) => (
-            <Labeled label={t("zones.serial")}>{row.original.serial === null ? DASH : row.original.serial}</Labeled>
+            <>
+              <PhoneLabel text={t("zones.serial")} />
+              {row.original.serial === null ? DASH : row.original.serial}
+            </>
           ),
         }),
         ...(writer

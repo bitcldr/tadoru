@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next"
 
+import { PhoneLabel } from "@/components/tables/phone-label"
 import { STATE_CLASS } from "@/features/zones/state-class"
 import { textOf } from "@/lib/phrase"
 import type { AnameLine } from "@/features/zones/stub"
@@ -47,8 +48,12 @@ export function AnameTable({ lines }: { lines: readonly AnameLine[] }) {
                     {textOf(line.state.word, t)}
                   </span>
                 </td>
-                <Time label={t("zones.aname.checked")} value={line.checked} />
-                <Time label={t("zones.aname.succeeded")} value={line.succeeded} />
+                <Time value={line.checked}>
+                  <PhoneLabel text={t("zones.aname.checked")} hidden />
+                </Time>
+                <Time value={line.succeeded}>
+                  <PhoneLabel text={t("zones.aname.succeeded")} hidden />
+                </Time>
               </tr>
             ))}
           </tbody>
@@ -58,11 +63,12 @@ export function AnameTable({ lines }: { lines: readonly AnameLine[] }) {
   )
 }
 
-// A time. On a phone it carries its label above it, because the header is gone.
-function Time({ label, value }: { label: string; value: string | null }) {
+// A time. On a phone it carries its label above it, because the header is
+// gone. The header stays for a screen reader, so the label is hidden from it.
+function Time({ value, children }: { value: string | null; children: React.ReactNode }) {
   return (
     <td className="px-3 py-2 font-mono whitespace-nowrap tabular-nums max-md:flex max-md:flex-col max-md:p-0 max-md:text-xs">
-      <span className="text-muted-foreground font-sans md:hidden">{label}</span>
+      {children}
       {value ?? DASH}
     </td>
   )

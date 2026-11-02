@@ -4,6 +4,7 @@ import { type ReactNode, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
+import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { tokenRevoke } from "@/features/accounts/reads"
 import type { TokenViewRow } from "@/features/accounts/view"
@@ -60,9 +61,22 @@ export function TokenTable({ rows, onRevoke, waiting, withAccount = true }: Toke
                   </span>
                   {/* On a phone, the other columns follow on a second line. */}
                   <span className="text-muted-foreground flex flex-wrap gap-x-3 text-sm md:hidden">
-                    {token.label !== null ? <span className="break-words">{token.label}</span> : null}
-                    {withAccount ? <span className="font-mono">{token.account}</span> : null}
-                    <span className="tabular-nums">{token.made}</span>
+                    {token.label !== null ? (
+                      <span className="break-words">
+                        <PhoneLabel text={t("tokens.label")} />
+                        {token.label}
+                      </span>
+                    ) : null}
+                    {withAccount ? (
+                      <span className="font-mono">
+                        <PhoneLabel text={t("tokens.account")} />
+                        {token.account}
+                      </span>
+                    ) : null}
+                    <span className="tabular-nums">
+                      <PhoneLabel text={t("tokens.made")} />
+                      {token.made}
+                    </span>
                   </span>
                 </div>
               )

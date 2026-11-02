@@ -2,6 +2,7 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
+import { PhoneLabel } from "@/components/tables/phone-label"
 import type { ChangeWhat, HistoryViewRow } from "@/features/accounts/view"
 import { textOf } from "@/lib/phrase"
 
@@ -30,12 +31,22 @@ export function HistoryTable({ rows }: { rows: HistoryViewRow[] }) {
       helper.accessor("time", {
         id: "when" satisfies ColumnId,
         header: t("accounts.historyWhen"),
-        cell: ({ row }) => row.original.time,
+        cell: ({ row }) => (
+          <>
+            <PhoneLabel text={t("accounts.historyWhen")} />
+            {row.original.time}
+          </>
+        ),
       }),
       helper.display({
         id: "who" satisfies ColumnId,
         header: t("accounts.historyWho"),
-        cell: ({ row }) => textOf(row.original.who, t),
+        cell: ({ row }) => (
+          <>
+            <PhoneLabel text={t("accounts.historyWho")} />
+            {textOf(row.original.who, t)}
+          </>
+        ),
       }),
       helper.display({
         id: "what" satisfies ColumnId,
