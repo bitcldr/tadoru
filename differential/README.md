@@ -31,6 +31,16 @@ delegations with no glue on purpose, and `named-checkzone` warns about those in 
 holds the export writer to two things: BIND reads its text, and the zone that BIND serves from it
 answers each question as this server does. The workflow runs both forms.
 
+## The zone with an ANAME
+
+`zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
+BIND never serves it, and `run.sh` leaves it out of `named.conf`. `compare.py --leave-out
+aname.test` asks neither server the questions of that zone, and the report names each one it left
+out. It stops where BIND answers the SOA of a zone left out with AA, which says that BIND serves
+it after all. `run.sh` finds such a zone by a line of its records file that holds the type ANAME.
+`tadoru/tests/differential.rs` reads the pattern of that `grep` out of `run.sh`, runs it on each
+records file, and holds it to what the zone reader finds.
+
 ## The files
 
 | File            | Holds                                                                     |

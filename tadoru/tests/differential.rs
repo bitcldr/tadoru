@@ -8,6 +8,8 @@
 //! - The zones read as one set, which is where the checks across zones run.
 //! - Every zone directory declares its name on the line that `run.sh` reads to write `named.conf`.
 //! - Every question names a name and a type that this server reads.
+//! - `run.sh` finds the zones with an ANAME, which BIND cannot serve, by the same line rule that
+//!   finds them here, and the zone reader agrees with it.
 //!
 //! See `differential/README.md`.
 
@@ -56,6 +58,64 @@ fn declared_name(directory: &std::path::Path) -> String {
         })
 }
 
+/// The zone read as `zone` reads it, with the name its `zone.toml` declares.
+fn read_zone(directory: &std::path::Path) -> zone::Zone {
+    let id = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a directory name");
+    let text = std::fs::read_to_string(directory.join("records.zone")).expect("a records.zone");
+    zone::Zone::read(
+        zone::ZoneId::new(id).expect("an id"),
+        Name::from_text(&declared_name(directory)).expect("a name"),
+        &text,
+    )
+    .unwrap_or_else(|error| panic!("{id}: {error}"))
+}
+
+/// The pattern by which `run.sh` finds a records file with an ANAME: the one of the line
+/// `grep -Eiq '...' "$1"` in its function `holds_aname`. The tests run this pattern, not a copy of
+/// it, so a change to the script is a change to what they hold.
+fn aname_pattern() -> String {
+    let script = std::fs::read_to_string(fixture().join("run.sh")).expect("run.sh");
+    let body = script
+        .split_once("holds_aname() {\n")
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .map(|(body, _)| body)
+        .expect("run.sh has a function holds_aname() { ... }");
+    let lines: Vec<&str> = body.lines().map(str::trim).collect();
+    let [line] = lines.as_slice() else {
+        panic!("holds_aname in run.sh is not the one line of grep that this test reads: {body}");
+    };
+    line.strip_prefix("grep -Eiq '")
+        .and_then(|rest| rest.strip_suffix("' \"$1\""))
+        .filter(|pattern| !pattern.contains('\''))
+        .unwrap_or_else(|| panic!("holds_aname in run.sh is not grep -Eiq '...' \"$1\": {line}"))
+        .to_string()
+}
+
+/// Whether `run.sh` takes a records file of this text for one with an ANAME: the answer of
+/// `grep -Eiq` with its pattern.
+fn holds_aname_by_line(pattern: &str, text: &str) -> bool {
+    use std::io::Write;
+    let mut grep = Command::new("grep")
+        .arg("-Eiq")
+        .arg(pattern)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("grep runs");
+    grep.stdin
+        .take()
+        .expect("the input of grep")
+        .write_all(text.as_bytes())
+        .expect("grep reads the text");
+    match grep.wait().expect("grep ends").code() {
+        Some(0) => true,
+        Some(1) => false,
+        code => panic!("grep -Eiq '{pattern}' ended with {code:?}"),
+    }
+}
+
 #[test]
 fn every_fixture_file_and_zone_validates() {
     let mut paths: Vec<PathBuf> = ["node.toml", "server.toml", "blocking.toml", "clients.toml"]
@@ -86,20 +146,7 @@ fn every_fixture_file_and_zone_validates() {
 fn the_zones_read_as_one_set() {
     let zones: Vec<zone::Zone> = zone_directories()
         .iter()
-        .map(|directory| {
-            let id = directory
-                .file_name()
-                .and_then(|name| name.to_str())
-                .expect("a directory name");
-            let text =
-                std::fs::read_to_string(directory.join("records.zone")).expect("a records.zone");
-            zone::Zone::read(
-                zone::ZoneId::new(id).expect("an id"),
-                Name::from_text(&declared_name(directory)).expect("a name"),
-                &text,
-            )
-            .unwrap_or_else(|error| panic!("{id}: {error}"))
-        })
+        .map(|directory| read_zone(directory))
         .collect();
     zone::Zones::new(zones, zone::Served::Upstream).expect("the zones of the fixture as one set");
 }
@@ -146,4 +193,47 @@ fn every_question_names_a_name_and_a_type() {
         asked += 1;
     }
     assert!(asked > 0, "questions.txt asks nothing");
+}
+
+/// `run.sh` leaves a zone with an ANAME out of `named.conf`, and `compare.py` leaves its names out
+/// of the comparison. `run.sh` finds such a zone by a line of its records file, so its pattern
+/// must find each zone that the reader finds an ANAME in, and no other. A pattern that also took
+/// a comment or a TXT record that names ANAME would drop a zone from the test without a word. The
+/// fixture holds one such zone and others, so BIND has zones to serve.
+#[test]
+fn run_sh_finds_each_zone_with_an_aname() {
+    let pattern = aname_pattern();
+    let mut with = 0;
+    let mut without = 0;
+    for directory in zone_directories() {
+        let text = std::fs::read_to_string(directory.join("records.zone")).expect("a records.zone");
+        let read = !read_zone(&directory).anames().is_empty();
+        assert_eq!(
+            holds_aname_by_line(&pattern, &text),
+            read,
+            "{}: run.sh and the zone reader disagree on whether it holds an ANAME",
+            directory.display()
+        );
+        if read {
+            with += 1;
+        } else {
+            without += 1;
+        }
+    }
+    assert!(with > 0, "no zone of the fixture holds an ANAME");
+    assert!(without > 0, "every zone of the fixture holds an ANAME");
+}
+
+/// The pattern of `run.sh` against the forms it must tell apart: an ANAME in a comment, after a
+/// comment mark, or as part of a name is not one.
+#[test]
+fn the_line_rule_of_an_aname() {
+    let pattern = aname_pattern();
+    let holds = |text: &str| holds_aname_by_line(&pattern, text);
+    assert!(holds("@ IN ANAME www\n"));
+    assert!(holds("@\tIN\taname\twww.example.\n"));
+    assert!(!holds("; @ IN ANAME www\n"));
+    assert!(!holds("@ IN TXT \"x\" ; ANAME www\n"));
+    assert!(!holds("aname IN A 192.0.2.1\n"));
+    assert!(!holds("@ IN CNAME aname.example.\n"));
 }

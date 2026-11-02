@@ -1,0 +1,5 @@
+# The zone of the differential test that holds an ANAME. No transfer carries an ANAME (ADR-068),
+# and BIND reads no ANAME in a file, so BIND never serves it. `run.sh` leaves it out of
+# `named.conf`, and `compare.py` leaves its names out of the comparison.
+name = "aname.test"
+kind = "primary"
