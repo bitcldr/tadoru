@@ -167,6 +167,10 @@ impl Unserved {
 pub struct Live {
     current: ArcSwap<Snapshot>,
     changed: watch::Sender<u64>,
+    /// A count that every publish of the zones moves, a new revision and an update alike
+    /// (`12-zone-replication/04-notify.md`). The count says only "the zones changed", so a reader
+    /// that skips values reads the zones that run and loses nothing.
+    zones_changed: watch::Sender<u64>,
     /// Held while a revision takes effect, and by a second writer that publishes something keyed
     /// to a revision.
     ///
@@ -210,6 +214,7 @@ impl Live {
         Self {
             current: ArcSwap::from_pointee(snapshot),
             changed: watch::Sender::new(revision),
+            zones_changed: watch::Sender::new(0),
             publishing: std::sync::Mutex::new(()),
         }
     }
@@ -271,6 +276,7 @@ impl Live {
         // After the lock rather than inside it: whoever wakes up takes the same lock, and waking
         // them while it is held is a wake-up straight into a wait.
         let _ = self.changed.send(revision);
+        self.moved_zones();
         // What the transfers of a new revision do not do, once the revision runs: after the
         // publication, so a line names a revision that serves, and outside the lock, so the walk of
         // the records holds back no other writer (`12-zone-replication/02-axfr.md`). An update of
@@ -286,7 +292,8 @@ impl Live {
     /// revision and every other part of the snapshot stay. `activate` runs first and inside the
     /// publishing lock, as in [`Live::publish_after`]. No signal goes out on [`Live::changed`],
     /// because the signal says a new revision runs, and its readers reload or restart work on it.
-    /// Review found every update restarting the probes of the negative trust anchors.
+    /// Review found every update restarting the probes of the negative trust anchors. The signal of
+    /// the zones, [`Live::zones_changed`], moves.
     pub fn publish_zones(&self, zones: Arc<zone::Zones>, activate: impl FnOnce(&Arc<zone::Zones>)) {
         let held = self.hold();
         activate(&zones);
@@ -296,11 +303,29 @@ impl Live {
             ..(*current).clone()
         }));
         drop(held);
+        self.moved_zones();
     }
 
     /// A receiver that wakes when a new revision is published.
     pub fn changed(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
+    }
+
+    /// A receiver that wakes after each publish of the zones: [`Live::publish_after`], which every
+    /// new revision takes, and [`Live::publish_zones`], which an update takes. The value is a
+    /// count with no other meaning. A reader reads the zones from [`Live::snapshot`] after each
+    /// wake, so the values that a `watch` channel skips lose no change. The task of NOTIFY reads
+    /// the serial of each zone there (`12-zone-replication/04-notify.md`).
+    pub fn zones_changed(&self) -> watch::Receiver<u64> {
+        self.zones_changed.subscribe()
+    }
+
+    /// Move the count of [`Live::zones_changed`], after the zones are stored and outside the lock,
+    /// for the reason that [`Live::publish_after`] gives for its signal. `send_modify` stores the
+    /// count with no receiver too, so a reader that subscribes later starts from the count of now.
+    fn moved_zones(&self) {
+        self.zones_changed
+            .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     /// Run this work with the revision held still.
@@ -407,6 +432,49 @@ mod tests {
             !changed.has_changed().unwrap(),
             "a reader of `changed` woke for an update"
         );
+    }
+
+    /// An update of the zones moves `zones_changed` and leaves `changed` as it was. It moves also
+    /// with no receiver, so a reader that subscribes later reads the count of now.
+    #[test]
+    fn an_update_of_the_zones_moves_zones_changed_alone() {
+        let live = Live::new(snapshot(4));
+        live.publish_zones(Arc::new(zone::Zones::default()), |_| {});
+        let mut zones = live.zones_changed();
+        assert_eq!(
+            *zones.borrow_and_update(),
+            1,
+            "the publish before the subscribe"
+        );
+        let mut changed = live.changed();
+        changed.borrow_and_update();
+        live.publish_zones(Arc::new(zone::Zones::default()), |_| {});
+        assert!(zones.has_changed().unwrap(), "a reader of the zones woke");
+        assert_eq!(*zones.borrow_and_update(), 2);
+        assert!(
+            !changed.has_changed().unwrap(),
+            "a reader of `changed` woke for an update"
+        );
+        assert_eq!(live.revision(), 4);
+    }
+
+    /// A new revision moves both signals, and so does a publish of the same revision again, since
+    /// it publishes the zones too.
+    #[tokio::test]
+    async fn a_revision_moves_both_signals() {
+        let live = Live::new(snapshot(1));
+        let mut changed = live.changed();
+        let mut zones = live.zones_changed();
+        changed.borrow_and_update();
+        assert_eq!(*zones.borrow_and_update(), 0);
+        live.publish_after(snapshot(5), |_| {});
+        changed.changed().await.unwrap();
+        assert_eq!(*changed.borrow_and_update(), 5);
+        zones.changed().await.unwrap();
+        assert_eq!(*zones.borrow_and_update(), 1);
+        live.publish(snapshot(5));
+        assert!(zones.has_changed().unwrap());
+        assert_eq!(*zones.borrow_and_update(), 2);
     }
 
     /// A reader that took a snapshot keeps it across a publish, which is what
