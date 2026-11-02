@@ -523,8 +523,10 @@ their calls, and only the callers that write a row pass a real path:
 | `stub::StubWalk::resolve`     | `StubWalk::resolve_traced`   |
 
 `Resolution::resolve_before` and `Resolution::resolve_spending` have one caller each outside the
-tests, `DnsService::forward` and `Iteration::ask_forwarders`, so they take `path: &mut Path`
-themselves and have no traced twin. Until those callers trace, they pass `Path::off()`.
+tests, `Forwarder::forward` in `pipeline` and `Iteration::ask_forwarders`, so they take `path: &mut
+Path` themselves and have no traced twin. `Forwarder::forward` passes the path of the query, and the
+chase passes `resolve_before` the child of each chain question. `Iteration::ask_forwarders` passes
+`Path::off()` until it traces.
 
 A nested resolution records into a child path. `Path::nested()` makes the child, and
 `Path::absorb(child, purpose)` appends its steps to the parent. Each step of the child whose
@@ -553,20 +555,34 @@ The steps come from the places that hold each fact today:
 - **Stub servers by forwarders.** `Iteration::ask_forwarders` resolves the address of a stub server
   through `Resolution`. It calls `resolve_spending` with a child of the path of its `Walk`, and
   absorbs it as `Lookup`.
-- **The chain of a forwarding route.** In `pipeline`, `DnsService::forward` holds the path of the
-  query and passes it to `resolve_traced`. The chase that follows asks each chain question through
-  `Forwarder::ask_chain`, which calls `ask_unjudged`. Both gain a path argument. `ask_unjudged`
-  gives a child to the branch that it takes: `resolve_unjudged_traced` of a root walk,
-  `StubWalk::resolve_traced` of a stub, or `Resolution::resolve_traced` of the upstreams. The chase
-  absorbs the child as `Chain`. The chase asks one chain question at a time, so one `&mut Path` is
-  enough. A waiter on a chain question that another query leads records no step.
+- **The chain of a forwarding route.** In `pipeline`, `Forwarder::forward` holds the path of the
+  query and passes it to `resolve_traced`, or to `resolve_before` for a later half. The chase that
+  follows asks each chain question through `Forwarder::ask_chain`, which calls `ask_unjudged`. Both
+  gain a path argument and the deadline of the chase. The chase makes a child of the path for each
+  question and absorbs it as `Chain`. `ask_unjudged` passes the child to the branch that it takes:
+  `Resolution::resolve_before` of the upstreams, with the deadline of the chase as its bound, and
+  the walk of the root or of a stub once the walk records its steps. The deadline goes into the
+  resolution of the upstreams rather than cutting it from outside, so an attempt in flight at the
+  deadline ends as one that its deadline cut short and keeps its step, a timeout. As for a later
+  half (ADR-179), such an attempt gives the upstream a sample at the timeout and no rest, because
+  it did not wait its whole timeout. Before, the attempt was dropped, with no sample. The walk is
+  still cut from outside. The
+  chase asks one chain question at a time, so one `&mut Path` is enough. A waiter on a chain
+  question that another query leads records no step, and neither does a question that a zone of
+  this server answers. The probe of the routes (`ask_with_dnssec`) passes `Path::off()`, because it
+  writes no row. A forward whose path holds no step, such as one of a route at rest, gives an
+  answer with no path.
 - **The recursive mode.** `DnsService::recurse` passes the path of the query to
   `Iteration::resolve_traced`.
 - **A chase across two routes.** Where an alias leaves a validating route and the route of its
   target answers the rest (ADR-179), each half is a resolution with its own path. The answer that
   joins them carries both paths, the first route first, in one path that `MAX_STEPS` bounds:
   `absorb` of the second with the purpose `Answer`. So the row shows the route that sent the alias
-  and the route that answered its end. The maintainer chose this on 2026-11-01.
+  and the route that answered its end. The maintainer chose this on 2026-11-01. A chain across
+  more routes joins the path of each route in turn. One limit: the chase waits for the second half
+  until the one deadline of the question, and where that deadline cuts the second half from
+  outside, its answer and its path are lost. The row then holds the path of the first route alone,
+  and a SERVFAIL.
 
 Every caller outside the tests is in this table or in the list above: `pipeline` calls the four
 entry points from `forward`, `recurse` and `ask_unjudged`, and `resolver` calls `Resolution` from
@@ -714,7 +730,7 @@ what it adds too.
       `MAX_STEPS` over a path and its children together.
 - [x] `Resolution::resolve_traced` with the steps of the forwarding mode and the check of a resting upstream as
       `probe`. `resolve` calls it with `Path::off()`, and `resolve_before` and `resolve_spending` take a path.
-- [ ] `DnsService::forward` passes the path of the query, and the chase passes a child through `ask_chain` and
+- [x] `DnsService::forward` passes the path of the query, and the chase passes a child through `ask_chain` and
       `ask_unjudged`, absorbed as `Chain`. The answer of a chase across two routes joins both paths.
 - [ ] `upstream` of a forwarded row, under `store_names` in `row_for` and in `write_batch`, and the redaction of
       `name` clears it.
