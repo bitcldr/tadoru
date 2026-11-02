@@ -37,6 +37,7 @@
 //! See `docs/04-blocking-and-first-deploy/10-local-zone-lite.md`.
 
 mod civil;
+mod difference;
 mod digest;
 mod document;
 mod edit;
@@ -61,6 +62,7 @@ mod transfer;
 mod update;
 mod witness;
 
+pub use difference::{DifferenceError, Owners};
 pub use digest::ContentDigest;
 pub use document::{Document, Rewrite};
 #[cfg(fuzzing)]
@@ -2952,13 +2954,7 @@ impl Zone {
     /// holds them: every record that the zone serves there, a glue record and a record below a cut
     /// included (ADR-095 Decision 3, "serves").
     pub(crate) fn held_at(&self, name: &Name<'_>) -> impl Iterator<Item = &Record<'static>> {
-        let key = key_of(name);
-        let held = self.names.get(&key).map(|held| held.records.as_slice());
-        let cut = self.cuts.get(&key);
-        let ns = cut.map(|cut| cut.ns.as_slice());
-        let ds = cut.map(|cut| cut.ds.as_slice());
-        let glue = self.glue.get(&key).map(|set| &set[..]);
-        [held, ns, ds, glue].into_iter().flatten().flatten()
+        self.parts_at(&key_of(name), true).iter()
     }
 
     /// The SOA record a negative answer carries in its authority section.

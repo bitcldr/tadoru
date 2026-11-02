@@ -246,17 +246,21 @@ compares two revisions that way. And a transfer of differences needs no `Arc<Zon
 pub enum Owners<'a> {
     /// Every owner of both versions.
     All,
-    /// Only these owners. A record changes nowhere else.
+    /// Only these owners, and the apex. A record changes nowhere else.
     Of(&'a [Name<'static>]),
 }
 
 pub enum DifferenceError {
     /// The two versions have other apexes.
     OtherApex,
+    /// One version is stopped, and holds no record, not even its SOA.
+    Stopped,
     /// The serial of `after` is not ahead of this one.
     NotAhead,
     /// The difference passed `limit` octets, and the walk stopped there.
     TooLarge,
+    /// `Difference::new` refused the parts. No two versions that compiled reach it.
+    Sequence(SequenceError),
 }
 
 impl Zone {
@@ -277,7 +281,40 @@ The difference compares the records of `Zone::transferable` at each owner, in bo
 - What `Zone::transferable` leaves out is in no difference: a record turned off with `;off`, an
   ANAME, and the time of aging.
 - The walk stops as soon as the difference passes `limit`, the octets that the list can still take.
-  So a large edit costs the walk up to the bound, and no more.
+  So a large edit costs the walk up to the bound, and no more, beside a fixed 128 KiB at most for
+  the two buffers of its comparison ("What the walk allocates").
+- The checks come in this order: the same apex (`OtherApex`), an SOA record in both versions
+  (`Stopped`), the serial ahead (`NotAhead`), the walk within the limit (`TooLarge`), and the rules
+  of `Difference::new` (`Sequence`). The variants `Stopped` and `Sequence` came with the plan of
+  the task: `Zone::difference` is public and must not panic, and a stopped version holds no SOA
+  record. Each set of a zone holds each record once, so `Sequence` is never met. The fuzz target
+  `zone_differences` holds that.
+- Each list is in canonical DNS order (RFC 4034 section 6.1). So two walks of one pair give one
+  difference, whatever the order of the maps of the zones, and `Owners::Of` compares with
+  `Owners::All`.
+- `Owners::Of` walks the apex too, where the SOA changes.
+
+**What the walk allocates** (IX2P-003 of the plan pass, R-IX5-001 of its review). The walk makes two
+passes. The first counts the records of the difference and their octets, and keeps none. Only
+where the difference fits the limit does the second keep them, in lists of exactly their counts,
+which then sort in place. In each pass the records of each owner compare in place. The records that
+both versions start with, and end with, in one exact form cost nothing, so one change in a large set
+leaves a middle of one record. A middle with one empty side is deleted or added whole. Where both
+sides hold at most 32 records, each record is looked for on the other side, with no index. A larger
+middle goes into an index of 8 octets a record. The walk charges that index against `limit` before
+it builds it and beside each record that it finds there, and gives the charge back after that
+owner. So the limit is exact but for such an owner, where it is the difference and the index. A walk
+that stops with `TooLarge` holds at most one index. A walk that gives a difference holds it, one
+index, and the check of `Difference::new`, which keeps the identity of each record while it runs.
+`tests/difference_memory.rs` holds both, by the peak of a child process: one change in a set of
+99,000 records, a new lifetime of the whole set at a small limit, an addition of 50,000 records at
+exactly its limit and one octet below, and a block of 1,000 retimed records at exactly its octets
+and its index and one octet below. A walk at its limit holds at most twice the memory of the
+difference and its index, and one octet below it holds nothing but the index. Beside what it
+charges, a walk holds two buffers that a comparison writes the data of two records into, each of
+the longest data that it compared, at most 65,535 octets: 128 KiB at most, whatever the zone. A
+test of thirty records of 60,000 octets of data each, which do not change, holds the walk to those
+buffers and 32 KiB (R-IX5-001 of the review, its short check).
 
 `Owners::Of` is the cheap path of a journal command. It is exact, for one reason. Every record of
 `Zone::holds` is a record that a writer put in a set: the records of a name, the NS and DS sets of a
@@ -981,7 +1018,7 @@ A task that needs an ADR says so.
       - A property test with a seeded generator: random lists of differences go through `Pack` and
         back through `Reader`. Its control is a broken writer that drops one deleted record, and the
         property must catch it. Hand-written broken streams stand beside it.
-- [ ] 5a. `zone`: `Zone::difference`, `Owners`, `DifferenceError` and the limit of the walk
+- [x] 5a. `zone`: `Zone::difference`, `Owners`, `DifferenceError` and the limit of the walk
       (ADR-195).
       - Tests: a deleted record, an added one, a new lifetime, a new case of an owner, a record
         turned on and off, a time of aging changed alone, a cut made, a cut removed, and glue.
@@ -989,10 +1026,12 @@ A task that needs an ADR says so.
         less stops with `TooLarge`. Another apex, a serial not ahead and a stopped version each
         refuse, with a control.
       - The walk allocates no record before it knows that the difference fits the limit, and it
-        charges each index that it builds against the limit. A set of about 100,000 records with
-        one change, a large addition near the limit and a block of 1,000 retimed records near the
-        limit stay inside the bound, by the peak measure of `tests/support/peak.rs` (IX2P-003 of
-        the plan pass, R-IX5-001 of its review).
+        charges each index that it builds against the limit. Beside the bound, it holds the two
+        buffers of its comparison, a fixed 128 KiB at most. A set of about 100,000 records with
+        one change, a large addition near the limit, a block of 1,000 retimed records near the
+        limit, and thirty records of 60,000 octets of data each stay inside the bound and the
+        buffers, by the peak measure of `tests/support/peak.rs` (IX2P-003 of the plan pass,
+        R-IX5-001 of its review).
 - [ ] 5b. `zone`: `testing::apply_strict` behind the feature `test-support`, and the property
       test of `Zone::difference` (ADR-195).
       - Tests: each refusal of `apply_strict` with its control.
