@@ -40,7 +40,7 @@ mod room;
 #[cfg(test)]
 mod start_tests;
 
-/// Writes a query log of an older build under `state_root`: the schema of `version` (9, 10 or 11)
+/// Writes a query log of an older build under `state_root`: the schema of `version` (9 to 12)
 /// and `rows` rows with a name in mixed case. For the tests of what a restore says of an
 /// archive's query log, which cannot reach the migrations.
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -104,11 +104,11 @@ pub const FILE: &str = "telemetry.sqlite";
 /// How many rows wait in memory before the query path starts dropping them.
 ///
 /// An ordinary row is about 200 bytes, so a full queue of them is under a
-/// megabyte. The bounds below cap one row near ten kilobytes, which puts the
-/// worst case in the tens of megabytes: every row of the queue would have to
-/// carry a name of escaped bytes and a full alias chain. Review corrected the
+/// megabyte. The bounds below cap one row near 18 kilobytes, which puts the
+/// worst case near 75 megabytes: every row of the queue would have to carry a
+/// name of escaped bytes, a full alias chain and a full path. Review corrected the
 /// first version of this note, which called the worst case a few hundred
-/// kilobytes. The depth absorbs a burst, and it stops a stalled writer from
+/// kilobytes. The path of an answer added 8 kilobytes to the bound of a row. The depth absorbs a burst, and it stops a stalled writer from
 /// growing into the server's memory.
 pub const QUEUE_DEPTH: usize = 4096;
 
@@ -538,6 +538,14 @@ pub struct QueryRow {
     /// Whether the row records a question or a dynamic update. Under neither privacy switch: it
     /// names a kind of request, and neither a machine nor a name.
     pub kind: Kind,
+    /// The path of the answer, as JSON: each exchange that forwarding or recursion had with a
+    /// server for this query (`10-web-console/06-query-log.md`, "The path of an answer"). `None`
+    /// where no resolution sent anything, and for a row from before migration 13.
+    ///
+    /// `store_names` covers it, because the steps name the zones that a walk crossed and the
+    /// servers of a `[[forward]]` name a suffix. Past [`MAX_PATH_TEXT`], [`QueryLog::record`]
+    /// leaves it out whole, because a cut JSON object is a column that no reader can parse.
+    pub path: Option<String>,
 }
 
 impl QueryRow {
@@ -567,6 +575,7 @@ impl QueryRow {
             chain: None,
             extended_errors: None,
             kind: Kind::Query,
+            path: None,
         }
     }
 }
@@ -936,6 +945,18 @@ const MIGRATIONS: &[Migration] = &[
         CREATE INDEX queries_by_duration ON queries (elapsed_us, at);
     ",
     },
+    Migration {
+        version: 13,
+        statements: "
+        -- The path of an answer: each exchange that forwarding or recursion had with a server for
+        -- the query, as JSON in the manner of `chain` (`10-web-console/06-query-log.md`, \"What the
+        -- row records\"). Read whole and never filtered, so no index. Nullable, because a query that
+        -- no resolution answered has no path, `store_names = false` leaves it out, and a row
+        -- written before this migration has none to give. `ADD COLUMN` writes no row, so the
+        -- prepare of this step checks no room.
+        ALTER TABLE queries ADD COLUMN path TEXT;
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -1145,6 +1166,14 @@ pub const MAX_NAME_TEXT: usize = 1024;
 /// The most the alias chain holds, which is longer because it is several names.
 pub const MAX_CHAIN_TEXT: usize = 4096;
 
+/// The most the path of an answer holds, which is longer still because it is up to 64 steps, each
+/// with a server, a zone and a name.
+///
+/// The writer of the path drops steps from its end until the text fits, and counts them in its
+/// `left_out` (`10-web-console/06-query-log.md`, "What the row records"). So a path past this
+/// comes only from a bug, and [`QueryLog::record`] leaves it out whole.
+pub const MAX_PATH_TEXT: usize = 8192;
+
 /// The most the rule column holds, which is longer because a rule is not always a name.
 ///
 /// A pattern rule is an expression of up to 1024 bytes (`blocklist::pattern::MAX_PATTERN_BYTES`),
@@ -1201,7 +1230,7 @@ pub struct QueryLog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
     /// The name that was asked for, and every column that names part of it: the rule, the name
-    /// and the chain of a block, and the upstream that answered.
+    /// and the chain of a block, the upstream that answered, and the path of the answer.
     Name,
     /// Who asked: the address, the client the operator named, and that client's group.
     Client,
@@ -1278,6 +1307,15 @@ impl QueryLog {
         cut(&mut row.client_name, MAX_ROW_TEXT);
         cut(&mut row.client_group, MAX_ROW_TEXT);
         cut(&mut row.chain, MAX_CHAIN_TEXT);
+        // Left out whole rather than cut: a cut JSON object is a column that no reader can parse.
+        // The writer of the path keeps it under the bound, so this is the net under a bug.
+        if row
+            .path
+            .as_ref()
+            .is_some_and(|path| path.len() > MAX_PATH_TEXT)
+        {
+            row.path = None;
+        }
         // Rebuilt rather than truncated, for the reason `cut` gives.
         if let Some(codes) = &mut row.extended_errors
             && codes.len() > MAX_ROW_CODES
@@ -1697,7 +1735,8 @@ impl TelemetryStore {
                      OR block_rule IS NOT NULL
                      OR block_name IS NOT NULL
                      OR chain IS NOT NULL
-                     OR upstream IS NOT NULL"
+                     OR upstream IS NOT NULL
+                     OR path IS NOT NULL"
             }
             Column::Client => {
                 "SELECT COUNT(*) FROM queries
@@ -1830,7 +1869,7 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors, via, kind, client_group
+                                extended_errors, via, kind, client_group, path
                          FROM queries
                          WHERE client = ?1 AND at >= ?2 AND at <= ?3
                          ORDER BY at DESC, id DESC LIMIT ?4",
@@ -1855,7 +1894,7 @@ impl Reader {
                         "SELECT at, client, name, qtype, rcode, answers, elapsed_us, source,
                                 upstream, dnssec, block_group, block_list, block_rule,
                                 block_name, chain, policy, client_name, block_origin,
-                                extended_errors, via, kind, client_group
+                                extended_errors, via, kind, client_group, path
                          FROM queries
                          WHERE at >= ?1 AND at <= ?2
                          ORDER BY at DESC, id DESC LIMIT ?3",
@@ -2207,8 +2246,9 @@ fn redact_column(
     // Clearing the name clears every column that holds one. The rule a block matched, the name
     // a chain matched and the chain itself are all names, and leaving them behind left the value
     // an operator asked to be gone readable in another column. Found by review. The upstream
-    // goes too, because the servers of a `[[forward]]` name the suffix that the name is under
-    // (`10-web-console/06-query-log.md`, "Privacy").
+    // and the path go too, because the servers of a `[[forward]]` name the suffix that the name
+    // is under, and the steps of a walk name its zones (`10-web-console/06-query-log.md`,
+    // "Privacy").
     //
     // Clearing the client clears the name of the client for the same reason. An address gone
     // and `kids-tablet` left behind still says which machine asked. The relay in `via` goes too,
@@ -2220,12 +2260,13 @@ fn redact_column(
         Column::Name => {
             "UPDATE queries
                 SET name = NULL, block_rule = NULL, block_name = NULL, chain = NULL,
-                    upstream = NULL
+                    upstream = NULL, path = NULL
               WHERE name IS NOT NULL
                  OR block_rule IS NOT NULL
                  OR block_name IS NOT NULL
                  OR chain IS NOT NULL
-                 OR upstream IS NOT NULL"
+                 OR upstream IS NOT NULL
+                 OR path IS NOT NULL"
         }
         Column::Client => {
             "UPDATE queries
@@ -2353,9 +2394,10 @@ fn write_batch(
             "INSERT INTO queries
                  (at, client, name, qtype, rcode, answers, elapsed_us, source,
                   upstream, dnssec, block_group, block_list, block_rule, block_name, chain,
-                  policy, client_name, block_origin, extended_errors, via, kind, client_group)
+                  policy, client_name, block_origin, extended_errors, via, kind, client_group,
+                  path)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?22)",
+                     ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         )?;
         for row in rows {
             // One read for the whole row rather than one per column. A switch covers
@@ -2423,6 +2465,9 @@ fn write_batch(
                 // The group of every query follows the address, for the reason `block_group`
                 // gives.
                 row.client_group.as_deref().filter(|_| clients),
+                // The path follows `store_names`, for the reason the upstream gives: its steps
+                // name the servers of a `[[forward]]` and the zones that a walk crossed.
+                row.path.as_deref().filter(|_| names),
             ])?;
         }
         Ok(())
@@ -2819,6 +2864,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         chain: row.get(14)?,
         extended_errors,
         kind,
+        path: row.get(22)?,
     }))
 }
 
@@ -3003,7 +3049,8 @@ mod tests {
     ///
     /// The bound is what makes a full queue bound memory, so a column added without a
     /// `cut` is a column a caller can fill the queue with. `client_name` was that column
-    /// for one revision of this file. Found by review.
+    /// for one revision of this file. Found by review. The path is left out whole past its
+    /// bound, because a cut would leave JSON that does not parse.
     #[test]
     fn a_caller_cannot_queue_a_string_past_the_bound() {
         let dir = tempfile::tempdir().unwrap();
@@ -3021,6 +3068,8 @@ mod tests {
             block_rule: Some(huge.clone()),
             block_name: Some(huge.clone()),
             chain: Some(huge.clone()),
+            // Past the bound of the path, which is left out whole rather than cut.
+            path: Some("a".repeat(MAX_PATH_TEXT + 1)),
             ..row(1_000, "192.0.2.10", &huge)
         });
         let reader = telemetry.store.reader().unwrap();
@@ -3054,6 +3103,7 @@ mod tests {
             );
         }
         assert_eq!(stored.chain.as_deref().map(str::len), Some(MAX_CHAIN_TEXT));
+        assert_eq!(stored.path, None, "a path past its bound was queued");
         // The rule holds a pattern, which is longer than a name.
         assert_eq!(
             stored.block_rule.as_deref().map(str::len),
@@ -4515,10 +4565,11 @@ mod tests {
         assert_eq!(rows[0].block_group, None);
     }
 
-    /// A row with every column set reads back whole, with its group, through `between` and
-    /// through `page`, which read the columns by their place. Break: leave `client_group` out of
-    /// the `INSERT`, and it reads `None`. A second: read `id` at 21 in `page`, and the page fails
-    /// on the text of the group.
+    /// A row with every column set reads back whole, with its group and its path, through
+    /// `between` and through `page`, which read the columns by their place. Break: leave
+    /// `client_group` out of the `INSERT`, and it reads `None`. A second: read `id` at 22 in
+    /// `page`, and the page fails on the text of the path. A third: leave `path` out of the
+    /// `SELECT` of `between`, and its row fails.
     #[test]
     fn a_group_is_written_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -4540,6 +4591,7 @@ mod tests {
             block_name: Some(String::from("Cdn.Example.")),
             chain: Some(String::from("[\"x.example.\"]")),
             extended_errors: Some(vec![15, 17]),
+            path: Some(String::from("{\"steps\":[],\"left_out\":3}")),
             ..QueryRow::new(1000, 28, 3, Source::Blocked)
         };
         telemetry.log.record(written.clone());
@@ -4713,6 +4765,103 @@ mod tests {
             )
             .unwrap();
         assert_eq!(counted, 1, "the record of the redaction counts the row");
+    }
+
+    /// The path follows `store_names`, in the writer, the count and the redaction, as the upstream
+    /// does. A row of the queue at the switch is written without it, and the control with names on
+    /// keeps it. The redaction of the client leaves it. The redaction of the name clears it, and
+    /// counts the row that held it alone. Breaks: write `row.path` without the filter, and the
+    /// first row keeps it. Leave it out of `carrying`, and the count is 0. Leave it out of the
+    /// `SET` or the `WHERE` of the redaction, and it stays.
+    #[test]
+    fn the_path_follows_the_switch_that_the_name_follows() {
+        const PATH: &str = r#"{"steps":[{"server":"192.0.2.53:53"}],"left_out":0}"#;
+        let answered = || QueryRow {
+            path: Some(String::from(PATH)),
+            ..QueryRow::new(1000, 1, 0, Source::Recursed)
+        };
+        let stored = |telemetry: &Telemetry| {
+            telemetry
+                .store
+                .reader()
+                .unwrap()
+                .between(0, i64::MAX, None, 10)
+                .unwrap()
+                .rows
+        };
+
+        // Names off while the row waits for the writer: it is written without its path.
+        let dir = tempfile::tempdir().unwrap();
+        let off = opened(dir.path(), Retention::default());
+        off.store.reload(Retention::default(), false, true);
+        off.log.record(answered());
+        wait_for_rows(&off.store.reader().unwrap(), 1);
+        let rows = stored(&off);
+        assert_eq!(rows.len(), 1, "the row went as well as the path");
+        assert_eq!(rows[0].path, None, "a path was written with names off");
+
+        // Names on and clients off: the path is kept, and counted under the name alone.
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.store.reload(Retention::default(), true, false);
+        telemetry.log.record(answered());
+        wait_for_rows(&telemetry.store.reader().unwrap(), 1);
+        assert_eq!(stored(&telemetry)[0].path.as_deref(), Some(PATH));
+        assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 1);
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
+
+        // The client goes, and the path stays.
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 2000)
+            .unwrap();
+        assert_eq!(stored(&telemetry)[0].path.as_deref(), Some(PATH));
+
+        // The name goes, and the path with it, from the row that held the path alone.
+        let cleared = telemetry
+            .log
+            .redact(Column::Name, false, "alice", 3000)
+            .unwrap();
+        assert_eq!(cleared, 1, "the redaction counts the row of the path");
+        assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
+        let rows = stored(&telemetry);
+        assert_eq!(rows.len(), 1, "the row stays, and only the path goes");
+        assert_eq!(rows[0].path, None);
+    }
+
+    /// A path past [`MAX_PATH_TEXT`] is left out whole, and not cut into JSON that does not parse.
+    /// A path at the bound is kept as it is. The writer of the path keeps under the bound, so this
+    /// is the net under a bug. Breaks: `cut` the path, and the long one is stored at the bound.
+    /// Compare with `>=`, and the path at the bound is lost.
+    #[test]
+    fn a_path_past_the_bound_is_left_out_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        // JSON of exactly `length` bytes, which parses whole and not once cut.
+        let path = |length: usize| {
+            let frame = r#"{"steps":[],"left_out":0,"pad":""}"#.len();
+            format!(
+                r#"{{"steps":[],"left_out":0,"pad":"{}"}}"#,
+                "a".repeat(length - frame)
+            )
+        };
+        assert_eq!(path(MAX_PATH_TEXT).len(), MAX_PATH_TEXT);
+        telemetry.log.record(QueryRow {
+            path: Some(path(MAX_PATH_TEXT)),
+            ..QueryRow::new(1000, 1, 0, Source::Recursed)
+        });
+        telemetry.log.record(QueryRow {
+            path: Some(path(MAX_PATH_TEXT + 1)),
+            ..QueryRow::new(2000, 1, 0, Source::Recursed)
+        });
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 2);
+
+        let rows = reader.between(0, 3_000, None, 10).unwrap().rows;
+        assert_eq!(rows.len(), 2, "both rows are written");
+        assert_eq!(rows[0].at, 2000);
+        assert_eq!(rows[0].path, None, "a path past the bound was kept");
+        assert_eq!(rows[1].path.as_deref(), Some(path(MAX_PATH_TEXT).as_str()));
     }
 
     /// The redaction is written down: when, which column, how many rows, and who
