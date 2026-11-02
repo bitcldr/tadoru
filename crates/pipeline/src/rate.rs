@@ -816,7 +816,7 @@ impl Capacity {
     pub fn start(self: &Arc<Self>, cap: usize) -> Option<Running> {
         use std::sync::atomic::Ordering;
         self.running
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
                 (running < cap).then_some(running + 1)
             })
             .ok()?;
