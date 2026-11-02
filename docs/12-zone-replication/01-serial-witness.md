@@ -3085,7 +3085,7 @@ sees. Its line says so with "(ADR-194)".
         reports the kind of witness that the preflight found, so a new machine reads as a node with
         no witness of its own and not as a lost witness, with a deleted witness as the control
         (A-02 of r-b8).
-- [ ] 17e2. `tadoru`, after the call: the tests of the restore.
+- [x] 17e2. `tadoru`, after the call: the tests of the restore.
       - The dry run changes no database, no witness file and no installation file: a snapshot of
         the whole root allows only the roots and the locks of `manual/backup.md`, with an empty
         root as the control. The rows and the restored serials of the dry run equal those of the
@@ -3094,6 +3094,21 @@ sees. Its line says so with "(ADR-194)".
         crash, except that a crash after the revision of the restore can end one serial further
         than the first preview, and never behind: the second revision judges against the row that
         the first one raised (SWA-12, D12 of the plan of the batch).
+      - What it built (`cli/tests/restore_runs.rs`). The snapshot holds the mode, the inode, the
+        time and the octets of each entry of the data directory. A node whose witness holds a
+        command left after step 1 keeps every one through the dry run, which says what it would
+        settle, and an empty data directory gets only the roots and the locks. The lines of the
+        rows of the dry run are those of the merge of the run, and the serial that it gives the
+        zone, 6 past a row at 5, is the serial of the restored text and of the row after a start.
+        The 60,000 and 60,000 come from an archive of another node, since one store holds at most
+        100,000 rows, with 50,000 and 49,999 and the row of the zone as the control. The run with
+        `--yes` opens `control.sqlite` and `serials.sqlite` as a start does, and each open of this
+        build moves the change counter of the header of SQLite, eight octets, and the time of the
+        file, with no row written: the test leaves those out and holds every other octet. A stop
+        at each of the ten steps of a run with `--yes`, then the same archive: the rows of a run
+        with no stop, and after the adoption one serial further at most. Breaks run: the preflight
+        on the stores in place of their copies, the revision without the witness, no preflight
+        before the mark, and a run again without the copy.
 - [ ] 17f. `tadoru`: a test of the built binary, after the call: a zone backed up at 100 serves 105,
       and is restored on the same node. Its SOA answers 106 at once. A restore onto an empty state
       root stops each restored zone until `accept`. `manual/backup.md` with the line of "What the
