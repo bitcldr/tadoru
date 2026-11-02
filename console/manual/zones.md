@@ -315,11 +315,11 @@ To add a record:
    that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
-A, AAAA, CNAME, DNAME, PTR, NS, MX, TXT, HINFO, RP, SRV, NAPTR, CAA, URI, DS, SSHFP, TLSA, APL, DHCID, SVCB and HTTPS have fields. The other
-types have one "Data" field. Write their data as in a zone file, with a final dot after each name,
-such as `nas.home.arpa.`. To write the data of a type with fields as text, click "Write the data as
-text". "Use the fields" goes back. If the fields cannot hold the text, the dialog says so and keeps
-the text.
+Each type that "Type" offers has fields. To write the data as text, click
+"Write the data as text". The fields give way to one "Data" field, filled with the data of the
+fields. Write the data as in a zone file, with a final dot after each name, such as
+`nas.home.arpa.`. "Use the fields" goes back. If the fields cannot hold the text, the dialog says so
+and keeps the text.
 
 A TXT record has one or more strings, and each string has its own row, "String 1", "String 2" and
 so on. Click "Add a string" for one more row. With two or more rows, each row has a remove button.
