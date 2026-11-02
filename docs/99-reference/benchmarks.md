@@ -1822,6 +1822,30 @@ its 32 or 256 sessions. A put costs about twice what it cost before, 3 µs again
 a handshake, and a put of a full address, which scans its 32 entries, costs the same. The expiry
 of a whole store takes about 1.5 ms, once per 12 hours at most.
 
+## The store of TLS sessions with an index on each clock
+
+Measured 2026-11-02 in release mode, on the machine of the sections above, at a load average of 12
+to 24 from other builds. The source measured is that of this commit, and the base is `edf34842`,
+built and run in turn under the same load. The store now keeps the start of each chain on the
+wall clock as well as on the monotonic clock, so it drops the session that ends first by both
+(`08-encrypted-transports/01-dot.md`, R-TLS2-001). The tests and the command are those of the
+section above.
+
+| Case                                       | Base, runs 1 to 3          | This commit, runs 1 to 3   |
+| ------------------------------------------ | -------------------------- | -------------------------- |
+| Handshakes that fill the store, a second   | 2998, 3041, 3046           | 3036, 3039, 3002           |
+| A put of a full store over 8 threads       | 1.25, 2.32, 3.15 µs        | 1.51, 1.69, 2.70 µs        |
+| A put of a full address over 8 threads     | 1.69, 3.12, 2.93 µs        | 2.37, 3.02, 4.09 µs        |
+| The expiry of 4096 entries in one call     | 1627, 1622, 1546 µs        | 1764, 1681, 1793 µs        |
+| A full store, worst case                   | 5.77, 5.76, 5.73 MB        | 6.11, 6.13, 6.12 MB        |
+| A full store, usual case                   | 2.69, 2.70, 2.70 MB        | 2.92, 2.92, 2.92 MB        |
+
+The second index costs about 0.35 MB a full store at worst and 0.2 MB in the usual case, so a
+store holds about 6 MB at worst, the figure of ADR-305, and DoT and DoH about 12 MB together. The
+put costs spread with the load more than they differ, and stay under 5 µs against about 330 µs for
+a handshake. The expiry of a whole store takes about 10 percent longer, under 2 ms, once per 12
+hours at most.
+
 ## The footprint of one version of a zone
 
 Measured 2026-10-31 in release mode, on the machine of the sections above (16 cores of an AMD EPYC
