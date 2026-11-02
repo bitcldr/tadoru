@@ -80,12 +80,19 @@ animate in. Every animation stops under `prefers-reduced-motion`.
 ## Words
 
 - Sentence case everywhere. No labels in capital letters, and no small label above every heading.
+  A label of a value, as the rule below asks, is not such a label.
 - Name things as the user knows them: "Blocklists", not "blocking sources".
 - A button says what it does: "Save changes", "Refresh list", "Turn blocking off for 10 minutes".
   The toast uses the same verb: "Changes saved".
 - An error says what happened and what to do. It does not apologize.
 - An empty page says what goes there, and offers the action that adds it.
 - A question before a destructive action names what it removes.
+- Every value on a page has a label or a heading that says what it is. A bare line of values,
+  such as a name, a type and a time side by side, is not enough.
+- A code or a short word, such as a response code, a record type or a source, has a plain
+  description beside it, or in a tooltip that touch and keyboard can open: "NXDOMAIN, the name
+  does not exist". The maintainer
+  asked for this on 2026-11-01, so that each page tells the user more.
 
 ## What to avoid
 

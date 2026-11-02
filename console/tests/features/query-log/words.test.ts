@@ -5,7 +5,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Query } from "../../../lib/api/queries.ts"
-import { pathOf } from "../../../features/query-log/path.ts"
+import { pathOf, rcodeInfoKey, typeInfoKey } from "../../../features/query-log/path.ts"
 import { english, wordsTable } from "../../helpers.ts"
 
 const FEATURE = "docs/02-monitor/03-query-log.md"
@@ -130,4 +130,28 @@ test("each key of the path of one answer has a text", () => {
       }
     }
   }
+})
+
+// Each description that the panel can give has a text, and each text of a
+// description is one that the panel can give.
+test("each description of a record type and a response code has a text", () => {
+  const typeKeys = [...Array(65536).keys()].map(typeInfoKey).filter((key) => key !== null)
+  const rcodeKeys = [...Array(4096).keys()].map(rcodeInfoKey).filter((key) => key !== null)
+  for (const key of [...typeKeys, ...rcodeKeys]) {
+    assert.equal(typeof english(key), "string", key)
+  }
+  const types = english("queries.path.typeInfo") as Record<string, string>
+  const rcodes = english("queries.path.rcodeInfo") as Record<string, string>
+  assert.deepEqual(
+    Object.keys(types)
+      .map((name) => `queries.path.typeInfo.${name}`)
+      .sort(),
+    [...typeKeys].sort(),
+  )
+  assert.deepEqual(
+    Object.keys(rcodes)
+      .map((name) => `queries.path.rcodeInfo.${name}`)
+      .sort(),
+    [...rcodeKeys].sort(),
+  )
 })

@@ -233,6 +233,8 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
 - [x] Show "辿る, to trace a path to its end" under "Tadoru", with `lang="ja"` on the word in
       Japanese, and move the name of the node to the top bar, as "Node dns1".
 - [x] Add the link "Help" to <https://tadorudns.com/> above the user menu, in a new tab.
+- [ ] Audit every page against the labels rule of `03-design-system.md`, and fix the values that
+      stand without a label.
 
 ## Testing
 

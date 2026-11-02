@@ -172,7 +172,9 @@ the page shows its loading rows and reads the first page again.
 - The scroll box sets `overflow-anchor: none`. So the browser itself never moves the view for
   new rows above it. The page decides that, with `mergeNewRows`.
 - A row is 40 px high. On a phone, a row is 56 px high and shows two lines: the name and the
-  result on top, and the device, the type and the time below.
+  result on top, and the device, the type and the time below. The phone table has no column
+  names, so each value of the second line has its label: "Device laptop", "Type AAAA",
+  "Time 18:56:07".
 - The sticky header of the wide table is one row high. The virtual table counts it as a margin
   above the first row, so the drawn rows match the view.
 - `timeOf(at, range)` in `lib/query-rows.ts` gives the time column. The last hour gives
@@ -229,14 +231,38 @@ of the time taken.
 - A policy or an origin that the console does not know gives its own word in `values`.
 - A dynamic update has no policy. Its group stop gives the group alone.
 
-`features/query-log/path-panel.tsx` opens at the side on a click or on Enter. It draws the stops
-as a line, with names and addresses in the mono face. Escape closes it. On a phone, it opens as a
-full screen. Under the path, "Show queries of this device" sets the device filter. On a wide screen, the
-line runs from left to right. On a phone, it runs down. The dot of the decision has the color of
-the result. The panel reads `GET /api/clients` at its first open. If that read fails, the next
-open of the panel reads again, until a read works. `markValues` and
-`splitMarks` in `features/query-log/path.ts` find the names and addresses in a text, for the mono face.
-Focus goes back to the row when the panel closes.
+- The answer says what its response code means, as its first line. `answerMeaning(row)` gives it.
+  The first rule that matches wins:
+  - A blocked query with NXDOMAIN: "This server answered that the name does not exist, to block
+    it." A blocked query with another code gives no line, because its code says nothing true of
+    the name.
+  - A query with extended error 15, 16 or 17 (Blocked, Censored, Filtered): "An upstream filter
+    refused this name."
+  - A query with NOERROR and no record, from the cache, an upstream server, a recursion or a
+    local zone: "The name exists, but has no record of this type." The same empty answer from
+    another source, such as a synthesized one, gives no line.
+  - A query with YXDOMAIN: "An alias rewrite (DNAME) made a name that is too long."
+  - Else the description of the code, such as "The name does not exist." for NXDOMAIN. A code
+    that `rcodeInfoKey` does not know gives no line. An update keeps the meaning of RFC 2136.
+- `typeInfoKey(qtype)` gives the plain description of a record type, such as "IPv6 address" for
+  AAAA. A type that it does not know gives `null`, and the panel shows the type alone.
+
+`features/query-log/path-panel.tsx` opens a sheet at the right of the table on a click or on Enter.
+On a wide screen the sheet is 32rem wide. On a phone, it takes the full width. Under the title, a
+list of labeled facts says what the query was: "Name", "Type" with its description, "Time" with
+how long ago, such as "2 minutes ago", and "Result" with the dot of its color. Under the facts, the
+stops of the path run from top to bottom, on every screen. Each stop has its label: "Device",
+"Group and policy", "Decision" and "Answer". The maintainer asked for this on 2026-11-01, in
+place of a line of stops from left to right, under a bare line of the name, the type and the
+time. Names and addresses are in the mono face. Escape, the close button and a click outside the
+sheet close it. Under the path, "Show queries of this device" sets the device filter. The dot of
+the decision has the color of the result. The panel reads `GET /api/clients` at its first open.
+If that read fails, the next open of the panel reads again, until a read works. `markValues` and
+`splitMarks` in `features/query-log/path.ts` find the names and addresses in a text, for the mono
+face. `formatAgo(ms, now, lang)` in `lib/format.ts` gives how long ago, with
+`Intl.RelativeTimeFormat`. The sheet has a description for a screen reader: "The query for {{name}}, record type {{type}}".
+Focus goes into the sheet when it opens, and back to the row when it
+closes.
 
 ### Clear names or devices
 
@@ -323,6 +349,14 @@ devices". Both are in the color of an action that removes.
 | `queries.path.title`                | Path of this answer                                      |
 | `queries.path.byDevice`             | Show queries of this device                              |
 | `queries.path.close`                | Close                                                    |
+| `queries.path.description`          | The query for {{name}}, record type {{type}}             |
+| `queries.path.meaning.*`            | The meaning of a code, for the rows of `answerMeaning`   |
+| `queries.path.stop.device`          | Device                                                   |
+| `queries.path.stop.group`           | Group and policy                                         |
+| `queries.path.stop.decision`        | Decision                                                 |
+| `queries.path.stop.answer`          | Answer                                                   |
+| `queries.path.typeInfo.*`           | What a record type holds, such as "IPv6 address"         |
+| `queries.path.rcodeInfo.*`          | What a response code means, for each code                |
 | `queries.path.device.named`         | {{device}} ({{address}})                                 |
 | `queries.path.device.name`          | {{device}}                                               |
 | `queries.path.device.address`       | {{address}}                                              |
@@ -373,6 +407,9 @@ devices". Both are in the color of an action that removes.
 - [x] Write the path panel and the layout on a phone.
 - [x] Clear the names or the devices of every row, with a question first.
 - [x] Put the device filter and the poll bar on one row, at the request of the maintainer.
+- [x] Show the path in a sheet at the right, from top to bottom, with a label on each fact and
+      each stop, and a plain description of the record type and the response code, at the request
+      of the maintainer.
 
 ## Testing
 
@@ -401,7 +438,11 @@ devices". Both are in the color of an action that removes.
   first page again, and a refusal or a clear of an old session reads nothing.
 - `tests/lib/virtual.test.ts`: the heights of the spacer rows, with and without the header.
 - `tests/features/query-log/path.test.ts`: a blocked, a cached, a forwarded, a recursed and a local row,
-  a row with `upstream`, the group from the devices, and a relayed query.
+  a row with `upstream`, the group from the devices, and a relayed query. The description of a
+  response code under the answer, and the keys of `typeInfoKey` and `rcodeInfoKey`.
+- `tests/features/query-log/words.test.ts`: each description of a record type and a response code
+  has a text, and each text is one that the panel can give.
+- `tests/lib/format.test.ts`: `formatAgo` in each unit, and a time after now.
 - By hand: load 10,000 rows from a stub, and check that the scroll stays smooth. Check the page at
   360 px and wide, in both themes. With the keyboard, Tab reaches the rows, Enter opens the
   panel, and Escape closes it. Check the loading, empty, error and paused states.

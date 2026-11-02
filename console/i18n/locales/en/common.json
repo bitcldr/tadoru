@@ -1095,8 +1095,15 @@
     },
     "path": {
       "title": "Path of this answer",
+      "description": "The query for {{name}}, record type {{type}}",
       "byDevice": "Show queries of this device",
       "close": "Close",
+      "stop": {
+        "device": "Device",
+        "group": "Group and policy",
+        "decision": "Decision",
+        "answer": "Answer"
+      },
       "device": {
         "named": "{{device}} ({{address}})",
         "name": "{{device}}",
@@ -1147,7 +1154,43 @@
       "answer": "{{code}}, {{count}} records, in {{elapsed}}",
       "answer_one": "{{code}}, {{count}} record, in {{elapsed}}",
       "extendedError": "Extended error {{code}}: {{name}}",
-      "extendedErrorUnknown": "Extended error {{code}}"
+      "extendedErrorUnknown": "Extended error {{code}}",
+      "typeInfo": {
+        "A": "IPv4 address",
+        "AAAA": "IPv6 address",
+        "CNAME": "Alias of another name",
+        "MX": "Mail server",
+        "NS": "Name server",
+        "PTR": "Name of an address",
+        "SOA": "Start of a zone",
+        "SRV": "Host and port of a service",
+        "TXT": "Free text, such as a proof of who owns a name",
+        "HTTPS": "How to reach an HTTPS service",
+        "SVCB": "How to reach a service",
+        "CAA": "Who can issue certificates",
+        "DS": "Fingerprint of a child zone's key",
+        "DNSKEY": "Key that signs a zone",
+        "ANY": "Every record of the name"
+      },
+      "rcodeInfo": {
+        "NOERROR": "The server answered with no error.",
+        "FORMERR": "The server could not read the question.",
+        "SERVFAIL": "The server could not get an answer.",
+        "NXDOMAIN": "The name does not exist.",
+        "NOTIMP": "The server does not support this kind of question.",
+        "REFUSED": "The server refused to answer.",
+        "YXDOMAIN": "A name exists that must not exist.",
+        "YXRRSET": "A record set exists that must not exist.",
+        "NXRRSET": "A record set that must exist does not exist.",
+        "NOTAUTH": "The server is not the authority for the zone.",
+        "NOTZONE": "A name is outside the zone."
+      },
+      "meaning": {
+        "blocked": "This server answered that the name does not exist, to block it.",
+        "filtered": "An upstream filter refused this name.",
+        "noRecords": "The name exists, but has no record of this type.",
+        "nameTooLong": "An alias rewrite (DNAME) made a name that is too long."
+      }
     },
     "clear": {
       "menu": "Clear",

@@ -7,7 +7,7 @@ import type { DevicePolicy } from "../../lib/api/devices.ts"
 import type { Query } from "../../lib/api/queries.ts"
 import { formatDuration } from "../../lib/format.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { deviceName, HIDDEN_KEY, present, rcodeName } from "../../lib/query-rows.ts"
+import { deviceName, HIDDEN_KEY, present, rcodeName, typeName } from "../../lib/query-rows.ts"
 
 export type PathValues = Phrase["values"]
 
@@ -73,6 +73,55 @@ const EXTENDED_ERRORS: readonly string[] = [
 // not have when this console was built.
 export function extendedErrorName(code: number): string | null {
   return EXTENDED_ERRORS[code] ?? null
+}
+
+// The record types and the response codes that have a plain description in
+// common.json, under `queries.path.typeInfo` and `queries.path.rcodeInfo`.
+// The panel shows the description beside the short word.
+const TYPE_INFO = new Set([
+  "A",
+  "AAAA",
+  "CNAME",
+  "MX",
+  "NS",
+  "PTR",
+  "SOA",
+  "SRV",
+  "TXT",
+  "HTTPS",
+  "SVCB",
+  "CAA",
+  "DS",
+  "DNSKEY",
+  "ANY",
+])
+
+const RCODE_INFO = new Set([
+  "NOERROR",
+  "FORMERR",
+  "SERVFAIL",
+  "NXDOMAIN",
+  "NOTIMP",
+  "REFUSED",
+  "YXDOMAIN",
+  "YXRRSET",
+  "NXRRSET",
+  "NOTAUTH",
+  "NOTZONE",
+])
+
+// The key of the plain description of a record type, such as "IPv6
+// address" for AAAA, or null for a type with no description.
+export function typeInfoKey(qtype: number): string | null {
+  const name = typeName(qtype)
+  return TYPE_INFO.has(name) ? `queries.path.typeInfo.${name}` : null
+}
+
+// The key of the plain description of a response code, such as "The name
+// does not exist" for NXDOMAIN, or null for a code with no description.
+export function rcodeInfoKey(rcode: number): string | null {
+  const name = rcodeName(rcode)
+  return RCODE_INFO.has(name) ? `queries.path.rcodeInfo.${name}` : null
 }
 
 // `devices` is the answer of GET /api/clients, or null if the read failed.
@@ -151,16 +200,54 @@ function blockLines(row: Query): PathLine[] {
   return lines
 }
 
-// `count` is a number, so the text can take its plural form.
+// The extended errors that an upstream filter adds to a name it refuses:
+// Blocked, Censored and Filtered (RFC 8914).
+const FILTER_ERRORS = new Set([15, 16, 17])
+
+// The sources whose answer came from DNS itself: the cache, an upstream
+// server, a recursion, or a local zone.
+const DNS_SOURCES = new Set(["cache", "stale", "forwarded", "recursed", "local"])
+
+const NOERROR = 0
+const NXDOMAIN = 3
+const YXDOMAIN = 6
+
+// What the response code of a row means, or null where the console cannot
+// say it truly. A blocked row comes first: its NXDOMAIN or its empty answer
+// is the block, not a fact about the name. A row with an extended error of a
+// filter got its code from an upstream filter. A query that ends in YXDOMAIN
+// met an alias rewrite (DNAME) that made a name too long. An update keeps
+// the meaning of RFC 2136.
+export function answerMeaning(row: Query): PathLine | null {
+  const query = row.kind !== "update"
+  if (query && row.source === "blocked") {
+    return row.rcode === NXDOMAIN ? { key: "queries.path.meaning.blocked", values: {} } : null
+  }
+  if (query && (row.extended_errors ?? []).some((code) => FILTER_ERRORS.has(code))) {
+    return { key: "queries.path.meaning.filtered", values: {} }
+  }
+  if (query && row.rcode === NOERROR && row.answers === 0) {
+    // Only an answer of DNS itself shows that the name exists. An empty
+    // answer that this server made, such as a synthesized one, does not.
+    return DNS_SOURCES.has(row.source) ? { key: "queries.path.meaning.noRecords", values: {} } : null
+  }
+  if (query && row.rcode === YXDOMAIN) return { key: "queries.path.meaning.nameTooLong", values: {} }
+  const info = rcodeInfoKey(row.rcode)
+  return info === null ? null : { key: info, values: {} }
+}
+
+// `count` is a number, so the text can take its plural form. The first line
+// under the answer says what its response code means.
 function answerStop(row: Query, lang: string): PathStop {
-  const details = (row.extended_errors ?? []).map((code): PathLine => {
+  const meaning = answerMeaning(row)
+  const errors = (row.extended_errors ?? []).map((code): PathLine => {
     const name = extendedErrorName(code)
     return name === null
       ? { key: "queries.path.extendedErrorUnknown", values: { code } }
       : { key: "queries.path.extendedError", values: { code, name } }
   })
   const values = { code: rcodeName(row.rcode), count: row.answers, elapsed: formatDuration(row.elapsed_us, lang) }
-  return stop("queries.path.answer", values, details)
+  return stop("queries.path.answer", values, meaning === null ? errors : [meaning, ...errors])
 }
 
 // The values that hold a name, an address or a word of the server. The panel

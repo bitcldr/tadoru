@@ -7,9 +7,10 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { type DevicePolicy, readDevices } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
-import { formatDateTime } from "@/lib/format"
+import { useNow } from "@/hooks/use-now"
+import { formatAgo, formatDateTime } from "@/lib/format"
 import { type LogRange, logHref } from "@/lib/polling/log-filters"
-import { markValues, type PathLine, type PathStop, pathOf, splitMarks } from "@/features/query-log/path"
+import { markValues, type PathLine, type PathStop, pathOf, splitMarks, typeInfoKey } from "@/features/query-log/path"
 import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/query-rows"
 
 // The color of the stop of the decision. A state color marks its state, and
@@ -23,6 +24,8 @@ const STOP_CLASS: Readonly<Record<NonNullable<ResultColor>, string>> = {
 type PathPanelProps = {
   // The row of the open panel, or null when the panel is closed.
   row: Query | null
+  // The time of the open, in epoch milliseconds, from the click or the key.
+  openedAt: number
   range: LogRange
   onClose: () => void
   // The row that opened the panel. Focus goes back to it when the panel
@@ -30,16 +33,22 @@ type PathPanelProps = {
   opener: RefObject<HTMLElement | null>
 }
 
-// The path of one answer, at the side of the table. On a phone, it takes the
-// whole screen. The stops follow each other on one line: the device, its
-// group and policy, the decision, and the answer. Escape closes the panel.
-export function PathPanel({ row, range, onClose, opener }: PathPanelProps) {
+// The path of one answer, in a sheet at the right of the table. On a phone,
+// it takes the whole width. At the top, a list of labeled facts says what the
+// query was. Under it, the stops follow each other from top to bottom: the
+// device, its group and policy, the decision, and the answer. Each stop has a
+// label. Escape closes the sheet.
+export function PathPanel({ row, openedAt, range, onClose, opener }: PathPanelProps) {
   const { t } = useTranslation()
   // The panel keeps the last row while it closes, so its text does not
   // go away during the animation.
   const [shown, setShown] = useState<Query | null>(row)
   if (row !== null && row !== shown) setShown(row)
   const devices = useDevices(row !== null)
+  // The clock of "2 minutes ago". It runs only while the panel is open. Its
+  // first tick comes a moment after the open, so until then the time of the
+  // open stands in.
+  const now = Math.max(useNow(row !== null), openedAt)
 
   return (
     <Sheet open={row !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
@@ -47,9 +56,9 @@ export function PathPanel({ row, range, onClose, opener }: PathPanelProps) {
         side="right"
         showCloseButton={false}
         finalFocus={opener}
-        className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-none data-[side=right]:md:w-3/4 data-[side=right]:md:max-w-2xl"
+        className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-lg"
       >
-        {shown === null ? null : <PathBody row={shown} range={range} devices={devices} />}
+        {shown === null ? null : <PathBody row={shown} range={range} devices={devices} now={now} />}
         <SheetClose render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}>
           <RiCloseLine />
           <span className="sr-only">{t("queries.path.close")}</span>
@@ -59,26 +68,33 @@ export function PathPanel({ row, range, onClose, opener }: PathPanelProps) {
   )
 }
 
-function PathBody({ row, range, devices }: { row: Query; range: LogRange; devices: DevicePolicy | null }) {
+type PathBodyProps = { row: Query; range: LogRange; devices: DevicePolicy | null; now: number }
+
+function PathBody({ row, range, devices, now }: PathBodyProps) {
   const { t, i18n } = useTranslation()
   const path = pathOf(row, devices, i18n.language)
   const decisionColor = resultOf(row).color
-  const name = row.name
   return (
     <>
       <SheetHeader className="pr-12">
         <SheetTitle className="text-lg font-semibold">{t("queries.path.title")}</SheetTitle>
-        <SheetDescription className="flex flex-wrap gap-x-3 gap-y-1 wrap-anywhere">
-          {present(name) ? <span className="text-foreground font-mono">{name}</span> : <span>{t(HIDDEN_KEY)}</span>}
-          <span className="font-mono">{typeName(row.qtype)}</span>
-          <span className="tabular-nums">{formatDateTime(row.at)}</span>
+        <SheetDescription className="sr-only">
+          {t("queries.path.description", {
+            name: present(row.name) ? row.name : t(HIDDEN_KEY),
+            type: typeName(row.qtype),
+          })}
         </SheetDescription>
       </SheetHeader>
-      <ol className="flex flex-col px-4 md:flex-row">
-        <Stop stop={path.device} />
-        <Stop stop={path.group} />
-        <Stop stop={path.decision} marker={decisionColor === null ? undefined : STOP_CLASS[decisionColor]} />
-        <Stop stop={path.answer} last />
+      <Facts row={row} now={now} />
+      <ol className="mx-4 flex flex-col border-t pt-5">
+        <Stop label={t("queries.path.stop.device")} stop={path.device} />
+        <Stop label={t("queries.path.stop.group")} stop={path.group} />
+        <Stop
+          label={t("queries.path.stop.decision")}
+          stop={path.decision}
+          marker={decisionColor === null ? undefined : STOP_CLASS[decisionColor]}
+        />
+        <Stop label={t("queries.path.stop.answer")} stop={path.answer} last />
       </ol>
       {present(row.client) ? (
         <div className="px-4 pb-4">
@@ -95,16 +111,54 @@ function PathBody({ row, range, devices }: { row: Query; range: LogRange; device
   )
 }
 
-// One stop: a dot on the line, its text, and the lines under it. On a wide
-// screen the line runs from left to right. On a phone it runs down.
-function Stop({ stop, marker, last = false }: { stop: PathStop; marker?: string; last?: boolean }) {
+// What the query was: its name, its record type, its time and its result.
+// Each value has its label, and a short word has a plain description beside
+// it.
+function Facts({ row, now }: { row: Query; now: number }) {
+  const { t, i18n } = useTranslation()
+  const result = resultOf(row)
+  const typeInfo = typeInfoKey(row.qtype)
   return (
-    <li className="flex min-w-0 gap-3 md:flex-1 md:flex-col md:gap-2">
-      <div aria-hidden="true" className="flex flex-col items-center md:flex-row">
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-2 px-4 text-sm">
+      <dt className="text-muted-foreground">{t("queries.name")}</dt>
+      <dd className="wrap-anywhere">
+        {present(row.name) ? <span className="font-mono">{row.name}</span> : t(HIDDEN_KEY)}
+      </dd>
+      <dt className="text-muted-foreground">{t("queries.type")}</dt>
+      <dd className="flex flex-wrap gap-x-2">
+        <span className="font-mono">{typeName(row.qtype)}</span>
+        {typeInfo === null ? null : <span className="text-muted-foreground">{t(typeInfo)}</span>}
+      </dd>
+      <dt className="text-muted-foreground">{t("queries.time")}</dt>
+      <dd className="flex flex-wrap gap-x-2 tabular-nums">
+        <time dateTime={new Date(row.at).toISOString()}>{formatDateTime(row.at)}</time>
+        <span className="text-muted-foreground">{formatAgo(row.at, now, i18n.language)}</span>
+      </dd>
+      <dt className="text-muted-foreground">{t("queries.resultLabel")}</dt>
+      <dd className="flex items-center gap-2">
+        <span
+          aria-hidden="true"
+          className={`size-2.5 shrink-0 rounded-full border-2 ${result.color === null ? "border-foreground" : STOP_CLASS[result.color]}`}
+        />
+        {t(result.key, result.values)}
+      </dd>
+    </dl>
+  )
+}
+
+type StopProps = { label: string; stop: PathStop; marker?: string; last?: boolean }
+
+// One stop: a dot on the line, its label, its text, and the lines under it.
+// The line runs down the left side of the sheet.
+function Stop({ label, stop, marker, last = false }: StopProps) {
+  return (
+    <li className="flex min-w-0 gap-3">
+      <div aria-hidden="true" className="flex flex-col items-center pt-1">
         <span className={`size-3.5 shrink-0 rounded-full border-2 ${marker ?? "border-foreground bg-background"}`} />
-        {last ? null : <span className="bg-foreground w-0.5 flex-1 md:h-0.5 md:w-auto" />}
+        {last ? null : <span className="bg-border w-0.5 flex-1" />}
       </div>
-      <div className="flex min-w-0 flex-col gap-1 pb-6 md:pr-4 md:pb-0">
+      <div className="flex min-w-0 flex-col gap-1 pb-6">
+        <p className="text-muted-foreground text-sm">{label}</p>
         <p className="font-medium wrap-anywhere">
           <Line line={stop} />
         </p>

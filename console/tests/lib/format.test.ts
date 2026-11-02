@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  formatAgo,
   formatBytes,
   formatClock,
   formatCount,
@@ -103,4 +104,21 @@ test("formatBytes picks the unit after the rounding, so it never says 1,000 kB",
   assert.equal(formatBytes(999_950, "en"), "1 MB")
   assert.equal(formatBytes(999_999_999, "en"), "1 GB")
   assert.equal(formatBytes(1_000_000, "en"), "1 MB")
+})
+
+test("formatAgo gives the largest unit that the time fills once", () => {
+  const now = AT
+  assert.equal(formatAgo(now, now, "en"), "now")
+  assert.equal(formatAgo(now - 12_400, now, "en"), "12 seconds ago")
+  assert.equal(formatAgo(now - 59_999, now, "en"), "59 seconds ago")
+  assert.equal(formatAgo(now - 60_000, now, "en"), "1 minute ago")
+  assert.equal(formatAgo(now - 2 * 60_000 - 30_000, now, "en"), "2 minutes ago")
+  assert.equal(formatAgo(now - 3 * 3_600_000, now, "en"), "3 hours ago")
+  assert.equal(formatAgo(now - 24 * 3_600_000, now, "en"), "1 day ago")
+  assert.equal(formatAgo(now - 25.5 * 3_600_000, now, "en"), "1 day ago")
+  assert.equal(formatAgo(now - 5 * 24 * 3_600_000, now, "en"), "5 days ago")
+})
+
+test("formatAgo of a time after now gives now", () => {
+  assert.equal(formatAgo(AT + 5_000, AT, "en"), "now")
 })
