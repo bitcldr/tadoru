@@ -355,6 +355,74 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
     }
 }
 
+/// The move of task 8e after a statement (task 16b, ADR-315): a damaged tail, then a cut of the
+/// journal to its base or a remake, with the server stopped, then `--not-frozen`. The next start
+/// moves the zone past its row once, and a second start moves nothing. The control is the test
+/// above: with no statement, each start stops the zone with `freeze-uncertain`.
+#[test]
+fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
+    for remake in [false, true] {
+        let (dir, manager, _live) = waiting();
+        manager.run_serial_moves(NOW + 150);
+        drop(manager);
+        assert_eq!(after_a_start(&dir, NOW + 200).0, 2, "remake {remake}");
+        let path = state_root(&dir)
+            .join(crate::zones::DIR)
+            .join("lab-test")
+            .join(crate::journal::FILE);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(&path, &bytes).unwrap();
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        let lab = zone::ZoneId::new("lab-test").unwrap();
+        let origin = tadoru_core::ChangeOrigin::Api {
+            user: "operator".into(),
+        };
+        let id = crate::command::tests::id("journal-command");
+        let journal_command = state::JournalCommand {
+            id: &id,
+            origin: &origin,
+            summary: "zone journal command lab-test",
+            now: NOW + 250,
+        };
+        match remake {
+            false => {
+                let crate::command::CutDecision::Cut(cut) =
+                    manager.decide_cut(&lab, Some(0)).unwrap()
+                else {
+                    panic!("a cut");
+                };
+                manager.make_cut(cut, &journal_command).unwrap();
+            }
+            true => {
+                let crate::command::RemakeDecision::Remake(made) =
+                    manager.decide_remake(&lab).unwrap()
+                else {
+                    panic!("a remake");
+                };
+                manager.make_remake(made, &journal_command).unwrap();
+            }
+        }
+        let crate::command::StatementDecision::Statement(statement) = manager
+            .decide_statement(&lab, crate::command::Stated::NotFrozen, NOW + 260)
+            .unwrap()
+        else {
+            panic!("a statement");
+        };
+        manager
+            .make_statement(
+                statement,
+                &crate::command::tests::id("stated"),
+                "uid:1000",
+                NOW + 260,
+            )
+            .unwrap();
+        drop(manager);
+        assert_eq!(after_a_start(&dir, NOW + 300).0, 3, "remake {remake}");
+        assert_eq!(after_a_start(&dir, NOW + 400).0, 3, "remake {remake}");
+    }
+}
+
 /// A change of records that the zone owes holds its move: the try of the move finds the ledger
 /// failing, the move waits with the reason that names the change, and writes nothing. The zone
 /// stays stopped at each point, so no answer comes from its candidate before the move. Once a try
