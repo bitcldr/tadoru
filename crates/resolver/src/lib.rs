@@ -24,6 +24,7 @@ pub mod inflight;
 pub mod iterate;
 pub mod keys;
 pub mod minimise;
+pub mod notify;
 pub mod nsec3;
 pub mod path;
 pub mod ports;
@@ -78,6 +79,7 @@ pub use keys::{
     CandidateKeys, DsMatch, EntryKeys, Sha1, Support, Unmatched, UnsupportedWhy, Unusable, ZoneKeys,
 };
 pub use minimise::{Minimiser, Mode};
+pub use notify::{NotifyExchange, NotifyOutcome};
 pub use path::Path;
 pub use ports::PortSet;
 pub use priming::{DEFAULT_RETRY_FLOOR, PrimingError, ROOT_HINTS, Refused, primed};
