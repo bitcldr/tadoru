@@ -92,7 +92,15 @@ Three rules, and each one is a defect review found:
 ### A manifest is a file somebody can write
 
 Every path in the manifest is checked before it is joined onto a root: relative, no
-`..`, no root, nothing empty, and no name twice. The archive's own entries go
+`..`, no part that is `.` or empty, no root, nothing empty, and no name twice. A path whose first
+part is outside ASCII is refused first, because a volume that folds Unicode, as APFS does, takes
+such a name as a name of the root (R-W17B-001). A part below the root can be outside ASCII, since a
+file of the configuration root can be named so (decision 89). Each check compares
+one identity of a path, folded to lowercase, so a volume that ignores case cannot take two
+spellings as one file, and a name that a backup writes at the root must keep its case. No path
+names a lock of the node, or starts with a name of the serial witness: a restore merges the copy
+of the witness and puts no file in its place (ADR-317). A `.` is refused rather than stripped, so
+each check compares one spelling of a path (W17P-001, C-001). The archive's own entries go
 through `tar`, which checks its own names. The manifest is a **second** mapping from
 a name to a place on disk, and it does not. Review found a crafted manifest writing
 outside both roots, and it was the worst defect in this file.

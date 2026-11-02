@@ -8664,3 +8664,94 @@ plan changed what ADR-311 records (IX3P-001).
   - `config/src/command/lists.rs` holds the names of each publish. A test holds a zone with an
     unsettled head to its list through an update of another zone. The publishes of the move path
     take their names in task 10c.
+
+## ADR-317: A restore merges the copy of the serial witness that an archive holds under `witness-copy/`, refuses its preflight before its mark, and makes no store for a node with neither a witness nor a copy (adds to ADR-194 Decision 13 and ADR-197)
+
+Decided 2026-11-01 by the maintainer, with task 17 of `12-zone-replication/01-serial-witness.md`.
+The plan pass of Codex (W17P-001 to W17P-007) shaped it.
+
+- **Context:**
+  - ADR-194 Decision 13 says that a backup carries a copy of `serials.sqlite`, and that a restore
+    merges it into the file of the node and never replaces that file. A restore writes each entry of
+    the manifest of an archive into the state root, so an entry at the name of the witness would
+    replace it.
+  - The check of a path of a manifest took `.` as a part of a path. A check that compares the path as
+    it is written then misses another spelling of it: `./serials.sqlite` beside the reserved names,
+    `./control.sqlite` beside the check of a name named twice, and `./secrets/...` beside the check
+    of a secret (W17P-001).
+  - The merge refuses before any write, but a restore replaces its files before it merges, under its
+    mark `restore-unfinished`. A refusal after the mark leaves a server that refuses to start until
+    another archive finishes the restore.
+  - An archive of a build before the witness carries no copy, and its node sent no transfer, so no
+    secondary follows its serials (ADR-191).
+  - A `-wal` or a `-shm` of the witness with no file is a lost witness at a start: SQLite can replay
+    such a log into a new file (task 7, P7-05).
+  - After its files, the ledger of a restore is the archive's. Its audit rows at `received` prove
+    nothing about the witness of this node (task 6).
+- **Decision:**
+  1. **The copy.** `tadoru backup` copies `serials.sqlite` with the online backup of SQLite into the
+     archive under `witness-copy/serials.sqlite`, after the generations, so the copy holds a row at or
+     past each serial that a carried generation serves. No file, no entry.
+  2. **The names.** A path whose first part is outside ASCII is refused before any other check: a
+     volume that folds Unicode case and normalization, as APFS does, takes `ſerials.sqlite` as
+     `serials.sqlite` and `auth.locK` with a Kelvin sign as `auth.lock`, and no fold of ASCII sees
+     that (R-W17B-001). Every name that a restore treats in a special way is a first part. A part
+     below it can be outside ASCII, as a file of the configuration root that a generation holds
+     (decision 89).
+     Every other check of an archive path compares one identity: the path as text, with
+     ASCII folded to lowercase, since a volume that ignores case takes two spellings as one file. A
+     manifest is refused before anything is staged where an entry has a part that is `.` or empty,
+     where two entries share one identity, where a name that a backup writes at the root is spelled
+     in another case, or where its first part starts with `serials.sqlite`: the file, its `-wal`,
+     `-shm`, `.new`, `.aside` and each `.damaged` name, and any path below one. A restore puts the
+     copy in no place. It merges it.
+  3. **The names of the store.** Before a restore opens or copies the witness of the node, it holds
+     `serials.sqlite`, its `-wal`, its `-shm` and the record `serials.sqlite.aside` each to a regular
+     file of one name, or to no file, as it holds `control.sqlite`. A start writes that record new,
+     with no link followed, and reads no record that is a link. The copy of an archive is held the
+     same way, in a directory of its own that is no link.
+  4. **The preflight.** Before its mark, a restore reads the witness of the node with no remake and no
+     move, settles the audit rows of the node against its ledger, and runs the preview of the merge:
+     against the store that reads, or against a store with a lost history in a directory of its own
+     where none reads. Each refusal of the merge is a refusal of the restore there, with its way out,
+     and nothing is replaced. A refusal carries each settle written before it, for its line. Where
+     the witness of the node is lost, the preflight writes the mark `witness_since` into the ledger
+     that the restore puts in place, so the merge reads the loss and not a first start. Where the mark of an unfinished restore stands, the restore settles the
+     audit rows at `received` of the ledger in place as `unknown` first, because that ledger can be
+     the archive's.
+  5. **The merge.** After its files, a restore settles the restored ledger, opens the witness as a
+     start does, a loss included, merges the copy, and writes the mark `witness_since` into the
+     restored ledger where a store stands. A lone `-wal` or `-shm` is a lost witness, whatever the
+     mark says: the mark first, then the group moves aside, then a store with a lost history.
+  6. **A node with no witness of its own.** Where neither the mark nor a store stands at the merge and
+     the archive carries a copy, the restore writes the mark, and makes a store with a new lineage and
+     the mark of a lost history, so each row of the copy comes in fenced. Where the archive carries no
+     copy and the restored ledger holds no mark, it makes no store and writes no mark: the next start
+     is a first start. Where that ledger holds the mark, the witness is lost, and the restore makes it
+     again as a start does.
+  7. **The revision.** The process of the restore holds the witness while it records its revision,
+     so the gate of that revision moves each restored serial in its text and stops each zone that a
+     fence or a lost history stops.
+- **Rejected:**
+  - The copy under `serials.sqlite`, skipped by its name: a build without the skip puts it over the
+    witness of the node.
+  - A check of the paths that strips `.`: each check then has to compare the stripped form, and a
+    new check can forget it.
+  - The merge before the files and after the mark: a refusal there leaves the mark.
+  - A store with a lost history for every node with no witness, a copy or not: every zone of an
+    archive of an older build stops until `accept`.
+  - Telling a node with no witness of its own by the lineage of the copy alone: an archive of another
+    node onto a node with a witness has another lineage too, and ADR-197 fences its rows with no lost
+    history.
+- **Consequences:**
+  - An archive with a copy that a build of this version without task 17 restores leaves a stray
+    `witness-copy/serials.sqlite` in the state root, which no build reads.
+  - A refused restore leaves the witness of the node migrated to this build, as a start does.
+  - A file of the configuration root whose name is outside ASCII goes into a generation, and an
+    archive that holds one restores. On a volume that folds Unicode, two such names in one
+    generation that alias each other land on one file; the duplicate check folds ASCII alone, and
+    an open task of `12-zone-replication/01-serial-witness.md` holds it.
+  - Task 18 reads the merged W from the preflight, and lands with task 17 in the commit that opens
+    the witness.
+  - `manual/backup.md` and `manual/troubleshooting.md` name the copy, the merge, the fence, and each
+    refusal.
