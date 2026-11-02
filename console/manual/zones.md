@@ -434,21 +434,37 @@ rows. "Add a parameter" adds a row of "Key" and "Value", and each row has a butt
   outside ASCII in a protocol goes in quotes, as the server writes it.
 - `no-default-alpn`: the client uses only the protocols of `alpn`. This key takes no value.
 - `port`: a port from 0 to 65535, where the service does not use the default port.
+- `ipv4hint` and `ipv6hint`: addresses of the target, with a comma between them, such as
+  `192.0.2.1,192.0.2.2`. A client can use them before it looks up the target. The dialog writes an
+  IPv6 address in its short form, as the server writes it, so `2001:DB8:0::1` becomes
+  `2001:db8::1`. The dialog does not fill the hints from the A and AAAA records of the target.
+- `ech`: the configuration of Encrypted Client Hello, in base64, as the TLS server of the service
+  gives it. An empty `ech` gets a note: the server takes it, but a client cannot use it.
+- `dohpath`: the path of a DNS over HTTPS service, as a URI template, such as `/dns-query{?dns}`.
+  The path starts with `/`, closes each `{` with a `}`, and holds the variable `dns` in braces. The
+  server checks this in every SVCB and HTTPS record. The dialog writes the path in quotes.
 
 Each key stands once. The dialog writes the keys in the order of their numbers, as the server
 writes them back, so `port=8443 alpn=h2` becomes `alpn=h2 port=8443`. `mandatory` names each key
 once, and never itself. In a service, each key that `mandatory` names needs its own row, and
 `no-default-alpn` needs `alpn`. In an alias, clients ignore the parameters. The dialog says so in
 a note, and the server keeps them and logs a warning. With a row of each key, "Add a parameter"
-goes. A record with another key, such as `ipv4hint`, or with a protocol in quotes, opens as text.
-So does a service whose `mandatory` names another key, because "Key" cannot offer its row yet.
+goes. These records open as text:
+
+- A record with a protocol of `alpn` in quotes.
+- A record with a value in quotes for a key that the server writes bare, such as `ipv4hint`.
+- A record with a key that has no name, such as `key65000`, or a service whose `mandatory` names
+  such a key.
+- A record whose `dohpath` holds a tab, another control character, or a character that does not
+  show, such as a zero-width space.
+
 Write such a record as text, with a final dot after each name.
 
 The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
 backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes
-`"caf\195\169"`. This holds for the strings of TXT, HINFO and NAPTR, the URI of URI, and the
-value of CAA. A record whose strings hold a tab, another control character, or a character that
-does not show, such as a zero-width space, opens as text.
+`"caf\195\169"`. This holds for the strings of TXT, HINFO and NAPTR, the URI of URI, the value
+of CAA, and the value of `dohpath`. A record whose strings hold a tab, another
+control character, or a character that does not show, such as a zero-width space, opens as text.
 
 Each record has a menu button at the end of its row. Its name for a screen reader is "More
 actions for www A". The menu has these items:

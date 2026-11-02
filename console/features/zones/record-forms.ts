@@ -5,8 +5,9 @@
 import type { Phrase } from "../../lib/phrase.ts"
 import { isPem, type Made } from "./certificate.ts"
 import { type DataWord, dataWords, MAX_STRING_BYTES, quoted, splitString, stringBytes } from "./record-text.ts"
-import { absoluteName, ipv6 } from "./records-draft.ts"
+import { absoluteName } from "./records-draft.ts"
 import { paramErrors, paramsData, paramsOf, type SvcParam } from "./svc-params.ts"
+import { base64Error, ipv6, strictIpv4 } from "./value-checks.ts"
 import { relativeOwner } from "./view.ts"
 
 // The fields of one record type, as the user typed them.
@@ -277,7 +278,7 @@ export function formData(form: RecordForm, apex: string): string {
 // that a text box cannot show.
 export function formOf(type: string, data: string, apex: string): RecordForm | null {
   if (!hasForm(type)) return null
-  const words = dataWords(data)
+  const words = dataWords(data, type === "SVCB" || type === "HTTPS")
   if (words === null) return null
   if (type === "TXT" || type === "HINFO") {
     const strings = stringsOf(words)
@@ -544,14 +545,6 @@ export function withSplit(form: TxtForm, index: number): TxtForm {
   return { ...form, strings: form.strings.flatMap((text, at) => (at === index ? splitString(text) : [text])) }
 }
 
-// An IPv4 address as the server reads it: four numbers, each 0 to 255, with
-// no leading zero. ipv4 of records-draft is looser, because it compares.
-export function strictIpv4(text: string): string | null {
-  const parts = text.split(".")
-  if (parts.length !== 4) return null
-  return parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255) ? text : null
-}
-
 // A name of the data: absolute, as the server writes it, or empty.
 function dataName(name: string, apex: string): string {
   return name.trim() === "" ? "" : absoluteName(name, apex)
@@ -701,17 +694,6 @@ function networkError(text: string): Phrase | null {
             .join(":"),
         )?.replace(/^\[|\]$/g, "") ?? "")
   return { key: "zones.fields.networkBits", values: { network: `${address}/${read.prefix}` } }
-}
-
-// Base64 as the server reads it (base64::read): whole groups of four, at
-// most two "=" and only at the end, and zero in the bits that the "=" pad.
-// The last rule has its own error, because an encoder never breaks it.
-function base64Error(text: string): Phrase | null {
-  const padding = /=*$/.exec(text)?.[0].length ?? 0
-  const body = text.slice(0, text.length - padding)
-  if (text.length % 4 !== 0 || padding > 2 || !/^[A-Za-z0-9+/]*$/.test(body)) return phrase("zones.fields.base64Bad")
-  const last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".indexOf(body.slice(-1))
-  return padding === 0 || (last & (padding === 1 ? 0b11 : 0b1111)) === 0 ? null : phrase("zones.fields.base64Pad")
 }
 
 function pickError(value: string): Phrase | null {

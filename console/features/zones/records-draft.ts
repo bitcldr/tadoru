@@ -11,6 +11,7 @@ import { keyFor, type Random } from "../../lib/drafts/key.ts"
 import { sameValue } from "../../lib/drafts/values.ts"
 import { aplItemsOf } from "./record-forms.ts"
 import { dataWords } from "./record-text.ts"
+import { ipv6 } from "./value-checks.ts"
 import { relativeOwner } from "./view.ts"
 
 // One thing that the user did to one record. `line` of a row is the record
@@ -395,7 +396,8 @@ export function sameData(type: string, a: string, b: string): boolean {
   }
   const places = NAME_WORDS[upper]
   if (places !== undefined) {
-    const [left, right] = [dataWords(a), dataWords(b)]
+    const paired = upper === "SVCB" || upper === "HTTPS"
+    const [left, right] = [dataWords(a, paired), dataWords(b, paired)]
     if (left === null || right === null || left.length !== right.length) return false
     return left.every((word, at) => {
       const other = right[at]?.raw ?? ""
@@ -425,16 +427,6 @@ export function ipv4(text: string): string | null {
   const parts = text.split(".")
   if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return null
   return parts.map(Number).join(".")
-}
-
-// The canonical form of an IPv6 address, from the parser of URLs.
-export function ipv6(text: string): string | null {
-  if (!/^[0-9a-f:.]+$/i.test(text)) return null
-  try {
-    return new URL(`http://[${text}]/`).hostname
-  } catch {
-    return null
-  }
 }
 
 // The fields of the Edit dialog for a row: the data of the change that the

@@ -1891,6 +1891,10 @@
       "mandatoryHelp": "The keys that a client must know, with a comma between them, such as alpn,port. Each key needs its own row.",
       "alpnHelp": "The protocols of the service, with a comma between them, such as h3,h2.",
       "portHelp": "The port of the service, from 0 to 65535, where it is not the default port of the protocol.",
+      "ipv4hintHelp": "IPv4 addresses of the target, with a comma between them, such as 192.0.2.1,192.0.2.2. A client can skip a lookup.",
+      "ipv6hintHelp": "IPv6 addresses of the target, with a comma between them, such as 2001:db8::1. A client can skip a lookup.",
+      "echHelp": "The configuration of Encrypted Client Hello, in base64, from the TLS server of the service.",
+      "dohpathHelp": "The path of DNS over HTTPS, as a URI template with the variable dns, such as /dns-query{?dns}.",
       "noValue": "This key takes no value. A client uses only the protocols of alpn.",
       "addParam": "Add a parameter",
       "removeParam": "Remove parameter {{number}}",
@@ -1901,6 +1905,12 @@
       "mandatorySelf": "mandatory cannot name itself.",
       "mandatoryTwice": "This list names {{key}} twice.",
       "mandatoryRow": "mandatory names {{key}}, so the record needs a row of {{key}}.",
+      "ipv4hintBad": "Enter IPv4 addresses with a comma between them, such as 192.0.2.1,192.0.2.2.",
+      "ipv6hintBad": "Enter IPv6 addresses with a comma between them, such as 2001:db8::1,2001:db8::2.",
+      "dohpathSlash": "Start the path with /, such as /dns-query{?dns}.",
+      "dohpathBrace": "Close each { with a }, and open none inside another.",
+      "dohpathDns": "Put the variable dns in the path, such as {?dns}.",
+      "echEmpty": "An empty ech holds no configuration. The server takes it, but a client cannot use it.",
       "aliasParams": "A priority of 0 makes an alias, and clients ignore its parameters. The server keeps them, and logs a warning."
     }
   },

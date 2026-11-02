@@ -4,8 +4,10 @@
 
 // One word of the data. `raw` is the word as written, which a name keeps.
 // `text` is the word with its quotes and escapes read, or null where its bytes
-// are not UTF-8 text.
-export type DataWord = { raw: string; quoted: boolean; text: string | null }
+// are not UTF-8 text. A word of SVCB or HTTPS can pair a key and a quoted
+// value, such as `dohpath="/dns-query{?dns}"`, as Word::paired of the server
+// does: it is paired and not quoted, and its raw text holds the quotes.
+export type DataWord = { raw: string; quoted: boolean; paired: boolean; text: string | null }
 
 const ENCODER = new TextEncoder()
 const DECODER = new TextDecoder("utf-8", { fatal: true })
@@ -18,7 +20,9 @@ const SEPARATOR = /[ \t\r\n]/
 // reads the data in another way or refuses it: a quote that does not close, a
 // word right after a quoted word with no space between them, a quote inside a
 // plain word, a backslash at the end, and a backslash before one or two digits.
-export function dataWords(data: string): DataWord[] | null {
+// With `paired`, for SVCB and HTTPS, a plain word that ends in `=` and a quoted
+// value right after it are one word, as the server reads them.
+export function dataWords(data: string, paired = false): DataWord[] | null {
   const words: DataWord[] = []
   let at = 0
   while (at < data.length) {
@@ -28,19 +32,26 @@ export function dataWords(data: string): DataWord[] | null {
     }
     const start = at
     const isQuoted = data[at] === '"'
+    let inQuote = isQuoted
+    let isPaired = false
     if (isQuoted) at += 1
     const bytes: number[] = []
-    let closed = !isQuoted
     while (at < data.length) {
       const char = data[at] ?? ""
-      if (isQuoted && char === '"') {
+      if (inQuote && char === '"') {
         at += 1
-        closed = true
+        inQuote = false
         if (at < data.length && !SEPARATOR.test(data[at] ?? "")) return null
         break
       }
-      if (!isQuoted && SEPARATOR.test(char)) break
-      if (!isQuoted && char === '"') return null
+      if (!inQuote && SEPARATOR.test(char)) break
+      if (!inQuote && char === '"') {
+        if (!paired || !endsInEquals(data.slice(start, at))) return null
+        at += 1
+        inQuote = true
+        isPaired = true
+        continue
+      }
       if (char === "\\") {
         const digits = /^\d{1,3}/.exec(data.slice(at + 1))?.[0]
         if (digits !== undefined) {
@@ -62,10 +73,17 @@ export function dataWords(data: string): DataWord[] | null {
       bytes.push(...ENCODER.encode(whole))
       at += whole.length
     }
-    if (!closed) return null
-    words.push({ raw: data.slice(start, at), quoted: isQuoted, text: textOf(bytes) })
+    if (inQuote) return null
+    words.push({ raw: data.slice(start, at), quoted: isQuoted, paired: isPaired, text: textOf(bytes) })
   }
   return words
+}
+
+// True where a plain word ends in an `=` that no backslash escapes.
+function endsInEquals(raw: string): boolean {
+  // The `=` and the backslashes before it: an even count of them escape none.
+  const tail = /\\*=$/.exec(raw)?.[0].length
+  return tail !== undefined && tail % 2 === 1
 }
 
 function textOf(bytes: number[]): string | null {

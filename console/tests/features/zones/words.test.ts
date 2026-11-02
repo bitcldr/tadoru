@@ -12,7 +12,7 @@ import type { Phrase } from "../../../lib/phrase.ts"
 import { associationData, type Digest } from "../../../features/zones/certificate.ts"
 import { formErrors } from "../../../features/zones/record-forms.ts"
 import { nameHint, recordFieldErrors } from "../../../features/zones/records-draft.ts"
-import type { SvcKey } from "../../../features/zones/svc-params.ts"
+import { paramNotes, type SvcKey } from "../../../features/zones/svc-params.ts"
 import { recordsStep } from "../../../features/zones/records-outcome.ts"
 import { zoneRows } from "../../../features/zones/view.ts"
 import { english, wordsTable } from "../../helpers.ts"
@@ -326,6 +326,10 @@ test("the page and the table use the keys of the table", () => {
     "zones.fields.mandatoryHelp",
     "zones.fields.alpnHelp",
     "zones.fields.portHelp",
+    "zones.fields.ipv4hintHelp",
+    "zones.fields.ipv6hintHelp",
+    "zones.fields.echHelp",
+    "zones.fields.dohpathHelp",
     "zones.fields.noValue",
     "zones.fields.addParam",
     "zones.fields.removeParam",
@@ -441,10 +445,21 @@ test("each key that the checks of SVCB and HTTPS give has a text", () => {
     ...["foo", "mandatory", "alpn,alpn", "port"].map((value) =>
       formErrors({ type: "HTTPS", priority: "1", target: ".", params: [row("mandatory", value), row("alpn", "h2")] }),
     ),
+    formErrors({
+      type: "HTTPS",
+      priority: "1",
+      target: ".",
+      params: [row("ipv4hint", "x"), row("ipv6hint", "x"), row("dohpath", "x")],
+    }),
+    ...["/{x", "/x"].map((value) =>
+      formErrors({ type: "HTTPS", priority: "1", target: ".", params: [row("dohpath", value)] }),
+    ),
   ]
   const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
-  assert.equal(new Set(keys).size, 9)
+  assert.equal(new Set(keys).size, 14)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
+  const note = paramNotes([{ key: "ech", value: "" }])["params.0.value"]?.key ?? ""
+  assert.equal(typeof english(note), "string", note)
 })
 
 test("each problem of PEM text has a text", async () => {

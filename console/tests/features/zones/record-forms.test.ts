@@ -13,12 +13,12 @@ import {
   formWaits,
   hasForm,
   type RecordForm,
-  strictIpv4,
   type TlsaForm,
   withSplit,
 } from "../../../features/zones/record-forms.ts"
 import type { Made } from "../../../features/zones/certificate.ts"
 import { editOfRow, sameData } from "../../../features/zones/records-draft.ts"
+import { strictIpv4 } from "../../../features/zones/value-checks.ts"
 
 const APEX = "home.arpa."
 
@@ -86,7 +86,7 @@ test("data that the fields cannot hold gives null", () => {
   assert.equal(formOf("CNAME", "", APEX), null)
   assert.equal(formOf("MX", "mail.home.arpa.", APEX), null)
   assert.equal(formOf("MX", "70000 mail.home.arpa.", APEX), null)
-  assert.equal(formOf("SVCB", "1 . ipv4hint=192.0.2.1", APEX), null)
+  assert.equal(formOf("SVCB", "1 . key65535", APEX), null)
 })
 
 test("a name with no final dot gives null, so the text keeps its rule", () => {

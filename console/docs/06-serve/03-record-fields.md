@@ -184,13 +184,13 @@ offers the eight keys that the server reads by name, and "Another key", which ad
 Key shows the name of each key, in the mono face, as the record writes it. The help under Value
 says what the key does, so the select stays narrow. `no-default-alpn` says it in its line, which
 the select names in `aria-describedby`. "Add a parameter" adds a row with the first of `alpn`,
-`port`, `no-default-alpn` and `mandatory` that no row holds. With a row of each key, the button
-goes. `svc-params.ts` holds the rules of the rows, and `fields/svcb.tsx` the rows.
+`port`, `no-default-alpn`, `mandatory`, `ipv4hint`, `ipv6hint`, `ech` and `dohpath` that no row
+holds. With a row of each key, the button goes. `svc-params.ts` holds the rules of the rows, and
+`fields/svcb.tsx` the rows.
 
-The first task of the parameters builds `mandatory`, `alpn`, `no-default-alpn` and `port`. Until
-the next task adds the other keys, a record with another key opens as text. So does a service
-whose `mandatory` names another key, such as `ipv4hint`, because its row needs a key that the
-select does not offer yet. Write such a record as text.
+The second task of the parameters builds `ipv4hint`, `ech`, `ipv6hint` and `dohpath`. Until the
+next task adds "Another key", a record with a key that has no name opens as text. So does a
+service whose `mandatory` names such a key. Write such a record as text.
 
 | Key               | Value                                                                   | Written as                     |
 | ----------------- | ----------------------------------------------------------------------- | ------------------------------ |
@@ -226,10 +226,27 @@ The rules are those of `crates/dns-proto/src/svcb.rs` of the server:
   refuses such a protocol, because the server takes it. Zeus chose this on 2026-11-02.
 - A port that reads is written as a number, so `08443` writes `port=8443`.
 - `port`, `ipv4hint`, `ipv6hint` and `mandatory` take no escape, so their fields take no backslash.
-- A `dohpath` starts with `/`, closes each `{` with a `}`, and holds the variable `dns`, as the
-  server checks.
-- The value of another key is written in quotes, with the escapes of the server. A value of bytes
-  that are not UTF-8 text opens as text.
+- An address of `ipv4hint` reads as the address of an A record. An address of `ipv6hint` is
+  written in the form of the server: the form of RFC 5952, with an IPv4-mapped address in dots,
+  such as `::ffff:192.0.2.1`. Each list loses the spaces around its items.
+- `ech` is base64, as the server reads it, with the errors of DHCID. The server takes an empty
+  `ech`, and so does the field. It writes `ech=`. An empty `ech` gets the note
+  `zones.fields.echEmpty` in ochre under its value, from `paramNotes`, and no error.
+- A `dohpath` starts with `/`, closes each `{` with a `}`, and one of its expressions holds the
+  variable `dns`, such as `{?dns}`. The server checks this in every SVCB and HTTPS record, an alias
+  too (`dohpath_fault`), and the field gives `zones.fields.dohpathSlash`,
+  `zones.fields.dohpathBrace` or `zones.fields.dohpathDns`. The line writes the path in quotes, as
+  it is, as the server does.
+- The fields read a key and a quoted value as one word, such as `dohpath="/dns-query{?dns}"`, as
+  the server does in SVCB and HTTPS (`dataWords` with `paired`). Only `dohpath` reads a quoted
+  value, because the server writes the other keys bare. A word is paired only
+  where `dataWords` makes it so (`paired`, as `Word::paired` of the server), so an escaped quote
+  makes no pair. The bare part of a paired word before its quote keeps the rule of a plain word:
+  no `\`, `"`, `;`, `(` or `)`.
+- A value of `dohpath` with a control or invisible character (`\p{Cc}` or
+  `\p{Cf}`) opens as text, as the strings of TXT do, because a text box cannot hold it.
+- `strictIpv4`, `ipv6` and `base64Error` live in `value-checks.ts`, which imports no file of the
+  feature, so `svc-params.ts`, `record-forms.ts` and `records-draft.ts` import it with no loop.
 
 ### Strings, names and the escapes of the server
 
@@ -542,6 +559,10 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.mandatoryHelp`   | The keys that a client must know, with a comma between them, such as alpn,port. Each key needs its own row.          |
 | `zones.fields.alpnHelp`        | The protocols of the service, with a comma between them, such as h3,h2.                                              |
 | `zones.fields.portHelp`        | The port of the service, from 0 to 65535, where it is not the default port of the protocol.                          |
+| `zones.fields.ipv4hintHelp`    | IPv4 addresses of the target, with a comma between them, such as 192.0.2.1,192.0.2.2. A client can skip a lookup.    |
+| `zones.fields.ipv6hintHelp`    | IPv6 addresses of the target, with a comma between them, such as 2001:db8::1. A client can skip a lookup.            |
+| `zones.fields.echHelp`         | The configuration of Encrypted Client Hello, in base64, from the TLS server of the service.                          |
+| `zones.fields.dohpathHelp`     | The path of DNS over HTTPS, as a URI template with the variable dns, such as /dns-query{?dns}.                       |
 | `zones.fields.noValue`         | This key takes no value. A client uses only the protocols of alpn.                                                   |
 | `zones.fields.addParam`        | Add a parameter                                                                                                      |
 | `zones.fields.removeParam`     | Remove parameter {{number}}                                                                                          |
@@ -552,6 +573,12 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.mandatorySelf`   | mandatory cannot name itself.                                                                                        |
 | `zones.fields.mandatoryTwice`  | This list names {{key}} twice.                                                                                       |
 | `zones.fields.mandatoryRow`    | mandatory names {{key}}, so the record needs a row of {{key}}.                                                       |
+| `zones.fields.ipv4hintBad`     | Enter IPv4 addresses with a comma between them, such as 192.0.2.1,192.0.2.2.                                         |
+| `zones.fields.ipv6hintBad`     | Enter IPv6 addresses with a comma between them, such as 2001:db8::1,2001:db8::2.                                     |
+| `zones.fields.dohpathSlash`    | Start the path with /, such as /dns-query{?dns}.                                                                     |
+| `zones.fields.dohpathBrace`    | Close each { with a }, and open none inside another.                                                                 |
+| `zones.fields.dohpathDns`      | Put the variable dns in the path, such as {?dns}.                                                                    |
+| `zones.fields.echEmpty`        | An empty ech holds no configuration. The server takes it, but a client cannot use it.                                |
 | `zones.fields.aliasParams`     | A priority of 0 makes an alias, and clients ignore its parameters. The server keeps them, and logs a warning.        |
 
 ### What this feature does not do
@@ -600,7 +627,9 @@ fields". Each task adds its words to the table above.
       `no-default-alpn` and `port`, with the rules of a service and the note of an alias, with their
       tests. A record with another key opens in the text. Update `manual/zones.md`. About 400
       lines.
-- [ ] Add `ipv4hint`, `ipv6hint`, `ech`, `dohpath` and "Another key" to Parameters, with their
+- [x] Add `ipv4hint`, `ipv6hint`, `ech` and `dohpath` to Parameters, and the reading of a quoted
+      value of a key, with their tests. Update `manual/zones.md`. About 400 lines.
+- [ ] Add "Another key" to Parameters, a key number from 8 to 65534 with its value, with its
       tests. Update `manual/zones.md`. About 300 lines.
 - [ ] Check the dialog in Chrome against a scratch Tadoru, with screenshots before and after in
       both themes and at 360 px. Read `manual/zones.md` whole against the screens, and write what
