@@ -28,6 +28,7 @@ mod command;
 mod freeze;
 mod gate;
 mod generation;
+mod restore;
 mod serial_move;
 mod thaw;
 pub(super) mod writer;
@@ -43,6 +44,10 @@ pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
 use gate::{Wait, WaitKind};
 pub(super) use gate::{judged_stop_reason, move_reason, reason_word, system_time, witnessed_of};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
+pub use restore::{
+    RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight, WitnessRestore,
+    WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_settle_line,
+};
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};
 pub(super) use writer::{Written, log_moved};

@@ -2795,7 +2795,7 @@ sees. Its line says so with "(ADR-194)".
       where a restore treats no name in a special way.
       - Test: `generations/1/ſ.md` beside `generations/1/s.md` is refused, with the control of two
         names that no volume aliases.
-- [ ] 17b. `config`: the preflight and the merge of a restore, the order of the settles, the mark, and
+- [x] 17b. `config`: the preflight and the merge of a restore, the order of the settles, the mark, and
       the way out of each refusal.
       - Each refusal of the merge comes in the preflight and names its way out:
         `tadoru zone witness reset <apex>` for a local row past the bound, and for a union of the
@@ -2811,6 +2811,30 @@ sees. Its line says so with "(ADR-194)".
         `unknown`. An archive whose copy holds `history_lost` restored onto a node with no such mark:
         each apex with no row stops until `accept` or `raise`. A node with no witness of its own and
         a copy: each restored zone stops until `accept`. No copy and no witness: no store and no mark.
+      - What it built. `config::WitnessRestore` holds the state root, the ledger in place, the copy and
+        the time. `preflight` settles the ledger in place first on a run again
+        (`settle_restored_witness_commands`), then the audit rows of a store that reads, prunes, and
+        runs `preview_merge` against that store or against `SerialWitness::lost_scratch`. It gives
+        `WitnessPreflight`: what stands (`WitnessHereKind`), the settles, the preview, whether a
+        witness stands after the restore, whether its history is lost, and the rows by apex, which
+        task 18 reads. Where neither the mark nor a store stands and the archive carries no copy, a
+        witness stands after it only where the staged ledger holds the mark. `merge` settles the
+        restored ledger, opens the witness with `open_at_restore`, merges, and writes the mark where a
+        store stands. `WitnessRestoreError::Merge` gives each refusal its way out, and
+        `restore_settle_line` gives the line of each settle, since a restore has no log. ADR-317
+        point 6 says that a restored ledger with the mark and no store is a lost witness, which the
+        merge makes again, as a start does. Tests (`witness/tests/restores.rs`): the 60,000 and
+        60,000 refusal with its control and an unchanged store, the way out of each refusal, the
+        settles of a crash with and without its rows and of a run again, a copy with a lost history
+        with its control, a node with no witness of its own with the control of its own node, and
+        each of no store, a copy, a mark and a store with no mark. The review (r-w17) made a
+        refusal `WitnessRestoreRefused`, which carries each settle written before it (C-003); where
+        the witness of the node is lost, the preflight writes the mark into the staged ledger
+        (A-001); and a name of the witness that is not the state root's alone names the way out of
+        the stage of the restore, `RestoreStage` (A-004). Its tests: a lost witness
+        over an archive with no mark and no copy stays lost, with a node with no mark as the
+        control; the settles before a refusal come with it in the preflight and in the merge, with
+        a copy that merges as the control; and the way out of each stage.
 - [ ] 17c. `config`: the revision of a restore over the merged rows, and the judgments of its preview.
       - The test of the exit criterion in `config`: a zone backed up at 100 serves 105, and is
         restored on the same node. The text of the revision holds 106, and a start serves it with no

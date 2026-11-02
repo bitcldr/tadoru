@@ -500,6 +500,10 @@ pub use witness::{
     STOP_WAITS, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     WitnessStartError, WitnessStarted, witness_list,
 };
+pub use witness::{
+    RestoreStage, RestoredRow, WitnessHereKind, WitnessPreflight, WitnessRestore,
+    WitnessRestoreError, WitnessRestoreRefused, WitnessRestored, restore_settle_line,
+};
 
 /// The one writer of every config file.
 pub struct ConfigManager {
