@@ -2493,7 +2493,7 @@ sees. Its line says so with "(ADR-194)".
         a damaged file or an orphan log makes the commands refuse and change nothing, and `list`
         names a start first, since the store can hold a whole history whose mark alone was lost
         (R-W13B-001).
-- [ ] 13c. `config`: `reset`, and the audit steps that every command shares, with the actor.
+- [x] 13c. `config`: `reset`, and the audit steps that every command shares, with the actor.
       - A zone of the running revision at the apex, turned on or off, gets `Reset`. An apex with no
         zone gets `Forget`, which keeps its quarantine row.
       - The crash after the remake of a lost witness and before audit step 1 leaves the store with

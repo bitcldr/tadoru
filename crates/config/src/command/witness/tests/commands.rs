@@ -3,7 +3,10 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
-use crate::command::witness::{WitnessCommandError, WitnessListing, witness_list};
+use crate::command::witness::{
+    CommandStop, WitnessCommandDone, WitnessCommandError, WitnessListing, stop_next_command,
+    witness_list,
+};
 
 /// A manager over `dir` with no witness, as the command line has it with the server stopped.
 fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
@@ -372,4 +375,331 @@ fn list_refuses_a_state_root_with_no_lock_file() {
         "{refused}"
     );
     assert!(matches!(listed(&dir).unwrap(), WitnessListing::Read { .. }));
+}
+
+/// A store whose row of `example.test` lies past the bound, after a first start: the zone stops
+/// with `witness-bound` at the next start.
+fn past_the_bound() -> tempfile::TempDir {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+    let mut held = row(&store.read_all().unwrap(), "example.test")
+        .unwrap()
+        .clone();
+    held.serial = held.first.wrapping_add(1 << 31);
+    store.write_row_as_is(&held).unwrap();
+    dir
+}
+
+/// `reset` lifts `witness-bound`: the next start serves the zone, with F at W, and IXFR sends the
+/// whole zone until the deadline that the command names. The control: with no reset, the next
+/// start stops the zone again. Break: give the apex `Forget` where a zone serves it, and the zone
+/// starts a new history at its own serial instead.
+#[test]
+fn a_reset_lifts_witness_bound() {
+    for reset in [false, true] {
+        let dir = past_the_bound();
+        if reset {
+            let done = stopped(&dir)
+                .reset_witness("example.test", "uid:1000", NOW + 10)
+                .unwrap();
+            assert_eq!(done.rows.len(), 1);
+            let after = done.rows[0].new.unwrap();
+            assert_eq!(after.first, after.serial);
+            assert_eq!(
+                done.quarantine
+                    .iter()
+                    .map(|row| row.until)
+                    .collect::<Vec<_>>(),
+                [NOW + 10 + 604_800]
+            );
+        }
+        let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
+        replayed.unwrap();
+        // The zone serves 1, exactly 2^31 from the row, so it moves past the row first.
+        manager.run_serial_moves(NOW + 20);
+        let stop = stop_in(&live, "example-test").unwrap();
+        match reset {
+            true => assert_eq!(stop, None),
+            false => assert!(stop.unwrap().starts_with(STOP_BOUND)),
+        }
+        drop(manager);
+    }
+}
+
+/// `reset` of an apex that no zone serves deletes its row, and keeps its quarantine row, so a zone
+/// made there later still waits for the deadline. An apex whose zone is turned off keeps its row,
+/// with F at W, so the zone cannot start over behind what it served once it is turned on (D5).
+/// Break: count only a zone turned on as a zone at the apex, and the row of `off.test` goes.
+#[test]
+fn a_reset_forgets_an_apex_with_no_zone_and_keeps_one_turned_off() {
+    let (dir, manager, _live) = serving();
+    let off = |name: &str, content: String| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/off-test/{name}")),
+        content,
+    };
+    generation(
+        &manager,
+        "off",
+        Payload::Batch(vec![
+            off(
+                "zone.toml",
+                String::from("name = \"off.test\"\nkind = \"primary\"\nenabled = false\n"),
+            ),
+            off(
+                "records.zone",
+                ZONE_RECORDS.replace("example.test", "off.test"),
+            ),
+        ]),
+        111,
+    );
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    {
+        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let template = row(&store.read_all().unwrap(), "example.test")
+            .unwrap()
+            .clone();
+        for name in ["gone.test", "off.test"] {
+            store
+                .record(&[state::WitnessWrite::Serve(WitnessRow {
+                    apex: wire(name),
+                    first: 40,
+                    serial: 40,
+                    ..template.clone()
+                })])
+                .unwrap();
+        }
+        // The zone turned off served 45 since, so its reset has a first serial to move.
+        store
+            .record(&[state::WitnessWrite::Serve(WitnessRow {
+                apex: wire("off.test"),
+                first: 40,
+                serial: 45,
+                ..template
+            })])
+            .unwrap();
+    }
+    let manager = stopped(&dir);
+    let gone = manager
+        .reset_witness("gone.test", "uid:1000", NOW + 10)
+        .unwrap();
+    assert_eq!(gone.rows[0].new, None);
+    let kept = manager
+        .reset_witness("off.test.", "uid:1000", NOW + 10)
+        .unwrap();
+    assert_eq!(
+        kept.rows[0].new.map(|row| (row.first, row.serial)),
+        Some((45, 45))
+    );
+    let rows = rows_of(&dir);
+    assert!(row(&rows, "gone.test").is_none());
+    assert!(row(&rows, "off.test").is_some());
+    // `list` gives the quarantine row of the apex with no witness row, beside the good row, once
+    // the command is gone, as the command line runs one at a time.
+    drop(manager);
+    match listed(&dir).unwrap() {
+        WitnessListing::Read { rows, .. } => {
+            assert!(row(&rows, "gone.test").is_none());
+            assert!(row(&rows, "off.test").is_some());
+            assert!(
+                rows.quarantine
+                    .iter()
+                    .any(|row| row.apex == wire("gone.test"))
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        rows.quarantine
+            .iter()
+            .filter(|row| row.apex == wire("gone.test"))
+            .count(),
+        1
+    );
+}
+
+/// A failed step 2 writes the witness rows and the quarantine rows together, or neither: a write
+/// that fails before its commit changes no row and settles `failed`, and one that commits and then
+/// fails holds both and settles `applied`. The control: with no fault, both land and settle
+/// `applied`. Break: write the quarantine row in a transaction of its own after the rows.
+#[test]
+fn a_failed_step_2_leaves_the_rows_and_the_quarantine_together() {
+    for stop in [
+        None,
+        Some(CommandStop::StepTwoFails),
+        Some(CommandStop::StepTwoFailsAfterCommit),
+    ] {
+        let dir = past_the_bound();
+        let before = rows_of(&dir);
+        if let Some(stop) = stop {
+            stop_next_command(stop);
+        }
+        let done = stopped(&dir).reset_witness("example.test", "uid:1000", NOW + 10);
+        let rows = rows_of(&dir);
+        let reset = rows.past_bound.is_empty();
+        let quarantined = !rows.quarantine.is_empty();
+        assert_eq!(reset, quarantined, "{stop:?}");
+        match stop {
+            None => assert!(done.is_ok() && reset),
+            Some(CommandStop::StepTwoFails) => {
+                assert!(matches!(
+                    done,
+                    Err(WitnessCommandError::StepTwo {
+                        settled: Some(AuditState::Failed),
+                        ..
+                    })
+                ));
+                assert_eq!(rows, before);
+            }
+            Some(_) => {
+                assert!(matches!(
+                    done,
+                    Err(WitnessCommandError::StepTwo {
+                        settled: Some(AuditState::Applied),
+                        ..
+                    })
+                ));
+                assert!(reset);
+            }
+        }
+    }
+}
+
+/// The crash after the open of a command and before its step 1 (W13P-003). Where the witness was
+/// lost, the open made it again: the store stands with the mark of a lost history and a new
+/// lineage, the ledger holds no audit row, and the next start stops each zone with no row. The
+/// control: the same crash with a healthy store leaves its lineage, no mark of a lost history, and
+/// rows as they were. Break: make the store again only at step 1, and the lost case finds no store.
+#[test]
+fn a_crash_before_step_1_after_a_remake_leaves_the_mark_of_a_lost_history() {
+    for lost in [false, true] {
+        let dir = past_the_bound();
+        let (lineage, rows) = {
+            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            (store.file().unwrap().lineage, store.read_all().unwrap())
+        };
+        if lost {
+            std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
+            let refused = stopped(&dir).reset_witness("example.test", "uid:1000", NOW + 10);
+            assert!(
+                matches!(refused, Err(WitnessCommandError::Refused(_))),
+                "{refused:?}"
+            );
+        } else {
+            stop_next_command(CommandStop::BeforeStepOne);
+            let stopped_here = stopped(&dir).reset_witness("example.test", "uid:1000", NOW + 10);
+            assert!(stopped_here.is_err());
+        }
+        let control = ControlStore::open(&state_root(&dir)).unwrap();
+        assert_eq!(control.received_witness_commands().unwrap(), []);
+        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let file = store.file().unwrap();
+        assert_eq!(file.history_lost.is_some(), lost);
+        assert_eq!(file.lineage != lineage, lost);
+        if !lost {
+            assert_eq!(store.read_all().unwrap(), rows);
+        }
+        drop((control, store));
+        let (manager, live, witness, replayed) = started(&dir, NOW + 20, |_| {});
+        replayed.unwrap();
+        assert_eq!(witness.history_lost, lost);
+        let stop = stop_in(&live, "example-test").unwrap().unwrap();
+        let expected = match lost {
+            true => STOP_HISTORY_LOST,
+            false => STOP_BOUND,
+        };
+        assert!(stop.starts_with(expected), "{stop}");
+        drop(manager);
+    }
+}
+
+/// A reset waits for a command that the next start decides (R-W13-C2). A generation made with the
+/// server stopped stages the zone `gone-test` at serial 1 and crashes before its flip, while the
+/// witness holds 100 for its apex. The reset is refused and the row stays, so the start that
+/// finishes the generation moves the zone past 100 and never serves behind it. The control: with
+/// no command left, the reset of an apex with no zone deletes its row. Break: leave out the guard,
+/// and the reset deletes the row, and the start serves serial 1.
+#[test]
+fn a_reset_waits_for_a_command_that_the_next_start_decides() {
+    for pending in [false, true] {
+        let (dir, manager, _live) = super::generation::running(1);
+        super::generation::seat_row(&manager, "gone.test", 100);
+        drop(manager);
+        if pending {
+            super::generation::crashed_at(
+                stopped(&dir),
+                crate::command::CrashBefore::Flip,
+                "gone",
+                super::generation::zone_files("gone-test", "gone.test", 1, 9),
+            );
+        }
+        let reset = stopped(&dir).reset_witness("gone.test", "uid:1000", NOW + 20);
+        match pending {
+            false => {
+                assert_eq!(reset.unwrap().rows[0].new, None);
+                assert!(row(&rows_of(&dir), "gone.test").is_none());
+                continue;
+            }
+            true => {
+                let words = refusal(reset);
+                assert!(words.contains("which the next start decides"), "{words}");
+                assert_eq!(
+                    row(&rows_of(&dir), "gone.test").map(|row| row.serial),
+                    Some(100)
+                );
+            }
+        }
+        let (manager, live, _moved) = super::start::a_start(&dir, NOW + 30);
+        let serial = served(&live, "gone-test").0;
+        assert!(zone::is_ahead(serial, 100), "{serial}");
+        drop(manager);
+    }
+}
+
+/// The rows of a command that landed stay its answer where the read of its quarantine rows fails
+/// after step 3 (R-W13-C4): the command is done, its audit row is applied, its quarantine is empty,
+/// and the failed read is in the answer, with the rows that it wrote. The control: with no fault,
+/// the quarantine row is in the answer. Break: return the failed read as an error, and the first
+/// case is no answer.
+#[test]
+fn a_read_that_fails_after_step_3_leaves_the_command_done() {
+    for fails in [false, true] {
+        let dir = past_the_bound();
+        if fails {
+            stop_next_command(CommandStop::ReadFailsAfterStepThree);
+        }
+        let done = stopped(&dir)
+            .reset_witness("example.test", "uid:1000", NOW + 10)
+            .unwrap();
+        assert_eq!(done.unread.is_some(), fails);
+        assert_eq!(done.quarantine.is_empty(), fails);
+        // The rows that the command wrote come back either way: the row past the bound with F
+        // moved to W, as the audit row names it (C4).
+        assert_eq!(done.rows.len(), 1);
+        assert_eq!(done.rows[0].apex, wire("example.test"));
+        let (old, new) = (done.rows[0].old.unwrap(), done.rows[0].new.unwrap());
+        assert_eq!((new.first, new.serial), (old.serial, old.serial));
+        assert_ne!(old.first, new.first);
+        let audit = ControlStore::open(&state_root(&dir))
+            .unwrap()
+            .witness_command(done.command)
+            .unwrap()
+            .unwrap();
+        assert_eq!(audit.state, AuditState::Applied);
+        assert!(rows_of(&dir).past_bound.is_empty());
+    }
+}
+
+/// The words of a refusal of `done`.
+fn refusal(done: Result<WitnessCommandDone, WitnessCommandError>) -> String {
+    match done {
+        Err(WitnessCommandError::Refused(words)) => words,
+        other => panic!("{other:?}"),
+    }
 }
