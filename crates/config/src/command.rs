@@ -462,6 +462,7 @@ mod row_changes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod skipped_names;
+mod statement;
 mod thaw;
 mod updates;
 pub mod view;
@@ -487,6 +488,7 @@ pub use record_prune::WINDOW_BATCH;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use remake::fail_journal_step_for_tests;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
+pub use statement::{Stated, Statement, StatementDecision};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};

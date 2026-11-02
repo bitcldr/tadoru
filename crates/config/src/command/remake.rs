@@ -101,6 +101,8 @@ impl From<state::StoreError> for JournalCommandError {
 pub(super) enum Work {
     Remake,
     Cut,
+    /// A statement of a freeze state, which makes no journal (ADR-315).
+    Statement,
 }
 
 /// What [`ConfigManager::prepare_journal_command`] found.
@@ -230,6 +232,7 @@ impl ConfigManager {
             Ok(match work {
                 Work::Remake => matches!(replacement, Some(state::Replacement::Remake { .. })),
                 Work::Cut => matches!(replacement, Some(state::Replacement::Cut { .. })),
+                Work::Statement => false,
             })
         };
         let mut placed = None;
@@ -371,6 +374,8 @@ impl ConfigManager {
                 .map(|(header, _)| header.id.octets());
             let cut_keeps = current.is_some() && file == current;
             match work {
+                // A statement decides on a freeze that stands itself (ADR-315).
+                Work::Statement => {}
                 Work::Cut if cut_keeps => {}
                 Work::Cut => {
                     return refused(format!(
@@ -494,10 +499,7 @@ impl ConfigManager {
                 }
             }
         }
-        let what = match work {
-            Work::Remake => "remake",
-            Work::Cut => "cut",
-        };
+        let what = work.name();
         let refused = |problem: String| {
             JournalCommandError::Refused(format!(
                 "after the {what} of zone {id}, the zones that the next start serves {problem}. \
@@ -867,6 +869,8 @@ impl ConfigManager {
                 tracing::warn!(zone = %zone, "made the journal of the zone again as a remake");
             }
             Work::Cut => tracing::warn!(zone = %zone, "cut the journal of the zone"),
+            // A statement puts no journal in place.
+            Work::Statement => {}
         }
         Ok(())
     }
@@ -930,6 +934,7 @@ impl Work {
         match self {
             Self::Remake => "remake",
             Self::Cut => "cut",
+            Self::Statement => "statement",
         }
     }
 }
