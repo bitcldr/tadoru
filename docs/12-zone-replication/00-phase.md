@@ -42,7 +42,13 @@ external servers (ADR-007).
 3. `03-ixfr.md` - RFC 1995 incremental transfer, serial arithmetic (RFC 1982). Each zone keeps in
    memory the differences of what it published, under a total budget, for one node. After a new
    history of its apex, it sends the whole zone until a deadline (ADR-195, ADR-196).
-4. `04-notify.md` - RFC 1996, notify lists, allowed-notify networks.
+4. `04-notify.md` - RFC 1996, notify lists, allowed-notify networks. A zone notifies only the
+   addresses of its list, at each change of the serial that it serves. A NOTIFY leaves from the
+   source that `outbound_addresses` names, or that the system picks where the list is empty, in
+   rounds paced near the limits of a transfer as best effort (ADR-313). The binary sends nothing
+   until zone transfers open. The receiving side waits for `09-secondary-zone-types.md`, and over
+   UDP it answers only a sender that the zone allows (ADR-314). That file also sends NOTIFY
+   downstream from a secondary, and RFC 1996 waits for it.
 5. `05-tsig.md` - RFC 8945, HMAC algorithms (RFC 4635), key management API. A key is a
    name, an algorithm and a shared secret, and the key set belongs to the server rather
    than to one zone. Any signed request is authenticated whatever it asks for, and the

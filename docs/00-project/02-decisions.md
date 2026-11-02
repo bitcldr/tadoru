@@ -8246,3 +8246,217 @@ the recommended option of each decision of the plan (D1 to D11), with the plan p
     start gate at the bound of a frozen zone and of a generation over a kept frozen journal name it.
   - The binary opens the witness only after tasks 11g, 13, 15 and 17, and the commands of `tadoru
     zone witness` show in the commit that opens it.
+
+## ADR-313: A zone notifies only the addresses of its notify list, at each change of the serial that it serves, over UDP from the source address that the rule of `outbound_addresses` names, in rounds paced near the limits of a transfer as best effort, and the binary sends nothing until zone transfers open
+
+Decided 2026-11-01 by Zeus, on the maintainer's instruction of 2026-10-30 to take the recommended
+option, and listed for the maintainer's review. The design of `12-zone-replication/04-notify.md`
+and the plan pass of Codex (NT1P-002 to NT1P-004) shaped it. The review of the documents (A-001
+to A-003, R-NT-001, R-NT-003, C-002, C-003 and C-005) narrowed it.
+
+- **Context:**
+  - The first exit criterion of phase 12 is a BIND secondary that stays in sync through AXFR, IXFR
+    and NOTIFY ([RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996)). Without NOTIFY, a
+    secondary learns of a change at its refresh time, one hour by default.
+  - RFC 1996 section 2.1 makes the NS set of a zone, less the server of the SOA MNAME, the default
+    set to notify. It lets an implementation replace that set. An NS record can name any host, and
+    an update policy by address (ADR-071) can change it.
+  - A `[transfer]` table of `zone.toml` that is there closes the zone to transfers (ADR-310). A
+    notify list inside it closes a zone that only wanted a list.
+  - `config::Live::changed` signals a new revision alone. `publish_zones` sends no signal, because
+    the readers of that signal restart on it.
+  - A transfer gives one client 2 places at once, and 6 starts a minute for an address and 12 for
+    its prefix (ADR-190 point 8). A secondary starts one transfer for each NOTIFY of a new serial.
+    A NOTIFY past either limit leads to a transfer that gets SERVFAIL, and the secondary then waits
+    its retry time with old data (NT1P-004). The pacing of a sender cannot see every limit: a
+    secondary can transfer from another address, its own refresh spends starts, and the server has
+    a limit of 10 transfers for every client (R-NT-001).
+  - RFC 1996 section 3.6 suggests a send each 60 seconds and 5 retransmissions, as settings. A
+    reply must match the ID, the question, the source address and the port. Section 4.3 forbids a
+    delay past the REFRESH of the zone.
+  - A secondary checks the source address of a NOTIFY against its primaries (section 3.10). Where
+    the source address of a query went away, the resolver client falls back to an address that the
+    system picks (`bind_ephemeral`). A NOTIFY can then leave from an address that the secondary does
+    not know (NT1P-002).
+  - The listeners refuse every transfer until the task of `02-axfr.md` that opens them, and the
+    binary opens the serial witness in that task (ADR-191).
+- **Decision:**
+  1. A zone notifies the addresses of its notify list, and no other server. The list is `notify`
+     in `zone.toml` of a primary, or `notify` in `[zones]` of `server.toml` for each zone that names
+     none. A key that is there replaces the list of `[zones]` whole, and `notify = []` names
+     nobody. No list is the default. A list holds at most 16 entries, each an address with an
+     optional port. The check refuses the unspecified address, a multicast address, the broadcast
+     address, port zero, a scheme and an entry twice. A stub refuses the key.
+  2. The list is a list of strings, so a `PATCH` writes it as one key, as it writes `query_from`.
+     ADR-092 does not apply. `[]` names nobody, and `null` gives back the list of `[zones]`, the
+     meanings of ADR-310.
+  3. A zone sends where it is an operator's primary zone that serves, holds no ANAME, and has a
+     target. A round starts at each change of the SOA serial of such a zone. The task reads the
+     serial from the live set after each publish of the zones. `config::Live` gains
+     `zones_changed`, which `publish_after` and `publish_zones` both move. A start, a new target, a
+     zone turned on and a zone that serves again after a stop each start a round too.
+  4. A round goes over UDP, on a connected socket with a random port and a random ID. Its source
+     follows the source rule (NT1P-002, R-NT-003). Where `outbound_addresses` is
+     empty, the system picks the source address, as for every query of this server. Where it names
+     addresses, the source is the first of them in the family of the target. Where it names none of
+     that family, the round fails, and no datagram goes out. Where that address cannot be bound, the
+     round fails with no fall back, and no datagram goes out. A round sends once for each of the
+     waits 2, 4, 8, 16, 32 and 60 seconds, so 6 sends at most. No send follows the last wait. A
+     reply ends the round, whatever its code, only where it matches. It carries the ID and the
+     question of the request. Its bits TC, RD, RA and Z are clear, and AA is set where its code is
+     NOERROR (C-002). An ICMP port unreachable ends it too. The request carries the SOA where it
+     fits in 512 octets and the target is inside the `query_from` of the zone.
+  5. Rounds are paced for each target address and for its prefix, near both limits of a
+     transfer, as best effort:
+     - A round starts only where the address and the prefix each hold fewer than 2 places. A place
+       is a round of that target in `Sending`, until it ends (A-001). A round of it that a reply
+       ended in the last 30 seconds is a place too. So is a transfer of that client in flight, which
+       `pipeline::DnsService::transfer_places` gives.
+     - A burst of 2 rounds, then one each 15 seconds for an address and each 6 seconds for a
+       prefix, so a minute holds at most 6 and 12.
+     - Rounds of a change go before rounds of a start. A round that waits past the REFRESH of its
+       zone is dropped. At most 16 rounds are in flight.
+     - A newer serial replaces the serial of a round that waits. A round in `Sending` runs to its
+       end, and the newer serial waits behind it (A-002). Only a zone or a target that leaves cuts a
+       round.
+     - The pacing promises no admission of the transfer that a round leads to. Where a limit
+       refuses it, the secondary asks again at the RETRY of the SOA, and the next change notifies it
+       again (R-NT-001).
+     - The pacing changes no limit of a transfer for any client.
+  6. The values are constants.
+  7. The check of a revision warns, and refuses nothing, in three cases. A target that the transfer
+     rules or the `query_from` of its zone refuse. A zone with an ANAME and a list. A target of a
+     family that a list of `outbound_addresses` with addresses does not name.
+  8. The binary starts the task that sends NOTIFY only after the task of `02-axfr.md` that opens
+     zone transfers. Until then it reads and checks each list and sends nothing.
+  9. Which node of a cluster notifies is an open question, which `14-clustering/00-phase.md`
+     carries (C-005). Until then, each node notifies the lists of its own revision.
+  10. A secondary zone sends NOTIFY downstream after each transfer that moves its serial (RFC 1996
+      sections 4.2 and 4.6), a requirement that `09-secondary-zone-types.md` carries. RFC 1996
+      stays `partial` until it lands (C-003).
+- **Rejected:**
+  - The NS set as the default notify set. A record then chooses where this server sends, and each
+    name needs a lookup.
+  - A notify list inside `[transfer]`. It closes the zone to transfers (ADR-310).
+  - A `[notify]` table, or `[[notify]]` blocks. Each needs a new writer and a new rule for an
+    empty table, where a flat key needs neither.
+  - A hook in each publish path. A path left out sends nothing, with no word.
+  - Pacing for the starts alone, with a burst of 5. A secondary that gets 5 NOTIFY opens 5
+    transfers, and 3 of them get SERVFAIL (NT1P-004).
+  - A promise that each transfer of a round is admitted. It needs a reservation against the
+    address that the transfer comes from and against every limit, which the sender cannot know
+    (R-NT-001).
+  - A newer serial that cuts the round in flight. A secondary that is down for a zone that changes
+    often then never meets the end of a round, and its warning never comes (A-002).
+  - The system pick for a family that a list with addresses does not name. The secondary refuses a
+    NOTIFY from an address that the operator did not name (R-NT-003).
+  - A failure where `outbound_addresses` is empty. Every query of this server lets the system pick
+    there, and a NOTIFY then needs one more setting with no gain (R-NT-003).
+  - A higher limit of places for a secondary. It changes a limit of ADR-190 for every client that a
+    rule allows.
+  - The source fall back of `bind_ephemeral`. A NOTIFY from an address that the secondary does not
+    know is refused, and the log of this server says nothing of the cause (NT1P-002).
+  - A reply of an error code with no question as the end of a round. It cannot show which request
+    it answers (NT1P-003).
+  - Settings for the waits and the pacing now. Feature 06 of phase 11 decides the timeouts of a
+    file, and these can join them then.
+  - TCP. RFC 1996 section 3.4 makes UDP the rule, and TCP costs a client exchange of its own.
+- **Consequences:**
+  - A default install sends no NOTIFY.
+  - `dns-proto` gains `notify`. `zone` gains `NotifyTargets` and `Overrides::with_notify`. `config`
+    gains `notify` and `Live::zones_changed`. `resolver` gains `bind_exact` and
+    `UpstreamClient::exchange_notify`. `pipeline` gains `DnsService::transfer_places`. `tadoru`
+    gains the task.
+  - A round can wait for a free place of its target, up to the REFRESH of its zone.
+  - A server whose `outbound_addresses` names addresses names one of each family of its targets.
+  - RFC 1996 becomes `partial` in the task that opens NOTIFY in the binary, and `done` only with
+    the NOTIFY downstream of point 10. The feature file records three deviations: no NS set, the
+    waits as constants, and the delay as pacing.
+  - `manual/configuration.md`, `manual/zones.md`, `manual/troubleshooting.md`,
+    `manual/observability.md`, `manual/rfcs.md` and the generated `manual/api.md` gain the list,
+    the warnings, the log lines and the metrics.
+
+## ADR-314: A secondary zone takes a NOTIFY from its primaries and from `notify_from`, answers only after its refresh took the NOTIFY, and gives no answer over UDP to any NOTIFY that it does not take
+
+Decided 2026-11-01 by Zeus, on the maintainer's instruction of 2026-10-30 to take the recommended
+option, and listed for the maintainer's review. The design of `12-zone-replication/04-notify.md`
+and the plan pass of Codex (NT1P-001 and NT1P-005 to NT1P-007) shaped it. The review of the
+documents (A-004, A-005, R-NT-002, C-002 and C-006) narrowed it. It is built with
+`09-secondary-zone-types.md`.
+
+- **Context:**
+  - RFC 1996 section 3.10 asks a secondary to ignore a NOTIFY from a host that is not a known
+    primary of the zone. Section 3.12 lets a server with no use for NOTIFY answer NOTIMP.
+  - An answer over UDP to a forged source address is a datagram to a third party, one for each
+    datagram of the forger, whatever its size. The pipeline already drops a query over UDP that a
+    rate limit stops for that reason (NT1P-001).
+  - The update path and the transfer path give a stranger one code for every name, so a client
+    learns that a zone exists only where the zone allows it (ADR-190 point 6).
+  - Any response ends the retries of the primary (section 3.3), a SERVFAIL included (NT1P-006).
+  - Section 3.2 asks a reader to ignore a message where a field that it does not describe is set,
+    and section 4.5 gives a request the flag AA and the code NOERROR. AD and CD came after RFC 1996
+    (NT1P-007, C-002).
+  - An address proves no sender. A forged source inside the primaries or a broad `notify_from`
+    gets an answer, one datagram for one (R-NT-002).
+  - A wake for each datagram, on a queue, grows with a flood (C-006).
+  - Section 4.4 asks a secondary to finish the check that a NOTIFY began before it acts on a later
+    one. A hint equal to the serial held lets a secondary skip a check (section 3.7). Where a later
+    hint replaces an earlier one, an equal hint can skip the check that a real change asked for
+    (NT1P-005).
+  - A NOTIFY with a forged source address can make a secondary send SOA queries to its primaries
+    (section 5).
+- **Decision:**
+  1. Until `09-secondary-zone-types.md` opens the receiving side, a NOTIFY gets NOTIMP, as today.
+     After it too, a service with no `DnsService::with_notifies` takes no route, and keeps NOTIMP
+     (A-005).
+  2. A response, and a request outside the profile of RFC 1996 section 4.5 (AA clear, a code other
+     than NOERROR, or TC, RD, RA or Z set), get no answer on every transport. The bits AD and CD are
+     read as 0.
+  3. Over UDP, a NOTIFY gets an answer only where it is allowed: a request of one question SOA IN,
+     at the exact apex of a secondary zone that is turned on, from one of its primaries or from
+     inside its `notify_from`. Every other NOTIFY over UDP gets no answer.
+  4. Over plain TCP, a fault of the shape gets FORMERR, and a NOTIFY that is not allowed gets
+     REFUSED with Extended DNS Error 18, whether a zone is there or not. DNS over TLS, HTTPS and
+     QUIC get REFUSED with code 18. A signed request from an allowed sender gets FORMERR until
+     `05-tsig.md`.
+  5. For an allowed NOTIFY, the pipeline merges it into the slot of the zone and sends the wake of
+     the refresh. NOERROR goes out only after both took. Where the wake cannot go, the NOTIFY gets
+     no answer, so the primary sends again. The wake is one `tokio::sync::watch` value, so a flood
+     leaves one pending wake and one slot for each zone (C-006).
+  6. The slot merges in one direction. Its flag `check` is set by a NOTIFY with no hint or with a
+     hint that differs from the serial held, and no later NOTIFY clears it. Its `sender` is the
+     first primary that set the flag. The refresh takes the slot whole and leaves it empty.
+  7. `notify_from` is a list of networks in the forms of `query_from`, 64 entries at most, in
+     `zone.toml` of a secondary and in `[zones]` as a default that the zone replaces whole. The
+     primaries of a zone can always notify it. The check of a revision warns where an entry is a
+     network of IPv4 shorter than `/16` or of IPv6 shorter than `/48`.
+  8. Over UDP, a forged source inside the primaries or `notify_from` gets one NOERROR for each
+     datagram, no larger than the request. No check of an address closes that. TSIG
+     (`05-tsig.md`) closes it, because only a signature proves a sender (R-NT-002).
+  9. The refresh runs one check of a zone at a time, and a slot filled during a check leads to one
+     more check after it. A slot with no `check` leads to no check. The hint never starts a
+     transfer and never changes a timer. The check asks the `sender` first. The checks that NOTIFY
+     starts stay at 20 a second over the server.
+  10. A refusal is a debug line and a count.
+- **Rejected:**
+  - REFUSED over UDP. It makes this server a reflector for forged source addresses (NT1P-001).
+  - A claim that the receiving side reflects nothing. An allowed address can be forged, so the
+    claim holds only outside the primaries and `notify_from` (R-NT-002).
+  - A wake on an unbounded channel, as the queue of updates is. A flood fills it (C-006).
+  - Dropping a NOTIFY that is not allowed over TCP too. A primary that sends from the wrong address
+    then never learns why, and a stream has no forged source.
+  - NOTAUTH for a zone that this server does not hold as a secondary. It tells a stranger which
+    secondary zones exist.
+  - SERVFAIL where the wake cannot go. It ends the retries of the primary for a NOTIFY that nobody
+    acts on (NT1P-006).
+  - A slot where the latest NOTIFY wins. An equal hint after a change skips the check of the change
+    (NT1P-005).
+  - RD, TC, RA and Z read as 0. Section 3.2 asks for the message to be ignored (NT1P-007).
+  - The primaries alone. A primary with a second address, or a hidden primary, cannot notify.
+  - `notify_from` in place of the primaries. A setting can then lock the primaries out.
+- **Consequences:**
+  - `pipeline` gains the route of opcode 4 and `DnsService::with_notifies`. `config` gains
+    `notify_from`. `09-secondary-zone-types.md` builds the refresh under points 6 and 9.
+  - The feature file records the readings of sections 3.2 and 3.10.
+  - RFC 1996 stays `partial` with the receiving side, until the NOTIFY downstream of ADR-313
+    point 10.
