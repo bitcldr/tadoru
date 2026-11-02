@@ -29,7 +29,7 @@ const OTHER: &str = "AeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
 
 /// The `zone.toml` of a zone at `apex` whose policy lets [`SENDER`] change every type at every
 /// name, with `extra` after it.
-fn policy(apex: &str, extra: &str) -> String {
+pub(in crate::command) fn policy(apex: &str, extra: &str) -> String {
     format!(
         "name = \"{apex}\"\nkind = \"primary\"\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\n\
          names = [\"{apex}\", \"*.{apex}\"]\ntypes = [\"*\"]\n{extra}"
@@ -40,7 +40,7 @@ fn policy(apex: &str, extra: &str) -> String {
 /// to `h23` at `192.0.2.100` to `192.0.2.123`. A difference fits only where the records of the
 /// zone outweigh two SOA records and twice what it deletes (`03-ixfr.md`, "The bounds"), and a
 /// zone of three records holds none.
-fn padded(apex: &str, serial: u32) -> String {
+pub(in crate::command) fn padded(apex: &str, serial: u32) -> String {
     let mut text = format!(
         "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ( {serial} 3600 600 604800 300 )\n\
          @ IN NS ns.{apex}.\nns IN A 192.0.2.1\n"
@@ -52,7 +52,7 @@ fn padded(apex: &str, serial: u32) -> String {
 }
 
 /// The batch that makes zone `label-test` with `meta` and `records`.
-fn zone_files(label: &str, meta: &str, records: &str) -> Payload {
+pub(in crate::command) fn zone_files(label: &str, meta: &str, records: &str) -> Payload {
     let file = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/{label}-test/{name}")),
         content: content.into(),
@@ -85,14 +85,14 @@ fn kept_with(extra: &str) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     (dir, manager, live)
 }
 
-fn kept() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+pub(in crate::command) fn kept() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     kept_with("")
 }
 
 /// The update of `apex` whose update section holds one A record for each of `records`: the
 /// owner below the apex, the last octet of its address in `192.0.2.0/24`, and whether it is added
 /// at 300, or else deleted as that one record.
-fn update_of(apex: &str, records: &[(&str, u8, bool)]) -> Update<'static> {
+pub(in crate::command) fn update_of(apex: &str, records: &[(&str, u8, bool)]) -> Update<'static> {
     let wire = |text: &str| Name::from_text(text).unwrap().wire().to_vec();
     let count = u8::try_from(records.len()).unwrap();
     let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, count, 0, 0];
@@ -111,7 +111,7 @@ fn update_of(apex: &str, records: &[(&str, u8, bool)]) -> Update<'static> {
 }
 
 /// The command of `update` of zone `zone`, sent by [`SENDER`].
-fn sent(name: &str, zone: &str, update: Update<'static>) -> Command {
+pub(in crate::command) fn sent(name: &str, zone: &str, update: Update<'static>) -> Command {
     Command {
         id: id(name),
         origin: ChangeOrigin::DynamicUpdate { zone: zone.into() },
@@ -126,7 +126,7 @@ fn sent(name: &str, zone: &str, update: Update<'static>) -> Command {
 }
 
 /// The operator's zone `zone` that `live` serves.
-fn zone_of(live: &Live, zone: &str) -> zone::Zone {
+pub(in crate::command) fn zone_of(live: &Live, zone: &str) -> zone::Zone {
     live.load()
         .zones
         .iter()
@@ -148,12 +148,12 @@ fn serials_in(zones: &zone::Zones, zone: &str) -> Option<Vec<(u32, u32)>> {
     })
 }
 
-fn serials(live: &Live, zone: &str) -> Option<Vec<(u32, u32)>> {
+pub(in crate::command) fn serials(live: &Live, zone: &str) -> Option<Vec<(u32, u32)>> {
     serials_in(&live.load().zones, zone)
 }
 
 /// Where the list of `zone` in `zones` lives, to tell one list from an equal one.
-fn list_at(zones: &zone::Zones, zone: &str) -> Option<*const Differences> {
+pub(in crate::command) fn list_at(zones: &zone::Zones, zone: &str) -> Option<*const Differences> {
     let held = zones
         .iter()
         .find(|held| held.origin() == Origin::Operator && held.id().as_str() == zone)?;
@@ -179,13 +179,13 @@ fn applies_in(zones: &zone::Zones, zone: &str, copy: &zone::Zone) {
     assert_eq!(applied, Secondary::of(held));
 }
 
-fn applies(live: &Live, zone: &str, copy: &zone::Zone) {
+pub(in crate::command) fn applies(live: &Live, zone: &str, copy: &zone::Zone) {
     applies_in(&live.load().zones, zone, copy);
 }
 
 /// What `run` logs at the level of debug and above, with no colours, so a test reads the reason
 /// of each list that starts empty (`03-ixfr.md`, "Log lines").
-fn logged_debug(run: impl FnOnce()) -> String {
+pub(in crate::command) fn logged_debug(run: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -222,7 +222,7 @@ fn logged_debug(run: impl FnOnce()) -> String {
 }
 
 /// Each line of `logs` that says that the list of `zone` started empty, as its reason.
-fn emptied(logs: &str, zone: &str) -> Vec<String> {
+pub(in crate::command) fn emptied(logs: &str, zone: &str) -> Vec<String> {
     logs.lines()
         .filter(|line| line.contains("the differences of a zone start empty"))
         .filter(|line| line.contains(&format!("zone={zone} ")))
@@ -681,7 +681,7 @@ fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
 }
 
 /// The `zone.toml` of a zone at `apex` with no update policy.
-fn static_meta(apex: &str) -> String {
+pub(in crate::command) fn static_meta(apex: &str) -> String {
     format!("name = \"{apex}\"\nkind = \"primary\"\n")
 }
 

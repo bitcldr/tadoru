@@ -162,6 +162,13 @@ impl ConfigManager {
                 return self.refused(id, &failure.to_string());
             }
         };
+        // The list of the zone starts empty at N, so no difference starts at, ends at or crosses
+        // a middle serial. Every other zone keeps its list (`03-ixfr.md`, ADR-316).
+        let fresh = super::super::super::lists::PublishedAs::Fresh {
+            id,
+            fresh: zone::Fresh::Move,
+        };
+        let (zones, emptied) = self.listed(zones, fresh);
         // The room counts the change from C to N, which the steps make together (R-W8-002).
         let mut change = zone::Change::default();
         change.removed = steps
@@ -240,6 +247,8 @@ impl ConfigManager {
             (last, history),
             carried,
         );
+        // The lists that started empty, now that the zones that hold them serve.
+        emptied.log();
         #[cfg(test)]
         if crashes_after(MoveCrash::Publish) {
             return crashed();

@@ -20,7 +20,7 @@ use super::ConfigManager;
 // assertions does not hold.
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests;
+pub(in crate::command) mod tests;
 
 /// Whether a manager keeps the differences of each zone beside it, for the incremental answers of
 /// `03-ixfr.md`. `Off` by default: the binary keeps them where it answers IXFR with them.
@@ -51,6 +51,10 @@ pub(in crate::command) enum PublishedAs<'a> {
     /// The start: every zone starts its list empty, because the lists are memory alone (ADR-195
     /// Decision 4).
     Start,
+    /// One fresh zone `id`, whose list starts empty for `fresh`: a `SerialMove` that lands
+    /// (`Fresh::Move`), whose middle serials never served, or the lift of a wait
+    /// (`Fresh::ServedNothing`), whose zone was stopped before it.
+    Fresh { id: &'a ZoneId, fresh: Fresh },
 }
 
 #[cfg(test)]
@@ -69,6 +73,8 @@ impl PublishedAs<'_> {
     /// difference from that zone alone. Else it takes the difference over every owner, which is
     /// exact for any two versions. Under the lock of the applier the two are always one.
     ///
+    /// A fresh zone starts its list empty for its reason, whatever the zone before.
+    ///
     /// Every other zone publishes as a generation (ADR-316). It is the zone that serves, the same
     /// `Arc`, so rule 3 keeps its list for two SOA records compared, and no digest. A setter that
     /// put it back from the set that serves, such as `Zones::with_zones_from`, dropped its list.
@@ -83,7 +89,8 @@ impl PublishedAs<'_> {
                     false => Publish::Generation,
                 }
             }
-            Self::Journal { .. } | Self::Generation => Publish::Generation,
+            Self::Fresh { id, fresh } if zone.id() == id => Publish::Fresh(fresh),
+            Self::Journal { .. } | Self::Fresh { .. } | Self::Generation => Publish::Generation,
             Self::Start => Publish::Fresh(Fresh::Start),
         }
     }
@@ -97,7 +104,7 @@ impl PublishedAs<'_> {
                 OWNERS_BUILT.with(|count| count.set(count.get() + 1));
                 change.owners()
             }
-            Self::Generation | Self::Start => Vec::new(),
+            Self::Generation | Self::Start | Self::Fresh { .. } => Vec::new(),
         }
     }
 }
