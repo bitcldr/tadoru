@@ -1005,6 +1005,16 @@ impl Stage {
         *self.locked()
     }
 
+    /// Where the database is, without waiting for the lock. A commit of a migration holds the
+    /// lock, so a busy lock answers `Opening`, which is where the log is then.
+    fn glimpse(&self) -> Lifecycle {
+        match self.now.try_lock() {
+            Ok(now) => *now,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => *poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => Lifecycle::Opening,
+        }
+    }
+
     /// Move from `Opening` to `next`, and say whether the log is `next` now. Any other move is
     /// ignored, so the order holds whoever calls this. After a stop gave up, `Ready` is refused
     /// and the log is `Failed` instead.
@@ -1641,6 +1651,12 @@ impl TelemetryStore {
     /// Where the database is: opening, open, or not open.
     pub fn lifecycle(&self) -> Lifecycle {
         self.stage.now()
+    }
+
+    /// [`Self::lifecycle`] for a report: it never waits for the commit of a migration, and says
+    /// `Opening` while that holds the state.
+    pub fn lifecycle_without_waiting(&self) -> Lifecycle {
+        self.stage.glimpse()
     }
 
     pub fn path(&self) -> &Path {
