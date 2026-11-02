@@ -400,6 +400,7 @@ impl UpstreamClient {
         soa: Option<&Record<'_>>,
         target: SocketAddr,
         waits: &[Duration],
+        sent: impl FnMut(),
     ) -> NotifyExchange;
 }
 
@@ -445,6 +446,9 @@ pub enum NotifyOutcome {
   passes ends the round, whatever its code.
 - At the end of the round, or at its drop, the socket closes. A late reply then meets a closed
   port.
+- `sent` runs once after each datagram that goes out, at that moment. A round that the task
+  cancels is dropped and gives no `NotifyExchange`, so the task counts `dns_notify_messages_total`
+  through `sent`, and a cancel loses no datagram of the count.
 
 ### The messages (`dns_proto::notify`)
 
@@ -710,7 +714,7 @@ for a day writes one warning, not one for each change.
 | Level | Message                                   | Fields                                         |
 | ----- | ----------------------------------------- | ---------------------------------------------- |
 | info  | `notified a secondary`                    | zone, apex, serial, target, sends. The first answer of a target after a start or after a failure. Later answers are debug |
-| warn  | `a secondary did not answer a NOTIFY`     | zone, apex, serial, target, sends, outcome. The first failure of a target in a row. Later failures are debug |
+| warn  | `a secondary did not answer a NOTIFY`     | zone, apex, serial, target, sends, outcome, and the error of a round that failed. The first failure of a target in a row. Later failures are debug |
 | warn  | `a secondary refused a NOTIFY`            | zone, apex, serial, target, rcode. The first refusal of a target in a row |
 | info  | `a secondary does not take NOTIFY`        | zone, target. A reply of NOTIMP, once for the target |
 | debug | `dropped a NOTIFY past the refresh time`  | zone, serial, target                           |
@@ -1197,7 +1201,7 @@ no datagram of the binary changes.
         Start rounds before change rounds breaks no invariant of the list above. A dropped round
         that keeps its keys is rare, and 2 of 300 seeds caught it before the transfers had ends of
         their own. The run takes about 25 seconds in a debug build.
-- [ ] `tadoru`: the task of NOTIFY, which the binary does not start yet.
+- [x] `tadoru`: the task of NOTIFY, which the binary does not start yet.
       - It wakes on `Live::zones_changed`, on the time of the plan and on the end of a round. It
         reads the live set and `DnsService::transfer_places`, and feeds `Rounds`. It runs the rounds
         through `exchange_notify`, with the client of the revision in force. The log lines and the
@@ -1209,6 +1213,56 @@ no datagram of the binary changes.
       - Test of the warning (A-002): a target that never answers, and a change of the zone each 30
         seconds for 5 minutes, under a paused clock, write exactly one warning. Control: a target
         that answers writes none. Break: cut the round at a newer serial, and no warning comes.
+      - What it built. The task is `notify::task::watch` (`tadoru/src/notify/task.rs`), with the
+        signature of `learned::watch`: a `DnsService`, the `Live`, and a function that builds the
+        client of each revision. It builds the client again only when the revision moves. It
+        marks the signal seen before it reads the zones, so a publish during a turn wakes the next
+        one. A round sleeps until `Start::send_at`, with a random jitter from `ring`, and then
+        reads the clock again. A sleep that woke past the deadline sends nothing, and the round
+        ends `dropped` (decision 90). `NOTIFY_WAITS` and `NOTIFY_JITTER` stand in
+        `tadoru/src/notify.rs` beside the constants of the pacing, and `Rounds::pending` gives the
+        gauge. The task keeps what each target said last, which decides the level of the next
+        line. A list emptied by a revision takes the zone out of the plan, so its round is
+        cancelled with the reason "the zone no longer sends", and a target taken out of a list
+        that stays gives "the target left the list of the zone". The warning of a round that
+        failed also names its error. A round whose work stops with no outcome counts as `failed`.
+        The tests run under a paused clock with a beat of 10 milliseconds. A paused clock jumps to
+        the next timer each time the runtime waits, even for a socket that is ready at once, and
+        with no beat the first send of a round came up to 30 seconds late. Beside the tests above,
+        a sleep that wakes past its deadline sends nothing, and its control, a sleep that wakes
+        before it, sends the whole round. The test of the warning also checks that each round
+        sent 6 copies, that the later failures are debug lines, and the counts of the rounds and
+        of the datagrams. Breaks run, each caught: no SOA, a serial read from the count of
+        records, no check of a stop or of an ANAME, no check of `query_from`, no abort of a
+        cancelled round, no read of the clock after the sleep, every line at its first level, and
+        the round cut at a newer serial inside the plan. The test of the stub cannot fail by a
+        break of the task: a stub is not in the zones of a snapshot. It holds that a stub never
+        takes the list of `[zones]`. The two tests that need transfers moved to the next line, so
+        that this commit stays near its size.
+      - After review R-NT13. A round whose `send_at` is its deadline, as one of a REFRESH of 0,
+        sends at once with no read of the clock, because the time since the plan started it is no
+        wait of the round (A-001, decision 90). Only a sleep to a `send_at` before the deadline
+        that wakes past it sends nothing. `exchange_notify` gains `sent`, which runs after each
+        datagram, and the task counts `dns_notify_messages_total` there, so a cancelled round
+        keeps its count (R-NT13-001). At a cancel the task aborts the work and keeps the round
+        until its join, which decides what it was: work that ended first reports its own outcome,
+        and work that the abort stopped is counted `cancelled` (short check R-NT14). The task
+        holds the `Live` weakly, so it ends, with its rounds, when the last owner drops the `Live`
+        (R-NT13-002). The info line of NOTIMP names a target once, apart from what the target said
+        last (R-NT13-004). A line with no error has no `error` field (A-003). The tests and the
+        fake secondary tell the rounds apart by their serial, not by their random ID
+        (R-NT13-005). New tests, each with
+        its control and its break: a round at its deadline on a clock that moved, a `Live` that
+        goes, a zone turned off and the zones that this build serves itself under a list of
+        `[zones]` (R-NT13-003), NOTIMP then no answer then NOTIMP, the `error` field, a round
+        that ended before its cancel, and `dns_notify_waiting` at 2 and at 0 (A-005). The break
+        of each: read the clock after a sleep to a deadline, count the datagrams at the end of a
+        round, hold the `Live` strongly, no check of `enabled`, no check of the origin, the line
+        of NOTIMP by what the target said last, the error with `?`, count the cancel at the
+        abort, leave the serial behind a round out of `Rounds::pending`, and a round that
+        does not call `sent` (the resolver tests).
+- [ ] `tadoru`: the tests of the task against transfers, which a fake secondary starts through
+      `DnsService::handle_stream`.
       - Test of the places (NT1P-004, A-003): three zones change at once. For each NOTIFY, the fake
         secondary at `127.0.0.1` starts an AXFR through `DnsService::handle_stream` and holds it.
         Two NOTIFY arrive. Both transfers stay open past `NOTIFY_CLAIM`, and at 31 seconds the
@@ -1230,6 +1284,9 @@ no datagram of the binary changes.
         in its words. The words "sends no NOTIFY yet" go from `raw.rs`, the default
         `server.toml`, `manual/configuration.md` and the generated `manual/api.md`.
       - RFC 1996 becomes `partial` in the RFC index.
+      - `ROUNDS`, `MESSAGES` and `WAITING` of `tadoru/src/notify/task.rs` move to
+        `pipeline::telemetry`, in its lists `ALL` and `COUNTERS`, with a row each in
+        `manual/observability.md`, so the manual test holds them (review A-006).
       - Tests: a built server with a list notifies a fake secondary after an update, and a start
         notifies it once. The manual tests pass.
 - [ ] The differential test, `differential/run.sh --secondary`, with NOTIFY (needs the task above

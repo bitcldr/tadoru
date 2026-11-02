@@ -2785,6 +2785,12 @@ jumps gives the times of that clock.
       of the `;refreshed=` mark of a record that ages (ADR-156), absent on a record that does not
       age, with `manual/api.md` regenerated and `manual/zones.md`. Tests: a record that ages, one
       that does not, and a refresh that moves `refreshed_at` and leaves `modified_at`.
+- [ ] `tadoru`: the refresh task of the learned stubs ends when its `Live` goes. `learned::watch`
+      holds a strong `Arc<config::Live>`, which owns the sender of `Live::changed`, so its arm for
+      a closed signal can never run, and the task lives as long as the runtime. Hold a
+      `Weak<config::Live>`, as `notify::task::watch` does (review R-NT13-002 of
+      `12-zone-replication/04-notify.md`). Test: drop the last `Live`, and the task ends.
+      Control: a `Live` that stays. Break: hold it strongly.
 
 Notes for Zeus:
 - Tasks 3 and 4 are the high-risk ones. Task 4 now carries many tests. If it passes 400 lines,
