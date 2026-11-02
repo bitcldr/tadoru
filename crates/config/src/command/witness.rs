@@ -35,12 +35,12 @@ mod serial_move;
 mod thaw;
 pub(super) mod writer;
 
-#[cfg(all(test, debug_assertions))]
-pub(super) use command::{CommandStop, stop_next_command};
 pub use command::{
     OpenedWitness, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     witness_list,
 };
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
 pub use freeze::STOP_FREEZE_UNCERTAIN;
 pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
 use gate::{Wait, WaitKind};

@@ -508,6 +508,8 @@ pub use witness::{
     STOP_WAITS, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     WitnessStartError, WitnessStarted, command_settle_line, witness_list,
 };
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use witness::{WitnessCommandStop, stop_next_witness_command_for_tests};
 
 /// The one writer of every config file.
 pub struct ConfigManager {

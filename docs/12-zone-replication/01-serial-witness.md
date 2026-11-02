@@ -1779,7 +1779,7 @@ sees. Its line says so with "(ADR-194)".
       `freeze-uncertain` stops zones, and only `settle-freeze` lifts it. 11g2 came with the plan
       pass of task 13 (W13P-001): without its mark, a restart serves a zone that a writer stopped
       at the end of its history. The tests after the call are in their own lines: 13h, 16c, 17e2,
-      17f and those of 18b came in the commits after it, and 14 stays open. Decision 91 of 2026-11-02 (BP-001, BP-002): the
+      17f, 18b and 14 came in the commits after it. Decision 91 of 2026-11-02 (BP-001, BP-002): the
       commit of the call
       also adds the commands of tasks 13 and 15, the copy of task 17d and the restore of tasks 17e1
       and 18b, with each manual page and troubleshooting row that they change. Each of those tasks
@@ -2595,7 +2595,7 @@ sees. Its line says so with "(ADR-194)".
         the wait for the replay; before the replay, a delete, a change that does not build, a zone
         made while the directory is gone and a rollback are each refused, with the control after the
         replay; and a moved zone in doubt gets one line of its own, which names the statement.
-- [ ] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
+- [x] 13. `tadoru`: the commands `list`, `accept`, `raise` and `reset` of `tadoru zone witness`
       (ADR-194, ADR-312). The plan pass of Codex (W13P-001 to W13P-007) split it into 13a to 13j.
       13a to 13f land before the call of the binary of task 7. No path of the binary reaches them,
       but after migration 20 of 13a an older binary refuses `control.sqlite`, as after migration
@@ -2760,7 +2760,7 @@ sees. Its line says so with "(ADR-194)".
         with the control of the same root once the mark is gone; and under a claim that another
         holds. Each also leaves every entry and mode of the data directory, and on a root that no
         start made each refuses before a root is made (R-B8-001).
-- [ ] 14. `tadoru`: the crashes of an audited command (ADR-194).
+- [x] 14. `tadoru`: the crashes of an audited command (ADR-194).
       - Tests: for each of `accept`, `raise` and `reset`, a crash through a seam at each row of the
         table of the audit. The next start settles the audit row by the id, the lineage and the
         fingerprint in `applied`. It never leaves a lift in the witness with no audit row.
@@ -2770,6 +2770,31 @@ sees. Its line says so with "(ADR-194)".
         settles `unknown`. A restore settles each restored audit row at `received` as `unknown`.
       - Tests: a full `applied` with 1,000 places held for the commands, and each of the three
         commands is still taken.
+      - What it built. The seam of task 13c, which only the tests of `config` reached, is now
+        `config::WitnessCommandStop` and `config::stop_next_witness_command_for_tests`, built with
+        debug assertions and the feature `test-support` alone, with a twin that fails a build
+        without debug assertions where the gate is lost. The feature now turns on the hooks of
+        `state` too, since the stops that fail step 2 use them. Three stops are new: a crash after
+        step 1, after step 2, and inside step 3, after the settle of the audit row and before the
+        settle of its entry. A crash returns a refusal that names it, and runs nothing past it.
+        `SerialWitness::lock_for_tests` gives a test the connection of the store, as
+        `ControlStore::lock_for_tests` does, to fill `applied` or to give an entry another
+        fingerprint. The tests (`cli/tests/witness_crashes.rs`) run each command as the command
+        line runs it. For each of the three, a crash before step 1 leaves no audit row; after step
+        1 the next start settles `failed`, and `unknown` where `serials.sqlite` was lost since;
+        after step 2 `applied`, and `unknown` for an entry with another fingerprint; inside step 3
+        the entry takes the `applied` of its audit row; and the control runs to its end. The rows
+        of the command stand in the witness exactly where its entry does. A restore of an archive
+        with no ledger keeps the ledger here, so it shows the settle of the preflight: `failed`
+        after step 1, with `applied` after step 2 as the control. A restore whose copy raises the
+        row of `other.test` past a crash after step 2 keeps the entry `applied`, and `unknown` with
+        another fingerprint. An archive taken after a crash after step 1 settles its restored audit
+        row `unknown`, with a command that ran to its end as the control. `applied` at the 99,000
+        entries that a restore leaves, and at its limit of 100,000, takes each of the three. Breaks
+        run: a row with no entry settled `applied`, an open entry left open after its audit row
+        settled, no settle of the ledger here in the preflight, which settles the row `unknown` or
+        leaves the merge refused over the open entry, a restored row settled `failed`, and a full
+        table that refuses a command.
 - [x] 15. `tadoru`: the command `tadoru zone journal settle-freeze` (ADR-194, ADR-315). The plan
       pass of Codex (W15P-001) changed the statement over a freeze that stands, and split the task
       into 15a to 15f. 15a to 15d land before the call of the binary of task 7: no path of the
