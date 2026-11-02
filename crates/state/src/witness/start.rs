@@ -245,6 +245,167 @@ impl SerialWitness {
     }
 }
 
+/// What `tadoru zone witness list` finds under the name of the store, read with no write of a
+/// schema and no remake (ADR-312).
+#[derive(Debug)]
+pub enum WitnessLook {
+    /// No file, and no log of one.
+    Absent,
+    /// A `-wal` or a `-shm` with no file: a store existed, and is gone.
+    Orphans,
+    /// A database with no schema of a store: an empty file, or a first open cut short.
+    NoSchema,
+    /// A store of an older build, which the next open brings to this build.
+    Older { version: u32 },
+    /// A `-wal` with frames beside the file, which the next start or command folds in. A reader
+    /// that changes nothing cannot read the rows that it holds.
+    Pending,
+    /// A file that does not read, for `problem`.
+    Damaged { problem: String },
+    /// A store that reads, with its store row and every row.
+    Store {
+        file: super::WitnessFile,
+        rows: WitnessRows,
+    },
+}
+
+impl SerialWitness {
+    /// What stands under the name of the store under `state_root`, for a reader that must change
+    /// nothing: no schema is written, nothing is moved, no store is made, and no octet or name of
+    /// the store changes. The file is read as immutable, and a `-wal` with frames that a crash
+    /// left beside it is [`WitnessLook::Pending`] (R-W13-001).
+    ///
+    /// # Errors
+    ///
+    /// The errors of the probe of a start that are no damage, and
+    /// [`StoreError::SchemaFromTheFuture`] for a store of a newer build.
+    pub fn look(state_root: &Path) -> Result<WitnessLook, StoreError> {
+        let path = state_root.join(FILE);
+        let [_, wal, shm] = sides(&path);
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(match stands(&wal) || stands(&shm) {
+                    true => WitnessLook::Orphans,
+                    false => WitnessLook::Absent,
+                });
+            }
+            Err(error) => return Err(StoreError::unopenable(&path, &error)),
+            Ok(_) => {}
+        }
+        // A log with frames in it is folded in by its next writer. A reader that changes nothing
+        // cannot read it, so it says that the log waits (R-W13-001).
+        let size = |at: &Path| std::fs::symlink_metadata(at).map_or(0, |found| found.len());
+        if size(&wal) > 0 {
+            return Ok(WitnessLook::Pending);
+        }
+        if size(&path) > MAX_FILE_BYTES {
+            return Ok(WitnessLook::Damaged {
+                problem: format!(
+                    "it holds {} octets, more than the {MAX_FILE_BYTES} that the limits of its \
+                     rows and entries allow",
+                    size(&path)
+                ),
+            });
+        }
+        // Immutable: SQLite takes no lock, opens no log and makes no `-shm`, so no octet and no
+        // name of the store changes.
+        let opened = resolved(&path)?;
+        let uri = format!(
+            "file:{}?immutable=1",
+            opened
+                .to_string_lossy()
+                .replace('%', "%25")
+                .replace('?', "%3f")
+                .replace('#', "%23")
+        );
+        let connection = Connection::open_with_flags(
+            &uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(|error| StoreError::unopenable(&path, &error))?;
+        match read_header(&connection) {
+            Ok(Ok(0)) => return Ok(WitnessLook::NoSchema),
+            Ok(Ok(_)) => {}
+            Ok(Err(problem)) => return Ok(WitnessLook::Damaged { problem }),
+            Err(rusqlite::Error::SqliteFailure(error, message))
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt
+                ) =>
+            {
+                return Ok(WitnessLook::Damaged {
+                    problem: message.unwrap_or_else(|| error.to_string()),
+                });
+            }
+            Err(error) => return Err(StoreError::unopenable(&path, &error)),
+        }
+        let version: u32 = connection
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
+        let known = u32::try_from(MIGRATIONS.len()).unwrap_or(u32::MAX);
+        if version > known {
+            return Err(StoreError::SchemaFromTheFuture {
+                path,
+                found: version,
+                known,
+            });
+        }
+        if version < known {
+            return Ok(WitnessLook::Older { version });
+        }
+        let store = SerialWitness::of_connection(connection, path);
+        let read = store
+            .file()
+            .and_then(|file| store.check_schema().map(|()| file))
+            .and_then(|file| store.read_all().map(|rows| (file, rows)));
+        match read {
+            Ok((file, rows)) => Ok(WitnessLook::Store { file, rows }),
+            Err(error @ StoreError::Unreadable { .. }) => Ok(WitnessLook::Damaged {
+                problem: error.to_string(),
+            }),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The integrity check of `connection` and its schema version: `Ok(Ok(0))` for no schema, and
+/// `Ok(Err(problem))` for a fault that the check or the version finds.
+fn read_header(connection: &Connection) -> rusqlite::Result<Result<u32, String>> {
+    // The whole check, and not the quick one: it holds each index to its table, so a damaged
+    // index of the apexes cannot hide a row from the read.
+    let mut statement = connection.prepare("PRAGMA integrity_check")?;
+    let found: Vec<String> = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if found != ["ok"] {
+        return Ok(Err(format!(
+            "its integrity check finds: {}",
+            found.join("; ")
+        )));
+    }
+    let versioned: bool = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table'
+           AND name = 'schema_version')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !versioned {
+        return Ok(Ok(0));
+    }
+    let version: rusqlite::types::Value =
+        connection.query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+            row.get(0)
+        })?;
+    Ok(match version {
+        rusqlite::types::Value::Null => Ok(0),
+        rusqlite::types::Value::Integer(version) => u32::try_from(version)
+            .map_err(|_| format!("its schema version {version} is out of range")),
+        other => Err(format!("its schema version reads as {other:?}")),
+    })
+}
+
 /// What stands at `path`, read with no write of a schema. A database that SQLite reads as no
 /// database or as malformed, whose integrity check fails, or whose schema version does not read,
 /// is damaged. Any other failure to read it is an error, and moves nothing. The connection closes
@@ -275,40 +436,7 @@ fn probe(path: &Path) -> Result<Probe, StoreError> {
     let connection =
         Connection::open_with_flags(&opened, flags().difference(OpenFlags::SQLITE_OPEN_CREATE))
             .map_err(|error| StoreError::unopenable(path, &error))?;
-    let read = || -> rusqlite::Result<Result<u32, String>> {
-        // The whole check, and not the quick one: it holds each index to its table, so a damaged
-        // index of the apexes cannot hide a row from the read.
-        let mut statement = connection.prepare("PRAGMA integrity_check")?;
-        let found: Vec<String> = statement
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        if found != ["ok"] {
-            return Ok(Err(format!(
-                "its integrity check finds: {}",
-                found.join("; ")
-            )));
-        }
-        let versioned: bool = connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table'
-               AND name = 'schema_version')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !versioned {
-            return Ok(Ok(0));
-        }
-        let version: rusqlite::types::Value =
-            connection.query_row("SELECT MAX(version) FROM schema_version", [], |row| {
-                row.get(0)
-            })?;
-        Ok(match version {
-            rusqlite::types::Value::Null => Ok(0),
-            rusqlite::types::Value::Integer(version) => u32::try_from(version)
-                .map_err(|_| format!("its schema version {version} is out of range")),
-            other => Err(format!("its schema version reads as {other:?}")),
-        })
-    };
-    let read = read();
+    let read = read_header(&connection);
     drop(connection);
     match read {
         Ok(Ok(0)) => Ok(Probe::NoSchema),

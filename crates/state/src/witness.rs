@@ -40,7 +40,9 @@ pub use intent::{
 };
 pub use merge::{MergeKind, MergedRow, WitnessMerge};
 pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
-pub use start::{ASIDE_FILE, DAMAGED_FILE, MAX_FILE_BYTES, NEW_FILE, WitnessFound, WitnessStart};
+pub use start::{
+    ASIDE_FILE, DAMAGED_FILE, MAX_FILE_BYTES, NEW_FILE, WitnessFound, WitnessLook, WitnessStart,
+};
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use applied::fail_next_settle_for_tests;
@@ -392,7 +394,12 @@ impl SerialWitness {
         } else {
             WitnessOpened::Existing
         };
-        let store = Self {
+        Ok((Self::of_connection(connection, path), opened))
+    }
+
+    /// The store over `connection`, the database at `path`.
+    fn of_connection(connection: Connection, path: PathBuf) -> Self {
+        Self {
             connection: Mutex::new(connection),
             path,
             #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
@@ -401,8 +408,7 @@ impl SerialWitness {
             fail_after_commit: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
             fail_read: std::sync::atomic::AtomicBool::new(false),
-        };
-        Ok((store, opened))
+        }
     }
 
     pub fn path(&self) -> &Path {
