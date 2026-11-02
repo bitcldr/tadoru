@@ -302,9 +302,10 @@ forward once.
 
 To add a record:
 
-1. Click "Add record".
+1. Click "Add record". A panel opens at the right side of the page. On a phone, it rises from the
+   bottom. The buttons stay at the bottom of the panel, and the fields scroll above them.
 2. In "Name", write `@` for the zone itself, a name in the zone such as `www`, or a whole name
-   with a final dot. If you write `www.home.arpa` with no final dot, the dialog says that it
+   with a final dot. If you write `www.home.arpa` with no final dot, the panel says that it
    becomes `www.home.arpa.home.arpa.`.
 3. Pick the "Type", such as `A` or `MX`.
 4. Leave "TTL" empty to use the TTL of the other records of the same name and type. A new name
@@ -316,19 +317,26 @@ To add a record:
    record that goes into your changes.
 6. Click "Add to changes". The record shows under "New records", above the table.
 
+"Cancel" closes the panel. Escape, a click outside the panel, the close button at the top and a
+swipe down on a phone close it too. If you changed the form, the panel does not close at once.
+"Cancel" turns red and says "Discard changes", and a line beside it says "Click again to close
+without your changes." Click it again, or press Escape again, to close the panel and drop what you
+typed. To keep the form, click a field: the button says "Cancel" again. The back gesture of an
+Android phone closes the panel at once.
+
 Each type that "Type" offers has fields. To write the data as text, click
 "Write the data as text". The fields give way to one "Data" field, filled with the data of the
 fields. Write the data as in a zone file, with a final dot after each name, such as
-`nas.home.arpa.`. "Use the fields" goes back. If the fields cannot hold the text, the dialog says so
+`nas.home.arpa.`. "Use the fields" goes back. If the fields cannot hold the text, the panel says so
 and keeps the text.
 
 A TXT record has one or more strings, and each string has its own row, "String 1", "String 2" and
 so on. Click "Add a string" for one more row. With two or more rows, each row has a remove button.
 A string holds at most 255 bytes. A letter with an accent takes two bytes or more. A longer value,
 such as a DKIM key, takes more than one string, and a client joins them in the order of the rows.
-If a string is too long, the dialog says how many bytes it has, and shows the button "Split into
+If a string is too long, the panel says how many bytes it has, and shows the button "Split into
 strings of 255 bytes". The button puts the string in rows of 255 bytes at most, and it never cuts
-the bytes of a character in two. The fields cannot hold a line end, so the dialog drops each line
+the bytes of a character in two. The fields cannot hold a line end, so the panel drops each line
 end that you type or paste. To write one, use the text, as `\010`.
 
 An HINFO record has "Hardware" and "Operating system", one string each.
@@ -347,11 +355,11 @@ A URI record has "Priority", which starts at 10, "Weight", which starts at 1, an
 starts with a scheme and a colon, such as `https:`.
 
 An RP record names the person responsible for a name. "Mailbox" takes an email address, such as
-`first.last@home.arpa`. The dialog writes it as a name: the part before the `@` becomes the first
+`first.last@home.arpa`. The panel writes it as a name: the part before the `@` becomes the first
 label, with each dot written `\.`, so the address becomes `first\.last.home.arpa.`. The part after
 the `@` is a whole domain, so it needs no final dot. An edit shows the name as an email address
 again. "Text name" is a name with TXT records about the person. Leave a field empty for none, and
-the dialog writes `.`.
+the panel writes `.`.
 
 A NAPTR record is a rule that rewrites a string into a name or a URI. It has "Order", which starts
 at 100, and "Preference", which starts at 10. "Flags", "Service" and "Regular expression" are
@@ -382,10 +390,10 @@ DANE-EE (3) matches the certificate or key of the server itself. DANE-TA (2) mat
 that signed it. PKIX-EE (1) and PKIX-TA (0) are the same, but the client also checks the certificate
 against a public authority. On the server, `tadoru zone tlsa` prints the record of a certificate.
 
-"Digest", "Fingerprint" and "Certificate data" take hex. The dialog leaves out spaces, tabs, colons
+"Digest", "Fingerprint" and "Certificate data" take hex. The panel leaves out spaces, tabs, colons
 and line ends, and writes the hex in capitals, as the server does. Each digest type, fingerprint
 type and matching type of a hash fixes a length: SHA-1 makes 20 bytes, SHA-384 makes 48, SHA2-512
-makes 64, and the others make 32. If the hex has another length, the dialog says how many bytes it
+makes 64, and the others make 32. If the hex has another length, the panel says how many bytes it
 needs. Full takes data of any length, but not none. A record opens as text if one of its numbers is
 not in the list, such as a TLSA usage of 255, or if a number is written as a name, such as
 `ECDSAP256SHA256` or `DANE-EE`. An edit that changes only the case of the hex is no change.
@@ -413,15 +421,15 @@ and SHA2-512 give an error. Then enter the hash in hex, or run `tadoru zone tlsa
 
 An APL record holds a list of networks. Each network has its own row, "Network 1", "Network 2" and
 so on, with a check box "Leave this network out". Write each network with its prefix, such as
-`192.168.0.0/16` or `2001:db8::/32`. The dialog writes the family, 1 for IPv4 and 2 for IPv6, and
+`192.168.0.0/16` or `2001:db8::/32`. The panel writes the family, 1 for IPv4 and 2 for IPv6, and
 a `!` before a network that is left out, so the rows give `1:192.168.0.0/16 !1:192.168.1.0/24`.
 "Add a network" adds a row. With two or more rows, each row has a button that removes it. Each row
-needs a network. If the address has bits set past the prefix, the dialog gives the network to
+needs a network. If the address has bits set past the prefix, the panel gives the network to
 write, such as `192.168.1.0/24` for `192.168.1.1/24`. An APL record with no networks opens as text.
 
 A DHCID record holds what a DHCP server keeps beside a name that it set. Its one field, "DHCP
 identity", takes base64. A DHCP server writes this record, so change it only to fix such a record.
-The dialog leaves out spaces, tabs and line ends. Base64 comes in groups of four characters, with
+The panel leaves out spaces, tabs and line ends. Base64 comes in groups of four characters, with
 `=` only at the end. The last character before `=` must be one that an encoder writes, so `Zg==`
 reads, and `Zh==` gets an error.
 
@@ -440,22 +448,22 @@ rows. "Add a parameter" adds a row of "Key" and "Value", and each row has a butt
 - `no-default-alpn`: the client uses only the protocols of `alpn`. This key takes no value.
 - `port`: a port from 0 to 65535, where the service does not use the default port.
 - `ipv4hint` and `ipv6hint`: addresses of the target, with a comma between them, such as
-  `192.0.2.1,192.0.2.2`. A client can use them before it looks up the target. The dialog writes an
+  `192.0.2.1,192.0.2.2`. A client can use them before it looks up the target. The panel writes an
   IPv6 address in its short form, as the server writes it, so `2001:DB8:0::1` becomes
-  `2001:db8::1`. The dialog does not fill the hints from the A and AAAA records of the target.
+  `2001:db8::1`. The panel does not fill the hints from the A and AAAA records of the target.
 - `ech`: the configuration of Encrypted Client Hello, in base64, as the TLS server of the service
   gives it. An empty `ech` gets a note: the server takes it, but a client cannot use it.
 - `dohpath`: the path of a DNS over HTTPS service, as a URI template, such as `/dns-query{?dns}`.
   The path starts with `/`, closes each `{` with a `}`, and holds the variable `dns` in braces. The
-  server checks this in every SVCB and HTTPS record. The dialog writes the path in quotes.
+  server checks this in every SVCB and HTTPS record. The panel writes the path in quotes.
 - "Another key": a key with no name, for a use that the list does not hold. Write its number,
-  from 8 to 65534, in "Key number", and any text, or nothing, in "Value". The dialog writes the key
+  from 8 to 65534, in "Key number", and any text, or nothing, in "Value". The panel writes the key
   as `key65000="value"`, or as `key65000` with no value.
 
-Each key stands once. The dialog writes the keys in the order of their numbers, as the server
+Each key stands once. The panel writes the keys in the order of their numbers, as the server
 writes them back, so `port=8443 alpn=h2` becomes `alpn=h2 port=8443`. `mandatory` names each key
 once, and never itself. In a service, each key that `mandatory` names needs its own row, and
-`no-default-alpn` needs `alpn`. In an alias, clients ignore the parameters. The dialog says so in
+`no-default-alpn` needs `alpn`. In an alias, clients ignore the parameters. The panel says so in
 a note, and the server keeps them and logs a warning. With a row of each key that has a name,
 "Add a parameter" adds "Another key". These records open as text:
 
@@ -468,7 +476,7 @@ a note, and the server keeps them and logs a warning. With a row of each key tha
 
 Write such a record as text, with a final dot after each name.
 
-The dialog writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
+The panel writes each string in quotes, as the server writes it. A quotation mark becomes `\"`, a
 backslash becomes `\\`, and a letter outside ASCII becomes its bytes, so `café` becomes
 `"caf\195\169"`. This holds for the strings of TXT, HINFO and NAPTR, the URI of URI, the value
 of CAA, and the values of `dohpath` and "Another key". A record whose strings hold a tab, another
@@ -477,7 +485,7 @@ control character, or a character that does not show, such as a zero-width space
 Each record has a menu button at the end of its row. Its name for a screen reader is "More
 actions for www A". The menu has these items:
 
-- "Edit" opens the same dialog, with the name and the type fixed. It shows the data in the fields of
+- "Edit" opens the same panel, with the name and the type fixed. It shows the data in the fields of
   the type. Data that the fields cannot show opens as text, with a line that says so. Change the
   data, the TTL, or both, and click "Add to changes". A new TTL applies to every record of the same
   name and type. Each of their rows shows it, and it shows under "New TTLs" with its own "Undo".

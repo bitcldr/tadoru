@@ -8,6 +8,7 @@ import {
   entryAfterType,
   entryOnOpen,
   formData,
+  formEdited,
   formErrors,
   formOf,
   formWaits,
@@ -967,4 +968,33 @@ test("hex that differs only in case or in its words is the same data", () => {
     assert.ok(!sameData("TLSA", `3 1 1 ${HASH}`, other), other)
   assert.ok(!sameData("SSHFP", "4 2 AB", "4 2 AB 12"))
   assert.ok(!sameData("TLSA", '3 1 1 "ab"', '3 1 1 "AB"'))
+})
+
+test("formEdited counts a typed field, a button and the switch, and not a change taken back", () => {
+  const fields = { name: "txt", type: "TXT", ttl: "", data: "" }
+  const opened = { fields, entry: { kind: "fields" as const, form: { type: "TXT" as const, strings: ["a"] } } }
+  assert.equal(formEdited(opened, structuredClone(opened)), false)
+  assert.equal(formEdited(opened, { ...opened, fields: { ...fields, ttl: "60" } }), true)
+  // "Add a string" adds an empty row: a button and no typing.
+  assert.equal(
+    formEdited(opened, { ...opened, entry: { kind: "fields", form: { type: "TXT", strings: ["a", ""] } } }),
+    true,
+  )
+  const split = withSplit({ type: "TXT", strings: ["x".repeat(300)] }, 0)
+  assert.equal(
+    formEdited(
+      { ...opened, entry: { kind: "fields", form: { type: "TXT", strings: ["x".repeat(300)] } } },
+      { ...opened, entry: { kind: "fields", form: split } },
+    ),
+    true,
+  )
+  assert.equal(formEdited(opened, { ...opened, entry: { kind: "text" } }), true)
+  // A type changed and changed back is no change.
+  assert.equal(
+    formEdited(opened, {
+      fields: { ...fields, type: "TXT" },
+      entry: { kind: "fields", form: { type: "TXT", strings: ["a"] } },
+    }),
+    false,
+  )
 })
