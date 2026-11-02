@@ -16,9 +16,9 @@ use super::{DifferenceLists, PublishedAs};
 use crate::command::acme::{AcmeOutcome, AcmeRecord, acme_id};
 use crate::command::record_submit::tests::{adds, submission_of};
 use crate::command::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
-use crate::command::tests::{id, manager};
+use crate::command::tests::{id, manager, roots_of};
 use crate::command::updates::tests::{add, generation};
-use crate::command::{Command, ConfigManager, Payload};
+use crate::command::{Command, CommandError, ConfigManager, Payload};
 use crate::live::Live;
 
 /// The sender of every update, which the policy of each zone names.
@@ -633,4 +633,49 @@ fn the_line_of_an_empty_list_goes_out_once_its_publish_lands() {
     });
     assert_eq!(emptied(&logs, "example-test"), ["bound"], "{logs}");
     assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+}
+
+/// A start publishes the list of each zone empty, at the SOA of the head that it replays, with
+/// the reason `start`, and the next update adds one difference: the lists are memory alone
+/// (ADR-195 Decision 4). The control: before the restart the list held a difference. Break: no
+/// list decided at the start leaves none, and the next update then starts the list empty.
+#[test]
+fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
+    let (dir, manager, live) = kept();
+    for (name, last, now) in [("u0", 50, 200), ("u1", 51, 210)] {
+        let update = update_of("example.test", &[(name, last, true)]);
+        manager
+            .submit_update(sent(name, "example-test", update), now)
+            .unwrap();
+    }
+    assert!(
+        !serials(&live, "example-test").unwrap().is_empty(),
+        "the control"
+    );
+    let head = zone_of(&live, "example-test").soa().serial;
+    drop((manager, live));
+    let live = Arc::new(Live::starting());
+    let manager = ConfigManager::open(&roots_of(&dir))
+        .unwrap()
+        .with_live(Arc::clone(&live))
+        .with_difference_lists(DifferenceLists::Kept);
+    manager.recover(300).unwrap();
+    let running = manager.generations.current().unwrap().unwrap();
+    let snapshot = manager.snapshot_of(running).unwrap();
+    let logs = logged_debug(|| {
+        manager
+            .replay_and_publish(snapshot, |snapshot| {
+                live.publish(snapshot);
+                Ok::<(), CommandError>(())
+            })
+            .unwrap();
+    });
+    assert_eq!(zone_of(&live, "example-test").soa().serial, head);
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+    assert_eq!(emptied(&logs, "example-test"), ["start"], "{logs}");
+    let update = update_of("example.test", &[("u2", 52, true)]);
+    manager
+        .submit_update(sent("u2", "example-test", update), 400)
+        .unwrap();
+    assert_eq!(serials(&live, "example-test"), Some(vec![(head, head + 1)]));
 }
