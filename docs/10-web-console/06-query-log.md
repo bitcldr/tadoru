@@ -519,14 +519,26 @@ their calls, and only the callers that write a row pass a real path:
 | ----------------------------- | ---------------------------- |
 | `Resolution::resolve`         | `Resolution::resolve_traced` |
 | `Iteration::resolve`          | `Iteration::resolve_traced`  |
-| `Iteration::resolve_unjudged` | `resolve_unjudged_traced`    |
 | `stub::StubWalk::resolve`     | `StubWalk::resolve_traced`   |
 
 `Resolution::resolve_before` and `Resolution::resolve_spending` have one caller each outside the
 tests, `Forwarder::forward` in `pipeline` and `Iteration::ask_forwarders`, so they take `path: &mut
 Path` themselves and have no traced twin. `Forwarder::forward` passes the path of the query, and the
 chase passes `resolve_before` the child of each chain question. `Iteration::ask_forwarders` passes
-`Path::off()` until it traces.
+`Path::off()` until it traces. `Iteration::resolve_unjudged` and `Iteration::resolve_sharing` have
+one caller each too, `Forwarder::ask_unjudged` and `Forwarder::recurse`, so they take the path
+themselves. `Forwarder::recurse` passes it on to the walk and to the chase of a stub's reply.
+Each traced form gives its `Walk` a child of the path (`Walk::tracing`), and absorbs it when the
+walk ends, before it reads the result, so a walk that fails keeps its steps. The walk of a chain
+question of the chase takes the deadline of the chase as its own, so it ends with its steps rather
+than being cut. The cut from outside stays as the net under a step that does not look at the
+deadline, such as a check of signatures. It waits 50 milliseconds past the deadline
+(`CUT_GRACE`), so the walk's own deadline wins where both fall at the same moment, and a walk cut
+that way loses its steps.
+
+A forward and a recursion build a real path only where the query log will store it: the log is
+on and `store_names` is on, read from the settings of the query. Otherwise the path is
+`Path::off()`, which costs nothing.
 
 A nested resolution records into a child path. `Path::nested()` makes the child, and
 `Path::absorb(child, purpose)` appends its steps to the parent. Each step of the child whose
@@ -547,11 +559,22 @@ The steps come from the places that hold each fact today:
   caused has its steps too. An attempt that the loop skips, for an address past its count of
   transmissions, sends nothing and records no step.
 - **The walk.** `Walk` gains `path`. `ask` in `iterate.rs` records a step for each exchange that it
-  books, the losing half of a hedge included, where the code books its cost today. The walk looks up
-  the addresses of servers and asks its chain questions through `ask` with the same `Walk`. So they
-  record their steps with their purpose. `resolve_traced` absorbs the path of its
+  books outside a hedge, where the code books its cost today. The halves of a hedge are the next
+  task's. The walk looks up the addresses of servers and asks its chain questions through `ask`
+  with the same `Walk`, so they record their steps too. Their purposes, `lookup` and `chain`, are a
+  later task's: until it lands, `Walk` keeps the purpose `answer`, and such steps show as
+  `answer`. The priming of the root inside a walk records its steps with their purposes already:
+  the question `. NS` and the addresses of the servers of the root as `lookup`, and the question of
+  the root's keys as `chain`, each in the zone `.`. `resolve_traced` absorbs the path of its
   `Walk` into the path of the caller at its end, on an error too. A walk that waits for a chain
-  question that another walk asks records no step for it, because it sent nothing.
+  question that another walk asks records no step for it, because it sent nothing. A step of the
+  walk names the zone it asked and the name that went out, the shortened one where the walk
+  minimised it. What the reply was comes from what the walk read of it: an answer or an alias it
+  follows is `answer`, a referral it takes is `referral`, a denial is `nodata` or `nxdomain`, and a
+  reply it passed over is its failure code, such as `SERVFAIL`, or `unusable`, such as a lame
+  referral. The case escalation is one step over TCP. An exchange whose retry without the client
+  subnet option the bound withholds is still a step, with what its first reply said. `Walk` holds
+  the purpose of the exchanges it asks now, and each step takes it.
 - **Stub servers by forwarders.** `Iteration::ask_forwarders` resolves the address of a stub server
   through `Resolution`. It calls `resolve_spending` with a child of the path of its `Walk`, and
   absorbs it as `Lookup`.
@@ -561,19 +584,19 @@ The steps come from the places that hold each fact today:
   gain a path argument and the deadline of the chase. The chase makes a child of the path for each
   question and absorbs it as `Chain`. `ask_unjudged` passes the child to the branch that it takes:
   `Resolution::resolve_before` of the upstreams, with the deadline of the chase as its bound, and
-  the walk of the root or of a stub once the walk records its steps. The deadline goes into the
+  the walk of the root or of a stub. The deadline goes into the
   resolution of the upstreams rather than cutting it from outside, so an attempt in flight at the
   deadline ends as one that its deadline cut short and keeps its step, a timeout. As for a later
   half (ADR-179), such an attempt gives the upstream a sample at the timeout and no rest, because
-  it did not wait its whole timeout. Before, the attempt was dropped, with no sample. The walk is
-  still cut from outside. The
-  chase asks one chain question at a time, so one `&mut Path` is enough. A waiter on a chain
+  it did not wait its whole timeout. Before, the attempt was dropped, with no sample. The walk
+  takes the deadline as its own, inside the net above. The chase asks one chain question at a time, so one `&mut Path` is enough. A waiter on a chain
   question that another query leads records no step, and neither does a question that a zone of
   this server answers. The probe of the routes (`ask_with_dnssec`) passes `Path::off()`, because it
   writes no row. A forward whose path holds no step, such as one of a route at rest, gives an
   answer with no path.
-- **The recursive mode.** `DnsService::recurse` passes the path of the query to
-  `Iteration::resolve_traced`.
+- **The recursive mode.** `Forwarder::recurse` passes the path of the query to
+  `Iteration::resolve_sharing` or `Iteration::resolve_traced`, or to `StubWalk::resolve_traced`
+  for a stub, and on to the chase of a stub's reply.
 - **A chase across two routes.** Where an alias leaves a validating route and the route of its
   target answers the rest (ADR-179), each half is a resolution with its own path. The answer that
   joins them carries both paths, the first route first, in one path that `MAX_STEPS` bounds:
@@ -734,7 +757,7 @@ what it adds too.
       `ask_unjudged`, absorbed as `Chain`. The answer of a chase across two routes joins both paths.
 - [x] `upstream` of a forwarded row, under `store_names` in `row_for` and in `write_batch`, and the redaction of
       `name` clears it.
-- [ ] The steps of the walk: each exchange of `ask` and of the case escalation. `Iteration::resolve_traced` and
+- [x] The steps of the walk: each exchange of `ask` and of the case escalation. `Iteration::resolve_traced` and
       `StubWalk::resolve_traced`, `resolve_unjudged` and `resolve_sharing` take a path, and `recurse` passes it.
 - [ ] The steps of a hedge: both halves, and the half that the walk did not read as `lost`.
 - [ ] The steps of the lookups of server addresses and of the chain questions of the walk, with their purpose,
