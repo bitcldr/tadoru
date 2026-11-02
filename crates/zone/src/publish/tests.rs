@@ -568,3 +568,123 @@ fn a_publish_of_an_id_that_a_built_in_zone_carries_publishes_the_operators_zone(
         }
     }
 }
+
+/// The seeds of the fuzz target `zone_differences`: the zone of these tests with a server below a
+/// name that a cut can take, then the steps of each run, each the byte of how it publishes, the
+/// count and the length of its update records, and the records. A DHCP lease, its renewal and its
+/// release; a cut made and removed; a new lifetime; a new case of an owner; a start between two
+/// changes; a generation of three owners; and deletions past the bound. Written by
+/// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
+#[test]
+fn seeds_for_the_zone_differences_target() {
+    use dns_proto::{Class, RData, Record, RecordType, Ttl};
+    let at = |owner: &str| name(&format!("{owner}.home.arpa"));
+    let data = |owner: &str, class: Class, ttl: u32, rdata: RData<'static>| {
+        let mut out = Vec::new();
+        Record::new(at(owner), class, Ttl::new(ttl).unwrap(), rdata)
+            .write(&mut out)
+            .unwrap();
+        out
+    };
+    let bare = |owner: &str, rtype: RecordType| {
+        let mut out = Vec::new();
+        at(owner).write(&mut out);
+        out.extend_from_slice(&rtype.value().to_be_bytes());
+        out.extend_from_slice(&Class::ANY.value().to_be_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        out
+    };
+    let a = |last: u8| RData::A([192, 0, 2, last].into());
+    let step = |how: u8, records: &[Vec<u8>]| {
+        let bytes = records.concat();
+        let mut out = vec![how, u8::try_from(records.len()).unwrap()];
+        out.extend_from_slice(&u16::try_from(bytes.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&bytes);
+        out
+    };
+    let text = format!(
+        "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n\
+         {}ns.sub IN A 192.0.2.53\n",
+        *HOSTS
+    );
+    let seeds: Vec<(&str, Vec<Vec<u8>>)> = vec![
+        (
+            "dhcp",
+            vec![
+                step(0, &[data("laptop", Class::IN, 300, a(5))]),
+                step(
+                    1,
+                    &[
+                        bare("laptop", RecordType::A),
+                        data("laptop", Class::IN, 300, a(6)),
+                    ],
+                ),
+                step(2, &[bare("laptop", RecordType::ANY)]),
+            ],
+        ),
+        (
+            "cut",
+            vec![
+                step(0, &[data("sub", Class::IN, 300, RData::Ns(at("ns.sub")))]),
+                step(1, &[bare("sub", RecordType::NS)]),
+            ],
+        ),
+        (
+            "lifetime",
+            vec![step(0, &[data("h3", Class::IN, 60, a(103))])],
+        ),
+        (
+            "case",
+            vec![step(
+                0,
+                &[
+                    data("h4", Class::NONE, 0, a(104)),
+                    data("H4", Class::IN, 300, a(104)),
+                ],
+            )],
+        ),
+        (
+            "fresh",
+            vec![
+                step(0, &[data("x1", Class::IN, 300, a(201))]),
+                step(9, &[data("x2", Class::IN, 300, a(202))]),
+                step(0, &[data("x3", Class::IN, 300, a(203))]),
+            ],
+        ),
+        (
+            "generation",
+            vec![step(
+                6,
+                &[
+                    data("g1", Class::IN, 300, a(211)),
+                    data("g2", Class::IN, 300, a(212)),
+                    bare("h5", RecordType::A),
+                ],
+            )],
+        ),
+        (
+            "bound",
+            vec![step(
+                0,
+                &(0..20)
+                    .map(|host| bare(&format!("h{host}"), RecordType::A))
+                    .collect::<Vec<_>>(),
+            )],
+        ),
+    ];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/zone_differences");
+    for (label, steps) in seeds {
+        let mut bytes = text.clone().into_bytes();
+        bytes.push(0);
+        bytes.extend(steps.concat());
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(label), &bytes).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(dir.join(label)).unwrap(),
+            bytes,
+            "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+        );
+    }
+}

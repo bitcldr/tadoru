@@ -1146,7 +1146,7 @@ A task that needs an ADR says so.
       - Tests: two zones over the budget lose from the larger one first. After every publish of a
         seeded run, the set equals the sizes of the lists, and the sum stays under the budget.
         The count of the indexes is held to the peak measure of `tests/support/peak.rs`.
-- [ ] 8. `zone`: the fuzz target `zone_differences`.
+- [x] 8. `zone`: the fuzz target `zone_differences`.
       - Its input is a zone and a run of changes. It applies each change with `Zone::update` and
         publishes it with `with_published`, and holds the transferable set of each version. For each
         start of the list, `apply_strict` of the differences from it gives the set of the zone.
