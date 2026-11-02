@@ -316,10 +316,13 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
       on `dns-proto`, so each build of the target rewrites the lock. Refresh it in
       a commit of its own. Found by the review of the stream mode of `pipeline`
       (`12-zone-replication/02-axfr.md`).
-- [ ] The nightly toolchain of a fuzz build warns that `AtomicU64::fetch_update`
+- [x] The nightly toolchain of a fuzz build warns that `AtomicU64::fetch_update`
       at `crates/pipeline/src/rate.rs:818` is deprecated, in favor of
       `try_update`. Move to it once the toolchain of `rust-toolchain.toml` has
       it. Found by the same review.
+- [ ] The same warning holds for the other 16 calls of `fetch_update` in `cache` (`sketch.rs`,
+      `spans.rs`) and `resolver` (`allowance.rs`, `budget.rs`, `client.rs`, `health.rs`). The
+      toolchain of `rust-toolchain.toml` has `try_update`, so each moves with the same orderings.
 
 ## Testing
 
