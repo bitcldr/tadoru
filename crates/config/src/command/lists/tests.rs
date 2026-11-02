@@ -889,3 +889,213 @@ fn a_rollback_adds_one_difference_over_every_owner() {
     assert_eq!(last_counts(&live, "example-test"), (2, 2));
     applies(&live, "example-test", &edited);
 }
+
+/// The generation that replaces the `zone.toml` of `example.test` with `text`.
+fn meta_edit(manager: &ConfigManager, name: &str, text: String, now: i64) {
+    let path = std::path::PathBuf::from("zones/example-test/zone.toml");
+    generation(
+        manager,
+        name,
+        Payload::ReplaceFile {
+            path,
+            content: text,
+        },
+        now,
+    );
+}
+
+/// A checkpoint is a generation whose files take the head of the journal: the content and the
+/// SOA record stay, so the list stays itself, with no line. The test also holds the SOA record
+/// that the checkpoint writes to the one that served: another TTL or case would give rule 4, an
+/// empty list and a warning. The control: an update after it adds one difference. Break: a
+/// generation that starts every list empty.
+#[test]
+fn a_checkpoint_keeps_the_list() {
+    let (_dir, manager, live) = kept();
+    for (name, last, now) in [("u0", 50, 200), ("u1", 51, 210)] {
+        let update = update_of("example.test", &[(name, last, true)]);
+        manager
+            .submit_update(sent(name, "example-test", update), now)
+            .unwrap();
+    }
+    let list = list_at(&live.load().zones, "example-test").expect("a list");
+    let held = serials(&live, "example-test").unwrap().len();
+    let logs = logged_debug(|| {
+        let done = manager.checkpoint(&example(), crate::command::tests::by_hand(), 300);
+        assert!(matches!(done, Ok(crate::Checkpointed::Made(_))), "{done:?}");
+    });
+    assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
+    assert_eq!(
+        emptied(&logs, "example-test"),
+        Vec::<String>::new(),
+        "{logs}"
+    );
+    assert!(!logs.contains("another content at its serial"), "{logs}");
+    let update = update_of("example.test", &[("u2", 52, true)]);
+    manager
+        .submit_update(sent("u2", "example-test", update), 310)
+        .unwrap();
+    assert_eq!(serials(&live, "example-test").unwrap().len(), held + 1);
+}
+
+/// A freeze changes no record, so it keeps the list itself, and the frozen zone holds it
+/// (`Zones::with_frozen`). The control: the list held a difference before. Break: a freeze that
+/// publishes through `with_zone` drops it.
+#[test]
+fn a_freeze_keeps_the_list() {
+    let (_dir, manager, live) = kept();
+    let update = update_of("example.test", &[("u0", 50, true)]);
+    manager
+        .submit_update(sent("u0", "example-test", update), 200)
+        .unwrap();
+    assert!(
+        !serials(&live, "example-test").unwrap().is_empty(),
+        "the control"
+    );
+    let list = list_at(&live.load().zones, "example-test").expect("a list");
+    manager
+        .freeze(
+            &example(),
+            id("freeze-1"),
+            crate::command::tests::by_hand(),
+            300,
+        )
+        .unwrap();
+    assert!(zone_of(&live, "example-test").frozen().is_some());
+    assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
+}
+
+/// A zone turned off serves nothing, so it has no list (rule 0). Turned on again, the zone before
+/// served nothing, so its list starts empty with `served-nothing` (rule 2), and the next edit adds
+/// a difference from there. The control: the list held the edit before. Break: a generation that
+/// names `Fresh(Move)` gives the reason `move`.
+#[test]
+fn a_zone_turned_off_and_on_starts_empty() {
+    let (_dir, manager, live) = kept_static();
+    edit(
+        &manager,
+        "edit",
+        padded_with("example.test", 3, &[(1, 201)]),
+        110,
+    );
+    assert_eq!(
+        serials(&live, "example-test"),
+        Some(vec![(2, 3)]),
+        "the control"
+    );
+    let meta = static_meta("example.test");
+    meta_edit(&manager, "off", format!("{meta}enabled = false\n"), 120);
+    assert_eq!(serials(&live, "example-test"), None);
+    let logs = logged_debug(|| meta_edit(&manager, "on", meta.clone(), 130));
+    assert_eq!(emptied(&logs, "example-test"), ["served-nothing"], "{logs}");
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+    edit(
+        &manager,
+        "edit-2",
+        padded_with("example.test", 4, &[(2, 202)]),
+        140,
+    );
+    assert_eq!(serials(&live, "example-test"), Some(vec![(3, 4)]));
+}
+
+/// A zone whose id stays and whose apex moves starts its list empty with `apex`: no difference
+/// goes from one apex to another. The control: a generation that adds a comment to its
+/// `zone.toml` keeps the list itself. Break: without the check of the apex in
+/// `Zones::with_published`, the list reads as another content at its serial (`digest`).
+#[test]
+fn a_zone_at_a_new_apex_starts_empty() {
+    let (_dir, manager, live) = kept_static();
+    edit(
+        &manager,
+        "edit",
+        padded_with("example.test", 3, &[(1, 201)]),
+        110,
+    );
+    let list = list_at(&live.load().zones, "example-test").expect("a list");
+    let meta = static_meta("example.test");
+    meta_edit(&manager, "note", format!("# a note\n{meta}"), 120);
+    assert_eq!(
+        list_at(&live.load().zones, "example-test"),
+        Some(list),
+        "the control"
+    );
+    let logs = logged_debug(|| meta_edit(&manager, "moved", static_meta("lab.test"), 130));
+    assert_eq!(
+        zone_of(&live, "example-test").apex().to_string(),
+        "lab.test."
+    );
+    assert_eq!(emptied(&logs, "example-test"), ["apex"], "{logs}");
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+}
+
+/// A stop of the process holds the zone until it leaves the set: no path lifts it inside the
+/// process (W8-007 of `01-serial-witness.md`). A stopped zone has no list. Once a generation
+/// deletes the zone and a later one makes it again, no zone served before it, so its list starts
+/// empty with `served-nothing`. The control: through a generation of another zone, the stop
+/// stands, and the zone still has no list. Break: a stop that publishes nothing leaves the zone
+/// serving with its list.
+#[test]
+fn a_zone_that_a_stop_held_starts_empty_when_it_comes_back() {
+    let (_dir, manager, live) = kept_static();
+    edit(
+        &manager,
+        "edit",
+        padded_with("example.test", 3, &[(1, 201)]),
+        110,
+    );
+    assert_eq!(serials(&live, "example-test"), Some(vec![(2, 3)]));
+    manager.stop_zone(&example(), "a stop of a test");
+    assert_eq!(serials(&live, "example-test"), None);
+    let (meta, records) = (static_meta("other.test"), padded("other.test", 2));
+    generation(
+        &manager,
+        "add-other",
+        zone_files("other", &meta, &records),
+        120,
+    );
+    assert!(
+        zone_of(&live, "example-test").stopped().is_some(),
+        "the control"
+    );
+    assert_eq!(serials(&live, "example-test"), None, "the control");
+    let delete = |name: &str| Payload::DeleteFile {
+        path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+    };
+    let gone = Payload::Batch(vec![delete("zone.toml"), delete("records.zone")]);
+    generation(&manager, "delete", gone, 130);
+    let records = padded_with("example.test", 3, &[(1, 201)]);
+    let files = zone_files("example", &static_meta("example.test"), &records);
+    let logs = logged_debug(|| generation(&manager, "again", files, 140));
+    assert!(zone_of(&live, "example-test").stopped().is_none());
+    assert_eq!(emptied(&logs, "example-test"), ["served-nothing"], "{logs}");
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+    edit(
+        &manager,
+        "edit-2",
+        padded_with("example.test", 4, &[(2, 202)]),
+        150,
+    );
+    assert_eq!(serials(&live, "example-test"), Some(vec![(3, 4)]));
+}
+
+/// The first generation of a process, which the reconcile of the start publishes onto nothing,
+/// starts each list empty with `start`. The control: the next generation that changes the zone
+/// adds a difference, with no line. Break: drop the case of a pointer that nothing was published
+/// to, and the reason is `served-nothing`.
+#[test]
+fn the_first_generation_of_a_process_names_start() {
+    let (_dir, manager, live) = manager_with(DifferenceLists::Kept);
+    let (meta, records) = (static_meta("example.test"), padded("example.test", 2));
+    let files = zone_files("example", &meta, &records);
+    let logs = logged_debug(|| generation(&manager, "add-example", files, 100));
+    assert_eq!(emptied(&logs, "example-test"), ["start"], "{logs}");
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+    let text = padded_with("example.test", 3, &[(1, 201)]);
+    let logs = logged_debug(|| edit(&manager, "edit", text, 110));
+    assert_eq!(
+        emptied(&logs, "example-test"),
+        Vec::<String>::new(),
+        "{logs}"
+    );
+    assert_eq!(serials(&live, "example-test"), Some(vec![(2, 3)]));
+}

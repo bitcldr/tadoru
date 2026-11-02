@@ -1223,7 +1223,7 @@ A task that needs an ADR says so.
         every owner. A thaw whose only edit is a serial written ahead adds the difference of the
         SOA alone. A thaw with no edit, with `--serial-bump` or not, keeps its serial and the list
         as it is.
-- [ ] 10b. `config`: the generations that keep or empty a list (ADR-195).
+- [x] 10b. `config`: the generations that keep or empty a list (ADR-195).
       - Tests: a checkpoint and a freeze keep the list. A zone turned off and on, a zone at a new
         apex, and a zone that a stop held until it left and came back each start empty. The first
         generation of a process names `start`.
