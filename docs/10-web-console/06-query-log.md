@@ -660,8 +660,13 @@ because it is the work that answered it. The `Answer` of `pipeline` carries the 
 server replied to, a failure code included (`Path::answered`). In the forwarding mode, that is the
 address of the attempt whose reply the client got, such as `9.9.9.9:853`: a later attempt that timed
 out does not hide it. In the recursive mode, it is the server whose reply ended the walk, and not a
-server that stayed silent after it. The task of `03-config-store-and-api/11-query-log.md` that waits for this is
-ticked in the commit that fills it.
+server that stayed silent after it. A SERVFAIL that this server writes has no upstream, such as
+one for a walk that failed, a budget that ran out or a chain question that failed. It is no
+server's reply, and its path says what happened. Where the path left steps out, a recursed row has
+no upstream, because the step that ended the walk can be one of them. The answer of a chase across
+two routes takes the upstream of its second half where a server replied to that half, and the
+upstream of the first half otherwise. The task of `03-config-store-and-api/11-query-log.md` that
+waits for this is ticked in the commit that fills it.
 
 #### Privacy
 
@@ -778,7 +783,7 @@ what it adds too.
 - [x] The steps of the lookups of server addresses and of the chain questions of the walk, with their purpose,
       bounded by `MAX_STEPS`.
 - [x] `ask_forwarders` resolves a stub server through `resolve_spending` with a child, absorbed as `Lookup`.
-- [ ] `upstream` of a recursed row, from the last step with the purpose `answer` that replied.
+- [x] `upstream` of a recursed row, from the last step with the purpose `answer` that replied.
 - [ ] Migration 12 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
       `carrying`, and left out whole past `MAX_PATH_TEXT`.
 - [ ] `path` written by `row_for`, cut at `MAX_PATH_TEXT` by dropping steps from the end, with its property test.
