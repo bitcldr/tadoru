@@ -2993,9 +2993,12 @@ impl Iteration {
             checking_disabled: true,
             ..Request::new(question.clone())
         };
-        // The chase judges the sets of this reply, and the answer does not hold them.
+        // The chase judges the sets of this reply, and the answer does not hold them. Its
+        // exchanges are chain questions of the path, a lookup inside it a lookup.
         let held = walk.arrived();
+        let asking = walk.replace_purpose(Purpose::Chain);
         let resolved = self.walk(walk, &request, deadline, None).await;
+        walk.replace_purpose(asking);
         walk.restore_arrived(held);
         Ok(reply_of(&request, resolved?))
     }
@@ -3026,7 +3029,10 @@ impl Iteration {
             // found the time the walk returned used, which can come later.
             let held = walk.arrived();
             walk.restore_arrived(None);
+            // Its exchanges are lookups of the path, inside a chain question too.
+            let asking = walk.replace_purpose(Purpose::Lookup);
             let resolved = self.walk(walk, &request, deadline, None).await;
+            walk.replace_purpose(asking);
             let arrived = std::time::Instant::now();
             walk.restore_arrived(held);
             // A later question that fails denies nothing, so the sets an earlier one found are
@@ -5112,6 +5118,176 @@ mod tests {
                 vec![(first.socket, outcome), (example.socket, Outcome::Answer)]
             );
         }
+    }
+
+    /// The name, the type and the purpose of each step of `path`, in order.
+    fn purposes_of(path: &Path) -> Vec<(String, RecordType, Purpose)> {
+        path.steps()
+            .iter()
+            .map(|step| (step.name.to_string(), step.qtype, step.purpose))
+            .collect()
+    }
+
+    /// The lookup of the address of a server named outside its zone is a step with the purpose
+    /// `lookup`, between the referral that named it and the answer of the server it found, which
+    /// are the question's. Break: leave the walk's purpose alone in `look_up`.
+    #[tokio::test]
+    async fn the_lookup_of_a_server_address_is_a_lookup_step() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(match asked(query) {
+                (qname, RecordType::A) if qname == "ns.other.net" => {
+                    answer(query, vec![a("ns.other.net", ip(3))])
+                }
+                (qname, _) if qname == "ns.other.net" => reply(query, true),
+                _ => referral(query, "example.com", &[("ns.other.net", None)]),
+            })
+        }))
+        .await;
+        let example = example_com().await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(3), &example)], Limits::default());
+        let (walked, path) = traced(&namespace, "www.example.com").await;
+        assert_eq!(walked.unwrap().reply.rcode(), Rcode::NOERROR);
+        let steps = purposes_of(&path);
+        assert_eq!(
+            steps.first(),
+            Some(&(
+                "www.example.com.".to_string(),
+                RecordType::A,
+                Purpose::Answer
+            ))
+        );
+        assert_eq!(
+            steps.last(),
+            Some(&(
+                "www.example.com.".to_string(),
+                RecordType::A,
+                Purpose::Answer
+            ))
+        );
+        let between = &steps[1..steps.len() - 1];
+        assert!(!between.is_empty(), "{steps:?}");
+        assert!(
+            between
+                .iter()
+                .all(|(name, _, purpose)| name == "ns.other.net." && *purpose == Purpose::Lookup),
+            "{steps:?}"
+        );
+        assert_eq!(
+            path.answered().map(|step| step.server),
+            Some(example.socket)
+        );
+    }
+
+    /// A lookup nested in a chain question is a lookup, and the walk is asking its chain question
+    /// again when the lookup ends: `look_up` sets `lookup` whatever the walk asked before, and
+    /// puts that back. Breaks: put back `answer` in `look_up`, or set `lookup` only where the walk
+    /// was asking its question.
+    #[tokio::test]
+    async fn a_lookup_inside_a_chain_question_is_a_lookup() {
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(match asked(query) {
+                (qname, RecordType::A) if qname == "ns.other.net" => {
+                    answer(query, vec![a("ns.other.net", ip(3))])
+                }
+                _ => reply(query, true),
+            })
+        }))
+        .await;
+        let namespace = Namespace::new(&[(ip(1), &root)], Limits::default());
+        let mut walk = Walk::new(Limits::default()).tracing(Path::new());
+        walk.replace_purpose(Purpose::Chain);
+        let found = namespace
+            .iteration
+            .look_up(
+                &mut walk,
+                None,
+                &name("ns.other.net"),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await
+            .unwrap();
+        assert_eq!(found, vec![IpAddr::V4(ip(3))]);
+        assert_eq!(walk.purpose(), Purpose::Chain);
+        let path = walk.take_path();
+        assert!(!path.steps().is_empty());
+        assert!(
+            path.steps()
+                .iter()
+                .all(|step| step.purpose == Purpose::Lookup),
+            "{:?}",
+            path.steps()
+        );
+    }
+
+    /// The chain questions of a validating walk are steps with the purpose `chain`: the keys of
+    /// the root and of `example`, after the referral and the answer that are the question's.
+    /// Break: leave the walk's purpose alone in `chain_reply`.
+    #[tokio::test]
+    async fn the_chain_questions_of_a_walk_are_chain_steps() {
+        let (_root, _zone, namespace) = signed_example(true).await;
+        let (walked, path) = traced(&namespace, "www.example").await;
+        assert!(walked.unwrap().verdict.is_some());
+        let steps = purposes_of(&path);
+        let chain: Vec<_> = steps
+            .iter()
+            .filter(|(_, _, purpose)| *purpose == Purpose::Chain)
+            .map(|(name, qtype, _)| (name.clone(), *qtype))
+            .collect();
+        assert_eq!(
+            chain.len(),
+            2,
+            "the keys of the root and of the zone: {steps:?}"
+        );
+        assert!(
+            chain.iter().all(|(_, qtype)| *qtype == RecordType::DNSKEY),
+            "{steps:?}"
+        );
+        let answer: Vec<_> = steps
+            .iter()
+            .filter(|(_, _, purpose)| *purpose == Purpose::Answer)
+            .map(|(name, ..)| name.as_str())
+            .collect();
+        assert_eq!(answer, ["www.example.", "www.example."]);
+    }
+
+    /// A walk whose caller's path is nearly full keeps the steps that fit, and counts the rest:
+    /// a path of 62 steps and a walk of three keep 64 and leave one out, the last kept step being
+    /// the referral of `com`. `MAX_STEPS` bounds the walk and its caller together.
+    #[tokio::test]
+    async fn a_walk_into_a_nearly_full_path_keeps_what_fits() {
+        let (root, com) = root_and_com().await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(2), &com), (ip(3), &example)],
+            Limits::default(),
+        );
+        let mut path = Path::new();
+        for _ in 0..62 {
+            path.record(|| crate::path::Step {
+                server: root.socket,
+                protocol: UpstreamProtocol::Udp,
+                zone: None,
+                name: name("before.example"),
+                qtype: RecordType::A,
+                outcome: Outcome::Answer,
+                queries: 1,
+                elapsed: Duration::ZERO,
+                purpose: Purpose::Answer,
+            });
+        }
+        let request = Request::new(Question {
+            name: name("www.example.com"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        namespace
+            .iteration
+            .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
+            .await
+            .unwrap();
+        assert_eq!(path.steps().len(), crate::path::MAX_STEPS);
+        assert_eq!(path.left_out(), 1);
+        assert_eq!(path.steps()[63].server, com.socket);
     }
 
     /// `example.com`, which holds `www` and denies everything else.
