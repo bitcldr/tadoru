@@ -19,6 +19,7 @@ import {
 function row(parts: Partial<Query> = {}): Query {
   return {
     at: 1_760_000_000_000,
+    id: 1,
     kind: "query",
     name: "example.com",
     qtype: 1,

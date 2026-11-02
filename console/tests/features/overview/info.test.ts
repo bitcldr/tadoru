@@ -45,7 +45,14 @@ test("restartProblem gives nothing with no setting that waits, and with no info"
 })
 
 test("lineProblems puts the restart problem last", () => {
-  const health: Health = { live: true, revision: 7, listen: [], upstreams: 2, dnssec: { ok: false } }
+  const health: Health = {
+    live: true,
+    revision: 7,
+    listen: [],
+    upstreams: 2,
+    query_log: "ready",
+    dnssec: { ok: false },
+  }
   const read = { health, readAt: 0, info: { ...INFO, waits_for_restart: ["udp_workers"] } }
   const keys = lineProblems(read, 0, null).map((problem) => problem.key)
   assert.deepEqual(keys, ["overview.health.dnssec", "overview.health.restart"])

@@ -73,6 +73,7 @@ test("each text of a group has a text with no group", () => {
 function logRow(parts: Partial<Query>): Query {
   return {
     at: 1_760_000_000_000,
+    id: 1,
     kind: "query",
     name: "example.com",
     qtype: 1,

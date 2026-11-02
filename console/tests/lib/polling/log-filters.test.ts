@@ -28,8 +28,15 @@ test("the probes look for the parameters of the plan on GET /api/queries", () =>
 })
 
 for (const filter of filters) {
-  test(`the filter ${filter} waits for the fixture`, () => {
-    assert.equal(probeView({ kind: "ready", spec: fixture }, FILTER_PROBES[filter]), "waiting")
+  // The server of the fixture has the filters of D4 now, so a copy without the parameter waits.
+  test(`the filter ${filter} waits for a server without its parameter`, () => {
+    const probe = FILTER_PROBES[filter]
+    const spec = structuredClone(fixture)
+    const operation = spec.paths?.["/api/queries"]?.get as { parameters?: { name?: string }[] }
+    operation.parameters = operation.parameters?.filter(
+      (each) => probe.kind !== "parameter" || each.name !== probe.name,
+    )
+    assert.equal(probeView({ kind: "ready", spec }, probe), "waiting")
   })
 
   test(`the filter ${filter} is ready when the server has its parameter`, () => {

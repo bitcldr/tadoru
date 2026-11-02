@@ -19,6 +19,7 @@ const NOW = 1_760_000_000_000
 function row(at: number, name: string): Query {
   return {
     at,
+    id: 1,
     kind: "query",
     name,
     qtype: 1,
@@ -36,7 +37,16 @@ function names(rows: readonly Query[]): string[] {
 }
 
 function answer(rows: Query[], dropped = 0): Queries {
-  return { rows, dropped_in_range: dropped }
+  return {
+    rows,
+    dropped_in_range: dropped,
+    after: "v1.0",
+    caught_up: true,
+    limit: PAGE_SIZE,
+    sort: "time",
+    order: "desc",
+    unreadable: 0,
+  }
 }
 
 // A full page of rows, one per millisecond, newest first, from `newest` down.

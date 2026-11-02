@@ -108,6 +108,7 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "zones.expire",
       "zones.minimum",
       "zones.name_server",
+      "zones.notify",
       "zones.query_from",
       "zones.refresh",
       "zones.responsible",

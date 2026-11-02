@@ -1062,7 +1062,7 @@
             }
           },
           "409": {
-            "description": "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone",
+            "description": "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`) by its key, while the same text sent again without a key is judged again, or a key that names a change of the records of a zone",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1324,7 +1324,7 @@
           {
             "name": "idempotency-key",
             "in": "header",
-            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save",
+            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -1422,7 +1422,7 @@
             }
           },
           "409": {
-            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
+            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1646,6 +1646,117 @@
           },
           "503": {
             "description": "Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/blocking/search": {
+      "get": {
+        "tags": ["blocking"],
+        "summary": "What the blocking test does with one name for one client: which rule decides, in which list,\nfor which group, and the other rules that cover the name.",
+        "description": "A reader's credentials. The socket's word counts for nothing here (ADR-093). It writes\nnothing: no counter, no log row, no switch.",
+        "operationId": "search",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "The name, in ASCII, and required. An internationalized name is sent as its A-label.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "ads.example.com"
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "description": "An address, which picks the client as a query from it does: its exact addresses, then its\nsubnets, and not an `arrived_on` selector. An IPv4 address written as IPv6\n(`::ffff:192.0.2.1`) reads as plain IPv4, as on the query path, so it picks the client whose\nselector names `192.0.2.1`. `clients.toml` refuses a selector in the `::ffff:` form, so\nnone names it that way. The compatible form `::192.0.2.1`, a zone id and a\nport are refused. Give this or `client_name`, not both.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "192.0.2.10"
+          },
+          {
+            "name": "client_name",
+            "in": "query",
+            "description": "A client of `clients.toml`, or `default`. It has no address, so `bypass` is not tested.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "qtype",
+            "in": "query",
+            "description": "A type by name, as `TYPE` and its number, or by number: `A` by default. Any type from 0 to\n65535 is read, a transfer type too. A pattern rule reads it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "AAAA"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What the blocking test does with the name for this client",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Search"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter that this cannot read, or both or neither of `client` and `client_name` (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`client_name` names no client of the running revision (`no-client`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Another search is running (`search-busy`). The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2702,7 +2813,7 @@
             }
           },
           "409": {
-            "description": "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone",
+            "description": "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`) by its key, while the same text sent again without a key is judged again, or a key that names a change of the records of a zone",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2971,7 +3082,7 @@
           {
             "name": "idempotency-key",
             "in": "header",
-            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save",
+            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -3071,7 +3182,7 @@
             }
           },
           "409": {
-            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
+            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3800,7 +3911,7 @@
           {
             "name": "idempotency-key",
             "in": "header",
-            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save",
+            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -3894,7 +4005,7 @@
             }
           },
           "409": {
-            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
+            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3998,8 +4109,8 @@
     "/api/queries": {
       "get": {
         "tags": ["query log"],
-        "summary": "What was asked, and answered, between two moments.",
-        "description": "Role: any role.",
+        "summary": "What was asked, and answered, between two moments, a page at a time.",
+        "description": "A first read sends no cursor and gets the newest rows. Send the `before` of an answer for the\nnext older page, and its `after` to poll for the rows written since. Each row comes once\nacross the pages of one walk. A cursor carries no filter: change a filter, and an old cursor\nreads the new filter from its place.\n\n`sort` and `order` give another order, such as the slowest answers first with\n`sort=duration`. A `before` walks on in the order it was made in, so send it back with the\nsame `sort` and `order`. An `after` reads the rows written since under any order.\n\nRole: any role.",
         "operationId": "queries",
         "parameters": [
           {
@@ -4008,7 +4119,7 @@
             "description": "From this moment, in milliseconds since the Unix epoch. Left out, it means the\noldest row the log still holds.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64"
             },
             "example": 1789134000000
@@ -4016,10 +4127,10 @@
           {
             "name": "to",
             "in": "query",
-            "description": "To this moment, in milliseconds since the Unix epoch. The default is now.",
+            "description": "To this moment, in milliseconds since the Unix epoch. Left out, there is no upper end, so a\nrow of the current second, or one with an `at` ahead of the clock of this server, comes\ntoo.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "integer",
               "format": "int64"
             },
             "example": 1789137600000
@@ -4030,32 +4141,174 @@
             "description": "One client's address. Leave it out for every client.",
             "required": false,
             "schema": {
-              "type": ["string", "null"]
+              "type": "string"
             },
             "example": "192.0.2.10"
           },
           {
-            "name": "limit",
+            "name": "name",
             "in": "query",
-            "description": "How many rows at most, newest first. A thousand by default, which is also the\nmost one answer carries: read a page at a time by moving `to` back.",
+            "description": "One name, in any case: the log holds each name in lower case. Letters outside ASCII are\nrefused: send the `xn--` form of the name. With `store_names` off, a new row holds no\nname, and this does not find it.",
             "required": false,
             "schema": {
-              "type": ["integer", "null"],
+              "type": "string"
+            }
+          },
+          {
+            "name": "subtree",
+            "in": "query",
+            "description": "With `name`: `true` finds the names under it too, on a boundary of labels. `false` by\ndefault. Not without `name`, and not with the root.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "qtype",
+            "in": "query",
+            "description": "Record types by name, such as `AAAA` or `TYPE65`, or by number, separated by commas: any of\nthem matches. 16 at most.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": false
+          },
+          {
+            "name": "rcode",
+            "in": "query",
+            "description": "Response codes by name, such as `SERVFAIL` or `RCODE23`, or by number up to 4095,\nseparated by commas: any of them matches. 16 at most.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": false
+          },
+          {
+            "name": "failure",
+            "in": "query",
+            "description": "`true` finds the failed answers: a query, not blocked, with a code other than NOERROR and\nNXDOMAIN. `false` finds every other row.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Sources, separated by commas: any of them matches. `cache`, `stale`, `synthesized`,\n`forwarded`, `recursed`, `local` or `blocked`. 16 at most.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/QuerySource"
+              }
+            },
+            "style": "form",
+            "explode": false
+          },
+          {
+            "name": "policy",
+            "in": "query",
+            "description": "Policies, separated by commas: any of them matches. `applied`, `bypassed`, `disabled`\nor `group-off`. 16 at most.",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/QueryPolicy"
+              }
+            },
+            "style": "form",
+            "explode": false
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "One group, as `client_group` names it. A row of a build before that column has none, and\nneither has a new row written with `store_clients` off, so this does not find them.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_name",
+            "in": "query",
+            "description": "One client, as `client_name` names it. A new row written with `store_clients` off has\nnone, so this does not find it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many rows at most, in the order of `sort` and `order`, from 1 to 1000. A thousand by\ndefault. 0 reads as 1, and more than 1000 as 1000. The answer says the number it used in\n`limit`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
               "minimum": 0
             },
             "example": 100
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "What the rows are sorted by: `time`, when the query arrived, or `duration`, how long the\nanswer took. `time` by default. Rows of equal duration are sorted by time, in the same\ndirection.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/QuerySort"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Which way the rows run: `desc`, the newest or the slowest first, or `asc`, the oldest or\nthe fastest first. `desc` by default.",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/QueryOrder"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Walk on to the next page, in the order of `sort` and `order`: the `before` of the answer\nbefore, sent back as it came. Newest first, that is the older rows. It holds the place that\nthe walk reached and the newest row it can give, so a row written since is left to\n`after`, and each row comes once. A cursor of another `sort` or `order` is refused\n(`bad-cursor`). Not with `after`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "v1.1789137500000.120.130"
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Read the rows written since: the `after` of the answer before, sent back as it came. A row\nthat the server wrote late comes here whatever its `at`. It reads under any `sort` and\n`order`, and its rows come in that order. Not with `before`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "The rows, newest first",
+            "description": "The rows, in the order of `sort` and `order`",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Queries"
                 },
                 "example": {
+                  "after": "v1.130",
+                  "caught_up": true,
                   "dropped_in_range": 0,
+                  "limit": 100,
+                  "order": "desc",
                   "rows": [
                     {
                       "answers": 2,
@@ -4063,6 +4316,7 @@
                       "client": "192.0.2.10",
                       "elapsed_us": 14213,
                       "extended_errors": [],
+                      "id": 99,
                       "kind": "query",
                       "name": "example.com.",
                       "policy": "applied",
@@ -4070,13 +4324,15 @@
                       "rcode": 0,
                       "source": "forwarded"
                     }
-                  ]
+                  ],
+                  "sort": "time",
+                  "unreadable": 0
                 }
               }
             }
           },
           "400": {
-            "description": "A range or a client this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "description": "A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4116,7 +4372,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4246,7 +4502,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running. Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4374,7 +4630,7 @@
       "get": {
         "tags": ["revisions"],
         "summary": "What a rollback to an older revision changes now: each file, each setting, and the value that\nruns beside the value that comes back.",
-        "description": "The same comparison as the `changed` of a row, with the running revision before and the\nrevision of the path after, with no bound of files or settings and with the values. A\nrevision whose row says `failed` answers the 422 that a rollback to it answers.\n\nRole: any role.",
+        "description": "The same comparison as the `changed` of a row, with the running revision before and the\nrevision of the path after, with no bound of files or settings and with the values. A\nrevision whose change failed answers the 422 that a rollback to it answers.\n\nRole: any role.",
         "operationId": "difference",
         "parameters": [
           {
@@ -4490,7 +4746,7 @@
             }
           },
           "422": {
-            "description": "The row of the revision says `failed`: the refusal of a rollback to it, `revision N failed, so a rollback cannot reach it`, with the same type and fields",
+            "description": "The refusal of a rollback to the revision, with the same type and fields: the row says `failed`, or its change was refused and the server could not write that, so the row still says `staged` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4536,7 +4792,7 @@
       "post": {
         "tags": ["revisions"],
         "summary": "Put an older revision's content back, as a new revision (ADR-019).",
-        "description": "The revisions that a rollback reaches are the rows of `GET /api/revisions` that read\n`restorable`: a revision whose record and configuration are kept, that does not run, and whose\nrow does not say `failed`. A row that says `failed` is refused.\n\nRole: `operator` or `admin`.",
+        "description": "The revisions that a rollback reaches are the rows of `GET /api/revisions` that read\n`restorable`: a revision whose record and configuration are kept, that does not run, and whose\nchange did not fail. A row that says `failed` is refused, and so is a row whose refusal the\nserver could not write, which still says `staged`.\n\nRole: `operator` or `admin`.",
         "operationId": "rollback",
         "parameters": [
           {
@@ -4655,7 +4911,7 @@
             }
           },
           "422": {
-            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
+            "description": "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5172,7 +5428,7 @@
           {
             "name": "idempotency-key",
             "in": "header",
-            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save",
+            "description": "The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -5266,7 +5522,7 @@
             }
           },
           "409": {
-            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
+            "description": "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5949,7 +6205,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6086,7 +6342,7 @@
             }
           },
           "503": {
-            "description": "The query log is not running",
+            "description": "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9127,7 +9383,7 @@
         "properties": {
           "forward": {
             "type": ["string", "null"],
-            "description": "The suffix of the validating `[[forward]]` whose part of the cache holds this value, at the\ntrust epoch of the forward. Absent for every other part, and where `store_names` is off."
+            "description": "The suffix of the `[[forward]]` whose part of the cache holds this value, at the trust epoch\nof the forward. Absent for every other part, and where `store_names` is off."
           },
           "kind": {
             "$ref": "#/components/schemas/EntryKind"
@@ -9241,7 +9497,7 @@
           },
           "forward": {
             "type": ["string", "null"],
-            "description": "The suffix of the validating `[[forward]]` whose part of the cache holds the name, where one\nroutes it, at the trust epoch of the forward. Absent for every other part, and where\n`store_names` is off."
+            "description": "The suffix of the `[[forward]]` whose part of the cache holds the name, where one routes it,\nat the trust epoch of the forward. Absent for every other part, and where `store_names` is\noff."
           },
           "more": {
             "type": ["string", "null"],
@@ -10211,7 +10467,7 @@
       "Health": {
         "type": "object",
         "description": "Whether the server is answering, and what it is answering with.",
-        "required": ["live", "revision", "listen", "upstreams"],
+        "required": ["live", "revision", "listen", "upstreams", "query_log"],
         "properties": {
           "blocking": {
             "oneOf": [
@@ -10296,6 +10552,10 @@
           "live": {
             "type": "boolean",
             "description": "Always `true` in a response: a server that cannot answer this does not\nanswer at all, which is the only honest liveness check."
+          },
+          "query_log": {
+            "$ref": "#/components/schemas/QueryLogHealth",
+            "description": "The state of the query log: `opening` while the database opens, `ready` once it is open,\nand `off` when it did not open or this build has no query log\n(`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that\nfails after `ready` shows as lost rows in the server log, not in this field."
           },
           "revision": {
             "type": "integer",
@@ -11431,27 +11691,60 @@
       "Queries": {
         "type": "object",
         "description": "What a range query answered, and whether it is the whole answer.",
-        "required": ["rows", "dropped_in_range"],
+        "required": ["rows", "dropped_in_range", "after", "caught_up", "limit", "sort", "order", "unreadable"],
         "properties": {
+          "after": {
+            "type": "string",
+            "description": "Send this as `after` to read the rows written since this answer. On a `before` read, it is\nthe `after` of the first page of the walk, so a client that polls keeps the `after` of its\nown last poll rather than take this one.",
+            "example": "v1.130"
+          },
+          "before": {
+            "type": ["string", "null"],
+            "description": "Send this as `before`, with the same `sort` and `order`, for the next page: the next older\none newest first. Absent where the walk reached its end, and in the answer of an `after`\nread, which keeps the `before` it had. Present where the walk stopped at the rows that one\nanswer reads, with no row or a few.",
+            "example": "v1.1789137428125.99.130"
+          },
+          "caught_up": {
+            "type": "boolean",
+            "description": "Whether the log held no row past `after` at this read, so a poll with `after` has nothing\nmore to read yet. `false` means more rows wait: ask again with `after` at once. An `after`\nread that stopped at the rows that one answer reads answers `false`, though it can hold no\nrow. On a `before` read, it says so of the `after` of the first page of the walk."
+          },
           "dropped_in_range": {
             "type": "integer",
             "format": "int64",
             "description": "How many rows were dropped inside the interval asked for.\n\nNot zero means the answer is incomplete, and by how much. A log with gaps\nand no way to know is worse than one that says how many rows it lost.",
             "minimum": 0
           },
+          "limit": {
+            "type": "integer",
+            "description": "The most rows that this answer holds, from 1 to 1000: the `limit` asked for, as the\nserver read it.",
+            "minimum": 0
+          },
+          "order": {
+            "$ref": "#/components/schemas/QueryOrder",
+            "description": "Which way the rows run, as the server read `order`."
+          },
           "rows": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Query"
             },
-            "description": "The rows, newest first."
+            "description": "The rows, in the order of `sort` and `order`. One answer reads 65 536 rows of the log at\nmost, so it can hold fewer rows than `limit`, or none, and still carry `before`."
+          },
+          "sort": {
+            "$ref": "#/components/schemas/QuerySort",
+            "description": "What the rows are sorted by, as the server read `sort`."
+          },
+          "unreadable": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many rows this answer passed over because this build cannot read them, such as a row\nthat a newer build wrote. The cursors still move past them. Not zero means the rows are\nincomplete, and by how much.",
+            "minimum": 0
           }
         }
       },
       "Query": {
         "type": "object",
         "description": "One row of the query log, as the API answers it.",
-        "required": ["at", "qtype", "rcode", "answers", "elapsed_us", "source", "policy", "kind"],
+        "required": ["id", "at", "qtype", "rcode", "answers", "elapsed_us", "source", "policy", "kind"],
         "properties": {
           "answers": {
             "type": "integer",
@@ -11466,7 +11759,7 @@
           },
           "block_group": {
             "type": ["string", "null"],
-            "description": "Which group's policy applied to a blocked query, and `default` where no group claims\nthe client. Absent where the operator asked not to store which machine asked, because a\ngroup of one machine is that machine's name (`06-client-groups.md`)."
+            "description": "Which group's policy applied to a blocked query, and `default` where no group claims\nthe client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a\ngroup of one machine is that machine's name (`06-client-groups.md`)."
           },
           "block_list": {
             "type": ["string", "null"],
@@ -11495,6 +11788,10 @@
             "type": ["string", "null"],
             "description": "Absent for a row written with `store_clients` off."
           },
+          "client_group": {
+            "type": ["string", "null"],
+            "description": "The group whose policy the client ran under, and `default` where no group claims the\nclient. Present on every query and update, blocked or not. Absent for a row written with\n`store_clients` off, and for a row an older build wrote. A group of one machine is that\nmachine's name, so `redact` of `client` clears it too."
+          },
           "client_name": {
             "type": ["string", "null"],
             "description": "What `clients.toml` calls the client that asked, or `default` when it names none.\nAbsent for a row written with `store_clients` off, and for a row an older build wrote."
@@ -11514,13 +11811,29 @@
             },
             "description": "The Extended DNS Error codes the client received, as numbers in the order they went out:\n6 is DNSSEC Bogus, 15 is Blocked, 20 is Not Authoritative. Empty for an answer that\ncarried none, and for a query with no OPT record. Absent for a row a build before this\nfield wrote, because that build did not record the codes it sent. The text of each code\nis not kept. Neither privacy setting clears the numbers."
           },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The identifier of the row. The server gives a larger one to each row it writes, and never\ngives one twice."
+          },
           "kind": {
             "type": "string",
             "description": "What kind of request the row records: `query` for a question, `update` for a dynamic\nupdate. An update names the zone it changes in `name`, with `qtype` 6, and the code of its\nanswer. `source` is `local` for it, and `policy` means nothing for it. Every row a build\nbefore this field wrote is a `query`. Neither privacy setting clears it."
           },
           "name": {
             "type": ["string", "null"],
-            "description": "Absent for a row written with `store_names` off."
+            "description": "The name asked for, or for an update the zone, in lower case: the letters A to Z are\nfolded, and a byte outside ASCII stays as its escape, such as `\\195`. A row of this build\nor of an earlier release holds it so. Absent for a row written with `store_names` off."
+          },
+          "path": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/QueryPath",
+                "description": "The path of the answer: each exchange that forwarding or recursion had with a server for\nthis query, in the order they started, and how many steps were left out. A query that\ncoalesced with another holds the path of the one resolution that answered both. A stale\nanswer that went out because its refresh failed holds the path of that refresh. A stale\nanswer that went out while its refresh still ran, one whose refresh did not start, and one\nheld after a failure have none. Absent where no resolution sent anything, such as an\nanswer from the cache or from a zone of this server, for a row written\nwith `store_names` off, and for a row an older build wrote. It follows `store_names`,\nbecause its steps name the zones that a walk crossed and the servers of a `[[forward]]`,\nand the redaction of `name` clears it."
+              }
+            ]
           },
           "policy": {
             "type": "string",
@@ -11544,13 +11857,117 @@
           },
           "upstream": {
             "type": ["string", "null"],
-            "description": "Which upstream answered. Always absent today: the reply does not carry which\naddress gave it, and reporting that is an open task in the query log's own\ndesign (`11-query-log.md`)."
+            "description": "Which upstream answered a forwarded or a recursed query: the address and port of the server\nwhose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed\nquery it is the server whose reply ended the walk, not one that referred the walk on. Absent\nwhere no upstream replied, for an answer this server gave from its cache or its zones, for\na failure that this server wrote, for a walk with more steps than its path keeps, for a row\nwritten with `store_names` off, and for a row an older build wrote.\nIt follows `store_names`, because the servers of a `[[forward]]` name the suffix that the\nname is under, and the redaction of `name` clears it."
           },
           "via": {
             "type": ["string", "null"],
             "description": "The machine that relayed the query, where a load balancer or a proxy named the client in\n`client`. Absent for a query that came from its client, for a row written with\n`store_clients` off, and for a row an older build wrote."
           }
         }
+      },
+      "QueryLogHealth": {
+        "type": "string",
+        "description": "Where the query log is, as the health report says it.",
+        "enum": ["opening", "ready", "off"]
+      },
+      "QueryOrder": {
+        "type": "string",
+        "description": "A word of `order`: which way the rows run.",
+        "enum": ["desc", "asc"]
+      },
+      "QueryPath": {
+        "type": "object",
+        "description": "The exchanges that forwarding or recursion had with a server for one query, in the order they\nstarted.",
+        "required": ["steps", "left_out"],
+        "properties": {
+          "left_out": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many steps the server counted and did not keep: past 64 steps for one query, or past\nthe 8192 bytes that the column holds. The steps kept are the first ones.",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueryStep"
+            },
+            "description": "One exchange with one server each. A second query inside one exchange, such as a datagram\nasked again over TCP because it was cut short, shows as `queries` 2 and not as a second\nstep."
+          }
+        }
+      },
+      "QueryPolicy": {
+        "type": "string",
+        "description": "A word of `policy`: whether the blocking policy ran for a query.",
+        "enum": ["applied", "bypassed", "disabled", "group-off"]
+      },
+      "QuerySort": {
+        "type": "string",
+        "description": "A word of `sort`: the column that the rows are sorted by.",
+        "enum": ["time", "duration"]
+      },
+      "QuerySource": {
+        "type": "string",
+        "description": "A word of `source`: where an answer came from.",
+        "enum": ["cache", "stale", "synthesized", "forwarded", "recursed", "local", "blocked"]
+      },
+      "QueryStep": {
+        "type": "object",
+        "description": "One exchange with one server.",
+        "required": ["server", "protocol", "name", "qtype", "answer", "queries", "elapsed_us", "for"],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "What the reply was: `answer`, `referral`, `nodata`, `nxdomain`, `unusable` for a reply the\nserver refused to use, `timeout`, `failed` for a connection that failed, `lost` for the half\nof a hedge that the walk did not read, or the name of another response code, such as\n`SERVFAIL`."
+          },
+          "elapsed_us": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the exchange took, in microseconds.",
+            "minimum": 0
+          },
+          "for": {
+            "$ref": "#/components/schemas/QueryStepPurpose",
+            "description": "Why the server asked."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name that went out. Where the walk shortens names to hide the rest (QNAME\nminimisation), it is the shorter name."
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/QueryStepProtocol",
+            "description": "The transport of the last query of the exchange."
+          },
+          "qtype": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The record type asked, as its number.",
+            "minimum": 0
+          },
+          "queries": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The queries that this exchange sent.",
+            "minimum": 0
+          },
+          "server": {
+            "type": "string",
+            "description": "The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`."
+          },
+          "zone": {
+            "type": ["string", "null"],
+            "description": "The zone that the walk asked, such as `com.`. Absent in the forwarding mode."
+          }
+        }
+      },
+      "QueryStepProtocol": {
+        "type": "string",
+        "description": "The transport of a step.",
+        "enum": ["udp", "tcp", "tls", "https", "quic"]
+      },
+      "QueryStepPurpose": {
+        "type": "string",
+        "description": "Why the server asked: `answer` for the question of the query, `lookup` for the address of a\nname server, `chain` for a question of the chain of trust, `probe` for the server's own check\nof an upstream at rest.",
+        "enum": ["answer", "lookup", "chain", "probe"]
       },
       "Rank": {
         "type": "object",
@@ -11960,6 +12377,124 @@
           }
         }
       },
+      "Search": {
+        "type": "object",
+        "description": "What the blocking test does with the name for this client.\n\nThe search tests the rules alone. It does not resolve the name, so a block that a CNAME target\ncauses is not here: the query log row of such a query holds `block_name` and `chain`. It does\nnot apply the recursion access list, the refusal of `AXFR` and `IXFR`, or the answers the\nserver gives of its own before the rules, such as under `resolver.arpa`. An address does not\nread an `arrived_on` selector, which needs the listener that a query came to.",
+        "required": ["name", "qtype", "client", "group", "bypass", "policy", "decision", "matches"],
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/SearchRule",
+            "description": "The rule that decided. Absent for `unlisted`."
+          },
+          "bypass": {
+            "$ref": "#/components/schemas/SearchBypass",
+            "description": "Whether the address is in `bypass`: `listed`, `not-listed`, or `not-tested` for a search\nby `client_name`."
+          },
+          "client": {
+            "type": "string",
+            "description": "The client, and `default` where no selector picks one."
+          },
+          "decision": {
+            "$ref": "#/components/schemas/SearchDecision",
+            "description": "What the rules answer, even where `policy` says that they did not run."
+          },
+          "group": {
+            "type": "string",
+            "description": "The group of that client."
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchMatch"
+            },
+            "description": "The rules that cover the name, in the order of the test: for each tier and each source of\nthe group, the allow rule and the block rule that the set finds, then the first pattern\nrule of each action. Exactly one `decides` where `decision` is not `unlisted`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name, as the server read it.",
+            "example": "ads.example.com."
+          },
+          "policy": {
+            "type": "string",
+            "description": "What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled`\nor `group-off`.",
+            "example": "applied"
+          },
+          "qtype": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The type, as its number.",
+            "example": 1,
+            "minimum": 0
+          }
+        }
+      },
+      "SearchBypass": {
+        "type": "string",
+        "description": "Whether the address of the search is in `bypass`. `not-tested` for a search by `client_name`,\nwhich has no address.",
+        "enum": ["listed", "not-listed", "not-tested"]
+      },
+      "SearchDecision": {
+        "type": "string",
+        "description": "What the rules answer, even where `policy` says that they did not run.",
+        "enum": ["blocked", "allowed", "unlisted"]
+      },
+      "SearchMatch": {
+        "type": "object",
+        "description": "One rule that covers the name, and what it did in the test.",
+        "required": ["action", "origin", "effect"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`allow` or `block`.",
+            "example": "block"
+          },
+          "effect": {
+            "type": "string",
+            "description": "`decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels.\n`cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing.",
+            "example": "decides"
+          },
+          "list": {
+            "type": "string",
+            "description": "The source that holds the rule. Absent for an entry of your own, a pattern and a built-in."
+          },
+          "origin": {
+            "type": "string",
+            "description": "The words of `block_origin`, as in `SearchRule`.",
+            "example": "source"
+          },
+          "rule": {
+            "type": "string",
+            "description": "The rule, as in `SearchRule`. Absent for `canary` and `private-relay`.",
+            "example": "*.ads.example.com"
+          }
+        }
+      },
+      "SearchRule": {
+        "type": "object",
+        "description": "One rule.\n\n`rule` is never the line a list publisher wrote. For a list or an entry it is `name` or\n`*.name` as this server compiled it, for a pattern it is the pattern as written, and a built-in\nanswer has none.",
+        "required": ["action", "origin"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`allow` or `block`.",
+            "example": "block"
+          },
+          "list": {
+            "type": "string",
+            "description": "The source that holds the rule. Absent for an entry of your own, a pattern and a built-in."
+          },
+          "origin": {
+            "type": "string",
+            "description": "The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or\n`private-relay`.",
+            "example": "source"
+          },
+          "rule": {
+            "type": "string",
+            "description": "The rule. Absent for `canary` and `private-relay`.",
+            "example": "*.ads.example.com"
+          }
+        }
+      },
       "Server": {
         "type": "object",
         "description": "`server.toml`: how this server resolves.",
@@ -12274,7 +12809,7 @@
           },
           "store_names": {
             "type": ["boolean", "null"],
-            "description": "Whether the query log stores the name that was asked for. On by default, and\nturning it off stops new rows carrying it.",
+            "description": "Whether the query log stores the name that was asked for, the upstream that answered, and\nthe path of the answer. On by default, and turning it off stops new rows carrying them.",
             "default": true
           },
           "upstream_timeout_ms": {
@@ -12301,7 +12836,7 @@
       },
       "ServerPatch": {
         "type": "object",
-        "description": "The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out.",
+        "description": "The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. The rules of `[[zones.transfer.allow]]` are not sent here yet: change them in the file.",
         "properties": {
           "aggressive_nsec": {
             "type": ["boolean", "null"],
@@ -12572,7 +13107,7 @@
           },
           "store_names": {
             "type": ["boolean", "null"],
-            "description": "Whether the query log stores the name that was asked for. On by default, and\nturning it off stops new rows carrying it."
+            "description": "Whether the query log stores the name that was asked for, the upstream that answered, and\nthe path of the answer. On by default, and turning it off stops new rows carrying them."
           },
           "upstream_timeout_ms": {
             "type": ["integer", "null"],
@@ -12605,6 +13140,14 @@
           "zones.name_server": {
             "type": ["string", "null"],
             "description": "The primary name server of a zone that the API creates, which its SOA and its NS set name.\nA host name: labels of letters, digits and hyphens, with no hyphen at either end. An\naddress, a wildcard and the root are refused. No default, because no name is right for\nevery network."
+          },
+          "zones.notify": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The secondaries that a zone notifies when its serial changes, for every zone that names no\nlist of its own. Up to 16 entries, each an address with a port after it or left out for\n53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads\nand checks the list, and sends no NOTIFY yet.",
+            "maxItems": 16
           },
           "zones.query_from": {
             "type": ["array", "null"],
@@ -12955,12 +13498,12 @@
           },
           "column": {
             "type": "string",
-            "description": "`name` or `client`."
+            "description": "`name` or `client`. `name` covers the name asked for, the rule and the name that matched,\nthe alias chain, the upstream that answered, and the path of the answer. `client` covers\nthe address, the client's name, the relay and the group."
           },
           "rows": {
             "type": ["integer", "null"],
             "format": "int64",
-            "description": "How many rows still carry it. Absent for a count that failed.\nAbsent is not zero. A column nobody can count is still a column with\nsomething in it.",
+            "description": "How many rows still carry it. Absent where the count is not known: the query log is\nstill opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with\nsomething in it.",
             "minimum": 0
           }
         }
@@ -13166,6 +13709,23 @@
         "description": "Which list `GET /api/stats/top` answers with.\n\nThe schema's vocabulary for the `kind` parameter. The store has its own type for the\nsame choice, and this one is the wire's: the API says what it accepts without the\nstore having to know about schema documents.",
         "enum": ["domains", "clients"]
       },
+      "TransferAllow": {
+        "type": "object",
+        "description": "One `[[transfer.allow]]`: the conditions that a client must all match.",
+        "required": ["from"],
+        "properties": {
+          "from": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The networks a client comes from: 1 to 64 addresses or ranges, in the forms of\n`query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required.",
+            "maxItems": 64,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "UnreadCounts": {
         "type": "object",
         "description": "How many lines of each shape a body held that this build does not read.\n\nOne number called `unsupported` cannot answer \"nine modifier rules and 22 regular expressions\",\nand those are two different lists: the first is a DNS list with a few rules this build skips, and\nthe second wants patterns.",
@@ -13252,6 +13812,15 @@
             "type": ["string", "null"],
             "description": "The primary name server of a zone that the API creates, which its SOA and its NS set name.\nA host name: labels of letters, digits and hyphens, with no hyphen at either end. An\naddress, a wildcard and the root are refused. No default, because no name is right for\nevery network."
           },
+          "notify": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The secondaries that a zone notifies when its serial changes, for every zone that names no\nlist of its own. Up to 16 entries, each an address with a port after it or left out for\n53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads\nand checks the list, and sends no NOTIFY yet.",
+            "default": [],
+            "maxItems": 16
+          },
           "query_from": {
             "type": ["array", "null"],
             "items": {
@@ -13295,6 +13864,17 @@
             "default": 3600,
             "maximum": 2147483647,
             "minimum": 0
+          },
+          "transfer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ZoneTransfer",
+                "description": "Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`\nrules, written after every other key of `[zones]`. No rule by default, so no address can\ntransfer a zone, loopback included. This release reads and checks the rules, and answers\nno transfer yet. A later release acts on them."
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -13409,6 +13989,21 @@
         "type": "string",
         "description": "What a zone that takes no dynamic update as its journal says answers, and why, or a zone that\n`zone.toml` turns off.",
         "enum": ["off", "stopped", "at_files", "unsettled"]
+      },
+      "ZoneTransfer": {
+        "type": "object",
+        "description": "`[transfer]` of `zone.toml`, and `[zones.transfer]` of `server.toml`: who can transfer a zone.",
+        "properties": {
+          "allow": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/TransferAllow"
+            },
+            "description": "The rules, one `[[transfer.allow]]` each, 16 at most. A client that one rule allows can\ntransfer the zone, where the `query_from` of the zone, and that of each zone of this\nserver below it, hold the client too. No rule allows nobody.",
+            "maxItems": 16
+          }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {

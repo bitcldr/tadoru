@@ -640,8 +640,8 @@ export type BlockingState = {
  */
 export type CacheEntry = {
     /**
-     * The suffix of the validating `[[forward]]` whose part of the cache holds this value, at the
-     * trust epoch of the forward. Absent for every other part, and where `store_names` is off.
+     * The suffix of the `[[forward]]` whose part of the cache holds this value, at the trust epoch
+     * of the forward. Absent for every other part, and where `store_names` is off.
      */
     forward?: string | null;
     kind: EntryKind;
@@ -712,9 +712,9 @@ export type CacheView = {
      */
     entries: Array<CacheEntry>;
     /**
-     * The suffix of the validating `[[forward]]` whose part of the cache holds the name, where one
-     * routes it, at the trust epoch of the forward. Absent for every other part, and where
-     * `store_names` is off.
+     * The suffix of the `[[forward]]` whose part of the cache holds the name, where one routes it,
+     * at the trust epoch of the forward. Absent for every other part, and where `store_names` is
+     * off.
      */
     forward?: string | null;
     /**
@@ -1629,6 +1629,13 @@ export type Health = {
      * answer at all, which is the only honest liveness check.
      */
     live: boolean;
+    /**
+     * The state of the query log: `opening` while the database opens, `ready` once it is open,
+     * and `off` when it did not open or this build has no query log
+     * (`10-web-console/06-query-log.md`). The server answers DNS in all three. A write that
+     * fails after `ready` shows as lost rows in the server log, not in this field.
+     */
+    query_log: QueryLogHealth;
     /**
      * The generation the query path is using.
      */
@@ -2660,6 +2667,26 @@ export type Problem = {
  */
 export type Queries = {
     /**
+     * Send this as `after` to read the rows written since this answer. On a `before` read, it is
+     * the `after` of the first page of the walk, so a client that polls keeps the `after` of its
+     * own last poll rather than take this one.
+     */
+    after: string;
+    /**
+     * Send this as `before`, with the same `sort` and `order`, for the next page: the next older
+     * one newest first. Absent where the walk reached its end, and in the answer of an `after`
+     * read, which keeps the `before` it had. Present where the walk stopped at the rows that one
+     * answer reads, with no row or a few.
+     */
+    before?: string | null;
+    /**
+     * Whether the log held no row past `after` at this read, so a poll with `after` has nothing
+     * more to read yet. `false` means more rows wait: ask again with `after` at once. An `after`
+     * read that stopped at the rows that one answer reads answers `false`, though it can hold no
+     * row. On a `before` read, it says so of the `after` of the first page of the walk.
+     */
+    caught_up: boolean;
+    /**
      * How many rows were dropped inside the interval asked for.
      *
      * Not zero means the answer is incomplete, and by how much. A log with gaps
@@ -2667,9 +2694,29 @@ export type Queries = {
      */
     dropped_in_range: number;
     /**
-     * The rows, newest first.
+     * The most rows that this answer holds, from 1 to 1000: the `limit` asked for, as the
+     * server read it.
+     */
+    limit: number;
+    /**
+     * Which way the rows run, as the server read `order`.
+     */
+    order: QueryOrder;
+    /**
+     * The rows, in the order of `sort` and `order`. One answer reads 65 536 rows of the log at
+     * most, so it can hold fewer rows than `limit`, or none, and still carry `before`.
      */
     rows: Array<Query>;
+    /**
+     * What the rows are sorted by, as the server read `sort`.
+     */
+    sort: QuerySort;
+    /**
+     * How many rows this answer passed over because this build cannot read them, such as a row
+     * that a newer build wrote. The cursors still move past them. Not zero means the rows are
+     * incomplete, and by how much.
+     */
+    unreadable: number;
 };
 
 /**
@@ -2686,7 +2733,7 @@ export type Query = {
     at: number;
     /**
      * Which group's policy applied to a blocked query, and `default` where no group claims
-     * the client. Absent where the operator asked not to store which machine asked, because a
+     * the client. On a row that migration 11 or later wrote, it repeats `client_group`. An older blocked row has this and no `client_group`. Absent where the operator asked not to store which machine asked, because a
      * group of one machine is that machine's name (`06-client-groups.md`).
      */
     block_group?: string | null;
@@ -2734,6 +2781,13 @@ export type Query = {
      */
     client?: string | null;
     /**
+     * The group whose policy the client ran under, and `default` where no group claims the
+     * client. Present on every query and update, blocked or not. Absent for a row written with
+     * `store_clients` off, and for a row an older build wrote. A group of one machine is that
+     * machine's name, so `redact` of `client` clears it too.
+     */
+    client_group?: string | null;
+    /**
      * What `clients.toml` calls the client that asked, or `default` when it names none.
      * Absent for a row written with `store_clients` off, and for a row an older build wrote.
      */
@@ -2751,6 +2805,11 @@ export type Query = {
      */
     extended_errors?: Array<number> | null;
     /**
+     * The identifier of the row. The server gives a larger one to each row it writes, and never
+     * gives one twice.
+     */
+    id: number;
+    /**
      * What kind of request the row records: `query` for a question, `update` for a dynamic
      * update. An update names the zone it changes in `name`, with `qtype` 6, and the code of its
      * answer. `source` is `local` for it, and `policy` means nothing for it. Every row a build
@@ -2758,9 +2817,12 @@ export type Query = {
      */
     kind: string;
     /**
-     * Absent for a row written with `store_names` off.
+     * The name asked for, or for an update the zone, in lower case: the letters A to Z are
+     * folded, and a byte outside ASCII stays as its escape, such as `\195`. A row of this build
+     * or of an earlier release holds it so. Absent for a row written with `store_names` off.
      */
     name?: string | null;
+    path?: null | QueryPath;
     /**
      * Whether the blocking policy ran for this query. `applied` covers a query it ran for,
      * whether or not a rule matched. `bypassed` is a client in `bypass`, which the policy
@@ -2784,9 +2846,14 @@ export type Query = {
      */
     source: string;
     /**
-     * Which upstream answered. Always absent today: the reply does not carry which
-     * address gave it, and reporting that is an open task in the query log's own
-     * design (`11-query-log.md`).
+     * Which upstream answered a forwarded or a recursed query: the address and port of the server
+     * whose reply the client got, such as `9.9.9.9:853`, a failure code included. For a recursed
+     * query it is the server whose reply ended the walk, not one that referred the walk on. Absent
+     * where no upstream replied, for an answer this server gave from its cache or its zones, for
+     * a failure that this server wrote, for a walk with more steps than its path keeps, for a row
+     * written with `store_names` off, and for a row an older build wrote.
+     * It follows `store_names`, because the servers of a `[[forward]]` name the suffix that the
+     * name is under, and the redaction of `name` clears it.
      */
     upstream?: string | null;
     /**
@@ -2796,6 +2863,107 @@ export type Query = {
      */
     via?: string | null;
 };
+
+/**
+ * Where the query log is, as the health report says it.
+ */
+export type QueryLogHealth = 'opening' | 'ready' | 'off';
+
+/**
+ * A word of `order`: which way the rows run.
+ */
+export type QueryOrder = 'desc' | 'asc';
+
+/**
+ * The exchanges that forwarding or recursion had with a server for one query, in the order they
+ * started.
+ */
+export type QueryPath = {
+    /**
+     * How many steps the server counted and did not keep: past 64 steps for one query, or past
+     * the 8192 bytes that the column holds. The steps kept are the first ones.
+     */
+    left_out: number;
+    /**
+     * One exchange with one server each. A second query inside one exchange, such as a datagram
+     * asked again over TCP because it was cut short, shows as `queries` 2 and not as a second
+     * step.
+     */
+    steps: Array<QueryStep>;
+};
+
+/**
+ * A word of `policy`: whether the blocking policy ran for a query.
+ */
+export type QueryPolicy = 'applied' | 'bypassed' | 'disabled' | 'group-off';
+
+/**
+ * A word of `sort`: the column that the rows are sorted by.
+ */
+export type QuerySort = 'time' | 'duration';
+
+/**
+ * A word of `source`: where an answer came from.
+ */
+export type QuerySource = 'cache' | 'stale' | 'synthesized' | 'forwarded' | 'recursed' | 'local' | 'blocked';
+
+/**
+ * One exchange with one server.
+ */
+export type QueryStep = {
+    /**
+     * What the reply was: `answer`, `referral`, `nodata`, `nxdomain`, `unusable` for a reply the
+     * server refused to use, `timeout`, `failed` for a connection that failed, `lost` for the half
+     * of a hedge that the walk did not read, or the name of another response code, such as
+     * `SERVFAIL`.
+     */
+    answer: string;
+    /**
+     * How long the exchange took, in microseconds.
+     */
+    elapsed_us: number;
+    /**
+     * Why the server asked.
+     */
+    for: QueryStepPurpose;
+    /**
+     * The name that went out. Where the walk shortens names to hide the rest (QNAME
+     * minimisation), it is the shorter name.
+     */
+    name: string;
+    /**
+     * The transport of the last query of the exchange.
+     */
+    protocol: QueryStepProtocol;
+    /**
+     * The record type asked, as its number.
+     */
+    qtype: number;
+    /**
+     * The queries that this exchange sent.
+     */
+    queries: number;
+    /**
+     * The address and port of the server, such as `192.0.2.1:53` or `[2001:db8::1]:853`.
+     */
+    server: string;
+    /**
+     * The zone that the walk asked, such as `com.`. Absent in the forwarding mode.
+     */
+    zone?: string | null;
+};
+
+/**
+ * The transport of a step.
+ */
+export type QueryStepProtocol = 'udp' | 'tcp' | 'tls' | 'https' | 'quic';
+
+/**
+ * Why the server asked: `answer` for the question of the query, `lookup` for the address of a
+ * name server, `chain` for a question of the chain of trust, `probe` for the server's own check
+ * of an upstream at rest.
+ */
+export type QueryStepPurpose = 'answer' | 'lookup' | 'chain' | 'probe';
 
 /**
  * One name or client in a top list.
@@ -3145,6 +3313,123 @@ export type Revision = {
 };
 
 /**
+ * What the blocking test does with the name for this client.
+ *
+ * The search tests the rules alone. It does not resolve the name, so a block that a CNAME target
+ * causes is not here: the query log row of such a query holds `block_name` and `chain`. It does
+ * not apply the recursion access list, the refusal of `AXFR` and `IXFR`, or the answers the
+ * server gives of its own before the rules, such as under `resolver.arpa`. An address does not
+ * read an `arrived_on` selector, which needs the listener that a query came to.
+ */
+export type Search = {
+    /**
+     * The rule that decided. Absent for `unlisted`.
+     */
+    by?: SearchRule;
+    /**
+     * Whether the address is in `bypass`: `listed`, `not-listed`, or `not-tested` for a search
+     * by `client_name`.
+     */
+    bypass: SearchBypass;
+    /**
+     * The client, and `default` where no selector picks one.
+     */
+    client: string;
+    /**
+     * What the rules answer, even where `policy` says that they did not run.
+     */
+    decision: SearchDecision;
+    /**
+     * The group of that client.
+     */
+    group: string;
+    /**
+     * The rules that cover the name, in the order of the test: for each tier and each source of
+     * the group, the allow rule and the block rule that the set finds, then the first pattern
+     * rule of each action. Exactly one `decides` where `decision` is not `unlisted`.
+     */
+    matches: Array<SearchMatch>;
+    /**
+     * The name, as the server read it.
+     */
+    name: string;
+    /**
+     * What a query gets now, in the words of the query log: `applied`, `bypassed`, `disabled`
+     * or `group-off`.
+     */
+    policy: string;
+    /**
+     * The type, as its number.
+     */
+    qtype: number;
+};
+
+/**
+ * Whether the address of the search is in `bypass`. `not-tested` for a search by `client_name`,
+ * which has no address.
+ */
+export type SearchBypass = 'listed' | 'not-listed' | 'not-tested';
+
+/**
+ * What the rules answer, even where `policy` says that they did not run.
+ */
+export type SearchDecision = 'blocked' | 'allowed' | 'unlisted';
+
+/**
+ * One rule that covers the name, and what it did in the test.
+ */
+export type SearchMatch = {
+    /**
+     * `allow` or `block`.
+     */
+    action: string;
+    /**
+     * `decides`: this rule is `by`. `cancelled`: a block that an allow of its own source cancels.
+     * `cancels`: an allow that cancels the block of its own source. `unused`: it changes nothing.
+     */
+    effect: string;
+    /**
+     * The source that holds the rule. Absent for an entry of your own, a pattern and a built-in.
+     */
+    list?: string;
+    /**
+     * The words of `block_origin`, as in `SearchRule`.
+     */
+    origin: string;
+    /**
+     * The rule, as in `SearchRule`. Absent for `canary` and `private-relay`.
+     */
+    rule?: string;
+};
+
+/**
+ * One rule.
+ *
+ * `rule` is never the line a list publisher wrote. For a list or an entry it is `name` or
+ * `*.name` as this server compiled it, for a pattern it is the pattern as written, and a built-in
+ * answer has none.
+ */
+export type SearchRule = {
+    /**
+     * `allow` or `block`.
+     */
+    action: string;
+    /**
+     * The source that holds the rule. Absent for an entry of your own, a pattern and a built-in.
+     */
+    list?: string;
+    /**
+     * The words of `block_origin`: `source`, `baseline`, `group`, `regex`, `canary` or
+     * `private-relay`.
+     */
+    origin: string;
+    /**
+     * The rule. Absent for `canary` and `private-relay`.
+     */
+    rule?: string;
+};
+
+/**
  * `server.toml`: how this server resolves.
  */
 export type Server = {
@@ -3417,8 +3702,8 @@ export type Server = {
      */
     store_clients?: boolean | null;
     /**
-     * Whether the query log stores the name that was asked for. On by default, and
-     * turning it off stops new rows carrying it.
+     * Whether the query log stores the name that was asked for, the upstream that answered, and
+     * the path of the answer. On by default, and turning it off stops new rows carrying them.
      */
     store_names?: boolean | null;
     /**
@@ -3430,7 +3715,7 @@ export type Server = {
 };
 
 /**
- * The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out.
+ * The body of `PATCH /api/server`: the settings of `server.toml` to change, with each key of `[zones]` by its dotted name. A key that the body leaves out stays as it is, and a key sent as `null` goes back to its default. `forward` and `negative_trust_anchor` take the whole list and replace every block of it: the comment lines above each block stay by place, and those inside a block are lost. A list equal to the one that runs changes nothing, and an empty list or `null` takes every block out. The rules of `[[zones.transfer.allow]]` are not sent here yet: change them in the file.
  */
 export type ServerPatch = {
     /**
@@ -3702,8 +3987,8 @@ export type ServerPatch = {
      */
     store_clients?: boolean | null;
     /**
-     * Whether the query log stores the name that was asked for. On by default, and
-     * turning it off stops new rows carrying it.
+     * Whether the query log stores the name that was asked for, the upstream that answered, and
+     * the path of the answer. On by default, and turning it off stops new rows carrying them.
      */
     store_names?: boolean | null;
     /**
@@ -3733,6 +4018,13 @@ export type ServerPatch = {
      * every network.
      */
     'zones.name_server'?: string | null;
+    /**
+     * The secondaries that a zone notifies when its serial changes, for every zone that names no
+     * list of its own. Up to 16 entries, each an address with a port after it or left out for
+     * 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads
+     * and checks the list, and sends no NOTIFY yet.
+     */
+    'zones.notify'?: Array<string> | null;
     /**
      * The networks whose clients get answers from a zone. Every address by default. 64 entries
      * at most.
@@ -4034,12 +4326,14 @@ export type StillStored = {
      */
     clear_with: string;
     /**
-     * `name` or `client`.
+     * `name` or `client`. `name` covers the name asked for, the rule and the name that matched,
+     * the alias chain, the upstream that answered, and the path of the answer. `client` covers
+     * the address, the client's name, the relay and the group.
      */
     column: string;
     /**
-     * How many rows still carry it. Absent for a count that failed.
-     * Absent is not zero. A column nobody can count is still a column with
+     * How many rows still carry it. Absent where the count is not known: the query log is
+     * still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with
      * something in it.
      */
     rows?: number | null;
@@ -4219,6 +4513,17 @@ export type TokenRow = {
 export type TopKind = 'domains' | 'clients';
 
 /**
+ * One `[[transfer.allow]]`: the conditions that a client must all match.
+ */
+export type TransferAllow = {
+    /**
+     * The networks a client comes from: 1 to 64 addresses or ranges, in the forms of
+     * `query_from`, such as `192.0.2.53` or `198.51.100.0/28`. Required.
+     */
+    from: Array<string> | null;
+};
+
+/**
  * How many lines of each shape a body held that this build does not read.
  *
  * One number called `unsupported` cannot answer "nine modifier rules and 22 regular expressions",
@@ -4290,6 +4595,13 @@ export type ZoneDefaults = {
      */
     name_server?: string | null;
     /**
+     * The secondaries that a zone notifies when its serial changes, for every zone that names no
+     * list of its own. Up to 16 entries, each an address with a port after it or left out for
+     * 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads
+     * and checks the list, and sends no NOTIFY yet.
+     */
+    notify?: Array<string> | null;
+    /**
      * The networks whose clients get answers from a zone. Every address by default. 64 entries
      * at most.
      */
@@ -4323,6 +4635,7 @@ export type ZoneDefaults = {
      * default.
      */
     soa_ttl?: number | null;
+    transfer?: null | ZoneTransfer;
 };
 
 /**
@@ -4438,6 +4751,18 @@ export type ZoneRow = {
  * `zone.toml` turns off.
  */
 export type ZoneState = 'off' | 'stopped' | 'at_files' | 'unsettled';
+
+/**
+ * `[transfer]` of `zone.toml`, and `[zones.transfer]` of `server.toml`: who can transfer a zone.
+ */
+export type ZoneTransfer = {
+    /**
+     * The rules, one `[[transfer.allow]]` each, 16 at most. A client that one rule allows can
+     * transfer the zone, where the `query_from` of the zone, and that of each zone of this
+     * server below it, hold the client too. No rule allows nobody.
+     */
+    allow?: Array<TransferAllow> | null;
+};
 
 export type ReadAccountsData = {
     body?: never;
@@ -4989,7 +5314,7 @@ export type ReplaceBlockingErrors = {
      */
     408: Problem;
     /**
-     * A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone
+     * A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`) by its key, while the same text sent again without a key is judged again, or a key that names a change of the records of a zone
      */
     409: Problem;
     /**
@@ -5036,7 +5361,7 @@ export type CheckBlockingData = {
          */
         'if-match'?: string | null;
         /**
-         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save
+         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save
          */
         'idempotency-key'?: string | null;
         /**
@@ -5067,7 +5392,7 @@ export type CheckBlockingErrors = {
      */
     408: Problem;
     /**
-     * A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same
+     * A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same
      */
     409: Problem;
     /**
@@ -5173,6 +5498,70 @@ export type RefreshAllResponses = {
 };
 
 export type RefreshAllResponse = RefreshAllResponses[keyof RefreshAllResponses];
+
+export type SearchData = {
+    body?: never;
+    path?: never;
+    query: {
+        /**
+         * The name, in ASCII, and required. An internationalized name is sent as its A-label.
+         */
+        name: string;
+        /**
+         * An address, which picks the client as a query from it does: its exact addresses, then its
+         * subnets, and not an `arrived_on` selector. An IPv4 address written as IPv6
+         * (`::ffff:192.0.2.1`) reads as plain IPv4, as on the query path, so it picks the client whose
+         * selector names `192.0.2.1`. `clients.toml` refuses a selector in the `::ffff:` form, so
+         * none names it that way. The compatible form `::192.0.2.1`, a zone id and a
+         * port are refused. Give this or `client_name`, not both.
+         */
+        client?: string;
+        /**
+         * A client of `clients.toml`, or `default`. It has no address, so `bypass` is not tested.
+         */
+        client_name?: string;
+        /**
+         * A type by name, as `TYPE` and its number, or by number: `A` by default. Any type from 0 to
+         * 65535 is read, a transfer type too. A pattern rule reads it.
+         */
+        qtype?: string;
+    };
+    url: '/api/blocking/search';
+};
+
+export type SearchErrors = {
+    /**
+     * A parameter that this cannot read, or both or neither of `client` and `client_name` (`bad-request`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * `client_name` names no client of the running revision (`no-client`)
+     */
+    404: Problem;
+    /**
+     * Another search is running (`search-busy`). The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`)
+     */
+    503: Problem;
+};
+
+export type SearchError = SearchErrors[keyof SearchErrors];
+
+export type SearchResponses = {
+    /**
+     * What the blocking test does with the name for this client
+     */
+    200: Search;
+};
+
+export type SearchResponse = SearchResponses[keyof SearchResponses];
 
 export type BlockingSourcesData = {
     body?: never;
@@ -5729,7 +6118,7 @@ export type ReplaceClientsErrors = {
      */
     408: Problem;
     /**
-     * A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`), by its key or as the same text sent again without a key, or a key that names a change of the records of a zone
+     * A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused (`already-refused`) by its key, while the same text sent again without a key is judged again, or a key that names a change of the records of a zone
      */
     409: Problem;
     /**
@@ -5776,7 +6165,7 @@ export type CheckClientsData = {
          */
         'if-match'?: string | null;
         /**
-         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save
+         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save
          */
         'idempotency-key'?: string | null;
         /**
@@ -5807,7 +6196,7 @@ export type CheckClientsErrors = {
      */
     408: Problem;
     /**
-     * A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same
+     * A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same
      */
     409: Problem;
     /**
@@ -6139,7 +6528,7 @@ export type CheckNodeData = {
          */
         'if-match'?: string | null;
         /**
-         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save
+         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save
          */
         'idempotency-key'?: string | null;
         /**
@@ -6170,7 +6559,7 @@ export type CheckNodeErrors = {
      */
     408: Problem;
     /**
-     * A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same
+     * A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same
      */
     409: Problem;
     /**
@@ -6241,27 +6630,101 @@ export type QueriesData = {
          * From this moment, in milliseconds since the Unix epoch. Left out, it means the
          * oldest row the log still holds.
          */
-        from?: number | null;
+        from?: number;
         /**
-         * To this moment, in milliseconds since the Unix epoch. The default is now.
+         * To this moment, in milliseconds since the Unix epoch. Left out, there is no upper end, so a
+         * row of the current second, or one with an `at` ahead of the clock of this server, comes
+         * too.
          */
-        to?: number | null;
+        to?: number;
         /**
          * One client's address. Leave it out for every client.
          */
-        client?: string | null;
+        client?: string;
         /**
-         * How many rows at most, newest first. A thousand by default, which is also the
-         * most one answer carries: read a page at a time by moving `to` back.
+         * One name, in any case: the log holds each name in lower case. Letters outside ASCII are
+         * refused: send the `xn--` form of the name. With `store_names` off, a new row holds no
+         * name, and this does not find it.
          */
-        limit?: number | null;
+        name?: string;
+        /**
+         * With `name`: `true` finds the names under it too, on a boundary of labels. `false` by
+         * default. Not without `name`, and not with the root.
+         */
+        subtree?: boolean;
+        /**
+         * Record types by name, such as `AAAA` or `TYPE65`, or by number, separated by commas: any of
+         * them matches. 16 at most.
+         */
+        qtype?: Array<string>;
+        /**
+         * Response codes by name, such as `SERVFAIL` or `RCODE23`, or by number up to 4095,
+         * separated by commas: any of them matches. 16 at most.
+         */
+        rcode?: Array<string>;
+        /**
+         * `true` finds the failed answers: a query, not blocked, with a code other than NOERROR and
+         * NXDOMAIN. `false` finds every other row.
+         */
+        failure?: boolean;
+        /**
+         * Sources, separated by commas: any of them matches. `cache`, `stale`, `synthesized`,
+         * `forwarded`, `recursed`, `local` or `blocked`. 16 at most.
+         */
+        source?: Array<QuerySource>;
+        /**
+         * Policies, separated by commas: any of them matches. `applied`, `bypassed`, `disabled`
+         * or `group-off`. 16 at most.
+         */
+        policy?: Array<QueryPolicy>;
+        /**
+         * One group, as `client_group` names it. A row of a build before that column has none, and
+         * neither has a new row written with `store_clients` off, so this does not find them.
+         */
+        group?: string;
+        /**
+         * One client, as `client_name` names it. A new row written with `store_clients` off has
+         * none, so this does not find it.
+         */
+        client_name?: string;
+        /**
+         * How many rows at most, in the order of `sort` and `order`, from 1 to 1000. A thousand by
+         * default. 0 reads as 1, and more than 1000 as 1000. The answer says the number it used in
+         * `limit`.
+         */
+        limit?: number;
+        /**
+         * What the rows are sorted by: `time`, when the query arrived, or `duration`, how long the
+         * answer took. `time` by default. Rows of equal duration are sorted by time, in the same
+         * direction.
+         */
+        sort?: QuerySort;
+        /**
+         * Which way the rows run: `desc`, the newest or the slowest first, or `asc`, the oldest or
+         * the fastest first. `desc` by default.
+         */
+        order?: QueryOrder;
+        /**
+         * Walk on to the next page, in the order of `sort` and `order`: the `before` of the answer
+         * before, sent back as it came. Newest first, that is the older rows. It holds the place that
+         * the walk reached and the newest row it can give, so a row written since is left to
+         * `after`, and each row comes once. A cursor of another `sort` or `order` is refused
+         * (`bad-cursor`). Not with `after`.
+         */
+        before?: string;
+        /**
+         * Read the rows written since: the `after` of the answer before, sent back as it came. A row
+         * that the server wrote late comes here whatever its `at`. It reads under any `sort` and
+         * `order`, and its rows come in that order. Not with `before`.
+         */
+        after?: string;
     };
     url: '/api/queries';
 };
 
 export type QueriesErrors = {
     /**
-     * A range or a client this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     * A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
      */
     400: Problem;
     /**
@@ -6277,7 +6740,7 @@ export type QueriesErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
      */
     503: Problem;
 };
@@ -6286,7 +6749,7 @@ export type QueriesError = QueriesErrors[keyof QueriesErrors];
 
 export type QueriesResponses = {
     /**
-     * The rows, newest first
+     * The rows, in the order of `sort` and `order`
      */
     200: Queries;
 };
@@ -6336,7 +6799,7 @@ export type RedactErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running. Or: The bodies in flight filled their budget for 5 seconds (`busy`).
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).
      */
     503: Problem;
 };
@@ -6439,7 +6902,7 @@ export type DifferenceErrors = {
      */
     404: Problem;
     /**
-     * The row of the revision says `failed`: the refusal of a rollback to it, `revision N failed, so a rollback cannot reach it`, with the same type and fields
+     * The refusal of a rollback to the revision, with the same type and fields: the row says `failed`, or its change was refused and the server could not write that, so the row still says `staged` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`)
      */
     422: Problem;
     /**
@@ -6519,7 +6982,7 @@ export type RollbackErrors = {
      */
     413: Problem;
     /**
-     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
+     * The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`
      */
     422: Problem;
     /**
@@ -6765,7 +7228,7 @@ export type CheckServerData = {
          */
         'if-match'?: string | null;
         /**
-         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change, the same body against the same revision, gets that refusal, as the save does. The check records nothing, so the key stays free for the save
+         * The key of the save that this check speaks for. A key that names a change answers with its outcome, as the save would. Any other key runs every check, though the change writes what runs, as a save with a key makes a revision then. Without a key, the repeat of a refused change is checked again, as the save judges it again, and the repeat of a change that landed answers that. The check records nothing, so the key stays free for the save
          */
         'idempotency-key'?: string | null;
         /**
@@ -6796,7 +7259,7 @@ export type CheckServerErrors = {
      */
     408: Problem;
     /**
-     * A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`), by its key or as the same body without a key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same
+     * A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same
      */
     409: Problem;
     /**
@@ -7120,7 +7583,7 @@ export type HourlyErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
      */
     503: Problem;
 };
@@ -7181,7 +7644,7 @@ export type TopErrors = {
      */
     500: Problem;
     /**
-     * The query log is not running
+     * The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)
      */
     503: Problem;
 };
