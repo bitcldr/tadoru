@@ -28,6 +28,38 @@ pub struct Remake {
     pub freeze_read: state::FreezeRead,
 }
 
+impl Remake {
+    /// The line that `tadoru zone journal remake` prints where the remake records `unread`: the
+    /// freeze state of the zone is not certain, and the statement to make before the next start
+    /// (ADR-309, task 15e). `None` where it records `read`.
+    pub fn freeze_line(&self) -> Option<String> {
+        unread_line(&self.zone, "remake", self.freeze_read)
+    }
+}
+
+/// The line of a cut or a remake, `made`, of zone `id` that records `read`: `None` where it read
+/// the journal that it replaced whole and certain, and else the words of `freeze-uncertain` with
+/// the statement to make before the next start.
+pub(super) fn unread_line(
+    id: &zone::ZoneId,
+    made: &str,
+    read: state::FreezeRead,
+) -> Option<String> {
+    match read {
+        state::FreezeRead::Read | state::FreezeRead::Held => None,
+        state::FreezeRead::Unread => {
+            let command = format!("tadoru zone journal settle-freeze {id}");
+            Some(format!(
+                "the freeze state of zone {id} is not certain after this {made}, so the next \
+                 start stops the zone with {}. Before that start, state it with `{command} \
+                 --not-frozen`, or with `{command} --frozen-at <serial>` and the serial at the \
+                 head of its journal where the zone was frozen",
+                super::witness::STOP_FREEZE_UNCERTAIN
+            ))
+        }
+    }
+}
+
 /// What a remake takes from a zone, as the command names it (ADR-079).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gone {
