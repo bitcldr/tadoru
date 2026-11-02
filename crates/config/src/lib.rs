@@ -67,6 +67,8 @@ pub use command::{
     frozen_past_restore, restore_holds_witness, restore_judgments, restore_settle_line,
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
+pub use command::{WitnessCommandStop, stop_next_witness_command_for_tests};
+#[cfg(all(debug_assertions, feature = "test-support"))]
 pub use journal::fail_next_new_journal_for_tests;
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.

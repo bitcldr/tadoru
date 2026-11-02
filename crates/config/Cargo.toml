@@ -60,9 +60,10 @@ rustix.workspace = true
 # writes a file under a name the walk of the config root skips, as an older build did. Every one of
 # them needs debug assertions too, so that no release build holds one, even a build of
 # `--all-targets` that turns this on for the binary. A twin of each name in a build without debug
-# assertions fails that build where a hook lost the gate. Off in every build but the tests of
-# `tadoru` and `api`.
-test-support = []
+# assertions fails that build where a hook lost the gate. The stops of an audited command of the
+# serial witness, which make a write of `state` fail through its own hooks, so this turns those
+# on too. Off in every build but the tests of `tadoru` and `api`.
+test-support = ["state/test-support"]
 
 [dev-dependencies]
 # The tests that hold the answer that a start recovers to the answer of a landing start one change
