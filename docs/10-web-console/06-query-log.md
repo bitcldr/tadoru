@@ -467,13 +467,24 @@ the rows past it along the primary key as today, and only their order on the pag
 sort.
 
 The walk keeps its bound. A time sort walks the index of the filter, ascending as descending. A
-duration sort walks `queries_by_duration` from its position, as one comparison of row values,
-`(elapsed_us, at, id) < (?, ?, ?)`. SQLite reads it as a range of the index. The range of `at`,
-the ceiling and every filter apply inside the walk. Its bound counts every entry that it reads,
-the ones outside the range too. So a narrow range in a large log can give a page with few rows,
-or none, and a `before`. Each such page moves the walk past the entries that it read, and a walk
-of `before` cursors reaches every row and ends. A later task reads a small range whole and sorts
-it, so a short page stays rare.
+duration sort first counts the entries of its range in the index of the filter. The count reads
+the index alone and stops at 32,769. Where it counts 32,768 or fewer, the page reads that range
+whole along the same index. SQLite sorts the rows past the position by the key and keeps the first
+`limit + 1`. So the count and the read stay within 65,536 entries, and the page is full at once.
+`subtree` is the one exception. Where it passes over rows that SQL kept, the read runs again past
+the last row it read. It runs again while the bound has room for one more read, and else stops
+there with a `before`. So with `subtree`, a range of more than about 21,845 entries can give a
+short page and a `before`.
+
+A larger range walks `queries_by_duration` from its position, with what the count left of the
+bound. The position is one comparison of row values, `(elapsed_us, at, id) < (?, ?, ?)`, and
+SQLite reads it as a range of the index. The range of `at`, the ceiling and every filter apply
+inside the walk. Its bound counts every entry that it reads, the ones outside the range too. So a
+range of more than 32,768 rows in a larger log can give a page with few rows, or none, and a
+`before`. Each such page moves the walk past the entries that it read, and a walk of `before`
+cursors reaches every row and ends. Both reads give the first rows past the position in the order
+of the key. So one page can take one read and the next page the other, and each row still comes
+once.
 
 The plan of the sort was challenged once by Codex before the code. Its findings shaped the check
 of the order in `state`, the room of the index, and the property test, which compares the pages
@@ -869,7 +880,7 @@ what it adds too.
       rows and the free pages of the file, and the note of a restore of an archive at version 11.
 - [x] The sort in `state`: `Sort`, `Direction`, `Order` and `Reader::sorted`, the walk of the
       duration index, and the time sort oldest first. A position of another order is refused.
-- [ ] The read of a small range whole for a sort in `state`: a count of the index alone, and a
+- [x] The read of a small range whole for a sort in `state`: a count of the index alone, and a
       read that SQLite sorts, both inside the bound of 65,536 rows.
 - [ ] The sort in `api`: `sort` and `order` in `GET /api/queries`, the cursor of a sort, and its
       refusals.

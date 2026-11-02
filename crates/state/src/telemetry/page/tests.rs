@@ -8,7 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{
     Bound, Cursor, Direction, Edge, Filter, MAX_PAGE, Order, Page, Position, Range, Sort, Walk,
-    edge, rows as between,
+    edge, rows as between, window_count, window_rows,
 };
 use crate::error::StoreError;
 use crate::telemetry::{
@@ -275,6 +275,7 @@ fn a_page_reads_a_bounded_number_of_rows() {
         first: 2,
         step: 32,
         most: 100,
+        window: 0,
     };
     let none = Filter {
         rcode: Values::new(vec![2]),
@@ -516,6 +517,7 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
             first: 1,
             step: usize::try_from(random.below(3) + 1).unwrap(),
             most: usize::try_from(random.below(8) + 1).unwrap(),
+            window: 0,
         };
         let matches = |at: i64, row_client: &str| {
             let place = at.rem_euclid(5);
@@ -742,10 +744,14 @@ fn each_order_gives_every_row_once_in_its_order() {
             qtype: Values::new(vec![28]).filter(|_| aaaa),
             ..Filter::default()
         };
+        // The window is low too, so a page reads a range whole or walks the duration index, by
+        // the count of its range, and the next page can take the other way.
+        let most = usize::try_from(random.below(8) + 1).unwrap();
         let bound = Bound {
             first: 1,
             step: usize::try_from(random.below(3) + 1).unwrap(),
-            most: usize::try_from(random.below(8) + 1).unwrap(),
+            most,
+            window: usize::try_from(random.below(5)).unwrap().min(most / 2),
         };
         let matches = |&(at, row_client, _): &(i64, &str, u64)| {
             let place = at.rem_euclid(5);
@@ -906,6 +912,8 @@ fn a_walk_past_rows_outside_the_range_reaches_the_rows_inside_it() {
         first: 4,
         step: 16,
         most: 32,
+        // No range is read whole, so the walk goes along the duration index.
+        window: 0,
     };
     let range = Range { from: 0, to: 1000 };
     let mut cursor = Cursor::Newest;
@@ -1023,4 +1031,215 @@ fn each_sorted_walk_reads_along_its_index() {
             assert!(!plan.contains("TEMP B-TREE"), "{order:?}: {plan}");
         }
     }
+}
+
+/// A duration sort reads a range whole where the index of its filter holds `window` entries of it
+/// or fewer, so the first page is full at once. One entry more, and it walks the duration index
+/// from the slowest row, past the 300 slow rows outside the range, with an empty page, and the
+/// count is charged to its bound. Break: count with `<` in place of `<=`, and the first case
+/// walks the index. Charge nothing for the count, and the walk reads 64 entries.
+#[test]
+fn a_small_range_is_read_whole_and_a_larger_one_walks_the_index() {
+    let bound = Bound {
+        first: 4,
+        step: 16,
+        most: 64,
+        window: 16,
+    };
+    for inside in [16, 17] {
+        let log = log();
+        let outside: Vec<(i64, &str, u64)> = (0..300).map(|n| (5000 + n, A, 900_000)).collect();
+        log.write_timed(&outside);
+        let rows: Vec<(i64, &str, u64)> = (0..inside)
+            .map(|n| (100 + n, A, u64::try_from(n % 4).unwrap()))
+            .collect();
+        let written = log.write_timed(&rows);
+        let range = Range { from: 0, to: 1000 };
+        let page = log
+            .reader
+            .walked(
+                range,
+                &Filter::default(),
+                ORDERS[2],
+                Cursor::Newest,
+                20,
+                bound,
+            )
+            .unwrap();
+        if inside == 16 {
+            let mut keys: Vec<(u64, i64, i64)> = rows
+                .iter()
+                .zip(&written)
+                .map(|(&(at, _, elapsed), &id)| (elapsed, at, id))
+                .collect();
+            keys.sort_unstable_by(|a, b| b.cmp(a));
+            let want: Vec<i64> = keys.iter().map(|key| key.2).collect();
+            assert_eq!((ids(&page), page.before), (want, None));
+        } else {
+            assert!(page.rows.is_empty(), "{:?}", page.rows);
+            // The count read 17 entries, so the walk reads 47 of the 64: from id 300 to 254.
+            assert_eq!(page.before.map(|position| position.id), Some(254));
+        }
+    }
+}
+
+/// Where `subtree` passes over rows that SQL kept, the window runs again past the last row it
+/// read, and where the bound leaves no room for that, the page stops there with a cursor. Either
+/// way the walk gives each row under the zone once, in order. The range counts 6 entries, so a
+/// bound of 18 has room for a second read and 17 has not: the first page stops at the second or
+/// the fourth row passed over, with no row. Break: start the next run at `start` again, and the
+/// walk gives no row; answer the end where the run was cut, and it gives none either; refuse a
+/// read that fills the bound exactly, and the bound of 18 stops after one read.
+#[test]
+fn a_window_runs_again_past_the_rows_that_subtree_passes_over() {
+    let filter = Filter {
+        name: NameFilter::subtree(&Name::from_text("example.").unwrap()),
+        ..Filter::default()
+    };
+    // `a\.example.` at 2, 7, 12 and 17 is the slowest and not under the zone. `www.example.`
+    // at 1 and 6 is.
+    // The ids of the slow rows run 1 to 4, oldest first, so the walk passes over 4 and 3 first.
+    for (most, stops, first_stop) in [(64, false, 6), (18, true, 1), (17, true, 3)] {
+        let log = log();
+        let rows: Vec<(i64, &str, u64)> = [2, 7, 12, 17]
+            .map(|at| (at, A, 900))
+            .into_iter()
+            .chain([(1, A, 10), (6, A, 10)])
+            .collect();
+        let written = log.write_timed(&rows);
+        let bound = Bound {
+            first: 1,
+            step: 4,
+            most,
+            window: 16,
+        };
+        let range = Range { from: 0, to: 100 };
+        let (mut came, mut empty, mut cursor) = (Vec::new(), 0, Cursor::Newest);
+        for step in 0.. {
+            assert!(step < 20, "the walk did not end");
+            let page = log
+                .reader
+                .walked(range, &filter, ORDERS[2], cursor, 1, bound)
+                .unwrap();
+            if step == 0 {
+                let stop = page.before.map(|position| position.id);
+                assert_eq!(stop, Some(written[first_stop - 1]), "most {most}");
+            }
+            empty += usize::from(page.rows.is_empty());
+            came.extend(page.rows.iter().map(|logged| logged.id));
+            match page.before {
+                Some(position) => cursor = Cursor::Before(position),
+                None => break,
+            }
+        }
+        assert_eq!(came, [written[5], written[4]], "most {most}");
+        assert_eq!(empty > 0, stops, "most {most}");
+    }
+}
+
+/// The count of a small range reads the index of its filter alone, and the read of the range walks
+/// that index too and sorts what it finds, each on the key of the index and both ends of the range.
+/// Break: count `FROM queries` with no index named, and SQLite can read the table; write `+at` in
+/// either, and the range is no longer a seek.
+#[test]
+fn a_small_range_is_counted_and_read_along_its_index() {
+    let log = log();
+    let plan = |sql: super::Sql| -> String {
+        let mut explained = log
+            .reader
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", sql.text))
+            .unwrap();
+        explained
+            .query_map(rusqlite::params_from_iter(&sql.values), |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<String>>()
+            .join("; ")
+    };
+    let range = Range { from: 0, to: 0 };
+    let client = Filter {
+        client: Some(A.parse().unwrap()),
+        ..Filter::default()
+    };
+    let name = Filter {
+        name: Some(NameFilter::exact(&Name::from_text("example.").unwrap())),
+        ..Filter::default()
+    };
+    let start = Position {
+        order: ORDERS[2],
+        ..Position::newest_first(0, 0, 0)
+    };
+    // Each seeks on the key of its index and both ends of the range, so neither reads past it.
+    for (filter, seek) in [
+        (Filter::default(), "queries_by_time (at>? AND at<?)"),
+        (client, "queries_by_client (client=? AND at>? AND at<?)"),
+        (name, "queries_by_name (name=? AND at>? AND at<?)"),
+    ] {
+        let counted = plan(window_count(range, &filter, 16));
+        assert!(
+            counted.contains(&format!("SEARCH queries USING COVERING INDEX {seek}")),
+            "{counted}"
+        );
+        let read = plan(window_rows(start, range, &filter, 4));
+        assert!(
+            read.contains(&format!("SEARCH queries USING INDEX {seek}")),
+            "{read}"
+        );
+    }
+}
+
+/// One walk that reads its range whole, then walks the index, then reads the range whole again:
+/// a row written above the ceiling takes the count past the window, and two prunes take it back
+/// under. The pages give the rows of the reference, in order, and never the late row, which sorts
+/// after the walk's place. Break: leave the ceiling out of the whole read, and the third page
+/// gives the late row.
+#[test]
+fn a_walk_switches_between_the_two_reads_and_keeps_its_ceiling() {
+    let log = log();
+    let bound = Bound {
+        first: 1,
+        step: 2,
+        most: 64,
+        window: 8,
+    };
+    let range = Range { from: 0, to: 1000 };
+    let filter = Filter::default();
+    // Eight rows, from 80 µs down to 10 µs.
+    let rows: Vec<(i64, &str, u64)> = (0..8_u64)
+        .map(|n| (100 + i64::try_from(n).unwrap(), A, 80 - 10 * n))
+        .collect();
+    let written = log.write_timed(&rows);
+    let walk = |cursor| {
+        log.reader
+            .walked(range, &filter, ORDERS[2], cursor, 2, bound)
+            .unwrap()
+    };
+    let counted = || log.reader.counted(range, &filter, bound.window).unwrap();
+
+    assert_eq!(counted(), 8, "the first page reads the range whole");
+    let first = walk(Cursor::Newest);
+    let ceiling = first.after;
+    // The fastest row, above the ceiling.
+    let late = log.write_timed(&[(107, A, 5)])[0];
+    assert_eq!(counted(), 9, "the second page walks the index");
+    let second = walk(Cursor::Before(first.before.unwrap()));
+    log.prune(written[5]);
+    log.prune(written[6]);
+    assert_eq!(counted(), 7, "the third page reads the range whole again");
+    let third = walk(Cursor::Before(second.before.unwrap()));
+    assert_eq!(third.before, None);
+
+    let came: Vec<i64> = [&first, &second, &third]
+        .into_iter()
+        .flat_map(ids)
+        .collect();
+    let want = [0, 1, 2, 3, 4, 7].map(|n| written[n]);
+    assert_eq!(came, want);
+    assert!(
+        came.iter().all(|&id| id <= ceiling && id != late),
+        "{came:?}"
+    );
 }
