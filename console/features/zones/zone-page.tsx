@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useParams } from "@tanstack/react-router"
 import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -24,11 +24,11 @@ import { useSession } from "@/contexts/session"
 import { useUnsaved } from "@/contexts/unsaved"
 import { useRecordsSave } from "@/features/zones/use-records-save"
 import { useZoneChange } from "@/features/zones/use-zone-change"
-import { useZoneRecords } from "@/features/zones/use-zone-records"
-import { zoneQuery } from "@/features/zones/reads"
+import { loadNextRecords, recordsQuery, recordsView, zoneQuery } from "@/features/zones/reads"
+import { keys as cacheKeys } from "@/lib/api/keys"
 import { exportZone, type RecordLine } from "@/lib/api/zones"
 import { failed } from "@/lib/feedback/toast"
-import { textOf } from "@/lib/phrase"
+import { type Phrase, textOf } from "@/lib/phrase"
 import type { ZonePending } from "@/features/zones/add"
 import { questionKeys } from "@/features/zones/change"
 import { zoneFileName } from "@/features/zones/download"
@@ -76,17 +76,19 @@ function ZoneBody({ id }: { id: string }) {
   const query = useQuery(zoneQuery(id))
   const { error, isFetching: reading, refetch } = query
   const readAgain = () => void refetch()
-  // "Read again" reads the records from the first page too.
-  const [round, setRound] = useState(0)
+  const client = useQueryClient()
   const zone = query.data ?? null
   const role = useSession()?.identity.role ?? null
   // The pending change of each action: after an unknown outcome, the same
   // action sends the same key (ADR-023).
   const pending = useRef<ZonePending>(new Map())
-  // A landed change reads the zone and its records again.
+  // "Read again" and a landed change read the zone, and the records from the
+  // first page with no older page. The records show their loading rows then.
+  const [recordsNotice, setRecordsNotice] = useState<Phrase | null>(null)
   const reload = () => {
-    setRound((count) => count + 1)
     readAgain()
+    setRecordsNotice(null)
+    void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
   }
   const change = useZoneChange({
     id,
@@ -230,13 +232,14 @@ function ZoneBody({ id }: { id: string }) {
       ) : null}
       {stub ? null : (
         <Records
-          key={round}
           id={id}
           apex={zone.data.name}
           editing={editing}
           size={size}
           onSize={setSize}
           onTag={setRecordsTag}
+          notice={recordsNotice}
+          onNotice={setRecordsNotice}
           onRead={save.readRecords}
         />
       )}
@@ -277,7 +280,7 @@ function ZoneBody({ id }: { id: string }) {
           empty={draft.ttls
             .filter((entry) => save.emptySets.includes(setKey(entry.owner, entry.type)))
             .map((entry) => t("zones.edit.emptySet", { set: shownSet(entry, apex) }))}
-          onSave={() => void save.save()}
+          onSave={save.save}
         />
       ) : null}
       {editable ? (
@@ -362,24 +365,38 @@ type RecordsProps = {
   // Gets each read of the lines, and whether it holds every line of the zone,
   // so a change that the read makes stale goes.
   onRead: (read: RecordsRead) => void
+  // The line after the records moved under a page. The page keeps it, so
+  // "Read again" and a save clear it.
+  notice: Phrase | null
+  onNotice: (notice: Phrase | null) => void
 }
 
-function Records({ id, apex, editing, size, onSize, onTag, onRead }: RecordsProps) {
+function Records({ id, apex, editing, size, onSize, onTag, onRead, notice, onNotice }: RecordsProps) {
   const { t } = useTranslation()
-  const { records, pageSize, next, etag, problem, notice, loading, loadNext, restart } = useZoneRecords(id)
+  const client = useQueryClient()
+  // The records page by page. A failed page keeps the lines that are loaded,
+  // and offers the same page again.
+  const { data, error: problem, isFetching: loading, fetchNextPage } = useInfiniteQuery(recordsQuery(id))
+  const { records, more: next, pageSize, etag } = useMemo(() => recordsView(data), [data])
+  const restart = () => void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
+  // The line about a move goes when the next page loads, and a 409 brings it.
+  const loadNext = async () => {
+    onNotice(null)
+    onNotice(await loadNextRecords(client, id, () => fetchNextPage({ cancelRefetch: false })))
+  }
   useEffect(() => onTag(etag), [etag, onTag])
-  const complete = next === null && !loading && problem === null
+  const complete = !next && !loading && problem === null
   useEffect(() => onRead({ lines: records, complete }), [records, complete, onRead])
   if (records.length === 0 && loading) return <Loading rows={6} className="h-10" />
   if (records.length === 0 && problem) return <Failure problem={problem} onRetry={restart} busy={loading} />
   return (
     <>
       {notice ? <p className="text-muted-foreground text-sm">{textOf(notice, t)}</p> : null}
-      <RecordsTable records={records} apex={apex} more={next !== null} size={size} onSize={onSize} editing={editing} />
+      <RecordsTable records={records} apex={apex} more={next} size={size} onSize={onSize} editing={editing} />
       <StaleProblem problem={problem} />
       {next ? (
         <div>
-          <Button variant="outline" disabled={loading} onClick={loadNext}>
+          <Button variant="outline" disabled={loading} onClick={() => void loadNext()}>
             {t("zones.loadMore", { count: loadMoreCount(pageSize) })}
           </Button>
         </div>

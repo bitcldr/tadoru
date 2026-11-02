@@ -40,3 +40,9 @@ export const RECORDS_PAGE = 1000
 export function loadMoreCount(lastPage: number): number {
   return lastPage > 0 ? lastPage : RECORDS_PAGE
 }
+
+// A 409 of a page after the first says that the records moved since the first page. The reader
+// starts again from the first page.
+export function recordsMoved(problem: Problem | null): boolean {
+  return problem?.status === 409
+}
