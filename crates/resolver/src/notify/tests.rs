@@ -105,10 +105,14 @@ fn waits(first: u64, rest: u64) -> Vec<Duration> {
     waits
 }
 
+/// One round, which also checks that `sent` ran once for each datagram that went out.
 async fn round(client: &UpstreamClient, target: SocketAddr, waits: &[Duration]) -> NotifyExchange {
-    client
-        .exchange_notify(&apex(), Some(&soa(7)), target, waits)
-        .await
+    let mut counted = 0;
+    let exchange = client
+        .exchange_notify(&apex(), Some(&soa(7)), target, waits, || counted += 1)
+        .await;
+    assert_eq!(counted, exchange.sends, "sent runs once for each send");
+    exchange
 }
 
 /// A reply to the second send ends the round with 2 sends. Both sends carry the same octets and

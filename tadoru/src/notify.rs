@@ -21,10 +21,14 @@
 //! the REFRESH of its zone and cannot start is dropped, so none starts past REFRESH, and
 //! [`Start::send_at`] keeps the jitter inside it too (RFC 1996 section 4.3). The pacing is best
 //! effort: it cannot see every limit of the transfer that a round leads to.
+//!
+//! [`task`] runs the plan: it reads the zones, sends the rounds, and logs and counts their ends.
 
-// The task that runs the plan comes with the next task of the feature file, and the binary starts
-// it only once zone transfers open (ADR-313 point 8). Until then the plan runs in tests alone.
+// The binary starts the task only once zone transfers open (ADR-313 point 8). Until then the plan
+// and the task run in tests alone.
 #![cfg_attr(not(test), allow(dead_code))]
+
+pub(crate) mod task;
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
@@ -58,6 +62,21 @@ pub(crate) const NOTIFY_AT_ONCE: usize = 16;
 /// How long a round that waits for a place of a transfer sleeps before the plan reads the places
 /// again. A transfer gives no signal at its end.
 pub(crate) const NOTIFY_RECHECK: Duration = Duration::from_secs(1);
+
+/// The waits of a round, one after each send: one send and 5 retransmissions, with backoff (RFC
+/// 1996 section 3.6). No send follows the last wait, so a round lasts 122 seconds at most.
+pub(crate) const NOTIFY_WAITS: [Duration; 6] = [
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(16),
+    Duration::from_secs(32),
+    Duration::from_secs(60),
+];
+
+/// The longest random wait of a round before its first send, so that the rounds of several targets
+/// of one zone do not leave in the same moment (RFC 1996 section 4.3).
+pub(crate) const NOTIFY_JITTER: Duration = Duration::from_secs(1);
 
 /// The spacing of the rounds of an address and of a prefix.
 #[derive(Debug, Clone, Copy)]
@@ -538,6 +557,19 @@ impl Rounds {
             self.claims.push((aim.target.ip(), now + NOTIFY_CLAIM));
         }
         true
+    }
+
+    /// The rounds that wait or run now, for the gauge `dns_notify_waiting`: each entry in `Waiting`
+    /// or in `Sending`, and each newer serial that waits behind a round in flight.
+    pub(crate) fn pending(&self) -> usize {
+        self.entries
+            .values()
+            .map(|entry| match entry.state {
+                State::Idle { .. } => 0,
+                State::Waiting(_) => 1,
+                State::Sending { behind, .. } => 1 + usize::from(behind.is_some()),
+            })
+            .sum()
     }
 
     /// The state of the entry `aim`, for a test.
