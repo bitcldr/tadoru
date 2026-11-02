@@ -3,11 +3,25 @@ use rusqlite::params;
 use super::super::{ControlStore, Durability, FILE, MIGRATIONS, open};
 use crate::error::StoreError;
 use crate::witness::{
-    IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, WitnessState,
+    IntendedQuarantine, IntendedRow, IntentVersion, QuarantineContent, WitnessCommandKind,
+    WitnessContent, WitnessIntent, WitnessState,
 };
 
-/// The intent of a raise of `home.arpa` to F and W at 40, as this build writes it.
-fn intent() -> WitnessIntent {
+/// The intent of a raise of `home.arpa` to F and W at 40, in the form `version`.
+fn intent(version: IntentVersion) -> WitnessIntent {
+    let (stated, quarantine) = match version {
+        IntentVersion::One => (None, None),
+        IntentVersion::Two => (
+            Some(604_800),
+            Some(IntendedQuarantine {
+                old: None,
+                new: QuarantineContent {
+                    until: 1_800_000_000,
+                    max_expire: Some(604_800),
+                },
+            }),
+        ),
+    };
     WitnessIntent {
         kind: WitnessCommandKind::Raise,
         rows: vec![IntendedRow {
@@ -20,7 +34,10 @@ fn intent() -> WitnessIntent {
                 digest_version: 1,
                 state: WitnessState::Served,
             }),
+            stated,
+            quarantine,
         }],
+        version,
     }
 }
 
@@ -43,14 +60,14 @@ fn indexes(connection: &rusqlite::Connection) -> Vec<String> {
 /// A ledger of migration 19 that holds an audit row of version 1 keeps it whole through migration
 /// 20: the row, the rows of its intent and its fingerprint read back, the index of the rows at
 /// `received` stands again, and the key of `witness_command_rows` still deletes with its command.
-/// The control: a fresh ledger at 20 has the same index and takes a row. Break: drop
+/// The control: a fresh ledger at 20 has the same index and takes a row of version 2. Break: drop
 /// the old table with foreign keys on, which deletes the rows of the intent, or leave out the
 /// index.
 #[test]
 fn migration_20_keeps_every_audit_row_and_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
-    let one = intent();
+    let one = intent(IntentVersion::One);
     {
         let connection = open(&path, Durability::Flush, &MIGRATIONS[..19]).unwrap();
         connection
@@ -105,13 +122,62 @@ fn migration_20_keeps_every_audit_row_and_the_index() {
         lineage: [7; 16],
         history_lost: None,
     };
+    let two = intent(IntentVersion::Two);
     store
-        .record_witness_command([2; 16], &intent(), "uid:1000", &file, 10)
+        .record_witness_command([2; 16], &two, "uid:1000", &file, 10)
         .unwrap();
-    assert_eq!(
-        store.witness_command([2; 16]).unwrap().unwrap().intent,
-        intent()
-    );
+    assert_eq!(store.witness_command([2; 16]).unwrap().unwrap().intent, two);
+}
+
+/// A row of version 1 with a value in a column of version 2 does not read, nor does a quarantine
+/// row before with none after. The control: the same rows with those columns empty read.
+#[test]
+fn a_row_out_of_its_form_does_not_read() {
+    let file = crate::WitnessFile {
+        made_at: 1,
+        lineage: [7; 16],
+        history_lost: None,
+    };
+    for (version, column) in [
+        (IntentVersion::One, "stated_expire = 5"),
+        (IntentVersion::One, "q_new_until = 5"),
+        (
+            IntentVersion::Two,
+            "q_new_until = NULL, q_new_expire = NULL",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let mut written = intent(version);
+        if version == IntentVersion::Two {
+            // A quarantine row before, so that the case leaves a side before with none after.
+            written.rows[0].quarantine = Some(IntendedQuarantine {
+                old: Some(QuarantineContent {
+                    until: 5,
+                    max_expire: None,
+                }),
+                ..written.rows[0].quarantine.unwrap()
+            });
+        }
+        store
+            .record_witness_command([1; 16], &written, "uid:1000", &file, 10)
+            .unwrap();
+        assert_eq!(
+            store.witness_command([1; 16]).unwrap().unwrap().intent,
+            written
+        );
+        store
+            .lock_for_tests()
+            .execute(&format!("UPDATE witness_command_rows SET {column}"), [])
+            .unwrap();
+        assert!(
+            matches!(
+                store.witness_command([1; 16]),
+                Err(StoreError::Unreadable { .. })
+            ),
+            "{column}"
+        );
+    }
 }
 
 /// After migration 20, a build that knows migration 19 alone refuses the ledger as a newer schema,

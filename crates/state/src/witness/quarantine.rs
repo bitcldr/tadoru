@@ -11,7 +11,7 @@
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
-use super::{apex_text, hex};
+use super::{QuarantineContent, apex_text, hex};
 use crate::error::StoreError;
 
 /// The third migration of `serials.sqlite`.
@@ -145,7 +145,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, S
 /// plus the larger, or plus [`UNKNOWN_EXPIRE`] where none holds one. A row that stands keeps the
 /// later `until` and the larger EXPIRE, and `command` takes its place only where it moves `until`
 /// ahead, so the id names the command of the deadline. The caller checked the apex, and pruned the
-/// passed rows.
+/// passed rows. It gives the row before and after, by what each says, for the intent of the command.
 ///
 /// # Errors
 ///
@@ -157,7 +157,7 @@ pub(super) fn write(
     counted: Option<u32>,
     command: [u8; 16],
     now: i64,
-) -> Result<(), StoreError> {
+) -> Result<(Option<QuarantineContent>, QuarantineContent), StoreError> {
     let old = stored(transaction, apex)?;
     let counted = counted.max(old.as_ref().and_then(|old| old.max_expire));
     let until = now.saturating_add(i64::from(counted.unwrap_or(UNKNOWN_EXPIRE)));
@@ -192,8 +192,12 @@ pub(super) fn write(
                 command.as_slice(),
             ],
         )
-        .map(|_| ())
-        .map_err(|error| StoreError::failed("writing a row of the quarantine", &error))
+        .map_err(|error| StoreError::failed("writing a row of the quarantine", &error))?;
+    let before = old.map(|old| QuarantineContent {
+        until: old.until,
+        max_expire: old.max_expire,
+    });
+    Ok((before, QuarantineContent { until, max_expire }))
 }
 
 /// Take the quarantine rows `archived` of the copy of an archive into `transaction`, at `now`, by

@@ -127,8 +127,25 @@ pub(crate) fn summary(intent: &WitnessIntent) -> String {
     };
     let mut text = String::from(intent.kind.label());
     for (at, row) in intent.rows.iter().enumerate() {
+        let expire = |expire: Option<u32>| {
+            expire.map_or_else(|| String::from("unknown"), |expire| expire.to_string())
+        };
+        let stated = row
+            .stated
+            .map(|stated| format!(", stated expire {stated}"))
+            .unwrap_or_default();
+        let quarantine = row
+            .quarantine
+            .map(|written| {
+                format!(
+                    ", whole zone until {} counting expire {}",
+                    written.new.until,
+                    expire(written.new.max_expire)
+                )
+            })
+            .unwrap_or_default();
         let line = format!(
-            "; {}: {} -> {}",
+            "; {}: {} -> {}{stated}{quarantine}",
             apex_text(&row.apex).unwrap_or_else(|| hex(&row.apex)),
             side(&row.old),
             side(&row.new)

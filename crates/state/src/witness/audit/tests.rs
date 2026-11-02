@@ -4,8 +4,8 @@ use super::*;
 use crate::error::StoreError;
 use crate::witness::tests::{EXPIRE, NOW, apex, by_hand, served};
 use crate::witness::{
-    APPLIED_KEEP_SECONDS, FreezeHead, IntendedRow, WitnessOpened, WitnessRow, WitnessState,
-    WitnessWrite, new_command_id,
+    APPLIED_KEEP_SECONDS, FreezeHead, IntendedQuarantine, IntendedRow, IntentVersion,
+    QuarantineContent, WitnessOpened, WitnessRow, WitnessState, WitnessWrite, new_command_id,
 };
 
 /// The two stores of one state root.
@@ -68,10 +68,11 @@ fn step_1(root: &Root, command: [u8; 16], writes: &[WitnessWrite]) -> WitnessAud
         .unwrap()
 }
 
-/// Step 2: the rows and the entry, as the audit row names them.
+/// Step 2: the rows and the entry, as the audit row names them, at the time of the command, which
+/// the deadline of its quarantine rows counts from.
 fn step_2(root: &Root, audit: &WitnessAudit, writes: &[WitnessWrite]) {
     root.witness
-        .record_command(&audit.applied_command(), writes, NOW + 1)
+        .record_command(&audit.applied_command(), writes, NOW)
         .unwrap();
 }
 
@@ -312,10 +313,22 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
         },
     ];
     let audit = step_1(&root, [1; 16], &writes);
+    // Each row changed, so each has its quarantine row: the time of the command plus the EXPIRE
+    // of the row, or the stated one.
+    let quarantine = Some(IntendedQuarantine {
+        old: None,
+        new: QuarantineContent {
+            until: NOW + i64::from(EXPIRE),
+            max_expire: Some(EXPIRE),
+        },
+    });
     let expected = WitnessIntent {
+        version: IntentVersion::Two,
         kind: WitnessCommandKind::Accept,
         rows: vec![
             IntendedRow {
+                stated: None,
+                quarantine,
                 apex: apex("home.arpa"),
                 old: Some(served("home.arpa", 10, 10).content()),
                 new: Some(
@@ -327,6 +340,8 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
                 ),
             },
             IntendedRow {
+                stated: Some(EXPIRE),
+                quarantine,
                 apex: apex("new.test"),
                 old: None,
                 new: Some(served("new.test", 7, 7).content()),
@@ -399,6 +414,7 @@ fn two_commands_never_share_an_id() {
         .unwrap();
     let file = root.witness.file().unwrap();
     let other = WitnessIntent {
+        version: IntentVersion::Two,
         kind: WitnessCommandKind::Reset,
         rows: Vec::new(),
     };
@@ -424,8 +440,11 @@ fn the_summary_is_capped_and_the_intent_is_not() {
         state: WitnessState::Fenced,
     };
     let one = WitnessIntent {
+        version: IntentVersion::Two,
         kind: WitnessCommandKind::Reset,
         rows: vec![IntendedRow {
+            stated: None,
+            quarantine: None,
             apex: apex("home.arpa"),
             old: Some(side),
             new: None,
@@ -436,9 +455,12 @@ fn the_summary_is_capped_and_the_intent_is_not() {
         "reset; home.arpa.: F 10 W 20 no digest version 1 fenced -> no row"
     );
     let many = WitnessIntent {
+        version: IntentVersion::Two,
         kind: WitnessCommandKind::Reset,
         rows: (0..100)
             .map(|at| IntendedRow {
+                stated: None,
+                quarantine: None,
                 apex: apex(&format!("h{at}.test")),
                 old: Some(side),
                 new: None,
