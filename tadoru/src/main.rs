@@ -19,6 +19,7 @@ mod learned;
 mod listeners;
 mod logging;
 mod negative;
+mod notify;
 mod record_prune;
 mod renewal;
 mod search_route;

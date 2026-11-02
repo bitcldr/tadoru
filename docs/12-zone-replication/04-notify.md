@@ -303,9 +303,12 @@ The plan, `Rounds`, holds one entry for each zone id, apex and target. It is pur
 
 | State      | Holds                                            | Next                                          |
 | ---------- | ------------------------------------------------ | --------------------------------------------- |
-| `Idle`     | The serial of the last round that ended, or none | `Waiting`, at a serial that differs           |
-| `Waiting`  | The serial, its kind, and the time it started to wait    | `Sending`, where pacing and the bound of rounds let it. `Idle` with `dropped`, past REFRESH |
+| `Idle`     | The serial of the last round that ended, or that the plan dropped | `Waiting`, at a serial that differs |
+| `Waiting`  | The serial, its kind, the time it started to wait, and its place in the queue | `Sending`, where pacing and the bound of rounds let it, up to REFRESH. `Idle` with `dropped`, at REFRESH where it cannot start |
 | `Sending`  | The serial, the handle of the round in flight, and a newer serial that waits behind it, or none | At the end of the round, with its outcome: `Waiting` at the newer serial where one waits, else `Idle` |
+
+A new entry knows no serial, so it goes straight to `Waiting` as a start round. `Idle` always holds
+a serial.
 
 The transitions:
 
@@ -319,8 +322,16 @@ The transitions:
   The secondary that answers the older NOTIFY asks for the SOA, and gets the latest one (RFC 1996
   section 3.11). Only the latest serial waits, because only it matters to a secondary (section 4.2).
 - **The kind.** A round is a `change` or a `start`. A start round comes from the first read, a new
-  target, a zone turned on, or a zone that serves again. A change round goes before every start
-  round. A start round that meets a newer serial becomes a change round.
+  target, a zone turned on, or a zone that serves again. A start round that meets a newer serial
+  becomes a change round.
+- **The order.** The queue holds the change rounds first, then the start rounds, each in the order
+  that they came. A change round goes before every start round of its target address and of its
+  prefix. This is the reading of ADR-313 point 5, "rounds of a change go before rounds of a
+  start", where a round waits for its address and its prefix alone. A round that cannot start
+  keeps its address and its prefix for the rest of the pass, so no round behind it takes a place or
+  a start of either before it. A start round of another prefix does not wait for it. A change
+  round that is held back, by a secondary that is down or by a long transfer, would otherwise stop
+  every start round of the server, also those of secondaries that have room (decision 86).
 - **Pacing, best effort.** A secondary starts at most one transfer for each round. A transfer of
   this server has two limits for one client (`02-axfr.md`): 2 places at once, and 6 starts a minute
   for an address and 12 for its prefix. The prefix is the `/24` of IPv4 or the `/56` of IPv6. The
@@ -346,11 +357,21 @@ The transitions:
     at a limit names the client and the limit (`02-axfr.md`).
   - The pacing changes no limit of a transfer. Another client of the same server keeps its 2 places
     and its starts.
-- **The bound of REFRESH.** A round that waited longer than the REFRESH of the SOA of its zone is
-  dropped, with the outcome `dropped`. RFC 1996 section 4.3 forbids a longer wait, and by then the
-  secondary polls on its own.
+- **The bound of REFRESH.** A round can wait as long as the REFRESH of the SOA of its zone, and
+  never longer (RFC 1996 section 4.3 forbids only a longer wait). A round that waited longer is
+  dropped, with the outcome `dropped`, before the pass. A round at its exact REFRESH starts where
+  pacing lets it, and is dropped in the pass where pacing holds it back. A dropped round keeps
+  nothing in the pass, so a round behind it in its prefix can start in the same pass. So no round
+  starts past REFRESH, and a zone whose REFRESH is 0 notifies a free target at once (decision 90).
+  By the time of a drop the secondary polls on its own. A newer serial behind a round in flight is
+  judged when that round ends, from the moment it came. So the debug line of its drop can come up
+  to the length of a round late, and no NOTIFY of it goes out past REFRESH.
 - **The jitter.** A round waits a random time from 0 to 1 second before its first send, so that the
   rounds of several targets of one zone do not leave in the same moment (RFC 1996 section 4.3).
+  Each start carries the deadline of its REFRESH. `Start::send_at` cuts the jitter to half the
+  time left before it, so the first send never passes it. A round that starts at its deadline,
+  such as one of a REFRESH of 0, sends at once. The task reads the clock again before the first
+  send, because its sleep can wake late, and sends nothing past the deadline.
 - **The bound of rounds.** At most 16 rounds are in flight on the server, each with one socket.
   The rest wait in `Waiting`.
 - **The end of a round.** The entry goes to `Idle` with the serial of the round, whatever the
@@ -363,7 +384,9 @@ The transitions:
 - **The process ends.** Nothing is durable. The next start sends a start round for each zone.
 
 The task wakes at the earliest time of the plan: the next free room of a target, the end of a wait,
-or the bound of REFRESH. It also wakes on `zones_changed`, and on the end of each round.
+or the bound of REFRESH. It also wakes on `zones_changed`, and on the end of each round. A
+transfer gives no signal at its end, so a round that waits for a place that a transfer holds reads
+the places again after `NOTIFY_RECHECK`, one second.
 
 ### The round (`resolver::UpstreamClient::exchange_notify`)
 
@@ -638,6 +661,7 @@ section 4.4).
 | `NOTIFY_SPACING`     | 15 seconds a round for an address, 6 for its prefix | `tadoru` | At most 6 starts a minute for an address and 12 for a prefix (`02-axfr.md`) |
 | `NOTIFY_JITTER`      | 0 to 1 second before the first send     | `tadoru`    | Several targets of one zone do not get it in the same moment (RFC 1996 section 4.3) |
 | `NOTIFY_AT_ONCE`     | 16 rounds in flight                     | `tadoru`    | One socket each                                       |
+| `NOTIFY_RECHECK`     | 1 second                                | `tadoru`    | A round that waits for a place of a transfer reads the places again. A transfer gives no signal at its end |
 | `NOTIFY_CHECKS`      | 20 checks a second that NOTIFY starts   | `tadoru`    | The receiving side, `09-secondary-zone-types.md`      |
 
 The limits are constants, as those of a transfer are. RFC 1996 section 3.6 asks for the waits as
@@ -1076,7 +1100,7 @@ no datagram of the binary changes.
         limit of the places reads, which `Transfers::place` takes for every transfer, so a place
         alone, a run of an incremental transfer and a version of a whole one each count. A test
         holds the three. Break: count the holders of the versions alone, and it fails.
-- [ ] `tadoru`: `Rounds`, the plan of the rounds, pure.
+- [x] `tadoru`: `Rounds`, the plan of the rounds, pure.
       - The states and the transitions of "The states of a round":
         - a newer serial in each state, which waits behind a round in `Sending`
         - change rounds before start rounds
@@ -1096,6 +1120,40 @@ no datagram of the binary changes.
       - Test of the places in flight (A-001): 10 zones change at once for a target that never
         answers. Under a paused clock to 120 seconds, at most 2 rounds are in `Sending` at any
         moment. Break: leave rounds in `Sending` out of the count, and up to 10 run at once.
+      - What it built. `tadoru/src/notify.rs` holds `Rounds` and the constants of the pacing, and
+        `src/notify/tests.rs` the tests. `observe` reads the zones that send, `Sender`, and gives
+        the rounds in flight that it cancels, with `Left::Zone` or `Left::Target`. `due` takes
+        `now` and a reader of `transfer_places`, and gives the rounds to start, the serials
+        dropped, and the next wake. `end` takes `End::Replied` or `End::Other`. A reply that
+        matched holds the claim, whatever its code, as the design says. "The states of a round"
+        now says what the lines above left open: no `Idle` without a serial, the order for each
+        address and prefix (decision 86, review C-001 and A-004), and the drop at REFRESH. Three
+        more points:
+        - The drop at REFRESH. The property test of the next task found a first version that
+          dropped a round after the pass, which held the round behind it to the next wake. Review
+          R-NT10-001 asked for a deadline through the jitter: each `Start` carries `deadline`, and
+          `Start::send_at` keeps the jitter of the task inside it. Its fix dropped every round at
+          REFRESH before the pass, so a zone with a REFRESH of 0 never notified. Review R-NT11-001
+          found that, and decision 90 restored the rule above: drop before the pass only past
+          REFRESH, and at REFRESH only where pacing holds the round back.
+        - `NOTIFY_RECHECK`, one second, is new. It is the wake of a round that a transfer holds
+          back. The table of limits holds it.
+        - The jitter is the task's, so the plan stays free of chance. The plan uses the clock of
+          tokio, and the dev-dependency of `tadoru` gains `test-util` for a paused clock. The
+          module is dead code in the binary until the task lands, so it allows `dead_code`
+          outside tests.
+        Beside the tests above: the burst and the spacing of an address (15 seconds) and of a
+        prefix (6 seconds), a transfer of the address or of the prefix, the bound of 16, a newer
+        serial that replaces a waiting one, a round dropped at its REFRESH that frees its prefix,
+        a start at REFRESH with a jitter cut to keep its deadline, a REFRESH of 0 that sends at
+        once beside a held-back round dropped at its REFRESH, a held-back change round that holds back
+        its own prefix alone, and a target or a zone that leaves. The tests write the values of
+        the design, not the constants that they test (review C-002). Breaks run: cut the round at
+        a newer serial, leave rounds in `Sending` out of the count, order by the time of the wait
+        alone, no claim, the prefix as the address, no drop, no bound of 16, a dropped round that
+        keeps its keys, a start past REFRESH, the drop at REFRESH before the pass, a jitter not cut,
+        no keys kept by a held-back round, 17 rounds at once, and a recheck of 2 seconds. Each
+        fails its test.
 - [ ] `tadoru`: a property test of `Rounds`.
       - Random publishes, ends of rounds, places, revisions and times, from a seeded generator.
         Invariants:
