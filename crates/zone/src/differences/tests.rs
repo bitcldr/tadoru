@@ -121,6 +121,21 @@ fn a_difference_past_the_room_is_refused_with_the_octets_after_it() {
     );
 }
 
+/// A list keeps the reason it started empty while it gains differences and loses its oldest to a
+/// bound, and an eviction that takes its last difference names `Budget`. The control: a new list
+/// reads the reason it was given. Breaks: `with_difference` that starts the reason again reads
+/// `Start`, and `without_oldest` that keeps the reason of a list that it empties reads
+/// `WholeZoneTime`.
+#[test]
+fn a_list_keeps_the_reason_it_started_empty_until_an_eviction_empties_it() {
+    let fresh = list(1, 720).started_for(Emptied::WholeZoneTime);
+    assert_eq!(fresh.started(), Emptied::WholeZoneTime);
+    let grown = through(fresh, &[1, 2, 3, 4, 5, 6]);
+    assert_eq!((grown.len(), grown.started()), (4, Emptied::WholeZoneTime));
+    assert_eq!(grown.without_oldest(1).started(), Emptied::WholeZoneTime);
+    assert_eq!(grown.without_oldest(4).started(), Emptied::Budget);
+}
+
 /// A list ends at the zone whose SOA record it holds in exact form, and at no zone whose SOA
 /// differs in the case of a name or in its TTL alone, which the digest of `01-serial-witness.md`
 /// tells apart too. The control: the list of the zone ends at it. Break: a compare by `Record ==`,
