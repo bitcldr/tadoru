@@ -42,9 +42,7 @@ To run the binary, read [Install and run](install.md).
 
 A plain build holds no web console. The feature `console` puts the pages of one console release into the binary, so
 `console_listen` can serve them. The file `crates/console-files/console.toml` names that release and the SHA-256 of each
-of its files. The repository gets that file with the first release of the console that this server takes. Until then,
-a build with the feature fails, because it has no release to check. With the file in place, fetch the release, then
-build with the feature:
+of its files. It now names the console release `0.1.0-alpha.1`. Fetch that release, then build with the feature:
 
 ```bash
 LANG=C.UTF-8 scripts/fetch-console.sh
@@ -95,8 +93,8 @@ pages into `crates/console-files/unpacked/`.
 **Warning.** `console.toml` belongs to a release. The pin the script writes is for your machine, and its first line is
 `# A LOCAL PIN`. Its url names the release that the version of your checkout would have, but your build is not that
 release, even where a release of that version exists. Never commit it. Put the old file back with
-`git checkout crates/console-files/console.toml`, or delete it where the repository has none. The script replaces a
-pin with that first line. It refuses to replace any other `console.toml`, and `--force` replaces that too.
+`git checkout crates/console-files/console.toml`. The script replaces a pin with that first line. It refuses to replace
+any other `console.toml`, and `--force` replaces that too.
 
 ## Test
 

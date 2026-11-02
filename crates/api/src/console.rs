@@ -192,10 +192,11 @@ fn pchar(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte)
 }
 
-/// A file under `/_next/static/` carries a digest in its name, so a new console is a new name.
-/// Every other answer, the fallbacks and the redirect included, is asked for again.
+/// A file under `/assets/` carries a digest in its name, so a new console is a new name. The console
+/// is a Vite build, which writes each file that it names by its digest there. Every other answer,
+/// the fallbacks and the redirect included, is asked for again.
 fn cache_control(file: &File) -> &'static str {
-    match file.path.starts_with("_next/static/") {
+    match file.path.starts_with("assets/") {
         true => "public, max-age=31536000, immutable",
         false => NO_CACHE,
     }
@@ -308,13 +309,14 @@ mod tests {
         "default-src 'self'; script-src 'self' 'sha256-AAAA'; frame-ancestors 'none'";
 
     /// Sorted by bytes, as `build.rs` writes it.
-    static TABLE: [File; 5] = [
+    static TABLE: [File; 6] = [
         file("404.html", HTML, "\"t404\""),
         file(
             "_next/static/chunks/app/(dashboard)/page-1a2b.js",
             SCRIPT,
             "\"tjs\"",
         ),
+        file("assets/x-hash.js", SCRIPT, "\"tasset\""),
         file("index.html", HTML, "\"tindex\""),
         file("ja/ページ/index.html", HTML, "\"tja\""),
         file("settings/dns/index.html", HTML, "\"tdns\""),
@@ -407,13 +409,21 @@ mod tests {
         for (path, status, body, cache) in [
             ("/", StatusCode::OK, "index.html", no_cache),
             ("/index.html", StatusCode::OK, "index.html", no_cache),
-            (SCRIPT_PATH, StatusCode::OK, &SCRIPT_PATH[1..], immutable),
+            // The folder of a Next.js export is a folder like any other now.
+            (SCRIPT_PATH, StatusCode::OK, &SCRIPT_PATH[1..], no_cache),
             (
                 "/_next/static/chunks/app/%28dashboard%29/page-1a2b.js",
                 StatusCode::OK,
                 &SCRIPT_PATH[1..],
+                no_cache,
+            ),
+            (
+                "/assets/x-hash.js",
+                StatusCode::OK,
+                "assets/x-hash.js",
                 immutable,
             ),
+            ("/assets/x.js", StatusCode::NOT_FOUND, "404.html", no_cache),
             (
                 "/settings/dns/",
                 StatusCode::OK,
@@ -526,7 +536,13 @@ mod tests {
         .await;
         assert_eq!(answer.status, StatusCode::NOT_MODIFIED);
         // An immutable file keeps its Cache-Control on a 304.
-        let answer = send(&router, "GET", SCRIPT_PATH, &[("if-none-match", "\"tjs\"")]).await;
+        let answer = send(
+            &router,
+            "GET",
+            "/assets/x-hash.js",
+            &[("if-none-match", "\"tasset\"")],
+        )
+        .await;
         assert_eq!(answer.status, StatusCode::NOT_MODIFIED);
         console_headers_on(&answer, "public, max-age=31536000, immutable");
 
