@@ -165,6 +165,17 @@ struct State {
     /// Transfers that run now on the server.
     running: usize,
     versions: Vec<HeldVersion>,
+    /// The footprints of the runs of differences that incremental transfers hold, which share
+    /// the budget with the versions (`03-ixfr.md`, "The decision in the pipeline").
+    runs: usize,
+}
+
+impl State {
+    /// What the budget holds now: every version held, and every run.
+    fn reserved(&self) -> usize {
+        let versions = self.versions.iter().map(|version| version.footprint);
+        versions.fold(self.runs, usize::saturating_add)
+    }
 }
 
 /// The counts of every transfer of a service.
@@ -182,12 +193,26 @@ impl Default for Transfers {
     }
 }
 
-/// The places of one admitted transfer, and the version it holds, given back when it drops.
+/// The places of one admitted transfer, and what it holds against the budget, given back when it
+/// drops.
 #[derive(Debug)]
 pub(crate) struct Held {
     transfers: Arc<Transfers>,
     client: IpAddr,
-    zone: Arc<zone::Zone>,
+    retained: Retained,
+}
+
+/// What one transfer holds against the versions and the budget.
+#[derive(Debug)]
+enum Retained {
+    /// A place alone, which no version and no run fills yet ([`Transfers::place`]).
+    Place,
+    /// A version of a zone, which counts against the versions of its zone and the budget.
+    Version(Arc<zone::Zone>),
+    /// The footprint of a run of differences, which counts against the budget alone. An
+    /// incremental transfer holds no version of its zone (ADR-195 point 9).
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
+    Run(usize),
 }
 
 impl Transfers {
@@ -274,7 +299,8 @@ impl Transfers {
         Ok(())
     }
 
-    /// Admit one transfer of `zone` for `client` at `now`. The checks run cheapest first, and
+    /// Admit one transfer of `zone` for `client` at `now`: its place ([`Transfers::place`]),
+    /// then its version ([`Held::with_version`]). The checks run cheapest first, and
     /// `Zone::footprint` last of all, only for a version that no transfer holds (review AZ-008):
     ///
     /// 1. The places: 10 on the server, 2 for the address and 2 for the prefix.
@@ -284,22 +310,38 @@ impl Transfers {
     ///    included, stay at most 2. Each is retained once the live set moves past it, so the
     ///    bound holds whatever the set publishes after, and a live version that no transfer holds
     ///    takes no room (R-AP-002). Then its footprint, once.
-    /// 5. The budget: the footprints of every version held, live or not, this one included, stay
-    ///    at most 256 MiB. Every held version is charged, so the sum holds whatever the live set
-    ///    publishes after, and `reload_zones` needs no part in it (AP-003).
+    /// 5. The budget: the footprints of every version held, live or not, this one included, and
+    ///    of every run of differences held ([`Held::with_run`]), stay at most 256 MiB. Every held
+    ///    version is charged, so the sum holds whatever the live set publishes after, and
+    ///    `reload_zones` needs no part in it (AP-003).
     pub(crate) fn admit(
         self: &Arc<Self>,
         client: IpAddr,
         zone: &Arc<zone::Zone>,
         now: Instant,
     ) -> Result<Held, Limit> {
+        self.place(client, now)?.with_version(zone)
+    }
+
+    /// Take a place of a transfer for `client` at `now`, which holds nothing against the budget
+    /// yet: the places and the octets of the hour, checks 1 and 2 of [`Transfers::admit`]. An
+    /// IXFR takes it before it reads the list of its zone, so a client that finds every place
+    /// taken costs no walk of a list (R-IX12-001 of the review). The place goes back where it
+    /// drops before [`Held::with_version`] or [`Held::with_run`] turns it into a transfer.
+    pub(crate) fn place(self: &Arc<Self>, client: IpAddr, now: Instant) -> Result<Held, Limit> {
         let mut state = self.lock();
+        self.room_to_start(&mut state, client, now)?;
+        Ok(self.take_places(&mut state, client, Retained::Place))
+    }
+
+    /// Whether a transfer of `client` can start at `now`: the places, 10 on the server, 2 for the
+    /// address and 2 for the prefix, and the octets of the hour of the address.
+    fn room_to_start(&self, state: &mut State, client: IpAddr, now: Instant) -> Result<(), Limit> {
         let limits = self.limits;
         if state.running >= limits.transfers {
             return Err(Limit::Places);
         }
-        let keys = Key::of(client);
-        for key in keys {
+        for key in Key::of(client) {
             let count = state.counts.get_mut(&key).ok_or(Limit::Keys)?;
             count.roll(now);
             if count.places >= limits.per_client {
@@ -312,54 +354,28 @@ impl Transfers {
                 return Err(Limit::Octets);
             }
         }
-        let held = state
-            .versions
-            .iter()
-            .position(|version| Arc::ptr_eq(&version.zone, zone));
-        let at = match held {
-            Some(at) => at,
-            None => {
-                // The versions of the zone held after this admission, each once. Every one of them
-                // is retained once the live set moves past it: where the live version is among
-                // them, its turn is reserved, and where no transfer holds it, it never turns
-                // retained, so it takes no room (R-AP-002).
-                let of_zone = state
-                    .versions
-                    .iter()
-                    .filter(|version| version.zone.apex() == zone.apex())
-                    .count();
-                if of_zone.saturating_add(1) > limits.versions {
-                    return Err(Limit::Versions);
-                }
-                self.measured.fetch_add(1, Ordering::Relaxed);
-                let footprint = zone.footprint();
-                let reserved: usize = state.versions.iter().map(|version| version.footprint).sum();
-                if reserved.saturating_add(footprint) > limits.budget {
-                    return Err(Limit::Budget);
-                }
-                state.versions.push(HeldVersion {
-                    zone: Arc::clone(zone),
-                    footprint,
-                    holders: 0,
-                });
-                state.versions.len() - 1
-            }
-        };
-        if let Some(version) = state.versions.get_mut(at) {
-            version.holders += 1;
-        }
+        Ok(())
+    }
+
+    /// Take the places of one admitted transfer of `client`, which holds `retained`.
+    fn take_places(
+        self: &Arc<Self>,
+        state: &mut State,
+        client: IpAddr,
+        retained: Retained,
+    ) -> Held {
         state.running += 1;
         metrics::gauge!(crate::telemetry::TRANSFERS_IN_FLIGHT).increment(1.0);
-        for key in keys {
+        for key in Key::of(client) {
             if let Some(count) = state.counts.get_mut(&key) {
                 count.places += 1;
             }
         }
-        Ok(Held {
+        Held {
             transfers: Arc::clone(self),
             client,
-            zone: Arc::clone(zone),
-        })
+            retained,
+        }
     }
 
     /// The octets of the hour of `client`, for a test.
@@ -389,12 +405,84 @@ impl Transfers {
         let state = self.lock();
         (state.versions.len(), state.running)
     }
+
+    /// What the budget holds now, the versions and the runs, and the runs alone, for a test. The
+    /// tests that read it build with debug assertions alone.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn reserved(&self) -> (usize, usize) {
+        let state = self.lock();
+        (state.reserved(), state.runs)
+    }
 }
 
 impl Held {
     /// The client the places count for.
     pub(crate) fn client(&self) -> IpAddr {
         self.client
+    }
+
+    /// This place, holding the version `zone`: checks 3 to 5 of [`Transfers::admit`], under one
+    /// hold of the lock. A refusal drops the place.
+    pub(crate) fn with_version(mut self, zone: &Arc<zone::Zone>) -> Result<Held, Limit> {
+        let transfers = Arc::clone(&self.transfers);
+        let limits = transfers.limits;
+        let mut state = transfers.lock();
+        let held = state
+            .versions
+            .iter()
+            .position(|version| Arc::ptr_eq(&version.zone, zone));
+        let at = match held {
+            Some(at) => at,
+            None => {
+                // The versions of the zone held after this admission, each once. Every one of them
+                // is retained once the live set moves past it: where the live version is among
+                // them, its turn is reserved, and where no transfer holds it, it never turns
+                // retained, so it takes no room (R-AP-002).
+                let of_zone = state
+                    .versions
+                    .iter()
+                    .filter(|version| version.zone.apex() == zone.apex())
+                    .count();
+                if of_zone.saturating_add(1) > limits.versions {
+                    return Err(Limit::Versions);
+                }
+                transfers.measured.fetch_add(1, Ordering::Relaxed);
+                let footprint = zone.footprint();
+                if state.reserved().saturating_add(footprint) > limits.budget {
+                    return Err(Limit::Budget);
+                }
+                state.versions.push(HeldVersion {
+                    zone: Arc::clone(zone),
+                    footprint,
+                    holders: 0,
+                });
+                state.versions.len() - 1
+            }
+        };
+        if let Some(version) = state.versions.get_mut(at) {
+            version.holders += 1;
+        }
+        drop(state);
+        self.retained = Retained::Version(Arc::clone(zone));
+        Ok(self)
+    }
+
+    /// This place, holding a run of differences whose footprint is `footprint`, which shares the
+    /// budget with every version and every run held, under one hold of the lock. It holds no
+    /// version, so it counts against no version of its zone (`03-ixfr.md`, "The decision in the
+    /// pipeline"). A refusal gives the place back with its limit, so the whole zone can take it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "task 12b"))]
+    pub(crate) fn with_run(mut self, footprint: usize) -> Result<Held, (Held, Limit)> {
+        let transfers = Arc::clone(&self.transfers);
+        let mut state = transfers.lock();
+        if state.reserved().saturating_add(footprint) > transfers.limits.budget {
+            drop(state);
+            return Err((self, Limit::Budget));
+        }
+        state.runs = state.runs.saturating_add(footprint);
+        drop(state);
+        self.retained = Retained::Run(footprint);
+        Ok(self)
     }
 
     /// Charge `octets` of one message to the hour of the client at `now`, where they fit what is
@@ -431,16 +519,22 @@ impl Drop for Held {
                 count.places = count.places.saturating_sub(1);
             }
         }
-        if let Some(at) = state
-            .versions
-            .iter()
-            .position(|version| Arc::ptr_eq(&version.zone, &self.zone))
-            && let Some(version) = state.versions.get_mut(at)
-        {
-            version.holders = version.holders.saturating_sub(1);
-            if version.holders == 0 {
-                state.versions.swap_remove(at);
+        match &self.retained {
+            Retained::Version(zone) => {
+                if let Some(at) = state
+                    .versions
+                    .iter()
+                    .position(|version| Arc::ptr_eq(&version.zone, zone))
+                    && let Some(version) = state.versions.get_mut(at)
+                {
+                    version.holders = version.holders.saturating_sub(1);
+                    if version.holders == 0 {
+                        state.versions.swap_remove(at);
+                    }
+                }
             }
+            Retained::Run(footprint) => state.runs = state.runs.saturating_sub(*footprint),
+            Retained::Place => {}
         }
     }
 }

@@ -15,6 +15,11 @@ use dns_proto::{
 
 use crate::{DnsService, QueryContext, Relays, Response, Streamed, Transfer, Transport};
 
+// The place of a transfer and the runs in the retained budget, which read the counts of
+// `Transfers::reserved`, a hook of the tests with debug assertions.
+#[cfg(debug_assertions)]
+mod runs;
+
 /// The zone of most tests: its apex, a delegation with glue, and names of its own.
 pub(super) const EXAMPLE: &str = "$TTL 300\n\
     @     IN SOA ns.example.test. admin.example.test. ( 7 3600 600 604800 300 )\n\
