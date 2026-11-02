@@ -750,6 +750,19 @@ impl ConfigManager {
         Self::opened(roots, Ownership::Reader)
     }
 
+    /// [`ConfigManager::open_beside`] over the generations, the journals and the config root of
+    /// `roots`, with the ledger of the directory `ledger` in place of the one of the state root:
+    /// for the dry run of a restore, which judges the frozen journals of the node as the run
+    /// judges them, from the scratch copy of the ledger that it settled, and opens no database of
+    /// the node (`12-zone-replication/01-serial-witness.md`, task 17g). It is a reader by intent,
+    /// as `open_beside` is.
+    pub fn open_beside_ledger_at(roots: &Roots, ledger: &Path) -> Result<Self, CommandError> {
+        let generations = Generations::new(&roots.state.path);
+        generations.prepare(Ownership::Reader)?;
+        let control = ControlStore::open(ledger)?;
+        Ok(Self::of_store(roots, generations, control))
+    }
+
     fn opened(roots: &Roots, ownership: Ownership) -> Result<Self, CommandError> {
         let generations = Generations::new(&roots.state.path);
         generations.prepare(ownership)?;
