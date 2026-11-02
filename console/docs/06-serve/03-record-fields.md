@@ -533,6 +533,26 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.pemPrivate`      | The text holds a private key. The console sends none of it. Paste the certificate or the public key.                 |
 | `zones.fields.pemKey`          | A public key has no whole certificate. Choose the selector SPKI (1), or paste the certificate.                       |
 | `zones.fields.noHash`          | A hash needs HTTPS or localhost. Choose Full (0), enter the hash in hex, or run tadoru zone tlsa on the server.      |
+| `zones.fields.svcPriorityHelp` | 0 makes this record an alias of the target. From 1, the record names a service, and a lower priority is tried first. |
+| `zones.fields.svcTargetHelp`   | The host of the service, or the name that an alias points to. In a service, "." is the name of this record itself.   |
+| `zones.fields.params`          | Parameters                                                                                                           |
+| `zones.fields.paramsHelp`      | Keys that tell a client how to reach the service. Each key stands once.                                              |
+| `zones.fields.param`           | Parameter {{number}}                                                                                                 |
+| `zones.fields.key`             | Key                                                                                                                  |
+| `zones.fields.mandatoryHelp`   | The keys that a client must know, with a comma between them, such as alpn,port. Each key needs its own row.          |
+| `zones.fields.alpnHelp`        | The protocols of the service, with a comma between them, such as h3,h2.                                              |
+| `zones.fields.portHelp`        | The port of the service, from 0 to 65535, where it is not the default port of the protocol.                          |
+| `zones.fields.noValue`         | This key takes no value. A client uses only the protocols of alpn.                                                   |
+| `zones.fields.addParam`        | Add a parameter                                                                                                      |
+| `zones.fields.removeParam`     | Remove parameter {{number}}                                                                                          |
+| `zones.fields.keyTwice`        | Each key stands once, and an earlier row has this key.                                                               |
+| `zones.fields.noAlpn`          | no-default-alpn needs a row of alpn.                                                                                 |
+| `zones.fields.alpnBad`         | Enter protocols with a comma between them, such as h3,h2. Each protocol has 1 to 255 bytes.                          |
+| `zones.fields.mandatoryBad`    | Enter key names with a comma between them, such as alpn,port.                                                        |
+| `zones.fields.mandatorySelf`   | mandatory cannot name itself.                                                                                        |
+| `zones.fields.mandatoryTwice`  | This list names {{key}} twice.                                                                                       |
+| `zones.fields.mandatoryRow`    | mandatory names {{key}}, so the record needs a row of {{key}}.                                                       |
+| `zones.fields.aliasParams`     | A priority of 0 makes an alias, and clients ignore its parameters. The server keeps them, and logs a warning.        |
 
 ### What this feature does not do
 
@@ -576,7 +596,7 @@ fields". Each task adds its words to the table above.
 - [x] Write `features/zones/certificate.ts` (`pemBlocks`, `spkiOf`, `associationData`) with a test
       certificate and the hashes that `openssl` gives for it, and a test with no Web Crypto. Add
       the PEM path to the TLSA field. Update `manual/zones.md`. About 350 lines.
-- [ ] Add the forms of SVCB and HTTPS: Priority, Target, and Parameters with `mandatory`, `alpn`,
+- [x] Add the forms of SVCB and HTTPS: Priority, Target, and Parameters with `mandatory`, `alpn`,
       `no-default-alpn` and `port`, with the rules of a service and the note of an alias, with their
       tests. A record with another key opens in the text. Update `manual/zones.md`. About 400
       lines.

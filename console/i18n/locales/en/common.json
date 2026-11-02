@@ -1881,7 +1881,27 @@
       "pemBad": "Paste one whole CERTIFICATE or PUBLIC KEY block, from its BEGIN line to its END line. This text is not one.",
       "pemPrivate": "The text holds a private key. The console sends none of it. Paste the certificate or the public key.",
       "pemKey": "A public key has no whole certificate. Choose the selector SPKI (1), or paste the certificate.",
-      "noHash": "A hash needs HTTPS or localhost. Choose Full (0), enter the hash in hex, or run tadoru zone tlsa on the server."
+      "noHash": "A hash needs HTTPS or localhost. Choose Full (0), enter the hash in hex, or run tadoru zone tlsa on the server.",
+      "svcPriorityHelp": "0 makes this record an alias of the target. From 1, the record names a service, and a lower priority is tried first.",
+      "svcTargetHelp": "The host of the service, or the name that an alias points to. In a service, \".\" is the name of this record itself.",
+      "params": "Parameters",
+      "paramsHelp": "Keys that tell a client how to reach the service. Each key stands once.",
+      "param": "Parameter {{number}}",
+      "key": "Key",
+      "mandatoryHelp": "The keys that a client must know, with a comma between them, such as alpn,port. Each key needs its own row.",
+      "alpnHelp": "The protocols of the service, with a comma between them, such as h3,h2.",
+      "portHelp": "The port of the service, from 0 to 65535, where it is not the default port of the protocol.",
+      "noValue": "This key takes no value. A client uses only the protocols of alpn.",
+      "addParam": "Add a parameter",
+      "removeParam": "Remove parameter {{number}}",
+      "keyTwice": "Each key stands once, and an earlier row has this key.",
+      "noAlpn": "no-default-alpn needs a row of alpn.",
+      "alpnBad": "Enter protocols with a comma between them, such as h3,h2. Each protocol has 1 to 255 bytes.",
+      "mandatoryBad": "Enter key names with a comma between them, such as alpn,port.",
+      "mandatorySelf": "mandatory cannot name itself.",
+      "mandatoryTwice": "This list names {{key}} twice.",
+      "mandatoryRow": "mandatory names {{key}}, so the record needs a row of {{key}}.",
+      "aliasParams": "A priority of 0 makes an alias, and clients ignore its parameters. The server keeps them, and logs a warning."
     }
   },
   "settingsTableMembers": {
