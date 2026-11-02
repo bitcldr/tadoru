@@ -5636,9 +5636,13 @@ async fn revisions(
             rows.into_iter()
                 // A record that names a file under a name the walk skips is one a rollback
                 // refuses, so the row is not restorable (`04-command-write-path.md`).
+                // A row that failed is read after the rows, so a refusal that this process could
+                // not write before the check reads false. One after it reads true for this answer,
+                // and the rollback, under the lock, refuses it (`ConfigManager::row_failed`).
                 .map(|row| {
                     let reached = config::holds_record(&row)
-                        && config::skipped_record_refusal(&row).is_none();
+                        && config::skipped_record_refusal(&row).is_none()
+                        && !config.row_failed(&row);
                     (config::record_tag_of(&row), reached, row)
                 })
                 .collect::<Vec<_>>()
@@ -5664,10 +5668,8 @@ async fn revisions(
                 .into_iter()
                 .filter_map(|(tag, recorded, row)| {
                     let revision = row.revision?;
-                    let restorable = recorded
-                        && kept.binary_search(&revision).is_ok()
-                        && revision != running
-                        && row.state != tadoru_core::CommandState::Failed;
+                    let restorable =
+                        recorded && kept.binary_search(&revision).is_ok() && revision != running;
                     let changed = changed_of(&row);
                     Some(Revision {
                         tag: tag.as_ref().map(crate::entity_tag::header),
@@ -5725,7 +5727,8 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
 ///
 /// The revisions that a rollback reaches are the rows of `GET /api/revisions` that read
 /// `restorable`: a revision whose record and configuration are kept, that does not run, and whose
-/// row does not say `failed`. A row that says `failed` is refused.
+/// change did not fail. A row that says `failed` is refused, and so is a row whose refusal the
+/// server could not write, which still says `staged`.
 ///
 /// Role: `operator` or `admin`.
 #[utoipa::path(
@@ -5743,7 +5746,7 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), a change already refused, a key that names a change of the records of a zone, or a rollback that changes the files of a frozen zone (`zone-frozen`). A request with a key that was refused goes again with a new key, or with none"),
-        (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "generations/4", "setting": "payload"})),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The revision is not one to go back to (`invalid-configuration`), and the `detail` says why: `revision N failed, so a rollback cannot reach it` for a row that says `failed`, or that still says `staged` because the server could not write its refusal, `revision N is already running`, `there is no revision N in the command log` for a revision with no record, a revision that an older build recorded with a file under a name that the walk of the config root skips (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>` and whose `setting` is `generation`), or a directory of its configuration that is gone or does not match its record. The `file` names the directory of the revision, relative to the state root (`generations/N`) for a row that says `failed`, or the configuration root for one that runs, and for the first three the `setting` is `payload`. The refused rollback is a revision of its own, which says `failed`", example = json!({"type": "/problems/invalid-configuration", "title": "The configuration would not be valid", "status": 422, "detail": "revision 4 failed, so a rollback cannot reach it", "file": "generations/4", "setting": "payload"})),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, or reading the credential failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -9286,6 +9289,110 @@ mod tests {
         let rows = history_by_revision(&router).await;
         assert_eq!(rows[&3]["restorable"], true, "control: {:?}", rows[&3]);
         let (status, body) = call(&router, rollback(3, &tag(&rows))).await;
+        assert_eq!(status, StatusCode::OK, "control: {body}");
+    }
+
+    /// A change refused past its stage, whose `failed` the ledger did not take, keeps its row at
+    /// `staged`. Its revision never ran, so the row reads `restorable` false, and the difference
+    /// and the rollback answer the 422 of a row that failed. Control: a change that ran, whose
+    /// `activated` the ledger did not take, stays at `staged` too. Once a later change overtakes it,
+    /// it reads true, and the rollback to it applies, as before.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_row_whose_refusal_was_not_written_is_not_restorable() {
+        use std::sync::atomic::Ordering;
+        let hold = std::sync::Arc::new(crate::testing::Hold::default());
+        let (dir, state, _, _, writer) =
+            crate::testing::served_holding(tadoru_core::Role::Admin, std::sync::Arc::clone(&hold));
+        drop(writer);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
+        let refuse = |to: &str| {
+            let sql = format!(
+                "CREATE TRIGGER refuse_{to} BEFORE UPDATE OF state ON commands \
+                 WHEN NEW.state = '{to}' \
+                 BEGIN SELECT RAISE(ABORT, 'the write of {to} fails, for a test'); END"
+            );
+            ledger.lock_for_tests().execute(&sql, []).unwrap();
+        };
+        let allow = |to: &str| {
+            let sql = format!("DROP TRIGGER refuse_{to}");
+            ledger.lock_for_tests().execute(&sql, []).unwrap();
+        };
+        let (status, body) = call(&router, patch(r#"{"max_retries":3}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Revision 3 runs, and its row stays at `staged`.
+        refuse("activated");
+        call(&router, patch(r#"{"max_retries":4}"#)).await;
+        allow("activated");
+        let rows = history_by_revision(&router).await;
+        assert_eq!(rows[&3]["state"], "staged", "{:?}", rows[&3]);
+        assert_eq!(rows[&3]["running"], true, "{:?}", rows[&3]);
+
+        // Revision 4 is refused after its stage, and its row stays at `staged`.
+        let pointer = dir.path().join("state/generations/current");
+        refuse("failed");
+        hold.pointer_in_the_way.store(true, Ordering::SeqCst);
+        let (status, body) = call(&router, patch(r#"{"max_retries":5}"#)).await;
+        allow("failed");
+        assert_ne!(
+            status,
+            StatusCode::OK,
+            "the pointer cannot be written: {body}"
+        );
+        assert!(
+            !hold.pointer_in_the_way.load(Ordering::SeqCst),
+            "the check ran"
+        );
+        std::fs::remove_dir_all(&pointer).unwrap();
+        std::fs::write(&pointer, "3\n").unwrap();
+        let unwritten = ledger.by_revision(4).unwrap().unwrap();
+        assert_eq!(unwritten.state, tadoru_core::CommandState::Staged);
+        assert!(unwritten.generation.is_some(), "the stage recorded it");
+        assert!(
+            !dir.path().join("state/generations/4").exists(),
+            "the generation that never ran is deleted"
+        );
+
+        // Revision 5 overtakes both.
+        let (status, body) = call(&router, patch(r#"{"max_retries":6}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows = history_by_revision(&router).await;
+        assert_eq!(rows[&5]["running"], true, "{:?}", rows[&5]);
+        assert_eq!(rows[&4]["state"], "staged", "{:?}", rows[&4]);
+        assert_eq!(rows[&4]["restorable"], false, "{:?}", rows[&4]);
+        assert_eq!(rows[&3]["state"], "staged", "{:?}", rows[&3]);
+        assert_eq!(rows[&3]["restorable"], true, "control: {:?}", rows[&3]);
+        let tag = rows[&5]["tag"].as_str().unwrap().to_owned();
+
+        let refused = |body: &str| {
+            let problem: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(problem["type"], "/problems/invalid-configuration", "{body}");
+            assert_eq!(
+                problem["detail"], "revision 4 failed, so a rollback cannot reach it",
+                "{body}"
+            );
+            assert_eq!(problem["file"], "generations/4", "{body}");
+            assert_eq!(problem["setting"], "payload", "{body}");
+        };
+        let (status, body) = call(&router, get("/api/revisions/4/difference")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        refused(&body);
+        let rollback = |revision: u64| {
+            signed()
+                .method("POST")
+                .uri(format!("/api/revisions/{revision}/rollback"))
+                .header("if-match", tag.as_str())
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (status, body) = call(&router, rollback(4)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        refused(&body);
+
+        // Control: the rollback to the revision that ran applies.
+        let (status, body) = call(&router, rollback(3)).await;
         assert_eq!(status, StatusCode::OK, "control: {body}");
     }
 

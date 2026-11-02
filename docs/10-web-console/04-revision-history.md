@@ -94,6 +94,23 @@ that one may have run once: the refusal fails safe there, and its words stay tru
 `staged` or `received` is a change that a crash interrupted, and recovery finishes or supersedes it.
 A rollback to one stays as today.
 
+One such row is not a crash. The applier refuses a change after its stage, and the ledger refuses
+the write of `failed` too, so the row still says `staged`. Every error of the stage and the flip
+comes before the rename of the pointer, so that revision never ran. The applier then deletes
+`generations/<revision>/` (`Generations::discard`), unless the pointer names it, and logs an error
+that says whether the deletion worked. It first renames the directory to
+`.staging.discard.<revision>`, a name that no reader takes as a revision, and flushes the store, and
+only then deletes the tree. So a power failure in the middle leaves no part of it under the name
+of the revision, and the next start deletes what is left with the other `.staging.` entries. So the next start meets a row whose directory is gone and
+writes it off as `failed`, with the pointer where it was, and a rollback that the command line
+makes with the server stopped finds no directory and answers 422. The process also keeps the id of
+the command in memory (`ConfigManager::row_failed`), so until it stops, the row reads `restorable`
+false, and the rollback and the difference answer the 422 of a failed row. Where the deletion
+fails as well, that set is all that refuses, and the next start can still finish the row. The set
+holds one id for each refusal whose write of `failed` failed too, for the life of the process,
+and nothing prunes it. The row keeps saying `staged` in `state`. The review of the follow-up
+hardening chose this on 2026-11-02 (findings RH-C01 and RH-A01).
+
 A kept directory that is a symbolic link reads `restorable` false, and a rollback to it answers 422
 with the words "is a symbolic link". The walk opens `generations/<revision>` with `O_NOFOLLOW`
 (ADR-030), so it never reads what the link points at. The difference of such a revision answers
@@ -405,11 +422,15 @@ the build. It also updates the manual page that names the route.
       false. It does not: `walk::Directory::root` opens the directory with `O_NOFOLLOW`, as ADR-030
       opens a path, so the rollback answers 422. A test now holds it: it links a kept directory to
       a copy of itself, the row reads false, the difference answers 404 and the rollback 422.
-- [ ] Follow-up hardening: a row stays `staged` where the write of `failed` after a refusal fails
+- [x] Follow-up hardening: a row stays `staged` where the write of `failed` after a refusal fails
       (`let _ = self.control.set_state(..)` in `ConfigManager::apply_locked`). That revision never
-      ran, yet it reads `restorable` true and a rollback applies it. The fix makes such a row read
-      false and the rollback refuse it, as for a `failed` row. Its test fails the write of `failed`
-      after a refusal past the stage: the row reads false, and the rollback answers 422.
+      ran, yet it read `restorable` true, and a rollback, the offline CLI or the next start could
+      apply it. Now the generation that never ran is renamed aside, the rename is flushed, and the
+      tree is deleted; the process also keeps the id, so the row reads false and the rollback and
+      its difference refuse it, as for a `failed` row. The next start marks it `failed`. Its tests
+      fail the write of `failed` after a refusal past the stage, and fail the deletion after the
+      rename, with a restart: the row reads false, the rollback answers 422, and the start writes
+      `failed` and moves no pointer.
 
 ## Testing
 

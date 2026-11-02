@@ -30,6 +30,9 @@ const POINTER: &str = "current";
 ///
 /// A staged directory is renamed into place, so a name that cannot be a
 /// revision marks the ones that were interrupted. The next start deletes them.
+/// A generation that never ran is renamed to `.staging.discard.<revision>` before
+/// it is deleted ([`Generations::discard`]), so a deletion left half done is swept
+/// the same way.
 const STAGING_PREFIX: &str = ".staging.";
 
 /// How many generations are kept, beyond the active one.
@@ -359,6 +362,16 @@ thread_local! {
     /// that it points at, so a test reads what is on the disk before the flip.
     pub(crate) static BEFORE_POINTER: std::cell::RefCell<Option<PointerHook>> =
         std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set, the next [`Generations::discard`] of this thread fails before it renames anything.
+    pub(crate) static FAIL_DISCARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set, the next [`Generations::discard`] of this thread fails at the deletion, after the
+    /// rename and the flush.
+    pub(crate) static FAIL_DISCARD_REMOVAL: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// A listing hook of this thread, set while this lives and cleared when it drops, a panic included,
@@ -791,6 +804,73 @@ impl Generations {
             crate::CONFIG_FILE_MODE,
         )?;
         Ok(revision)
+    }
+
+    /// Delete the directory of `revision`, a generation that was staged and never ran, so that
+    /// nothing can finish or restore it. The caller knows that its pointer never moved: an
+    /// [`Generations::activate`] that fails, fails before the rename of the pointer. A pointer that
+    /// names `revision` is refused all the same, and the directory stays. A directory that is not
+    /// there is not an error.
+    ///
+    /// The directory is first renamed to a name under [`STAGING_PREFIX`], which no reader takes as
+    /// a revision, and the store is flushed, so the rename survives a power failure. Only then is
+    /// the tree deleted. A deletion that a crash or an error leaves half done leaves no part of the
+    /// generation under its own name: the next start of the owner deletes it with every other
+    /// entry under that prefix. A deletion straight from the name of the revision could leave part
+    /// of the tree there after a power failure, and the next start could then finish the change.
+    /// Found by review.
+    pub(crate) fn discard(&self, revision: u64) -> Result<(), ConfigError> {
+        let path = self.directory(revision);
+        if matches!(self.current(), Ok(Some(running)) if running == revision) {
+            return Err(ConfigError::invalid(
+                &path,
+                "generation",
+                "is the one that the pointer names, so it is not deleted",
+            ));
+        }
+        let aside = self
+            .root
+            .join(format!("{STAGING_PREFIX}discard.{revision}"));
+        // One that an earlier run left, so the rename finds the name free.
+        let _ = std::fs::remove_dir_all(&aside);
+        #[cfg(test)]
+        if FAIL_DISCARD.with(|fail| fail.replace(false)) {
+            return Err(ConfigError::unwritable(
+                &path,
+                &std::io::Error::other("the rename fails, for a test"),
+            ));
+        }
+        match std::fs::rename(&path, &aside) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(ConfigError::unwritable(&path, &error)),
+        }
+        flush_directory(&self.root).map_err(|_| {
+            ConfigError::unwritable(
+                &path,
+                &std::io::Error::other(
+                    "was moved aside, and the store could not be flushed, so a power failure can \
+                     bring it back",
+                ),
+            )
+        })?;
+        #[cfg(test)]
+        let removed = if FAIL_DISCARD_REMOVAL.with(|fail| fail.replace(false)) {
+            Err(std::io::Error::other("the deletion fails, for a test"))
+        } else {
+            std::fs::remove_dir_all(&aside)
+        };
+        #[cfg(not(test))]
+        let removed = std::fs::remove_dir_all(&aside);
+        if let Err(error) = removed {
+            tracing::warn!(
+                directory = %aside.display(),
+                %error,
+                "could not delete a generation that never ran. It is moved aside, so nothing \
+                 reads it, and the next start deletes it"
+            );
+        }
+        Ok(())
     }
 
     /// Read a generation back from disk and check every file against it.
