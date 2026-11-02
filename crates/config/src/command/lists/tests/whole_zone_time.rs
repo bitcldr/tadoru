@@ -264,3 +264,130 @@ fn a_publish_of_another_zone_leaves_a_waiting_zone_as_it_is() {
     );
     assert!(waits(&live, "example-test"));
 }
+
+/// The EXPIRE that `example.test` serves in the test of a reset with no zone.
+const LONG_EXPIRE: i64 = 1_209_600;
+
+/// The files of `example.test` at `serial`, padded, with the update policy and an EXPIRE of
+/// [`LONG_EXPIRE`].
+fn long_lived(serial: u32) -> Payload {
+    let records = padded("example.test", serial).replace("604800", "1209600");
+    zone_files("example", &policy("example.test", ""), &records)
+}
+
+/// A generation over `dir` at `now` from a manager with no witness, as with the server stopped.
+fn offline(dir: &tempfile::TempDir, name: &str, payload: Payload, now: i64) {
+    let manager = stopped(dir);
+    manager.recover(now).unwrap();
+    generation(&manager, name, payload, now);
+}
+
+/// The run of a reset with no zone, and its control: `example.test` served with an EXPIRE of
+/// 1,209,600, then deleted, then, where `reset`, `reset` with no zone at the apex, which drops
+/// its witness row and keeps its quarantine row, then made again at serial 20. Gives the manager
+/// and the set of a start after it, at `NOW + 60`, with the directory that holds them.
+fn deleted_and_made_again(reset: bool) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
+    let (dir, manager, live) = manager_with(DifferenceLists::Kept);
+    generation(&manager, "add-example", long_lived(2), 100);
+    drop((manager, live));
+    drop(start(&dir, NOW));
+    let files = ["zone.toml", "records.zone"].map(|name| Payload::DeleteFile {
+        path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
+    });
+    offline(
+        &dir,
+        "delete-example",
+        Payload::Batch(files.into()),
+        NOW + 5,
+    );
+    if reset {
+        let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+        let rows = store.read_all().unwrap();
+        drop(store);
+        assert_eq!(rows.rows.len(), 1, "the row before the reset");
+        stopped(&dir)
+            .reset_witness("example.test", "test", NOW + 10)
+            .unwrap();
+        let (store, _) = SerialWitness::open(&dir.path().join("state")).unwrap();
+        let rows = store.read_all().unwrap();
+        assert!(rows.rows.is_empty(), "a reset with no zone drops the row");
+        assert_eq!(rows.quarantine.len(), 1, "and keeps the quarantine row");
+    }
+    offline(&dir, "make-example", long_lived(20), NOW + 20);
+    let (manager, live, _) = start(&dir, NOW + 60);
+    assert_eq!(zone_of(&live, "example-test").soa().serial, 20);
+    (dir, manager, live)
+}
+
+/// A reset with no zone keeps the quarantine row, so the zone made again at the apex waits for
+/// the deadline of the reset plus the largest EXPIRE that the apex served, 1,209,600 seconds, and
+/// gets a difference after it. The control, at the same time before the deadline, is the same
+/// apex with no quarantine row: the zone deleted and made again with no reset, whose first
+/// change adds a difference at once (IX5P-002 of the plan pass). Break: the start holds the
+/// deadline of an apex only where its witness row stands, and the reset dropped that row, so the
+/// zone gets a difference at once.
+#[test]
+fn a_zone_made_again_after_a_reset_with_no_zone_waits_for_the_deadline() {
+    let until = NOW + 10 + LONG_EXPIRE;
+    let (_dir, manager, live) = deleted_and_made_again(true);
+    assert!(waits(&live, "example-test"));
+    update(&manager, EXAMPLE, "u1", NOW + 120);
+    update(&manager, EXAMPLE, "u2", NOW + 10 + EXPIRE);
+    update(&manager, EXAMPLE, "u3", until - 1);
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+    assert!(waits(&live, "example-test"));
+    let before = zone_of(&live, "example-test");
+    update(&manager, EXAMPLE, "u4", until);
+    assert_eq!(serials(&live, "example-test"), Some(vec![(23, 24)]));
+    applies(&live, "example-test", &before);
+
+    let (_dir, manager, live) = deleted_and_made_again(false);
+    assert!(!waits(&live, "example-test"));
+    update(&manager, EXAMPLE, "u1", NOW + 120);
+    assert_eq!(serials(&live, "example-test"), Some(vec![(20, 21)]));
+}
+
+/// After a lost witness, the run of `accept` with `max_expire`, then a start at `NOW + 60`, with
+/// the directory that holds them.
+fn accepted(max_expire: Option<u32>) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
+    let (dir, manager, live) = kept();
+    drop((manager, live));
+    drop(start(&dir, NOW));
+    for name in ["serials.sqlite", "serials.sqlite-wal", "serials.sqlite-shm"] {
+        let _ = std::fs::remove_file(dir.path().join("state").join(name));
+    }
+    let accepted = stopped(&dir)
+        .accept_witness(max_expire, "test", NOW + 10)
+        .unwrap();
+    assert!(accepted.left_out.is_empty(), "{:?}", accepted.left_out);
+    assert!(accepted.written.is_some());
+    let (manager, live, _) = start(&dir, NOW + 60);
+    (dir, manager, live)
+}
+
+/// After a lost witness, `accept` with 3,628,800 seconds keeps the zone in the whole-zone time
+/// until the command time plus 3,628,800 seconds, past the EXPIRE of its SOA, and a change after
+/// it adds a difference. The control: `accept` with no value counts the EXPIRE of the SOA,
+/// 604,800, and a change at its deadline adds a difference. Break, in `state`: the write of the
+/// quarantine row leaves out the stated value, so the first run ends its wait at
+/// `NOW + 10 + 604,800`.
+#[test]
+fn the_statement_of_accept_sets_the_whole_zone_time() {
+    let until = NOW + 10 + 3_628_800;
+    let (_dir, manager, live) = accepted(Some(3_628_800));
+    assert!(waits(&live, "example-test"));
+    update(&manager, EXAMPLE, "u1", NOW + 10 + EXPIRE);
+    update(&manager, EXAMPLE, "u2", until - 1);
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+    let before = zone_of(&live, "example-test");
+    update(&manager, EXAMPLE, "u3", until);
+    assert_eq!(serials(&live, "example-test"), Some(vec![(4, 5)]));
+    applies(&live, "example-test", &before);
+
+    let (_dir, manager, live) = accepted(None);
+    assert!(waits(&live, "example-test"));
+    update(&manager, EXAMPLE, "u1", NOW + 10 + EXPIRE - 1);
+    assert_eq!(serials(&live, "example-test"), Some(Vec::new()));
+    update(&manager, EXAMPLE, "u2", NOW + 10 + EXPIRE);
+    assert_eq!(serials(&live, "example-test"), Some(vec![(3, 4)]));
+}
