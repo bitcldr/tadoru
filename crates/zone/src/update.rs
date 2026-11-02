@@ -273,6 +273,22 @@ impl Change {
             && self.off_added.is_empty()
     }
 
+    /// The owners of the records of the change, served or turned off, as its journal frame names
+    /// them: the names of `removed`, `added`, `off_removed` and `off_added`, in that order, each as
+    /// it is written, a name more than once where several records hold it. A record turned on or
+    /// off changes what a transfer sends at its owner, so the records turned off count too.
+    /// `Zone::difference` with `Owners::Of` of these owners is exact for the change
+    /// (`docs/12-zone-replication/03-ixfr.md`, "The difference of two versions").
+    pub fn owners(&self) -> Vec<Name<'static>> {
+        self.removed
+            .iter()
+            .chain(&self.added)
+            .chain(&self.off_removed)
+            .chain(&self.off_added)
+            .map(|record| record.name.clone())
+            .collect()
+    }
+
     /// [`Zone::text_bound`] of the zone after this change, from `zone`, the zone before it, and
     /// `before`, its bound. The zone after is the change replayed onto the zone before, so the
     /// bound is judged as the replay judges, the removals first (ADR-156 point 2):

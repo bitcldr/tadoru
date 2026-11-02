@@ -8619,3 +8619,48 @@ recommended option of each decision of the plan (D1 to D16), on the maintainer's
     frozen again after the first update makes its journal again, since a freeze refuses a zone that
     serves its files.
   - The command shows in `manual/cli.md` in the commit that opens the witness, with tasks 13g and 17.
+
+## ADR-316: A journal publish names every operator's zone of its set, so a zone that a setter put back keeps its list (amends ADR-311 Consequences)
+
+Decided 2026-11-01 by Zeus, on the maintainer's instruction of 2026-10-30 to take the recommended
+option, with task 9a of `12-zone-replication/03-ixfr.md`. The plan pass of Codex found that the
+plan changed what ADR-311 records (IX3P-001).
+
+- **Context:**
+  - ADR-311 says, in its consequences, that the journal path of `config` builds the set after
+    with `with_zone` and publishes it with one `Published`, for the zone of the command.
+  - The journal path builds the set after with `set_with`. Where a zone is held, because its last
+    append did not settle or a stop holds it, `set_with` checks the set with the replay of that
+    zone, and then puts the zone that serves back by its `Arc` with `Zones::with_zones_from`.
+  - Every setter that replaces a zone drops its list (ADR-311 point 2), `with_zones_from` too. A
+    held zone whose head did not settle still serves, with its list. One `Published` drops that
+    list at each journal command of another zone, and the zone then sends the whole zone until
+    its next change (risk K3 of the plan of tasks 5 to 8).
+- **Decision:**
+  1. A journal publish names every operator's zone of the set after. The zone of the command is
+     `Journal`, with the owners of its change. Every other zone is `Generation`.
+  2. Every other zone is the zone that serves, the same `Arc`, so rule 3 of `with_published` keeps
+     its list, and computes no digest: the list holds it. A zone that is not the same `Arc` gets
+     the exact difference over every owner, which is safe for any two versions.
+  3. The zone of the command publishes as `Journal` only where the zone that serves is the zone
+     that its change was applied to. Else it publishes as `Generation`, because the owners of the
+     change cover the difference from that zone alone.
+  4. A publish of one fresh zone, a `SerialMove` or the lift of a wait, names the other zones the
+     same way. Task 10c of `03-ixfr.md` builds it. Until then `write_move` and `lift` name no
+     zone: their setters drop the list of each zone that they replace or put back, a held zone
+     too, which then sends the whole zone until its next change. That fails safe.
+- **Rejected:**
+  - *One `Published`, as ADR-311 forecast.* It fails safe, but a held zone that serves loses its
+    differences at each journal command of another zone.
+  - *Name only the zones that `with_zones_from` put back.* It is exact, but it needs the ids that
+    `set_with` keeps to itself, and it saves only a lookup for each zone.
+  - *A `with_zones_from` that keeps the list of a zone that it puts back.* It breaks ADR-311 point
+    2, which keeps `with_published` the one call that sets a list.
+- **Consequences:**
+  - Each journal publish costs, for each other zone of up to 200, a lookup by id in both sets and
+    a compare of two SOA records. Task 19 of `03-ixfr.md` measures the publish.
+  - The budget of the lists runs over every list of the set at each publish, as ADR-311 point 1
+    already says.
+  - `config/src/command/lists.rs` holds the names of each publish. A test holds a zone with an
+    unsettled head to its list through an update of another zone. The publishes of the move path
+    take their names in task 10c.
