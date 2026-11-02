@@ -442,7 +442,8 @@ impl Received {
     pub fn read(message: &[u8]) -> Result<Self, NotifyError>;
     pub fn id(&self) -> u16;
     pub fn apex(&self) -> &Name<'static>;
-    /// The serial of the SOA in the answer section, where it holds exactly one SOA at the apex.
+    /// The serial of the SOA in the answer section, where it holds exactly one SOA of class IN
+    /// at the apex.
     pub fn serial(&self) -> Option<u32>;
     pub fn edns(&self) -> Option<&Edns>;
     /// Whether the additional section holds a TSIG record, which `05-tsig.md` reads.
@@ -501,8 +502,8 @@ of RFC 1996 section 4.5:
    a request the flag AA and the code NOERROR. The bits AD and CD are read as 0, because they came
    after RFC 1996 ("RFC conformance"). That is the one reading of this check.
 5. Exactly one question, of type SOA and class IN. Any other count, type or class is `Question`.
-6. The answer section is the hint. Where it holds exactly one record, an SOA at the apex in any
-   case, `serial` gives its serial. Any other answer section gives no hint, and the request still
+6. The answer section is the hint. Where it holds exactly one record, an SOA of class IN at the
+   apex in any case, `serial` gives its serial. Any other answer section gives no hint, and the request still
    reads (RFC 1996 section 3.7).
 7. The authority section is ignored (section 3.9). The additional section is ignored too, except
    for two records. One OPT record reads as in any query. A TSIG record sets `signed`, which
@@ -921,7 +922,7 @@ no datagram of the binary changes.
         so. `Flags` clears Z,
         so both readers take it from the octets, through `Flags::reserved_on_wire`. Variants carry
         their context: `Opcode(Opcode)` and `Id { expected, got }`.
-- [ ] `dns-proto`: `notify::Received`, the reader of a request.
+- [x] `dns-proto`: `notify::Received`, the reader of a request.
       - Each check of its order, each altered field beside the conforming request as its control
         (C-002, NT1P-007): AA clear, an RCODE of 1, 2 and 15, and TC, RD, RA and Z each set alone
         give `Profile`. AD and CD set still read. Breaks: leave Z out of the check, and its test
@@ -931,6 +932,14 @@ no datagram of the binary changes.
         records are ignored. An OPT record reads, and a TSIG record sets `signed`. Break: read the
         hint from the first record of any type, and the test of the A record fails.
       - A round trip: `Notify::new` read back by `Received::read` gives the apex and the serial.
+      - What it built. `Received` is in `src/notify/received.rs`. The code of step 4 is the whole
+        code, so an OPT record that carries the upper bits of an extended code puts a request
+        outside the profile, beside its control with no upper bits. The hint is an SOA of class IN
+        alone (review R-NT5-001): an SOA of class CH at the apex gives no hint, and step 6 above
+        says so. `apex` keeps the case of the request. Only `RData::Soa` holds a serial, so
+        no reader takes one from an A record alone. The break of the hint is therefore a reader
+        that takes any SOA of the apex in the answer section, and the test of an A record beside
+        an SOA fails under it.
 - [ ] `dns-proto`: the fuzz target `notify_read`, and a property test.
       - The target reads each input as a request and as a reply to a fixed `Notify`, and never
         panics. Where a request reads, its question is SOA IN, AA is 1, and its code is NOERROR. Its
