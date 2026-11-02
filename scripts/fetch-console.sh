@@ -179,7 +179,7 @@ url_ok() {
 # A third argument sets a lower bound in bytes. A fourth is the Accept header of a call to the
 # API, which sends the token: curl reads it as a line of configuration on its standard input.
 fetch() {
-	local size limit=${3:-$((100 * 1024 * 1024))} accept=${4:-} hint=""
+	local size="" limit=${3:-$((100 * 1024 * 1024))} accept=${4:-} hint=""
 	local args=(--fail --location --proto =https --proto-redir =https --silent --show-error
 		--connect-timeout 30 --max-time 600 --max-filesize "$limit")
 	[ -z "${TADORU_CONSOLE_CA:-}" ] || args+=(--cacert "$TADORU_CONSOLE_CA")
