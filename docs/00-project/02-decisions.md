@@ -8192,3 +8192,57 @@ Decided 2026-11-01 by the maintainer, with the plan of the `PATCH` of the transf
     route.
   - The fuzz target `setting_write` holds them: an empty list leaves a `[transfer]` table, and an
     `Unset` leaves none.
+
+## ADR-312: A thaw that no frame from its head reaches runs with the server stopped, and the next start moves its serial; `accept` names the zones that a fence or a lost history stops (amends ADR-194 Decisions 7 and 12)
+
+Decided 2026-11-01, with task 13 of `12-zone-replication/01-serial-witness.md`: the maintainer takes
+the recommended option of each decision of the plan (D1 to D11), with the plan pass of Codex
+(W13P-001 to W13P-007) folded in.
+
+- **Context:**
+  - A thaw stays one frame from the frozen head H (ADR-194 Decision 7). By RFC 1982 order, a serial
+    one step ahead of H and ahead of the serial W of the row exists unless W - H, modulo 2^32, is
+    2^31 - 1, 2^31 or 2^31 + 1. A reset moves F to W and keeps W, so it does not change that.
+  - Decision 7 says "So W plus 1 is always one step ahead of H". A crash of a bump to the last serial
+    one frame from H leaves W 2^31 - 1 ahead of H (R-W10A-002), and a zone made over a kept frozen
+    journal can hold a row far from H. `Witnessed::thaw_to` then gives `OutOfReach`, or `Exhausted`
+    where W plus 1 passes the bound too, and task 10 named no way out.
+  - A command of the command line with the server stopped holds no serial witness. Its writes are
+    judged by the serve gate of the next start, which moves a zone past its row with a
+    `SerialMove` of up to three steps (ADR-198).
+  - Decision 12 says that `accept` writes a row for each zone that serves now. A zone whose row is
+    served needs no row from `accept`, and a write of it starts a whole-zone time of ADR-195 that
+    the zone did not need.
+- **Decision:**
+  1. **The rule of the command line.** A command run with the server stopped holds no serial
+     witness, and the next start judges what it wrote before anything serves. Every later command
+     keeps that rule, or keeps another way out for the cases of point 2.
+  2. **The way out of a thaw that no frame reaches.** Where `thaw_to` gives `OutOfReach` and no
+     serial lies one frame ahead of H and of W, the way out is `tadoru zone thaw <id>
+     --serial-bump` with the server stopped, then a start, which moves the serial past W in more
+     than one step. With `Exhausted` there, a `tadoru zone witness reset <apex>` comes first. Where
+     such a serial exists, the bound from F is the cause, and a reset, a start and a thaw are the way
+     out. `zone::thaw_reaches(head, witness)` tells the two apart, and each refusal names its way
+     out. No refusal names a cut or a remake, which do not drop a standing freeze.
+  3. **What `accept` covers.** `accept` writes the row of each zone of the running revision that the
+     witness stops with `witness-fenced` or `witness-history-lost`. A zone with a served row is left
+     to the start. A zone that `accept` cannot write is left out with its reason and its way out,
+     the rest land in one audited command, and the command exits 1.
+  4. **How a command opens the witness.** `accept`, `raise` and `reset` need the mark
+     `witness_since`, and open the store as a start does: a lost store is made again with the mark
+     of a lost history, then the audit rows left at `received` settle. `list` writes nothing. Each
+     tells apart a first start that did not finish, a store that the next open recovers, and a real
+     loss.
+  5. **The actor.** The audit row names `uid:<n>`, the real uid of the process.
+- **Rejected:**
+  - A thaw in two parts in a running server: the thaw frame to H plus 1, the zone stopped, then a
+    `SerialMove`. It adds a path to the generation and to the waits, for a state that only a crash
+    or an old journal leaves.
+  - A group of frames in the thaw itself. It changes the durable record of a thaw.
+  - A reset that moves W back to H. A secondary that holds W then holds a serial ahead of the zone.
+  - An `accept` of every zone, and an `accept` that refuses every zone where one fails.
+- **Consequences:**
+  - The thaws of task 10 that no frame reaches have a way out, and the refusals of a thaw, of the
+    start gate at the bound of a frozen zone and of a generation over a kept frozen journal name it.
+  - The binary opens the witness only after tasks 11g, 13, 15 and 17, and the commands of `tadoru
+    zone witness` show in the commit that opens it.
