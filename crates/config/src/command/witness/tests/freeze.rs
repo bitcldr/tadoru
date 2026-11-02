@@ -79,7 +79,11 @@ fn a_journal_that_is_gone_stops_its_zone_freeze_uncertain() {
                         )),
                         "{stop}"
                     );
-                    assert!(stop.contains("tadoru zone journal settle-freeze example-test"));
+                    assert!(
+                        stop.contains(
+                            "tadoru zone journal settle-freeze example-test --not-frozen"
+                        )
+                    );
                     assert_eq!(manager.witness_wait_of(&super::waits::example()), None);
                     assert_eq!(manager.run_serial_moves(now), Vec::new());
                     assert_eq!(stop_in(&live, "lab-test"), Some(None));
@@ -288,7 +292,7 @@ fn a_zone_in_doubt_is_neither_judged_nor_seeded() {
 
 /// Make the journal of `example.test` again with the server stopped, as `tadoru zone journal
 /// remake` does, after a damaged tail stops the zone. Gives the id of the new journal.
-fn remade(dir: &tempfile::TempDir) -> [u8; 16] {
+pub(super) fn remade(dir: &tempfile::TempDir) -> [u8; 16] {
     let path = example_journal(dir);
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.extend_from_slice(&[0xff; 64]);
@@ -336,7 +340,7 @@ fn cut_after_damage(dir: &tempfile::TempDir) {
 
 /// Raise the row of `example.test` by five serials with the server stopped, as a crash between
 /// the row of a writer and its append leaves it.
-fn ahead_by_five(dir: &tempfile::TempDir) {
+pub(super) fn ahead_by_five(dir: &tempfile::TempDir) {
     let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
     let mut ahead = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
