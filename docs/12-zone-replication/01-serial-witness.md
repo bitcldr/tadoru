@@ -2470,7 +2470,7 @@ sees. Its line says so with "(ADR-194)".
       columns of the quarantine row and of the stated value to `witness_command_rows`.
       - Tests: a ledger of migration 19 keeps every row and the index through migration 20, with a
         fresh ledger as the control. A build of migration 19 refuses the ledger after it.
-- [ ] 13a2. `state`: the intent of version 2, which covers the quarantine row and the stated EXPIRE
+- [x] 13a2. `state`: the intent of version 2, which covers the quarantine row and the stated EXPIRE
       (ADR-195).
       - Tests: an audit row of `intent_version` 1 left at `received` still settles by its own
         fingerprint. The fingerprint of version 2 changes with the stated value and with each side

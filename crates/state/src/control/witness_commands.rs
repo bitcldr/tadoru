@@ -13,8 +13,9 @@ use rusqlite::{OptionalExtension as _, Transaction, params};
 use super::ControlStore;
 use crate::error::StoreError;
 use crate::witness::{
-    AuditState, IntendedRow, MAX_WITNESS_ROWS, WitnessAudit, WitnessCommandKind, WitnessContent,
-    WitnessFile, WitnessIntent, WitnessState,
+    AuditState, IntendedQuarantine, IntendedRow, IntentVersion, MAX_WITNESS_ROWS,
+    QuarantineContent, WitnessAudit, WitnessCommandKind, WitnessContent, WitnessFile,
+    WitnessIntent, WitnessState,
 };
 
 /// Migration 17 of `control.sqlite`.
@@ -116,14 +117,12 @@ pub(super) const MIGRATION_20: &str = "
         CHECK (q_new_expire IS NULL OR q_new_expire BETWEEN 0 AND 4294967295);
 ";
 
-/// The version of the canonical form of an intent that this build writes.
-const INTENT_VERSION: i64 = 1;
-
 const COLUMNS: &str = "command, kind, actor, lineage, history_lost, intent_version, fingerprint,
     summary, state, received_at, settled_at";
 
 const ROW_COLUMNS: &str = "apex, old_first, old_serial, old_digest, old_version, old_state,
-    new_first, new_serial, new_digest, new_version, new_state";
+    new_first, new_serial, new_digest, new_version, new_state, stated_expire, q_old_until,
+    q_old_expire, q_new_until, q_new_expire";
 
 impl ControlStore {
     /// Write the audit row of the command `command` at `received` (step 1 of the audit), at `now`,
@@ -212,7 +211,7 @@ impl ControlStore {
                     audit.actor,
                     audit.lineage.as_slice(),
                     audit.history_lost,
-                    INTENT_VERSION,
+                    intent.version.number(),
                     intent.fingerprint().as_slice(),
                     audit.summary,
                     now,
@@ -380,7 +379,8 @@ fn insert_rows(
     let mut statement = transaction
         .prepare(&format!(
             "INSERT INTO witness_command_rows (command, position, {ROW_COLUMNS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     ?18)"
         ))
         .map_err(|error| StoreError::failed("recording the intent of a command", &error))?;
     for (position, row) in intent.rows.iter().enumerate() {
@@ -411,6 +411,16 @@ fn insert_rows(
                 new.as_ref().and_then(|new| new.2.clone()),
                 new.as_ref().map(|new| new.3),
                 new.as_ref().map(|new| new.4),
+                row.stated,
+                row.quarantine
+                    .and_then(|quarantine| quarantine.old)
+                    .map(|old| old.until),
+                row.quarantine
+                    .and_then(|quarantine| quarantine.old)
+                    .and_then(|old| old.max_expire),
+                row.quarantine.map(|quarantine| quarantine.new.until),
+                row.quarantine
+                    .and_then(|quarantine| quarantine.new.max_expire),
             ])
             .map_err(|error| StoreError::failed("recording the intent of a command", &error))?;
     }
@@ -431,11 +441,8 @@ fn read_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Head, StoreErro
     let unreadable =
         |problem: &str| StoreError::unreadable("witness_commands", hex(&command), problem);
     let built = (|| {
-        if version != INTENT_VERSION {
-            return Err(unreadable(
-                "an intent of a version this build does not know",
-            ));
-        }
+        let version = IntentVersion::from_number(version)
+            .ok_or_else(|| unreadable("an intent of a version this build does not know"))?;
         Ok(Head {
             audit: WitnessAudit {
                 command: <[u8; 16]>::try_from(command.as_slice())
@@ -448,6 +455,7 @@ fn read_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Head, StoreErro
                     kind: WitnessCommandKind::from_label(&kind)
                         .ok_or_else(|| unreadable("an unknown kind"))?,
                     rows: Vec::new(),
+                    version,
                 },
                 summary: row.get(7).map_err(|error| unreadable(&error.to_string()))?,
                 state: AuditState::from_label(&state)
@@ -467,6 +475,48 @@ fn read_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Head, StoreErro
 /// One side of a row of an intent as the table holds it: F, W, the digest, its version and the
 /// state.
 type RawSide = (i64, i64, Option<Vec<u8>>, i64, String);
+
+/// The columns of version 2 of a row of an intent, as the table holds them: the stated EXPIRE, and
+/// the deadline and the EXPIRE of the quarantine row before and after.
+type RawExtra = (
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+);
+
+/// The stated EXPIRE and the quarantine row of `extra`, or `None` where the columns do not fit
+/// their form: a value in a row of version 1, an EXPIRE out of range, or a side of the quarantine
+/// row before with no side after.
+fn extra_of(
+    (stated, old_until, old_expire, new_until, new_expire): RawExtra,
+    version: IntentVersion,
+) -> Option<(Option<u32>, Option<IntendedQuarantine>)> {
+    let expire = |value: Option<i64>| value.map(u32::try_from).transpose().ok();
+    if version == IntentVersion::One {
+        let empty = [stated, old_until, old_expire, new_until, new_expire]
+            .iter()
+            .all(Option::is_none);
+        return empty.then_some((None, None));
+    }
+    let side = |until: Option<i64>, max_expire: Option<i64>| -> Option<Option<QuarantineContent>> {
+        match until {
+            None => max_expire.is_none().then_some(None),
+            Some(until) => Some(Some(QuarantineContent {
+                until,
+                max_expire: expire(max_expire)?,
+            })),
+        }
+    };
+    let (old, new) = (side(old_until, old_expire)?, side(new_until, new_expire)?);
+    let quarantine = match (old, new) {
+        (None, None) => None,
+        (old, Some(new)) => Some(IntendedQuarantine { old, new }),
+        (Some(_), None) => return None,
+    };
+    Some((expire(stated)?, quarantine))
+}
 
 /// `head` with the rows of its intent, checked against its fingerprint.
 fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, StoreError> {
@@ -497,7 +547,14 @@ fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, 
                     )),
                 })
             };
-            Ok((row.get::<_, Vec<u8>>(0)?, side(1)?, side(6)?))
+            let extra: RawExtra = (
+                row.get(11)?,
+                row.get(12)?,
+                row.get(13)?,
+                row.get(14)?,
+                row.get(15)?,
+            );
+            Ok((row.get::<_, Vec<u8>>(0)?, side(1)?, side(6)?, extra))
         })
         .map_err(|error| StoreError::failed("reading the intent of a command", &error))?;
     let content = |side: Option<RawSide>| {
@@ -518,15 +575,20 @@ fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, 
             })
         })
     };
+    let version = audit.intent.version;
     for row in rows {
-        let (apex, old, new) =
+        let (apex, old, new, extra) =
             row.map_err(|error| StoreError::failed("reading the intent of a command", &error))?;
         let old = content(old).map(|side| side.ok_or_else(|| unreadable("a side out of range")));
         let new = content(new).map(|side| side.ok_or_else(|| unreadable("a side out of range")));
+        let (stated, quarantine) = extra_of(extra, version)
+            .ok_or_else(|| unreadable("a stated EXPIRE or a quarantine row out of its form"))?;
         audit.intent.rows.push(IntendedRow {
             apex,
             old: old.transpose()?,
             new: new.transpose()?,
+            stated,
+            quarantine,
         });
     }
     if audit.intent.fingerprint() != fingerprint {

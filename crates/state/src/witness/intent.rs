@@ -6,12 +6,47 @@
 //! writes it into its audit row, and step 2 computes it again from the rows that it writes, in its
 //! own transaction. A fingerprint that differs refuses step 2, so the rows that land are the rows
 //! that the audit row names.
+//!
+//! Version 2 of an intent also holds, for each apex, the EXPIRE that the command states and the
+//! quarantine row that it writes, before and after (ADR-195). Its fingerprint covers both. An audit
+//! row of version 1 keeps its own form, so it still settles by its own fingerprint.
 
 use super::{SerialWitness, WitnessRow, WitnessState};
 
-/// The context from which BLAKE3 derives the key of a fingerprint. It names the version of the
-/// canonical form of an intent.
+/// The context from which BLAKE3 derives the key of a fingerprint of version 1. It names the
+/// version of the canonical form of an intent.
 const FINGERPRINT: &str = "tadoru 2026-10-28 serial witness command fingerprint version 1";
+
+/// The context of a fingerprint of version 2, which covers the stated EXPIRE and the quarantine
+/// row of each apex too.
+const FINGERPRINT_2: &str = "tadoru 2026-11-01 serial witness command fingerprint version 2";
+
+/// The canonical form of an intent: what it holds, and what its fingerprint covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntentVersion {
+    /// The kind, and each apex with its old and new row. This build reads it, and writes none.
+    One,
+    /// Version 1, with the stated EXPIRE and the quarantine row of each apex. This build writes it.
+    Two,
+}
+
+impl IntentVersion {
+    /// The number that the audit row stores.
+    pub(crate) fn number(self) -> i64 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
+
+    pub(crate) fn from_number(number: i64) -> Option<Self> {
+        match number {
+            1 => Some(Self::One),
+            2 => Some(Self::Two),
+            _ => None,
+        }
+    }
+}
 
 /// Which audited command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +107,29 @@ pub struct IntendedRow {
     pub apex: Vec<u8>,
     pub old: Option<WitnessContent>,
     pub new: Option<WitnessContent>,
+    /// The EXPIRE that the write states for the deadline, as `--max-expire` or its default gives
+    /// it. `None` for a reset, and in an intent of version 1.
+    pub stated: Option<u32>,
+    /// The quarantine row that the command writes for the apex, or `None` where it writes none,
+    /// because the row did not change, and in an intent of version 1.
+    pub quarantine: Option<IntendedQuarantine>,
+}
+
+/// What a quarantine row says: its deadline and the EXPIRE that it counts. The id of the command
+/// in the row is left out, because the entry of `applied` binds the id already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuarantineContent {
+    /// Seconds since 1970.
+    pub until: i64,
+    pub max_expire: Option<u32>,
+}
+
+/// The quarantine row of one apex before a command and after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntendedQuarantine {
+    /// `None` where the apex had no quarantine row.
+    pub old: Option<QuarantineContent>,
+    pub new: QuarantineContent,
 }
 
 /// What an audited command intends: its kind, and each apex with its old and new row, in the
@@ -80,14 +138,21 @@ pub struct IntendedRow {
 pub struct WitnessIntent {
     pub kind: WitnessCommandKind,
     pub rows: Vec<IntendedRow>,
+    /// The canonical form, which the fingerprint follows.
+    pub version: IntentVersion,
 }
 
 impl WitnessIntent {
     /// The fingerprint of the intent: BLAKE3, under a key derived from a context that names the
     /// version, of the kind and of each apex with its old and new row, in order. Each side is a
     /// mark of absence, or F, W, the mark of a digest and its octets, the version and the state.
+    /// Version 2 follows each apex with the stated EXPIRE and the quarantine row, before and
+    /// after, each behind a mark of absence.
     pub fn fingerprint(&self) -> [u8; 32] {
-        let mut hasher = blake3::Hasher::new_derive_key(FINGERPRINT);
+        let mut hasher = blake3::Hasher::new_derive_key(match self.version {
+            IntentVersion::One => FINGERPRINT,
+            IntentVersion::Two => FINGERPRINT_2,
+        });
         hasher.update(self.kind.label().as_bytes());
         hasher.update(&(self.rows.len() as u64).to_be_bytes());
         for row in &self.rows {
@@ -107,6 +172,40 @@ impl WitnessIntent {
                 };
                 hasher.update(&side.digest_version.to_be_bytes());
                 hasher.update(side.state.label().as_bytes());
+            }
+            if self.version == IntentVersion::One {
+                continue;
+            }
+            let expire = |hasher: &mut blake3::Hasher, expire: Option<u32>| match expire {
+                None => {
+                    hasher.update(&[0]);
+                }
+                Some(expire) => {
+                    hasher.update(&[1]).update(&expire.to_be_bytes());
+                }
+            };
+            expire(&mut hasher, row.stated);
+            let quarantine = |hasher: &mut blake3::Hasher, side: &QuarantineContent| {
+                hasher.update(&side.until.to_be_bytes());
+                expire(hasher, side.max_expire);
+            };
+            match &row.quarantine {
+                None => {
+                    hasher.update(&[0]);
+                }
+                Some(written) => {
+                    hasher.update(&[1]);
+                    match &written.old {
+                        None => {
+                            hasher.update(&[0]);
+                        }
+                        Some(old) => {
+                            hasher.update(&[1]);
+                            quarantine(&mut hasher, old);
+                        }
+                    }
+                    quarantine(&mut hasher, &written.new);
+                }
             }
         }
         *hasher.finalize().as_bytes()
@@ -140,3 +239,7 @@ impl SerialWitness {
         self.intend(kind, writes, now)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

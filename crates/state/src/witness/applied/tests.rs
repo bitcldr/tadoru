@@ -3,8 +3,8 @@ use rusqlite::params;
 use super::*;
 use crate::witness::tests::{NOW, apex, by_hand, served, store};
 use crate::witness::{
-    FreezeHead, IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, WitnessState,
-    WitnessWrite,
+    FreezeHead, IntendedRow, IntentVersion, WitnessCommandKind, WitnessContent, WitnessIntent,
+    WitnessState, WitnessWrite,
 };
 
 const DAY: i64 = 86_400;
@@ -333,6 +333,7 @@ fn step_2_refuses_rows_that_are_not_the_rows_of_its_audit_row() {
         ..home
     };
     let accepted = WitnessIntent {
+        version: IntentVersion::Two,
         kind: WitnessCommandKind::Accept,
         rows: store
             .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
@@ -407,8 +408,11 @@ fn the_fingerprint_follows_what_each_row_says() {
     };
     let base_side = side(10, 20, Some(1), 1, WitnessState::Served);
     let intent = |kind, name: &str, old: Option<WitnessContent>| WitnessIntent {
+        version: IntentVersion::Two,
         kind,
         rows: vec![IntendedRow {
+            stated: None,
+            quarantine: None,
             apex: apex(name),
             old,
             new: Some(base_side),

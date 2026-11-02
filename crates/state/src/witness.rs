@@ -34,7 +34,10 @@ mod merge;
 mod quarantine;
 mod start;
 
-pub use intent::{IntendedRow, WitnessCommandKind, WitnessContent, WitnessIntent, new_command_id};
+pub use intent::{
+    IntendedQuarantine, IntendedRow, IntentVersion, QuarantineContent, WitnessCommandKind,
+    WitnessContent, WitnessIntent, new_command_id,
+};
 pub use merge::{MergeKind, MergedRow, WitnessMerge};
 pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use start::{ASIDE_FILE, DAMAGED_FILE, MAX_FILE_BYTES, NEW_FILE, WitnessFound, WitnessStart};
@@ -507,8 +510,9 @@ impl SerialWitness {
     /// transaction (ADR-195): no difference before `now` plus the largest of the EXPIRE of the
     /// row, the stated EXPIRE of the write and the EXPIRE of a quarantine row that stands, or plus
     /// [`UNKNOWN_EXPIRE`] where none holds one. A quarantine row that stands keeps the later
-    /// deadline and the larger EXPIRE. The fingerprint of the intent of version 1 does not cover
-    /// the quarantine row.
+    /// deadline and the larger EXPIRE. The intent is of version 2, so its fingerprint covers the
+    /// quarantine row and the stated EXPIRE: a quarantine row that changed since step 1 refuses
+    /// the batch.
     ///
     /// # Errors
     ///
@@ -608,6 +612,7 @@ impl SerialWitness {
                 new.as_ref().map(WitnessRow::content),
             );
             // A new history of the apex: each row that the command adds, changes or deletes.
+            let mut written = None;
             if let Some((id, now)) = command
                 && old_content != new_content
             {
@@ -616,15 +621,22 @@ impl SerialWitness {
                     .flatten()
                     .map(|row| row.max_expire)
                     .fold(write.stated_expire(), Option::max);
-                quarantine::write(&transaction, write.apex(), counted, id, now)?;
+                let (old, new) = quarantine::write(&transaction, write.apex(), counted, id, now)?;
+                written = Some(IntendedQuarantine { old, new });
             }
             rows.push(IntendedRow {
                 apex: write.apex().to_vec(),
                 old: old_content,
                 new: new_content,
+                stated: write.stated_expire(),
+                quarantine: written,
             });
         }
-        let intent = kind.map(|kind| WitnessIntent { kind, rows });
+        let intent = kind.map(|kind| WitnessIntent {
+            kind,
+            rows,
+            version: IntentVersion::Two,
+        });
         if added {
             let rows: i64 = transaction
                 .query_row("SELECT COUNT(*) FROM witness", [], |row| row.get(0))
