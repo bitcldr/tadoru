@@ -180,6 +180,12 @@ impl Walk {
         self.purpose
     }
 
+    /// Ask the exchanges from now on for `purpose`, and answer the purpose before, for the caller
+    /// to put back when its nested question ends, as [`Walk::restore_arrived`] puts back the time.
+    pub(crate) fn replace_purpose(&mut self, purpose: Purpose) -> Purpose {
+        std::mem::replace(&mut self.purpose, purpose)
+    }
+
     /// The same, started under the count of flushes `seen`.
     #[must_use]
     pub fn seeing(mut self, seen: Option<tadoru_core::Seen>) -> Self {
