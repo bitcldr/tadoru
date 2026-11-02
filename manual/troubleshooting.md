@@ -1953,6 +1953,10 @@ server makes it at its start, as its own user, with mode 0644. These refusals na
 | `prune.lock: is made by a hard link, and the file system of the state root refuses one` | Put the state root on a file system that allows hard links, such as ext4, XFS or Btrfs. The same refusal names `auth.gate` or `auth.lock` for an `accounts` command or a restore |
 | `is in the state root`                                          | Write the archive of a backup somewhere outside the state root                                                      |
 | `is a lock of the node that the archive came from`              | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
+| `is the serial witness of the node, which a restore merges and never replaces` | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A restore keeps the `serials.sqlite` of this machine |
+| `names `.` or an empty part in its path`                        | The archive is not one that `tadoru backup` wrote. Use one that it wrote                                            |
+| `spells a name that a backup writes in another case`            | The archive is not one that `tadoru backup` wrote. Use one that it wrote. A volume that ignores case, as on macOS, would take the name as the file of the backup |
+| `holds a first part outside ASCII`                              | The archive is not one that `tadoru backup` wrote: every name that a backup writes at the root of the state root is ASCII, and a volume such as APFS reads some other names as those names. Use an archive that `tadoru backup` wrote |
 
 Delete `prune.lock` only with no server, backup or restore running. A process that holds the
 lock holds that file, and a new file under the name is another lock.
