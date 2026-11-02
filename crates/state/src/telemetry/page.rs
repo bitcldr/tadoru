@@ -221,11 +221,13 @@ impl Reader {
     /// one. An `After` is an `id`, the same in every order: the newer read takes the rows past
     /// it, and only their order on the page follows `order`.
     ///
-    /// A time sort walks the index of the filter. A duration sort walks `queries_by_duration`,
-    /// and the range and every filter apply inside the walk. Its bound counts every entry that it
-    /// reads, those outside the range too, so a narrow range in a large log can give a page with
-    /// few rows, or none, and a `before`. Each such page moves the walk past the entries that it
-    /// read, so a walk of `before` cursors reaches every row and ends.
+    /// A time sort walks the index of the filter. A duration sort reads a range whole and sorts
+    /// it where the index of the filter holds half of [`MAX_EXAMINED`] entries of it or fewer,
+    /// count included in the bound. A larger range walks `queries_by_duration`, and the range and
+    /// every filter apply inside the walk. Its bound counts every entry that it reads, those
+    /// outside the range too, so such a range in a larger log can give a page with few rows, or
+    /// none, and a `before`. Each such page moves the walk past the entries that it read, so a
+    /// walk of `before` cursors reaches every row and ends.
     pub fn sorted(
         &self,
         from: i64,
@@ -374,13 +376,25 @@ impl Reader {
     ) -> Result<(Vec<Read>, Reached), StoreError> {
         let mut found = Vec::new();
         let mut examined = 0;
+        // A duration sort reads a small range whole first. The count is charged to the bound, so
+        // the walk of the index past it has what is left.
+        if let Walk::Older(start) = walk
+            && start.order.sort == Sort::Duration
+        {
+            let counted = self.counted(range, filter, bound.window)?;
+            if counted <= bound.window {
+                return self.window(start, range, filter, limit, counted, bound);
+            }
+            examined = counted;
+        }
         let mut size = (limit + 1).max(bound.first).min(bound.step);
         let sort = match walk {
             Walk::Older(position) => position.order.sort,
             Walk::Newer { .. } => Sort::Time,
         };
         loop {
-            let step = size.min(bound.most - examined);
+            // One entry at least, so a page that the count left no room moves on.
+            let step = size.min(bound.most.saturating_sub(examined)).max(1);
             size = size.saturating_mul(2).min(bound.step);
             let edge = edge(walk, range, filter, step);
             let edge = self
@@ -435,6 +449,118 @@ impl Reader {
             };
         }
     }
+
+    /// How many entries the index of the filter holds in the range, read from the index alone,
+    /// and `window + 1` at most.
+    fn counted(&self, range: Range, filter: &Filter, window: usize) -> Result<usize, StoreError> {
+        let count = window_count(range, filter, window);
+        let counted: i64 = self
+            .connection
+            .prepare_cached(&count.text)
+            .and_then(|mut statement| {
+                statement.query_row(rusqlite::params_from_iter(&count.values), |row| row.get(0))
+            })
+            .map_err(|error| failed(&error))?;
+        Ok(usize::try_from(counted).unwrap_or(usize::MAX))
+    }
+
+    /// Up to `limit + 1` matching rows past `start` in a duration sort, from a range whose index
+    /// holds `counted` entries, which SQLite reads whole and sorts. It keeps `limit + 1` rows in
+    /// its sorter, so the memory is one page.
+    ///
+    /// Each run reads `counted` entries, charged to the bound beside the count. Where `subtree`
+    /// passes over rows that SQL kept, the next run starts past the last row read. Where the
+    /// bound leaves no room for one more run, the walk stops at that row, which every row before
+    /// it in the order has passed.
+    fn window(
+        &self,
+        mut start: Position,
+        range: Range,
+        filter: &Filter,
+        limit: usize,
+        counted: usize,
+        bound: Bound,
+    ) -> Result<(Vec<Read>, Reached), StoreError> {
+        let mut found = Vec::new();
+        let mut examined = counted;
+        loop {
+            examined += counted;
+            let wanted = limit + 1 - found.len();
+            let sorted = window_rows(start, range, filter, wanted);
+            let mut statement = self
+                .connection
+                .prepare_cached(&sorted.text)
+                .map_err(|error| failed(&error))?;
+            let mut matching = statement
+                .query(rusqlite::params_from_iter(&sorted.values))
+                .map_err(|error| failed(&error))?;
+            let (mut taken, mut last) = (0, None);
+            while let Some(row) = matching.next().map_err(|error| failed(&error))? {
+                taken += 1;
+                let read = read_row(row, Sort::Duration).map_err(|error| failed(&error))?;
+                last = Some(read.edge);
+                if filter.keeps(row).map_err(|error| failed(&error))? {
+                    found.push(read);
+                    if found.len() > limit {
+                        return Ok((found, Reached::Full));
+                    }
+                }
+            }
+            // Fewer than asked for: every row of the range past `start` came.
+            let Some(last) = last.filter(|_| taken == wanted) else {
+                return Ok((found, Reached::End));
+            };
+            if examined + counted > bound.most {
+                return Ok((found, Reached::Bound(last)));
+            }
+            start = start.at_edge(last);
+        }
+    }
+}
+
+/// The count of a small range: its entries in the index of the filter, read from the index alone,
+/// `window + 1` at most. The window reads the same entries, so the count bounds its read.
+fn window_count(range: Range, filter: &Filter, window: usize) -> Sql {
+    let along = filter.along();
+    let mut sql = Sql::new(&format!(
+        "SELECT COUNT(*) FROM (SELECT 1 FROM queries INDEXED BY {} WHERE at >= ? AND at <= ?",
+        along.index()
+    ));
+    sql.values.extend([range.from, range.to].map(Value::from));
+    if let Some((key, value)) = filter.key(along) {
+        sql.and(key, [value]);
+    }
+    sql.push(" LIMIT ?)");
+    sql.values.push(Value::from(
+        i64::try_from(window).unwrap_or(i64::MAX).saturating_add(1),
+    ));
+    sql
+}
+
+/// The rows of a small range past `start` in a duration sort, along the index of the filter,
+/// which SQLite sorts by the key, `wanted` at most.
+fn window_rows(start: Position, range: Range, filter: &Filter, wanted: usize) -> Sql {
+    let mut sql = Sql::new(&format!(
+        "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE at >= ? AND at <= ? AND id <= ? AND {}",
+        filter.along().index(),
+        past(start)
+    ));
+    sql.values.extend(
+        [
+            range.from,
+            range.to,
+            start.ceiling,
+            start.value,
+            start.at,
+            start.id,
+        ]
+        .map(Value::from),
+    );
+    filter.conditions(&mut sql);
+    sql.push(&format!(" ORDER BY {} LIMIT ?", key_order(start.order)));
+    sql.values
+        .push(Value::from(i64::try_from(wanted).unwrap_or(i64::MAX)));
+    sql
 }
 
 /// The far end of one step: the row `step` rows along the walk's index from where the step
@@ -649,12 +775,16 @@ struct Bound {
     step: usize,
     /// The most rows of one page.
     most: usize,
+    /// The most entries of a range that a duration sort reads whole and sorts. Half of `most`, so
+    /// the count and the read of the range stay within it.
+    window: usize,
 }
 
 const BOUND: Bound = Bound {
     first: FIRST_STEP,
     step: STEP,
     most: MAX_EXAMINED,
+    window: MAX_EXAMINED / 2,
 };
 
 /// The fewest rows that the first step of a walk reads.
