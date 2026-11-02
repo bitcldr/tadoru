@@ -271,6 +271,14 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 21 {
+        connection
+            .execute_batch(
+                "DROP TABLE freeze_statements;
+                 DELETE FROM schema_version WHERE version = 21;",
+            )
+            .unwrap();
+    }
     if version < 20 {
         // The table of the audit rows as migration 17 wrote it, with its own text, and the five
         // columns of migration 20 gone. The rename keeps the key of `witness_command_rows`, which
@@ -658,7 +666,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::SchemaFromTheFuture {
-                found: 20,
+                found: 21,
                 known: 13,
                 ..
             })
