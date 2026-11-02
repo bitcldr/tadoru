@@ -35,6 +35,7 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_of_the_layout() {
             passphrase: Some(tadoru_core::Secret::new("a long enough passphrase")),
             revision: 1,
             version: String::from("0.1.0"),
+            witness: false,
         };
         let archive = dir.path().join("backup.tar.gz");
         write(&what, &archive).unwrap();

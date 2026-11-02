@@ -297,6 +297,7 @@ pub(super) fn archive_with_no_ledger(roots: &Roots, archive: &Path) {
         passphrase: None,
         revision: 1,
         version: String::from("0.1.0"),
+        witness: false,
     };
     state::backup::write(&what, archive).unwrap();
     std::fs::remove_dir_all(&carried).unwrap();
@@ -800,6 +801,7 @@ fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
             passphrase: None,
             revision: 1,
             version: String::from("0.1.0"),
+            witness: false,
         };
         state::backup::write(&what, &archive).unwrap();
         std::fs::remove_dir_all(&carried).unwrap();

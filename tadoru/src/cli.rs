@@ -2311,6 +2311,9 @@ fn backup_reporting(
         passphrase,
         revision,
         version: version.to_string(),
+        // The copy of the serial witness comes with the commit that opens the witness
+        // (decision 91).
+        witness: false,
     };
     let backed = state::backup::write(&what, &archive).map_err(|error| error.to_string())?;
 
@@ -9686,6 +9689,7 @@ mod tests {
             passphrase: None,
             revision: 1,
             version: String::from("0.1.0"),
+            witness: false,
         };
         state::backup::write(&what, &archive).unwrap();
 
@@ -9725,6 +9729,7 @@ mod tests {
             passphrase: None,
             revision: 1,
             version: String::from("0.1.0"),
+            witness: false,
         };
         state::backup::write(&what, &archive).unwrap();
 
@@ -9795,6 +9800,7 @@ mod tests {
             passphrase: None,
             revision: 1,
             version: String::from("0.1.0"),
+            witness: false,
         };
         state::backup::write(&what, &archive).unwrap();
 
@@ -9852,6 +9858,7 @@ mod tests {
             passphrase: None,
             revision: 1,
             version: String::from("0.1.0"),
+            witness: false,
         };
         state::backup::write(&what, &archive).unwrap();
 
@@ -9960,6 +9967,7 @@ mod tests {
             passphrase: None,
             revision: 1,
             version: String::from("0.1.0"),
+            witness: false,
         };
         state::backup::write(&what, &archive).unwrap();
 
