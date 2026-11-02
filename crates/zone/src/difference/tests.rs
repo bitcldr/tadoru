@@ -464,3 +464,50 @@ fn the_glue_of_a_cut_that_names_itself_is_walked_once() {
         )
     );
 }
+
+/// The owners of `Owners::Of` cost compares that grow as n log n, far below n squared: one key for
+/// each owner, a sort and a dedup of the keys, and each key walked once in both passes (R-IX9A-001
+/// and R-IX10-001 of the review). Each run changes every host and names each owner twice, in two
+/// cases. The test counter counts each compare of two keys and each key walked. The count stays
+/// under n (log2 n + 5) for n owners named, and the count for each owner less than doubles from
+/// 400 owners to 4,000. The control: the run of 4 owners. The difference over the owners equals
+/// the difference over every owner. Break: a dedup that scans the keys kept for each owner, which
+/// counts each compare, grows about tenfold for each owner from 400 to 4,000.
+#[test]
+fn the_owners_of_a_walk_cost_work_of_n_log_n() {
+    let mut each = Vec::new();
+    for hosts in [2usize, 200, 2_000] {
+        let body = |last: u8| -> String {
+            (0..hosts)
+                .map(|host| format!("h{host} IN A 192.0.2.{last}\n"))
+                .collect()
+        };
+        let (before, after) = (zone(1, &body(10)), zone(2, &body(11)));
+        let owners: Vec<Name<'static>> = (0..hosts)
+            .flat_map(|host| {
+                [
+                    name(&format!("h{host}.home.arpa")),
+                    name(&format!("H{host}.HOME.ARPA")),
+                ]
+            })
+            .collect();
+        OWNER_WORK.with(|count| count.set(0));
+        let of = before
+            .difference(&after, Owners::Of(&owners), usize::MAX)
+            .unwrap();
+        let work = OWNER_WORK.with(core::cell::Cell::get);
+        let named = owners.len();
+        let bound = named * (usize::try_from(named.ilog2()).unwrap() + 5);
+        assert!(work >= named, "{named} owners: {work}");
+        assert!(
+            work <= bound,
+            "{named} owners: {work} compares, past {bound}"
+        );
+        each.push(work as f64 / named as f64);
+        let all = before.difference(&after, Owners::All, usize::MAX).unwrap();
+        assert_eq!(forms(of.deleted()), forms(all.deleted()), "{hosts} hosts");
+        assert_eq!(forms(of.added()), forms(all.added()), "{hosts} hosts");
+        assert_eq!(of.added().len(), hosts);
+    }
+    assert!(each[2] < 2.0 * each[1], "for each owner: {each:?}");
+}
