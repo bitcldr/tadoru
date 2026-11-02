@@ -1921,14 +1921,15 @@ a revision whose record and configuration are kept, that does not run, and whose
 `failed`. It refuses any other revision. Through the API the answer is a `422`, with the `type`
 `invalid-configuration`. `tadoru config rollback` prints the same words. The `detail` says why:
 
-| The words                                                  | Means                                                                                                                                                             |
-| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revision N failed, so a rollback cannot reach it`         | The row of revision N says `failed`. A change that was refused marks its revision failed. Rarely, a start marks it failed too, because a later change overtook it |
-| `revision N is already running`                            | Revision N runs now, so there is nothing to go back to                                                                                                            |
-| `there is no revision N in the command log`                | No record of revision N is kept, so nothing says what its files held                                                                                              |
-| `was recorded as holding`                                  | A file in the directory of revision N, under `generations/`, changed, went or came after the revision was made                                                    |
-| `Revision N was recorded with the file`                    | An older build wrote revision N with a file under a name that the config root skips, such as `.notes`. No rollback can put that file back. Choose another revision |
-| An error that reads `generations/N` and finds no directory | The server keeps only the 10 configurations before the one that runs, and it deleted the older ones                                                               |
+| The words                                                  | Means                                                                                                                                                                                                     |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `revision N failed, so a rollback cannot reach it`         | The row of revision N says `failed`. A change that was refused marks its revision failed. Rarely, a start marks it failed too, because a later change overtook it                                         |
+| `revision N is already running`                            | Revision N runs now, so there is nothing to go back to                                                                                                                                                    |
+| `there is no revision N in the command log`                | No record of revision N is kept, so nothing says what its files held                                                                                                                                      |
+| `was recorded as holding`                                  | A file in the directory of revision N, under `generations/`, changed, went or came after the revision was made                                                                                            |
+| `is a symbolic link`                                       | The directory of revision N under `generations/` is a symbolic link. The server reads only a directory that it wrote, and it does not follow the link. Put the directory back, or choose another revision |
+| `Revision N was recorded with the file`                    | An older build wrote revision N with a file under a name that the config root skips, such as `.notes`. No rollback can put that file back. Choose another revision                                        |
+| An error that reads `generations/N` and finds no directory | The server keeps only the 10 configurations before the one that runs, and it deleted the older ones                                                                                                       |
 
 `GET /api/revisions` says which revisions a rollback can reach: the rows with `restorable` set to
 `true`. Choose one of them. `GET /api/revisions/N/difference` then says what the rollback changes:

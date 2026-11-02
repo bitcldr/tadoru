@@ -94,6 +94,12 @@ that one may have run once: the refusal fails safe there, and its words stay tru
 `staged` or `received` is a change that a crash interrupted, and recovery finishes or supersedes it.
 A rollback to one stays as today.
 
+A kept directory that is a symbolic link reads `restorable` false, and a rollback to it answers 422
+with the words "is a symbolic link". The walk opens `generations/<revision>` with `O_NOFOLLOW`
+(ADR-030), so it never reads what the link points at. The difference of such a revision answers
+404, as for one that is not kept. The follow-up task first said that the rollback read through the
+link. It did not, so that task added a test that holds the behavior.
+
 ### What each revision changed
 
 `Revision` gains `changed`, the files that the revision changed and the settings of each:
@@ -394,10 +400,11 @@ the build. It also updates the manual page that names the route.
       `manual/accounts.md` says how to read an older page. (#336)
 - [ ] The pinned console uses `running`, `restorable`, `changed`, the difference and the pages
       (needs a console release that does). The browser check of `01-console-listener.md` covers it.
-- [ ] Follow-up hardening: a rollback reads `generations/<revision>/` through a symbolic link,
-      while `restorable` reads false for a link. The rollback refuses a link with `O_NOFOLLOW`, as
-      ADR-030 opens a path, and answers 422. Its test links a kept directory to a copy of itself:
-      the row reads false, and the rollback answers 422.
+- [x] Follow-up hardening: a rollback to a kept generation that is a symbolic link. The fear was
+      that the rollback reads `generations/<revision>/` through the link while `restorable` reads
+      false. It does not: `walk::Directory::root` opens the directory with `O_NOFOLLOW`, as ADR-030
+      opens a path, so the rollback answers 422. A test now holds it: it links a kept directory to
+      a copy of itself, the row reads false, the difference answers 404 and the rollback 422.
 - [ ] Follow-up hardening: a row stays `staged` where the write of `failed` after a refusal fails
       (`let _ = self.control.set_state(..)` in `ConfigManager::apply_locked`). That revision never
       ran, yet it reads `restorable` true and a rollback applies it. The fix makes such a row read
