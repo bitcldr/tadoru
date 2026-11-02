@@ -5146,6 +5146,22 @@ impl OneReplay {
         self.frozen
     }
 
+    /// Whether the journal of the zone is gone while it serves its files, and the ledger or the
+    /// revision knows that it had one (ADR-309).
+    pub(super) fn journal_gone(&self) -> bool {
+        self.gone
+    }
+
+    /// The id of the journal that the reading read whole, where it read one.
+    pub(super) fn read_journal(&self) -> Option<[u8; 16]> {
+        self.journal
+    }
+
+    /// The serial of the zone after the replay, where a transaction past the base was replayed.
+    pub(super) fn replayed_serial(&self) -> Option<u32> {
+        self.replayed.as_ref().map(|(zone, _)| zone.soa().serial)
+    }
+
     /// The zone after the replay, where a transaction past the base was replayed.
     pub(super) fn replayed_zone(self) -> Option<zone::Zone> {
         self.replayed.map(|(zone, _)| zone)

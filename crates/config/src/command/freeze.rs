@@ -586,7 +586,11 @@ impl ConfigManager {
     /// Whether the journal of `zone` holds a change transaction past the point that its files
     /// hold under revision `revision`: the floor of its chain, the base of its marks, or else the
     /// base of its header. A zone with no journal holds none.
-    fn changes_past_base(&self, zone: &zone::ZoneId, revision: u64) -> Result<bool, CommandError> {
+    pub(super) fn changes_past_base(
+        &self,
+        zone: &zone::ZoneId,
+        revision: u64,
+    ) -> Result<bool, CommandError> {
         if std::fs::symlink_metadata(self.journal_path(zone)).is_err() {
             return Ok(false);
         }
