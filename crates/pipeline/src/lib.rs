@@ -5058,8 +5058,9 @@ impl DnsService {
         self.built_with(settings)
     }
 
-    /// This service with the limits of a transfer that a test sets, and counts of its own.
-    #[cfg(test)]
+    /// This service with the limits of a transfer that a test or the fuzz target `pipeline` sets,
+    /// and counts of its own.
+    #[cfg(any(test, fuzzing))]
     #[must_use]
     fn with_transfer_limits(mut self, limits: transfer::TransferLimits) -> Self {
         self.transfers = Arc::new(transfer::Transfers::new(limits));

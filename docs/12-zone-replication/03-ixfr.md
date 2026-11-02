@@ -1415,8 +1415,22 @@ A task that needs an ADR says so.
         takes it.
       - A restart of this server, then one more update, gives BIND one whole zone and then
         differences again.
-- [ ] 18. `pipeline`: the fuzz target `pipeline` gains IXFR from each serial of the lists of its
+- [x] 18. `pipeline`: the fuzz target `pipeline` gains IXFR from each serial of the lists of its
       fixture, over TCP and UDP. Each answer reads back through `Reader`. A 60-second smoke run.
+      - What it built: a first byte whose quotient by 20 is odd opens the gate in the stream mode,
+        over UDP too (`crates/pipeline/src/transfer/fuzzing/ixfr.rs`, debug assertions alone). The
+        fixture publishes `home.arpa` at four serials across the wrap of 2^32, a zone in its
+        whole-zone time, and a zone below which a hosted zone refuses the client. A quotient by
+        40 that is odd holds the version of `home.arpa` in a transfer and leaves room for the
+        run from the newest start alone, so an older start gets `budget`. The oracle says what
+        each query of the named client gets from the versions of the fixture, not from the
+        lists. A run applies through `apply_strict` to the version at the serial of the client
+        and gives the zone, one message reads back through `Reader`, and a query over UDP calls
+        no `Zones::differences`. A transfer query that the oracle does not answer gets FORMERR,
+        BADVERS, NOTAUTH or REFUSED with no record, and a transfer query that reads is never
+        dropped (R-IX14A-001 and R-IX14A-002 of the review). Each check has a break in
+        `each_check_has_a_break` or `a_query_that_the_fixture_does_not_answer_gets_a_refusal`,
+        and 24 seeds hold the rows.
 - [ ] 19. Benchmarks of the cost.
       - `Zone::difference` with `Owners::Of` for one update, and with `Owners::All` for one
         generation, on zones of 1,000, 10,000 and 100,000 records. How long a generation holds the

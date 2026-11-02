@@ -6,7 +6,11 @@
 //! byte modulo 5 picks the transport. An input of the stream mode is a query that is not an update,
 //! over TCP or TLS, whose first byte divided by 5 is odd. Divided by 10, an odd byte sends the
 //! query from a stranger, 198.51.100.7, and an even one from 192.168.0.1, which the transfer rule
-//! of `home.arpa` names. The checks:
+//! of `home.arpa` names. Divided by 20, an odd byte opens the gate `Settings::ixfr` to
+//! `Incremental` over the zones of [`ixfr`], whose lists hold differences, and takes UDP too,
+//! through `DnsService::handle` (`12-zone-replication/03-ixfr.md`, task 18). That half builds with
+//! debug assertions alone, as the strict apply of `zone::testing` does, and every fuzz build has
+//! them. The checks with the gate shut:
 //!
 //! - A query that does not read gets no answer. Every answer keeps the rules of
 //!   [`answer_for_fuzzing`], which the mode of `handle` checks too: the query was no response, and
@@ -24,6 +28,9 @@
 //!   it. An IXFR gets one only from a serial behind the zone, or 2^31 away.
 //! - An IXFR at the serial of the zone, or ahead of it, gets one message, which reads as current,
 //!   with the SOA of the zone. An AXFR never gets a single NOERROR message.
+//!
+//! With the gate open, the rules of every answer and of a stranger hold as above, and [`ixfr`]
+//! holds the answer that each query of the named client must get.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
@@ -55,7 +62,14 @@ pub(crate) enum Outcome {
     Once(Rcode),
     /// A transfer, read back whole.
     Transfer,
+    /// A transfer of differences, read back and applied strictly. Only the half of [`ixfr`] gives
+    /// it, which a build without debug assertions leaves out.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    Incremental,
 }
+
+#[cfg(debug_assertions)]
+mod ixfr;
 
 /// `home.arpa`, open to a transfer from [`NAMED`]. Built once, because a zone per input would
 /// measure the reader of a zone.
@@ -85,13 +99,31 @@ fn zones() -> Arc<zone::Zones> {
         .clone()
 }
 
-/// The transport, the sender and the UDP limit of the server of an input of the stream mode, and
-/// its query, or `None` where the input belongs to another mode of the target.
-fn stream_input(data: &[u8]) -> Option<(Transport, bool, u16, &[u8])> {
+/// One input of the stream mode, as its control bytes read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Input<'a> {
+    transport: Transport,
+    /// From [`NAMED`], or from [`STRANGER`].
+    named: bool,
+    /// The gate `Settings::ixfr` is `Incremental`, over the zones of [`ixfr`].
+    open: bool,
+    /// With the gate open, the budget of a transfer is tight: the first byte divided by 40 is odd.
+    /// Only the half of [`ixfr`] reads it, which a build without debug assertions leaves out.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
+    tight: bool,
+    server_limit: u16,
+    query: &'a [u8],
+}
+
+/// The input of the stream mode in `data`, or `None` where it belongs to another mode of the
+/// target. UDP is of this mode with the gate open alone.
+fn stream_input(data: &[u8]) -> Option<Input<'_>> {
     let (&control, rest) = data.split_first()?;
     let server_limit = u16::from_be_bytes([*rest.first()?, *rest.get(1)?]);
     let query = rest.get(2..)?;
+    let open = (control / 20) % 2 == 1;
     let transport = match control % 5 {
+        0 if open => Transport::Udp,
         1 => Transport::Tcp,
         2 => Transport::Tls,
         _ => return None,
@@ -101,7 +133,14 @@ fn stream_input(data: &[u8]) -> Option<(Transport, bool, u16, &[u8])> {
     if update || (control / 5) % 2 == 0 {
         return None;
     }
-    Some((transport, (control / 10) % 2 == 0, server_limit, query))
+    Some(Input {
+        transport,
+        named: (control / 10) % 2 == 0,
+        open,
+        tight: open && (control / 40) % 2 == 1,
+        server_limit,
+        query,
+    })
 }
 
 /// The checks of the module documentation, for the target: `None` where the input is not of the
@@ -110,13 +149,9 @@ pub async fn stream_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
     Some(checked(data).await?.map(|_| ()))
 }
 
-/// The checks of the module documentation, and what the stream entry did.
-pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
-    let (transport, named, server_limit, query) = stream_input(data)?;
-    let zones = zones();
-    let service = DnsService::new().with_zones(Arc::clone(&zones));
-    let sender = if named { NAMED } else { STRANGER };
-    let context = QueryContext {
+/// The context of a query from `sender` over `transport`.
+fn context(sender: [u8; 4], transport: Transport, server_limit: u16) -> Option<QueryContext> {
+    Some(QueryContext {
         client: crate::PeerAddress::new(SocketAddr::from((sender, 53535)))?,
         arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
         transport,
@@ -125,12 +160,56 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
         client_address: None,
         relays: Relays::PLAIN,
         gate: None,
-    };
+    })
+}
+
+/// What `service` does with `query`: through `handle_stream` over a stream, and through `handle`,
+/// the entry of a datagram, over UDP.
+async fn entered(
+    service: &DnsService,
+    query: &[u8],
+    context: QueryContext,
+    out: &mut Vec<u8>,
+) -> Streamed {
+    match context.transport {
+        Transport::Udp => Streamed::Once(service.handle(query, context, out).await),
+        _ => service.handle_stream(query, context, out).await,
+    }
+}
+
+/// The checks of the module documentation, and what the stream entry did.
+pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
+    let input = stream_input(data)?;
+    if input.open {
+        #[cfg(debug_assertions)]
+        return Some(ixfr::checked(&input).await);
+        #[cfg(not(debug_assertions))]
+        return None;
+    }
+    let Input {
+        transport,
+        named,
+        server_limit,
+        query,
+        ..
+    } = input;
+    let fixture = zones();
+    let service = DnsService::new().with_zones(Arc::clone(&fixture));
+    let sender = if named { NAMED } else { STRANGER };
     let mut out = Vec::new();
-    let streamed = service.handle_stream(query, context, &mut out).await;
+    let streamed = entered(
+        &service,
+        query,
+        context(sender, transport, server_limit)?,
+        &mut out,
+    )
+    .await;
     let outside = match named {
         true => None,
-        false => outside_answer(query, transport, server_limit).await,
+        false => {
+            let fresh = DnsService::new().with_zones(zones());
+            outside_answer(&fresh, query, transport, server_limit).await
+        }
     };
     let asked = Asked {
         transport,
@@ -139,7 +218,7 @@ pub(crate) async fn checked(data: &[u8]) -> Option<Result<Outcome, String>> {
         query,
         outside: outside.as_deref(),
     };
-    Some(check(&zones, &asked, streamed, &out))
+    Some(check(&fixture, &asked, streamed, &out))
 }
 
 /// One input of the stream mode, read.
@@ -152,10 +231,15 @@ struct Asked<'a> {
     outside: Option<&'a [u8]>,
 }
 
-/// What a stranger gets over `transport` for `query` asked at [`OUTSIDE`] in place of its name,
-/// where `query` reads and asks a transfer. The SOA of an IXFR that stands at the name of the
-/// question moves with it, so the shape of the query stays the same.
-async fn outside_answer(query: &[u8], transport: Transport, server_limit: u16) -> Option<Vec<u8>> {
+/// What a stranger gets from `service` over `transport` for `query` asked at [`OUTSIDE`] in place
+/// of its name, where `query` reads and asks a transfer. The SOA of an IXFR that stands at the name
+/// of the question moves with it, so the shape of the query stays the same.
+async fn outside_answer(
+    service: &DnsService,
+    query: &[u8],
+    transport: Transport,
+    server_limit: u16,
+) -> Option<Vec<u8>> {
     let mut request = Message::parse(query).ok()?;
     transfer_asked(&request)?;
     let outside = Name::from_text(OUTSIDE)?;
@@ -167,19 +251,9 @@ async fn outside_answer(query: &[u8], transport: Transport, server_limit: u16) -
     }
     let mut renamed = Vec::new();
     request.write(&mut renamed).ok()?;
-    let context = QueryContext {
-        client: crate::PeerAddress::new(SocketAddr::from((STRANGER, 53535)))?,
-        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-        transport,
-        max_udp_payload: server_limit,
-        received_at: std::time::Instant::now(),
-        client_address: None,
-        relays: Relays::PLAIN,
-        gate: None,
-    };
+    let context = context(STRANGER, transport, server_limit)?;
     let mut out = Vec::new();
-    let service = DnsService::new().with_zones(zones());
-    match service.handle_stream(&renamed, context, &mut out).await {
+    match entered(service, &renamed, context, &mut out).await {
         Streamed::Once(Response::Answered | Response::AnsweredThenClose) => Some(out),
         _ => None,
     }
@@ -395,6 +469,30 @@ fn serial_of(request: &Message<'_>) -> Option<u32> {
     }
 }
 
+/// A stranger's answer to a transfer query: REFUSED, FORMERR or BADVERS, every section of records
+/// empty, and the [`PublicParts`] of `outside`, the answer to the same query outside every zone.
+fn stranger_learns_nothing(answer: &Message<'_>, outside: Option<&[u8]>) -> Result<(), String> {
+    let rcode = answer.rcode();
+    let empty =
+        answer.answers.is_empty() && answer.authorities.is_empty() && answer.additionals.is_empty();
+    if !matches!(rcode, Rcode::REFUSED | Rcode::FORMERR | Rcode::BADVERS) || !empty {
+        return Err(format!(
+            "a stranger got {rcode:?} to a transfer, empty sections {empty}"
+        ));
+    }
+    let outside = outside.ok_or("no answer to the same query outside every zone")?;
+    let outside = Message::parse(outside)
+        .map_err(|error| format!("the answer outside every zone: {error}"))?;
+    if public_parts(answer) != public_parts(&outside) {
+        return Err(format!(
+            "a stranger's answer differs from the one outside every zone: {:?} and {:?}",
+            public_parts(answer),
+            public_parts(&outside)
+        ));
+    }
+    Ok(())
+}
+
 /// The rules of the module documentation over one answer.
 fn check(
     zones: &zone::Zones,
@@ -471,24 +569,7 @@ fn check(
                 return Ok(Outcome::Once(rcode));
             };
             if !named {
-                let empty = answer.answers.is_empty()
-                    && answer.authorities.is_empty()
-                    && answer.additionals.is_empty();
-                if !matches!(rcode, Rcode::REFUSED | Rcode::FORMERR | Rcode::BADVERS) || !empty {
-                    return Err(format!(
-                        "a stranger got {rcode:?} to a transfer, empty sections {empty}"
-                    ));
-                }
-                let outside = outside.ok_or("no answer to the same query outside every zone")?;
-                let outside = Message::parse(outside)
-                    .map_err(|error| format!("the answer outside every zone: {error}"))?;
-                if public_parts(&answer) != public_parts(&outside) {
-                    return Err(format!(
-                        "a stranger's answer differs from the one outside every zone: {:?} and {:?}",
-                        public_parts(&answer),
-                        public_parts(&outside)
-                    ));
-                }
+                stranger_learns_nothing(&answer, outside)?;
                 return Ok(Outcome::Once(rcode));
             }
             if rcode == Rcode::NOERROR {
@@ -530,7 +611,7 @@ mod tests {
 
     /// A query of `qtype` for `name`, with an OPT record, and an SOA at `serial` in its authority
     /// section where one is given.
-    fn query(name: &str, qtype: RecordType, serial: Option<u32>) -> Message<'static> {
+    pub(super) fn query(name: &str, qtype: RecordType, serial: Option<u32>) -> Message<'static> {
         let question = Question {
             name: Name::from_text(name).unwrap(),
             qtype,
@@ -558,7 +639,7 @@ mod tests {
     }
 
     /// An input of the target: the control byte, the payload size, and the query.
-    fn input(control: u8, message: &Message<'_>) -> Vec<u8> {
+    pub(super) fn input(control: u8, message: &Message<'_>) -> Vec<u8> {
         let mut bytes = vec![control, 0x04, 0xd0];
         message.write(&mut bytes).unwrap();
         bytes
@@ -571,7 +652,17 @@ mod tests {
     const TLS: u8 = 7;
 
     /// The seeds of the stream mode, each with what the stream entry must do with it, by hand.
-    fn seeds() -> Vec<(&'static str, Vec<u8>, Outcome)> {
+    fn seeds() -> Vec<(String, Vec<u8>, Outcome)> {
+        let seeds = shut()
+            .into_iter()
+            .map(|(label, bytes, outcome)| (label.to_owned(), bytes, outcome));
+        #[cfg(debug_assertions)]
+        let seeds = seeds.chain(super::ixfr::tests::seeds());
+        seeds.collect()
+    }
+
+    /// The seeds of the gate shut.
+    fn shut() -> Vec<(&'static str, Vec<u8>, Outcome)> {
         let with_answer = {
             let mut message = query("home.arpa", RecordType::AXFR, None);
             message
@@ -644,9 +735,10 @@ mod tests {
         ]
     }
 
-    /// The seeds of the stream mode: `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p pipeline seeds`
-    /// writes them, and each passes the checks with the outcome it was written for. So each seed
-    /// reaches its branch, and a check that a seed reaches fails here, not first in CI.
+    /// The seeds of the stream mode, with the gate shut and open:
+    /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p pipeline seeds` writes them, and each passes the
+    /// checks with the outcome it was written for. So each seed reaches its branch, and a check
+    /// that a seed reaches fails here, not first in CI.
     #[tokio::test]
     async fn seeds_of_the_stream_mode_hold() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/pipeline");
@@ -654,7 +746,7 @@ mod tests {
         for (label, bytes, wanted) in seeds() {
             assert_eq!(checked(&bytes).await, Some(Ok(wanted)), "{label}");
             assert_eq!(stream_for_fuzzing(&bytes).await, Some(Ok(())), "{label}");
-            let path = dir.join(label);
+            let path = dir.join(&label);
             if write {
                 std::fs::write(&path, &bytes).unwrap();
             }
@@ -756,7 +848,10 @@ mod tests {
     #[tokio::test]
     async fn a_stranger_learns_nothing_of_the_zone() {
         let query = wire(&query("nas.home.arpa", RecordType::AXFR, None));
-        let outside = outside_answer(&query, Transport::Tcp, 1232).await.unwrap();
+        let service = DnsService::new().with_zones(zones());
+        let outside = outside_answer(&service, &query, Transport::Tcp, 1232)
+            .await
+            .unwrap();
         let asked = Asked {
             transport: Transport::Tcp,
             named: false,
@@ -884,17 +979,19 @@ mod tests {
         assert!(streamed >= 11, "only {streamed} inputs of the stream mode");
     }
 
-    /// The inputs of the other modes are not of this one: an update, a datagram transport, and a
-    /// control byte whose quotient by 5 is even, which keeps the entry of `handle`.
+    /// The inputs of the other modes are not of this one: an update, a datagram transport with the
+    /// gate shut, DoH and DoQ, and a control byte whose quotient by 5 is even, which keeps the entry
+    /// of `handle`. UDP with the gate open, 25, is of this mode.
     #[test]
     fn the_other_modes_keep_their_inputs() {
         let axfr = query("home.arpa", RecordType::AXFR, None);
-        for control in [0, 1, 2, 3, 4, 11] {
+        for control in [0, 1, 2, 3, 4, 5, 8, 9, 11, 28] {
             assert_eq!(stream_input(&input(control, &axfr)), None, "{control}");
         }
         let mut update = Message::query(1, Opcode::UPDATE, axfr.questions[0].clone());
         update.questions[0].qtype = RecordType::SOA;
         assert_eq!(stream_input(&input(TCP, &update)), None, "an update");
         assert!(stream_input(&input(TCP, &axfr)).is_some(), "the control");
+        assert!(stream_input(&input(25, &axfr)).is_some_and(|input| input.open));
     }
 }

@@ -31,7 +31,7 @@ mod limits;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 pub(crate) use limits::TransferLimits;
 pub(crate) use limits::{Held, Limit, Transfers};
 
