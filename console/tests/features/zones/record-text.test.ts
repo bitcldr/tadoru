@@ -97,3 +97,26 @@ test("splitString gives strings of 255 bytes at most and cuts no character in tw
   assert.deepEqual(parts.map(stringBytes), [252, 148])
   assert.equal(parts.join(""), emoji)
 })
+
+test("dataWords with the reading of SVCB pairs a key and its quoted value", () => {
+  assert.deepEqual(
+    dataWords('1 . key9="a b\\"c" key10=\\\\="d" e\\"f', true)?.map((word) => [
+      word.raw,
+      word.quoted,
+      word.paired,
+      word.text,
+    ]),
+    [
+      ["1", false, false, "1"],
+      [".", false, false, "."],
+      ['key9="a b\\"c"', false, true, 'key9=a b"c'],
+      ['key10=\\\\="d"', false, true, "key10=\\=d"],
+      ['e\\"f', false, false, 'e"f'],
+    ],
+  )
+  // An escaped "=", a quote that does not close, and a word right after.
+  assert.equal(dataWords('key9\\="a"', true), null)
+  assert.equal(dataWords('key9="a', true), null)
+  assert.equal(dataWords('key9="a"b', true), null)
+  assert.equal(dataWords('a"b"', true), null)
+})

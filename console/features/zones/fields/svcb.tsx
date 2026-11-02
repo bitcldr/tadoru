@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type FieldsProps, RecordInput, useFieldError, useNameWords, useRowFocus } from "@/features/zones/fields/parts"
 import type { SvcbForm } from "@/features/zones/record-forms"
-import { aliasParams, nextKey, SVC_KEYS, type SvcParam } from "@/features/zones/svc-params"
+import { aliasParams, nextKey, paramNotes, SVC_KEYS, type SvcParam } from "@/features/zones/svc-params"
 
 // The help of the value of each key, which says what the key does. The
 // select shows the name of the key, which is data, as a record type is. A
@@ -18,6 +18,10 @@ const KEY_HELP = {
   alpn: "zones.fields.alpnHelp",
   "no-default-alpn": null,
   port: "zones.fields.portHelp",
+  ipv4hint: "zones.fields.ipv4hintHelp",
+  ech: "zones.fields.echHelp",
+  ipv6hint: "zones.fields.ipv6hintHelp",
+  dohpath: "zones.fields.dohpathHelp",
 } as const
 
 type SvcbFieldsProps = FieldsProps<SvcbForm> & { apex: string }
@@ -33,6 +37,7 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
   const { params } = form
   const focusRow = useRowFocus(id, params)
   const addButton = useRef<HTMLButtonElement>(null)
+  const notes = paramNotes(params)
   // The key of a new row. With every key in a row, "Add a parameter" goes.
   const free = nextKey(params)
   const setRow = (index: number, row: Partial<SvcParam>) =>
@@ -74,6 +79,7 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
           const valueHelp = KEY_HELP[row.key]
           const keyError = error(`params.${index}.key`)
           const valueError = error(`params.${index}.value`)
+          const valueNote = notes[`params.${index}.value`]
           return (
             <div
               key={index}
@@ -127,11 +133,20 @@ export function SvcbFields({ form, apex, errors, onChange }: SvcbFieldsProps) {
                       spellCheck={false}
                       className="font-mono"
                       aria-invalid={valueError ? true : undefined}
-                      aria-describedby={[`${rowId}-help`, valueError ? `${rowId}-error` : null]
+                      aria-describedby={[
+                        `${rowId}-help`,
+                        valueNote ? `${rowId}-note` : null,
+                        valueError ? `${rowId}-error` : null,
+                      ]
                         .filter(Boolean)
                         .join(" ")}
                     />
                     <FieldDescription id={`${rowId}-help`}>{t(valueHelp)}</FieldDescription>
+                    {valueNote ? (
+                      <p id={`${rowId}-note`} className="text-ochre text-sm font-medium">
+                        {t(valueNote.key, valueNote.values)}
+                      </p>
+                    ) : null}
                     {valueError ? <FieldError id={`${rowId}-error`}>{valueError}</FieldError> : null}
                   </Field>
                 )}
