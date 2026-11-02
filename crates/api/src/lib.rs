@@ -1148,6 +1148,20 @@ pub(crate) mod testing {
                 extended_errors: Some(if blocked { vec![15] } else { Vec::new() }),
                 // The upstream on the forwarded row alone, which the name covers.
                 upstream: (!blocked).then(|| String::from("192.0.2.53:53")),
+                // A path of two steps on the forwarded row, one with a zone and one without, and
+                // a text that does not read on the blocked row, which answers no path.
+                path: Some(if blocked {
+                    String::from(r#"{"steps":[{"server":"#)
+                } else {
+                    String::from(concat!(
+                        r#"{"steps":[{"server":"192.0.2.53:53","protocol":"udp","#,
+                        r#""name":"two.example.","qtype":1,"answer":"timeout","queries":1,"#,
+                        r#""elapsed_us":2000000,"for":"answer"},{"server":"192.0.2.54:853","#,
+                        r#""protocol":"tls","zone":"example.","name":"two.example.","qtype":1,"#,
+                        r#""answer":"answer","queries":2,"elapsed_us":9000,"for":"chain"}],"#,
+                        r#""left_out":1}"#
+                    ))
+                }),
                 ..state::QueryRow::new(at, 1, 0, source)
             });
         }

@@ -18,7 +18,8 @@ sort that the server does not check. A log that a build between two releases wro
 its names written in lower case. The server checks the free space for that before it begins, and
 asks for at most about twice the size of the log. The upgrade also builds an index for the sort
 by time taken. It checks for free space of about 128 bytes for each row first, and the sort that
-builds the index needs temporary room too, which the server does not check. Until it ends, the routes of the log answer 503
+builds the index needs temporary room too, which the server does not check. Then it adds the
+column of the path of an answer, which changes no row and needs no free space. Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
 the rows that wait. [When something is refused](troubleshooting.md) has more, under "The query
@@ -133,6 +134,25 @@ no upstream replied to has none, and so does an answer from the cache or from a 
 server. For a recursed query, it is the name server whose reply ended the walk, and not the servers
 that sent the walk on to it. A walk that failed has none, because the SERVFAIL is this server's, and
 so does a walk with more steps than the log keeps. Rows that an older build wrote have none.
+
+`path` shows how the server got the answer: each exchange that forwarding or recursion had with a
+server for the query, in the order they started. Each step names the server and its transport,
+the zone the walk asked (absent when forwarding), the name and the type that went out, the reply,
+the number of queries sent, the time it took in microseconds, and what it was for. The reply is
+`answer`, `referral`, `nodata`, `nxdomain`, `unusable` for a reply the server would not use,
+`timeout`, `failed` for a connection that failed, `lost` for the slower half of two servers asked
+at once, or the name of another response code, such as `SERVFAIL`. What it was for is `answer`
+for the question itself, `lookup` for the address of a name server, `chain` for a DNSSEC key or
+signature the answer needed, and `probe` for the server's own check of an upstream that was
+resting. A truncated reply asked again over TCP is one step with 2 queries.
+
+The log keeps 64 steps for one query and 8 KiB of text for one path. Past either, it keeps the
+first steps and counts the rest in `left_out`. Queries that waited for the same answer all show the
+path of the one resolution that answered them. A stale answer that went out because its refresh
+failed shows the path of that refresh. A stale answer that went out while its refresh still ran,
+one whose refresh did not start, and one held after a failure have no path. An answer from the cache or from a zone of this server has no path, and neither do
+rows that an older build wrote. Turning `store_names` off also stops the server from building a
+path at all.
 
 ## Updates
 
@@ -279,10 +299,11 @@ Each of the two covers every column that holds the same fact. `store_clients` of
 the address, the client name, `via` and the group together. The address of a load balancer can
 name one machine as well. A row that says `kids-tablet` still says
 which machine asked, and a group of one machine says it again. `store_names` off leaves out
-the name asked for, the rule that matched it, and the upstream that answered. A `[[forward]]` sends
-one suffix, such as `home.lan`, to its own servers, so its address tells which suffix the name was
-under. Clearing `name` clears the upstream as well, and the count of rows that still carry the name
-counts a row that holds an upstream alone.
+the name asked for, the rule that matched it, the upstream that answered, and the path of the
+answer. A `[[forward]]` sends one suffix, such as `home.lan`, to its own servers, so its address
+tells which suffix the name was under, and the steps of a walk name the zones it crossed. Clearing
+`name` clears the upstream and the path as well, and the count of rows that still carry the name
+counts a row that holds an upstream or a path alone.
 
 Turning a setting off does not erase the rows already there. The answer to that change says
 how many rows still carry the value. Saying nothing leaves you believing the rows are
@@ -309,4 +330,6 @@ Only an operator or an administrator clears a column.
 `retention_days` is 30 by default, and it takes 1 to 3650. Pruning has a size bound as
 well, fixed at 512 MiB, so a busy server does not fill a disk before the days run out.
 That bound is not a setting. [Configuration](configuration.md) has the settings that
-are.
+are. A row of an answer that came from upstream carries its path, so it is larger than the
+others. On a server that forwards or walks most of its queries, the size bound can end the log
+before `retention_days` does.

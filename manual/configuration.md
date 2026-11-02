@@ -536,7 +536,7 @@ it is about one machine.
 | `rebind_inside`               | `[]`               | Up to 16 prefixes                        | Addresses and prefixes this network calls its own, added to the ranges above                                                    |
 | `rebind_nat64`                | `[]`               | Up to 4 prefixes                         | The NAT64 prefixes this network reaches IPv4 through                                                                            |
 | `local_zones`                 | `true`             | On or off                                | Whether this server answers the 97 reverse names of unroutable space                                                            |
-| `store_names`                 | `true`             | On or off                                | Whether the query log stores the name that was asked for, and the upstream that answered                                        |
+| `store_names`                 | `true`             | On or off                                | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer                |
 | `store_clients`               | `true`             | On or off                                | Whether it stores who asked: address, client name, relay, group                                                                 |
 | `retention_days`              | `30`               | 1 to 3650 days                           | How long a query log row is kept                                                                                                |
 

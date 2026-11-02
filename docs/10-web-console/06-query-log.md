@@ -879,8 +879,14 @@ what it adds too.
 - [x] Migration 13 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
       `carrying`, and left out whole past `MAX_PATH_TEXT`.
 - [x] `path` written by `row_for`, cut at `MAX_PATH_TEXT` by dropping steps from the end, with its property test.
-- [ ] `Query::path` in `api`. `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new
+- [x] `Query::path` in `api`. `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new
       columns. (#341)
+- [ ] Follow-up hardening: a redaction leaves the bytes of what it cleared in the free pages of
+      `telemetry.sqlite` and in an online backup, because `state` sets no `PRAGMA secure_delete`.
+      The path makes it the largest such column, but `name`, `chain` and `upstream` have it too.
+      The redaction runs with `secure_delete` on, or is followed by a vacuum of the freed pages.
+      Its test: after the redaction of names, the bytes of `telemetry.sqlite` and its `-wal` hold no
+      marker that was in a path. The review of the path found it.
 - [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
 - [x] Migration 12 in `state`: `queries_by_duration`, the check of its room from the count of the

@@ -874,8 +874,9 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: Privacy {{{
 
-#: Whether the query log stores the name that was asked for, and the upstream
-#: that answered, whose address can tell which suffix the name was under.
+#: Whether the query log stores the name that was asked for, the upstream that
+#: answered, whose address can tell which suffix the name was under, and the path
+#: of the answer, whose steps name the zones that a walk crossed.
 #: Turning this off stops new rows carrying them; the rows already written keep
 #: theirs until they are redacted or age out.
 #:
