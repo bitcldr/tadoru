@@ -2689,6 +2689,18 @@ sees. Its line says so with "(ADR-194)".
         a record. A plain thaw behind it is refused.
       - `accept` exits 1 where it left a zone out, and 0 where it wrote every zone or found none
         stopped.
+      - What it built before the call (`witness/lines.rs`). `WitnessListing::lines`,
+        `WitnessCommandDone::lines`, which reads the new field `kind`, `WitnessAccepted::lines` and
+        `WitnessAccepted::exit`, and `command_settle_line`, which shares its words with
+        `restore_settle_line`. A time is `YYYY-MM-DD HH:MM:SS UTC`, as the command line gives one.
+        Tests (`witness/tests/lines.rs`): each case of `list`, a raise and the listing after it, a
+        reset with a zone and without one with what a secondary needs, a store made again after a
+        loss, the exit of `accept` with a zone left out, with every zone written and with none
+        stopped and no audit row, and the settle lines of a command and of a restore. No line says
+        what holds only while zone transfers are open, since the binary can open the witness while
+        they stay shut (decision 91, C-003 of r-b14): the whole-zone time is the deadline of the
+        quarantine row, and a fresh transfer is named only where a secondary transfers from this
+        node.
 - [ ] 13h. `tadoru`: a test of the built binary, after the call: delete the file, start, `raise`
       one apex, and the other zones still answer SERVFAIL. `accept` lifts the rest, and the start
       after it moves nothing.
