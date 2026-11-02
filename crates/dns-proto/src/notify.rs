@@ -24,6 +24,8 @@
 //! 6. The answer, authority and additional sections are not read past that walk. A damaged record
 //!    there does not fail a reply that matches (RFC 1996 sections 3.3 and 3.9).
 
+#[cfg(any(test, fuzzing))]
+pub(crate) mod fuzzing;
 mod received;
 
 pub use received::Received;

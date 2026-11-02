@@ -940,7 +940,7 @@ no datagram of the binary changes.
         no reader takes one from an A record alone. The break of the hint is therefore a reader
         that takes any SOA of the apex in the answer section, and the test of an A record beside
         an SOA fails under it.
-- [ ] `dns-proto`: the fuzz target `notify_read`, and a property test.
+- [x] `dns-proto`: the fuzz target `notify_read`, and a property test.
       - The target reads each input as a request and as a reply to a fixed `Notify`, and never
         panics. Where a request reads, its question is SOA IN, AA is 1, and its code is NOERROR. Its
         bits TC, RD, RA and Z are 0. Its hint is the serial of an SOA at the apex. Where a reply
@@ -950,6 +950,14 @@ no datagram of the binary changes.
       - The property test, with a seeded generator: random apexes and SOA records through
         `Notify::new` and `Received::read`. Control: a writer that drops the answer section fails
         the property on the hint.
+      - What it built. The checks are in `src/notify/fuzzing.rs`, as for the targets of a
+        transfer, so `cargo test` runs the seeds and the regressions through them, every cut of
+        each seed, and every flags word on a request and on a reply. The target also writes each
+        request that reads again through `Notify::new`, with its hint, and reads it back. Its
+        seeds include an SOA of class CH as the hint, a reply with an OPT record of BADVERS, and a
+        reply with a damaged additional record that gives NOERROR (R-NT5-001, R-NT5-002,
+        R-NT6-001). The property test is `tests/notify.rs`: 3,000 cases, about one in
+        six past 512 octets.
 - [ ] `zone` and `config`: `NotifyTargets`, `Overrides::with_notify` and `notify`, and `notify` in
       `[zones]` of `server.toml`, read and checked.
       - Each refusal of an entry, with its own message and its place: the unspecified address, a

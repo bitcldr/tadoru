@@ -60,6 +60,8 @@ pub use heap::heap_block;
 pub use ip_net::IpNet;
 pub use message::{Kept, MAX_MESSAGE_LEN, Message, Padded, Refusal, Written};
 pub use name::{Labels, Name, Rewrite};
+#[cfg(fuzzing)]
+pub use notify::fuzzing::notify_read_for_fuzzing;
 pub use nsec::{HashedName, Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
 pub use opcode::Opcode;
 pub use padding::{Ceiling, Padding};
