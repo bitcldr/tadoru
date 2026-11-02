@@ -14,7 +14,7 @@ use tadoru_core::{CommandId, CommandState};
 
 use super::ConfigManager;
 use super::remake::{JournalCommandError, Prepared, Work, hex};
-use super::updates::{ReadFor, Stop, command_digest};
+use super::updates::{Append, Bound, ReadFor, Stop, command_digest};
 use crate::journal::FILE;
 
 pub use state::Stated;
@@ -35,7 +35,6 @@ enum Write {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Statement {
     zone: zone::ZoneId,
-    #[allow(dead_code, reason = "the steps of a statement read it (task 15d)")]
     revision: u64,
     stated: Stated,
     on: state::StatedOn,
@@ -45,7 +44,6 @@ pub struct Statement {
     write: Write,
     /// The `blake3` digest of the octets of `updates.jnl` that the decision read, for a statement
     /// that appends: the steps make nothing where the file holds other octets.
-    #[allow(dead_code, reason = "the steps of a statement read it (task 15d)")]
     digest: Option<[u8; 32]>,
 }
 
@@ -451,6 +449,358 @@ impl ConfigManager {
                         .map(|row| row.serial)
                 }),
             _ => None,
+        }
+    }
+}
+
+/// What a statement did, and what the next start does with its zone (ADR-315).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatementMade {
+    /// The command that recorded it.
+    pub command: CommandId,
+    /// What it states.
+    pub stated: Stated,
+    /// The journal that it binds.
+    pub journal: Option<[u8; 16]>,
+    /// The sequence that it binds.
+    pub sequence: u64,
+    /// The serial of the zone at the head of its journal.
+    pub serial: u32,
+    /// What the next start does with the zone.
+    pub next: NextStart,
+    /// Whether an edit of the files of the zone waits in the configuration root, which the next
+    /// start takes in as an edit of a zone that is not frozen. Only a `not-frozen` says so.
+    pub edit_waits: bool,
+}
+
+/// What the next start does with a zone whose freeze state a statement made certain, as the
+/// serial witness reads now with the server stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextStart {
+    /// The zone serves.
+    Serves,
+    /// The zone serves once its serial moves past `served`, the serial that its apex served.
+    ServesPast { served: u32 },
+    /// The zone serves, frozen.
+    ServesFrozen,
+    /// The zone stays stopped, for each reason, with its way out.
+    Stopped(Vec<String>),
+    /// The serial witness does not read now, so the next start says which stops remain.
+    Unknown,
+}
+
+/// Where a test stops the steps of a statement, as a crash there leaves them.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum StatementStop {
+    /// After the command is recorded at `received`, before the append.
+    AfterRecord,
+    /// After the append, before the settle.
+    AfterAppend,
+    /// The settle after the append fails, twice.
+    SettleFails,
+    /// Before the transaction of a statement that writes no frame.
+    BeforeActivate,
+    /// After the transaction of a statement that writes no frame.
+    AfterActivate,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The stop of the next statement of this thread.
+    static STOP: std::cell::Cell<Option<StatementStop>> = const { std::cell::Cell::new(None) };
+}
+
+/// Stop the next statement of this thread at `stop`.
+#[cfg(all(test, debug_assertions))]
+pub(in crate::command) fn stop_next_statement(stop: StatementStop) {
+    STOP.with(|next| next.set(Some(stop)));
+}
+
+/// The stop that the test set for this point, taken.
+#[cfg(test)]
+fn stop_here(point: StatementStop) -> bool {
+    STOP.with(|next| {
+        let here = next.get() == Some(point);
+        if here {
+            next.set(None);
+        }
+        here
+    })
+}
+
+/// The error of a stop of a test, as a crash there leaves the steps.
+#[cfg(test)]
+fn stopped(point: StatementStop) -> JournalCommandError {
+    JournalCommandError::Unfinished(format!("the test stops the statement at {point:?}"))
+}
+
+impl ConfigManager {
+    /// Make the statement that [`ConfigManager::decide_statement`] decided, as `command` by
+    /// `actor` at `now` (ADR-315).
+    ///
+    /// A statement that appends records its command at `received` with the statement, appends one
+    /// freeze frame with the digest of the id of `command` and syncs it, then settles the command
+    /// with the place of the frame. A crash before the append leaves a row that the next start or
+    /// run settles `failed`, and one after it a row that each settles `activated`. Where the
+    /// settle fails, the highest sequence of the journal takes the place alone, as for a freeze,
+    /// and the error says that the next start or a run again settles it.
+    ///
+    /// Any other statement writes no frame. Its command, `activated`, the statement and the highest
+    /// sequence of its journal go in one transaction: a crash leaves all of them or none. Over a
+    /// freeze that stands, the place stays with the command that wrote the freeze.
+    pub fn make_statement(
+        &self,
+        statement: Statement,
+        command: &CommandId,
+        actor: &str,
+        now: i64,
+    ) -> Result<StatementMade, JournalCommandError> {
+        let id = statement.zone.clone();
+        let stating = state::FreezeStating {
+            command,
+            zone: id.as_str(),
+            journal: statement.journal,
+            sequence: statement.sequence,
+            on: statement.on,
+            stated: statement.stated,
+            actor,
+            now,
+        };
+        let not_recorded = |error: state::StoreError| {
+            JournalCommandError::Refused(format!(
+                "the statement was not recorded, and the zone stays stopped: {error}"
+            ))
+        };
+        let recorded_before = || {
+            JournalCommandError::Refused(format!(
+                "command {command} was recorded before, so this statement writes nothing"
+            ))
+        };
+        match statement.write {
+            Write::Activate => {
+                #[cfg(test)]
+                if stop_here(StatementStop::BeforeActivate) {
+                    return Err(stopped(StatementStop::BeforeActivate));
+                }
+                match self
+                    .control
+                    .activate_freeze_statement(&stating)
+                    .map_err(not_recorded)?
+                {
+                    state::Outcome::Recorded(()) => {}
+                    state::Outcome::AlreadyRecorded(_) => return Err(recorded_before()),
+                }
+                #[cfg(test)]
+                if stop_here(StatementStop::AfterActivate) {
+                    return Err(stopped(StatementStop::AfterActivate));
+                }
+            }
+            Write::Append => self.append_statement(&statement, &stating, now)?,
+        }
+        Ok(StatementMade {
+            command: command.clone(),
+            stated: statement.stated,
+            journal: statement.journal,
+            sequence: statement.sequence,
+            serial: statement.serial,
+            next: self.next_start(&id, statement.revision, statement.stated, now),
+            edit_waits: statement.stated == Stated::NotFrozen
+                && matches!(
+                    crate::watcher::edit_waits(self, &id, statement.revision),
+                    Ok(Some(true))
+                ),
+        })
+    }
+
+    /// The steps of a statement that appends a freeze frame.
+    fn append_statement(
+        &self,
+        statement: &Statement,
+        stating: &state::FreezeStating<'_>,
+        now: i64,
+    ) -> Result<(), JournalCommandError> {
+        let id = &statement.zone;
+        let command = stating.command;
+        let Stated::FrozenAt(serial) = statement.stated else {
+            return Err(JournalCommandError::Unfinished(String::from(
+                "a statement that is not frozen appends no frame",
+            )));
+        };
+        // The file must be the octets that the decision read, as a cut holds it.
+        let path = self
+            .roots
+            .state
+            .path
+            .join(crate::zones::DIR)
+            .join(id.as_str())
+            .join(FILE);
+        let changed = || {
+            JournalCommandError::Refused(format!(
+                "the journal of zone {id} changed since the statement was decided, so it must be \
+                 decided again"
+            ))
+        };
+        let bytes = std::fs::read(&path).map_err(|_| changed())?;
+        if Some(*blake3::hash(&bytes).as_bytes()) != statement.digest {
+            return Err(changed());
+        }
+        match self
+            .control
+            .record_freeze_statement(stating)
+            .map_err(|error| {
+                JournalCommandError::Refused(format!(
+                    "the statement was not recorded, and the zone stays stopped: {error}"
+                ))
+            })? {
+            state::Outcome::Recorded(()) => {}
+            state::Outcome::AlreadyRecorded(_) => {
+                return Err(JournalCommandError::Refused(format!(
+                    "command {command} was recorded before, so this statement writes nothing"
+                )));
+            }
+        }
+        #[cfg(test)]
+        if stop_here(StatementStop::AfterRecord) {
+            return Err(stopped(StatementStop::AfterRecord));
+        }
+        let fail = |problem: String| -> JournalCommandError {
+            match self
+                .control
+                .set_state(command, CommandState::Failed, Some(&problem), now)
+            {
+                Ok(()) => JournalCommandError::Refused(format!(
+                    "the statement was not recorded, and the zone stays stopped: {problem}"
+                )),
+                Err(error) => JournalCommandError::from(error),
+            }
+        };
+        let mut journal = match self.bound(id, statement.revision) {
+            Ok(Bound::Journal(journal)) => journal,
+            Ok(Bound::None) => return Err(fail(format!("zone {id} has no journal to append to"))),
+            Err(failure) => return Err(fail(failure.to_string())),
+        };
+        let (place, _) = match journal.append_freeze(command, serial, now) {
+            Ok(appended) => appended,
+            Err(Append::Io { reason, .. }) => {
+                return Err(JournalCommandError::Unfinished(format!(
+                    "the freeze frame may not be on the disk: {reason}. Run this again, which \
+                     settles it from the journal"
+                )));
+            }
+            Err(Append::Refused(reason)) => return Err(fail(reason)),
+        };
+        if Some(place.journal) != statement.journal || place.sequence != statement.sequence {
+            return Err(JournalCommandError::Unfinished(format!(
+                "the freeze frame of zone {id} landed at update {} of journal {}, and the \
+                 statement names update {}: the next start settles it",
+                place.sequence,
+                hex(&place.journal),
+                statement.sequence
+            )));
+        }
+        #[cfg(test)]
+        if stop_here(StatementStop::AfterAppend) {
+            return Err(stopped(StatementStop::AfterAppend));
+        }
+        let settle = || {
+            #[cfg(test)]
+            if STOP.with(|next| next.get() == Some(StatementStop::SettleFails)) {
+                return Err(state::StoreError::Refused {
+                    problem: String::from("a settle that fails, for a test"),
+                });
+            }
+            self.control
+                .finish_in_journals(command, CommandState::Activated, None, now, &[place])
+        };
+        if let Err(error) = settle().or_else(|_| settle()) {
+            #[cfg(test)]
+            stop_here(StatementStop::SettleFails);
+            self.control.record_highest(place)?;
+            return Err(JournalCommandError::Unfinished(format!(
+                "the freeze frame is in the journal, and the ledger did not settle the \
+                 statement: {error}. Run this again, or start the server, which settles it"
+            )));
+        }
+        Ok(())
+    }
+
+    /// What the next start does with zone `id` of `revision` after a statement `stated` at `now`,
+    /// from the replay with the server stopped and the serial witness as it reads now, with
+    /// nothing written (ADR-315). A stop of the replay, such as a check across the files that the
+    /// replayed zone breaks, comes first, as the start stops the zone for it before any judgment.
+    /// Each reason is the text that the start gives the same stop.
+    fn next_start(&self, id: &zone::ZoneId, revision: u64, stated: Stated, now: i64) -> NextStart {
+        let frozen = matches!(stated, Stated::FrozenAt(_));
+        let serves = match frozen {
+            true => NextStart::ServesFrozen,
+            false => NextStart::Serves,
+        };
+        let Some(at_head) = self
+            .zones_at_head()
+            .ok()
+            .and_then(|zones| zones.into_iter().find(|at| at.zone.id() == id))
+        else {
+            return NextStart::Unknown;
+        };
+        if let Some(reason) = at_head.stopped {
+            return NextStart::Stopped(vec![reason]);
+        }
+        let zone = at_head.zone;
+        let marked = matches!(self.control.witness_since(), Ok(Some(_)));
+        let (file, rows) = match state::SerialWitness::look(&self.roots.state.path) {
+            Ok(state::WitnessLook::Store { file, rows }) => (file, rows),
+            // No witness yet: a start of this build makes it, and seeds the zone.
+            Ok(state::WitnessLook::Absent | state::WitnessLook::NoSchema) if !marked => {
+                return serves;
+            }
+            _ => return NextStart::Unknown,
+        };
+        let apex = zone.apex().wire().to_ascii_lowercase();
+        if let Some(past) = rows.past_bound.iter().find(|row| row.apex == apex) {
+            return NextStart::Stopped(vec![super::witness::past_bound_reason(
+                zone.apex(),
+                past.first,
+                past.serial,
+            )]);
+        }
+        let row = rows.rows.iter().find(|row| row.apex == apex);
+        let witnessed = match row {
+            Some(row) => match super::witness::witnessed_of(row) {
+                Some(witnessed) => Some(witnessed),
+                None => return NextStart::Unknown,
+            },
+            None => None,
+        };
+        let Ok(unserved) = self.snapshot_of(revision) else {
+            return NextStart::Unknown;
+        };
+        let scheme = zone
+            .overrides()
+            .serial()
+            .unwrap_or_else(|| unserved.server.zone_defaults().serial());
+        let candidate = zone.soa().serial;
+        let judged = zone::Witnessed::judge(
+            witnessed.as_ref(),
+            file.history_lost.is_some(),
+            (candidate, zone.digest()),
+            scheme,
+            super::witness::system_time(now),
+        );
+        match (judged, row) {
+            (zone::Judgment::Same | zone::Judgment::Ahead, _) => serves,
+            (zone::Judgment::MovePast { .. }, Some(row)) if frozen => NextStart::Stopped(vec![
+                super::witness::move_reason(&zone, row.serial, true).to_string(),
+            ]),
+            (zone::Judgment::MovePast { .. }, Some(row)) => {
+                NextStart::ServesPast { served: row.serial }
+            }
+            (zone::Judgment::MovePast { .. }, None) => NextStart::Unknown,
+            (zone::Judgment::Stop(stop), row) => {
+                NextStart::Stopped(vec![super::witness::judged_stop_reason(
+                    &zone, row, stop, frozen, candidate,
+                )])
+            }
         }
     }
 }

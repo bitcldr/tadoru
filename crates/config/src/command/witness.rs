@@ -40,8 +40,8 @@ pub use command::{
 };
 pub use freeze::STOP_FREEZE_UNCERTAIN;
 pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
-pub(super) use gate::reason_word;
 use gate::{Wait, WaitKind};
+pub(super) use gate::{judged_stop_reason, move_reason, reason_word, system_time, witnessed_of};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};
@@ -151,6 +151,17 @@ fn apex_of(zone: &zone::Zone) -> Vec<u8> {
     zone.apex().wire().to_ascii_lowercase()
 }
 
+/// The reason of the stop of a zone at `name` whose row lies at or past the bound: its first
+/// serial `first` and its serial `serial`. The start and the answer of a statement of a freeze
+/// state share it.
+pub(super) fn past_bound_reason(name: &dns_proto::Name<'_>, first: u32, serial: u32) -> String {
+    format!(
+        "{STOP_BOUND}: the serial witness holds serial {serial} for {name}, at or past 2^31 from \
+         its first serial {first}, so the zone serves nothing. Stop the server, and run `tadoru \
+         zone witness reset {name}` to start its history again on purpose"
+    )
+}
+
 /// Whether the witness covers `zone`: a zone of an operator that is turned on. A zone that this
 /// build serves itself has no row, and a zone turned off serves nothing.
 fn witnessed(zone: &zone::Zone) -> bool {
@@ -219,11 +230,10 @@ impl Held {
         let apex = apex_of(zone);
         let name = zone.apex();
         if let Some(past) = self.past_bound.get(&apex) {
-            return Some(Stop::Lasting(format!(
-                "{STOP_BOUND}: the serial witness holds serial {} for {name}, at or past 2^31 \
-                 from its first serial {}, so the zone serves nothing. Stop the server, and run \
-                 `tadoru zone witness reset {name}` to start its history again on purpose",
-                past.serial, past.first
+            return Some(Stop::Lasting(past_bound_reason(
+                name,
+                past.first,
+                past.serial,
             )));
         }
         if let Some(reason) = self.spent.get(&apex) {
