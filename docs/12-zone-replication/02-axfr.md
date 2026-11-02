@@ -162,17 +162,15 @@ This feature builds the serving half in full, and the reader of the consuming ha
 This feature lands working. Its last code task opens transfers to an operator, and its own BIND test
 and fuzz campaign run in this file.
 
-Until that task, the listeners of the binary refuse every transfer (decided on 2026-11-01). The
-binary does not open the serial witness yet (task 7 of `01-serial-witness.md`, which waits for tasks
-11g, 12h, 13, 15, 17 and 18), and ADR-191 puts the witness before any transfer. So
-`server::tcp::serve_bound` and DNS over TLS serve each connection with `Transfers::Refused`: every
-query goes through `DnsService::handle`, which refuses a transfer at its check of the transport,
-with REFUSED and Extended DNS Error 18. A rule of `zone.toml` or of `[zones]` is read and checked,
-and opens nothing. The task that opens transfers in the binary turns the gate to
-`Transfers::Streamed`, with the manual pages and the transfer half of the witness test, in a commit
-of its own right after the commit that opens the witness, in the same landing run (decision 91 of
-2026-11-02). Where that commit fails, the witness lands without it, and transfers stay shut. The
-tests of the stream build their connections with `Transfers::Streamed`.
+Until that task, the listeners of the binary refused every transfer (decided on 2026-11-01). The
+binary did not open the serial witness yet (task 7 of `01-serial-witness.md`), and ADR-191 puts the
+witness before any transfer. So `server::tcp::serve_bound` and DNS over TLS served each connection
+with `Transfers::Refused`: every query went through `DnsService::handle`, which refuses a transfer
+at its check of the transport, with REFUSED and Extended DNS Error 18. A rule of `zone.toml` or of
+`[zones]` was read and checked, and opened nothing. The task that opens transfers in the binary
+turned the gate of plain TCP to `Transfers::Streamed`, with the manual pages and the transfer half
+of the witness test, in a commit of its own right after the commit that opens the witness (decision
+91 of 2026-11-02). DNS over TLS keeps `Transfers::Refused` until `06-xfr-over-tls-quic.md`.
 
 The reader is pure, and it is the check that every test of the serving half reads its stream with.
 Its production caller, the secondary, comes with `09-secondary-zone-types.md`. With the reader there
@@ -726,27 +724,28 @@ does not see takes the reason of the connection, the first word of these:
   cancels as before. So does the end of a TLS stream without its `close_notify`, which rustls
   reports as an error. Only an end of file between two messages is a half-close.
 
-The rule of the end of file changes ordinary queries too: today an end of file cancels them. A
-client that sends a query and then closes its half still waits for the answer. So the drain is the
-better answer for both kinds. "RFC conformance" marks the reading of RFC 5936 section 4.1.2 that it
+The rule of the end of file holds for ordinary queries too: before the task of the queue, an end of
+file cancelled them. A client that sends a query and then closes its half still waits for the
+answer. So the drain is the better answer for both kinds. It landed with the reader of a
+connection, for every profile of the loop, `Transfers::Refused` included (review R-B13A-2). "RFC conformance" marks the reading of RFC 5936 section 4.1.2 that it
 takes.
 
 DNS over TLS runs the same loop. The pipeline refuses a transfer there, so the loop never
-meets one until `06-xfr-over-tls-quic.md` opens it. Its connections take `Transfers::Refused` as
-plain TCP does until transfers open, so one gate holds both.
+meets one until `06-xfr-over-tls-quic.md` opens it. Its connections take `Transfers::Refused`, and
+that file turns the gate.
 
 **The switch that keeps transfers closed (decided on 2026-11-01).** The rules of a zone reach the
 pipeline from `zone.toml` already (`config::zones::overrides_of`), and `Policy::may_transfer` reads
 them before `Settings::zone_transfer`. So the TCP loop would answer a transfer as soon as it called
 `handle_stream`, before the serial witness lands. The queue and the life of a transfer land before
 the witness, so the profile of a connection names which entry point it calls: `Transfers::Refused`
-calls `handle`, and runs the loop of today, its cancel at an end of file included, and
-`Transfers::Streamed` calls `handle_stream`, and runs the four parts above. `plain()` and the
-profile of DNS over TLS give `Refused`, and the tests of the stream build a profile with
-`Streamed`. The task that opens transfers turns `plain()` to `Streamed`. DNS over TLS keeps
-`Refused`, today's path, until `06-xfr-over-tls-quic.md`. So until that task, no answer, no line of
-the log and no metric changes, and the drain at a half-close of ordinary queries waits with the
-transfers. The maintainer chose both on 2026-11-01.
+calls `handle`, and `Transfers::Streamed` calls `handle_stream`. The profile chooses nothing else:
+both run the same loop, with the queue, the idle timer and the drain at a half-close of every
+admitted query. Until the task that opens transfers, `serve_bound` and the profile of DNS over TLS
+gave `Refused`, and the tests of the stream built a profile with `Streamed`. So no transfer
+answered, and no line of the log or metric of a transfer moved, before that task. The maintainer
+chose it on 2026-11-01. That task gave the connections of `serve_bound` the profile `plain()`,
+which is `Streamed`. DNS over TLS keeps `Refused` until `06-xfr-over-tls-quic.md`.
 
 ### Limits and timeouts (decided on 2026-10-28)
 
@@ -1112,8 +1111,10 @@ Each deviation, plainly:
     gets SERVFAIL, and the connection stays open. Section 4.1.2 asks a server to handle several
     transfers on one connection, and leaves the number to local policy.
 
-The status column of `docs/00-project/03-rfc-index.md` changes in the task that opens transfers, not
-before.
+The status column of `docs/00-project/03-rfc-index.md` changed in the task that opens transfers:
+both RFCs are `partial`, with this file as their owner. RFC 1995 is `partial` in the part above:
+the gate `Settings::ixfr` stays `Whole` in the binary until task 15 of `03-ixfr.md`, so no IXFR
+answer sends the changes alone yet.
 
 ## Decisions
 
@@ -1154,8 +1155,11 @@ that opens transfers. The maintainer decided four more questions with them:
 
 - **An empty list and `null` in the rules of a zone.** An empty list closes the zone, and `null`
   gives it back the rules of `[zones]` (ADR-310).
-- **The drain at a half-close of ordinary queries.** It waits behind the switch of "The stream on
-  TCP" with the transfers, so nothing changes before the task that opens transfers.
+- **The drain at a half-close of ordinary queries.** The decision was that it waits behind the
+  switch of "The stream on TCP" with the transfers. What was built differs: the reader of a
+  connection drains a half-closed connection for both profiles, so the drain of ordinary queries
+  landed with that reader, and the switch chooses only the entry point of a query (review
+  R-B13A-2).
 - **DNS over TLS.** It keeps today's path until `06-xfr-over-tls-quic.md`.
 - **The rules of a zone in `GET /api/zones/{id}`.** A later task.
 
@@ -1466,7 +1470,7 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         `query_from` of `[zones]` that leaves A out (review R-BDAA-003), the shipped
         `server.toml` refuses every client of a zone with no rule, loopback included, and an
         allowed client reads the zone back whole through `Reader`.
-- [ ] `tadoru` and `server`: open zone transfers in the binary (needs task 7 of
+- [x] `tadoru` and `server`: open zone transfers in the binary (needs task 7 of
       `01-serial-witness.md`, which waits for tasks 11g, 12h, 13, 15, 17 and 18). It is one commit
       with every page below (AO-001). It comes right after the commit that opens the witness and
       the tests of that commit, in the same landing run, so a failure of it lands the witness
@@ -1484,6 +1488,22 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
       - The transfer half of the witness test of ADR-095 Decision 12: a restored zone transfers with
         its moved serial. A zone that the witness stops, at the bound and fenced after a restore
         onto an empty state root, answers a transfer with SERVFAIL.
+      - What it built: `serve_bound` serves each connection with `plain()`, which is
+        `Transfers::Streamed`. DNS over TLS keeps `Transfers::Refused`. The test of `server` reads a
+        whole zone from the listener of `serve_bound` for 127.0.0.1, and REFUSED with code 18 for
+        127.0.0.2 on a socket bound to it. `tests/zone_transfer.rs` reads each transfer through
+        `Reader`: a rule of `zone.toml`, a rule of `[zones]` and a closed zone, from 127.0.0.1 and
+        127.0.0.2, each with its code. A test of its own runs `dig axfr` from both addresses. It
+        skips with a printed line where `dig` is not on the path, and fails there where
+        `TADORU_REQUIRE_DIG` is set. CI installs `dig` and sets it (review R-B13A-1). A zone backed up at 100 that
+        transferred at 105 transfers at 106 after the restore. A zone at serial 2^31 from a first
+        serial of 1 transfers, then an update that needs the next serial stops it, and its SOA and
+        its transfer answer SERVFAIL, also after a restart. A zone fenced after a restore onto an
+        empty state root answers SERVFAIL, and transfers at 100 after `accept`. A hand edit to a
+        serial at or past 2^31 from the first is refused as an edit, so the test of the bound goes
+        through an update. The test of the old words reads every page, `README.md` and the default
+        `server.toml`. The text of `tadoru regex-test` for a transfer names the decision of a
+        transfer in place of a refusal.
 - [ ] The differential test, `differential/run.sh --secondary`.
       - BIND runs as a secondary of every zone of the fixture, over AXFR from this server, the zone
         with an ANAME included.

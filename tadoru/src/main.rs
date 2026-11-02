@@ -1943,8 +1943,8 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         zone_query_from: settings.zone_defaults().query_from().to_vec(),
         // Who can transfer a zone whose `zone.toml` names no rules of its own, from
         // `[[zones.transfer.allow]]` of `server.toml` (`12-zone-replication/02-axfr.md`, ADR-190).
-        // No rule by default, so no client can, loopback included. The listeners refuse every
-        // transfer until zone transfers open in the binary, so these rules open nothing yet.
+        // No rule by default, so no client can, loopback included. The listener of plain TCP
+        // streams a transfer that these rules or those of the zone allow.
         zone_transfer: settings.zone_defaults().transfer().clone(),
         // The answers of `02-axfr.md` to every IXFR, until incremental answers open for a server
         // of one node (`12-zone-replication/03-ixfr.md`, task 15).

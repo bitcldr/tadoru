@@ -4494,7 +4494,8 @@ fn running_patterns(roots: &Roots, words: &[String], qtype: &str) -> Result<Stri
 ///
 /// The query type is here because the answer depends on it. A mode carries an address per family,
 /// and a question for the other family gets an empty answer rather than that address. A transfer
-/// is refused whatever the mode says, and `block_report` answers a TXT question ahead of the mode.
+/// is decided before the rules, whatever the mode says, and `block_report` answers a TXT question
+/// ahead of the mode.
 /// A version of this that read the mode alone reported an address for every type, which review
 /// found.
 ///
@@ -4511,7 +4512,10 @@ fn answer_for(
     use blocklist::RecordType;
 
     if matches!(qtype, RecordType::AXFR | RecordType::IXFR) {
-        return String::from("REFUSED, because this server transfers no zone for the name");
+        return String::from(
+            "the decision of a zone transfer, which comes before the blocking rules: the zone where \
+             its transfer rules allow the client, and a refusal where they do not",
+        );
     }
     if blocking.block_report() && qtype == RecordType::TXT {
         return String::from("a TXT record explaining the block, because block_report is on");
@@ -10031,8 +10035,13 @@ mod tests {
             asked("AAAA")
         );
         assert!(asked("MX").contains("an empty answer"), "{}", asked("MX"));
-        // A transfer is refused whatever the mode says, and `block_report` answers TXT ahead of it.
-        assert!(asked("AXFR").contains("REFUSED"), "{}", asked("AXFR"));
+        // A transfer is decided before the rules, whatever the mode says, and `block_report`
+        // answers TXT ahead of the mode.
+        assert!(
+            asked("AXFR").contains("the decision of a zone transfer, which comes before"),
+            "{}",
+            asked("AXFR")
+        );
         assert!(asked("TXT").contains("a TXT record"), "{}", asked("TXT"));
     }
 

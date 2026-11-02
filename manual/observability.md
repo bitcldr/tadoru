@@ -233,6 +233,7 @@ These lines say that a part of the server is not working, while the rest goes on
 | `an ACME order failed`                                                                  | [Encrypted DNS](encrypted-dns.md) has the steps of an order   |
 | `the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail` | Set the clock, or start the time client. [DNSSEC](dnssec.md) explains the grace names |
 | `cannot watch the configuration directory; falling back to the timer`                   | A change to a file takes effect at the next pass, at most 30 seconds later |
+| `a record is too large for a zone transfer`                                             | A record of the zone fits no message, so each transfer of the zone ends with SERVFAIL. Make the record smaller. The line names its owner and its type |
 
 The first start after an upgrade copies the query log once, and then gives the space of the old
 copy back to the disk, before the log is ready. While much of the file is still free space after
@@ -356,6 +357,14 @@ seconds.
 | `dns_ecs_ignored_total`          | counter   |                       | EDNS Client Subnet options that the server read and did not use |
 | `dns_designation_answers_total`  | counter   | `transport`           | Answers at `_dns.resolver.arpa` that name the encrypted endpoints of this server |
 | `dns_listener_errors_total`      | counter   | `transport`           | Reads and accepts of a listener that failed                     |
+
+A zone transfer that reaches its last message logs `sent a zone transfer` at the level `info`,
+with the zone, its serial, the client, the records, the messages, the octets and the seconds. A
+transfer that ends early logs `cut a zone transfer` with its reason, and [When something is
+refused](troubleshooting.md#a-transfer-that-stops-part-way) says what each reason means.
+`dns_transfers_total` counts a transfer of a stopped zone as `failed`, and one past a limit as
+`busy`. The records of a cut and `dns_transfer_bytes_total` count each message as the transfer
+queues it, so a cut counts up to 10 messages that never reached the client.
 
 ### The UDP workers
 

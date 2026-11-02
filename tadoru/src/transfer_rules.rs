@@ -1,9 +1,8 @@
 //! The rules of a zone transfer as the binary builds them for the query path
 //! (`12-zone-replication/02-axfr.md`, review AZ-005). A config root goes through `config::load`
 //! and [`crate::build_settings`], as a revision does, and each decision runs through
-//! `DnsService::handle_stream`, which asks `Policy::may_transfer`. The listeners of the binary
-//! refuse every transfer until it opens the serial witness, so these tests ask the pipeline below
-//! them.
+//! `DnsService::handle_stream`, which asks `Policy::may_transfer`. These tests ask the pipeline
+//! below the listeners, and `tests/zone_transfer.rs` asks the listener of the built binary.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
