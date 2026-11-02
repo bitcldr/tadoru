@@ -866,3 +866,325 @@ fn a_raise_of_a_zone_whose_head_does_not_read_is_refused() {
         }
     }
 }
+
+/// `example.test` with one update in its journal and the static zone `lab.test` at 3, after a
+/// first start, with the witness then deleted and a start that made it again with the mark of a
+/// lost history: both zones stop.
+fn lost_pair() -> tempfile::TempDir {
+    let (dir, manager, _live) = serving();
+    manager
+        .submit_update(command("u1", add("a", 1)), 100)
+        .unwrap();
+    add_zone(&manager, "lab", 3, 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 10, |_| {});
+    replayed.unwrap();
+    for id in ["example-test", "lab-test"] {
+        assert!(
+            stop_in(&live, id)
+                .unwrap()
+                .unwrap()
+                .starts_with(STOP_HISTORY_LOST)
+        );
+    }
+    drop(manager);
+    dir
+}
+
+/// After a lost witness, `accept` lifts every zone that serves, and the start after it writes no
+/// row and no journal frame, and moves no serial. The control: a record of the static zone changed
+/// by hand with the server stopped after the accept, with its serial kept, which that start moves
+/// exactly once. Break: give `accept` the digest of the files of a zone in place of its head, and
+/// the start moves the zone of `example.test`, whose head took an update.
+#[test]
+fn the_start_after_accept_moves_nothing() {
+    for edited in [false, true] {
+        let dir = lost_pair();
+        let accepted = stopped(&dir)
+            .accept_witness(None, "uid:1000", NOW + 20)
+            .unwrap();
+        assert_eq!(accepted.left_out, []);
+        assert_eq!(accepted.written.unwrap().rows.len(), 2);
+        let rows = rows_of(&dir).rows;
+        let journal = std::fs::read(super::freeze::example_journal(&dir)).ok();
+        if edited {
+            let path = dir.path().join("config/zones/lab-test/records.zone");
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, format!("{text}extra IN A 192.0.2.9\n")).unwrap();
+        }
+        let (manager, live, moved) = super::start::a_start(&dir, NOW + 30);
+        assert_eq!(moved, []);
+        assert_eq!(stop_in(&live, "example-test"), Some(None));
+        assert_eq!(stop_in(&live, "lab-test"), Some(None));
+        assert_eq!(
+            std::fs::read(super::freeze::example_journal(&dir)).ok(),
+            journal
+        );
+        let lab = served(&live, "lab-test").0;
+        drop(manager);
+        match edited {
+            false => {
+                assert_eq!(rows_of(&dir).rows, rows);
+                assert_eq!(lab, 3);
+            }
+            true => assert_eq!(lab, 4),
+        }
+    }
+}
+
+/// A fenced row that names other records at the serial that its zone serves is left out, with
+/// `raise` and `reset` named, and the zone stays fenced. The control: the same serial with the same
+/// records is taken, and lifts the fence. A run again after a `raise` of that apex finds nothing
+/// stopped, and writes nothing. Break: compare the serials alone, and the first is taken.
+#[test]
+fn an_accept_of_other_records_at_the_serial_of_the_row_is_left_out() {
+    for same in [false, true] {
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        drop(manager);
+        {
+            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let mut held = row(&store.read_all().unwrap(), "example.test")
+                .unwrap()
+                .clone();
+            held.state = WitnessState::Fenced;
+            if !same {
+                held.digest = Some([9; 32]);
+            }
+            store.write_row_as_is(&held).unwrap();
+        }
+        let accepted = stopped(&dir)
+            .accept_witness(None, "uid:1000", NOW + 20)
+            .unwrap();
+        let state = row(&rows_of(&dir), "example.test").unwrap().state;
+        match same {
+            true => {
+                assert_eq!(accepted.left_out, []);
+                assert_eq!(state, WitnessState::Served);
+            }
+            false => {
+                assert!(accepted.written.is_none());
+                let (id, why) = &accepted.left_out[0];
+                assert_eq!(id.as_str(), "example-test");
+                assert!(
+                    why.contains("witness raise") && why.contains("witness reset"),
+                    "{why}"
+                );
+                assert_eq!(state, WitnessState::Fenced);
+                stopped(&dir)
+                    .raise_witness("example.test", 5, None, "uid:1000", NOW + 30)
+                    .unwrap();
+                let again = stopped(&dir)
+                    .accept_witness(None, "uid:1000", NOW + 40)
+                    .unwrap();
+                assert!(again.written.is_none() && again.left_out.is_empty());
+            }
+        }
+    }
+}
+
+/// An `accept` of a fenced row whose zone serves ahead of it keeps F and takes the serial of the
+/// zone, and a zone with a served row is not covered: no row of the intent names it, and it gets
+/// no quarantine row. Break: cover every zone of the running revision.
+#[test]
+fn an_accept_covers_only_the_zones_that_the_witness_stops() {
+    let (dir, manager, _live) = serving();
+    add_zone(&manager, "lab", 3, 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    {
+        let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+        let mut held = row(&store.read_all().unwrap(), "example.test")
+            .unwrap()
+            .clone();
+        (held.first, held.serial, held.state) = (0, 0, WitnessState::Fenced);
+        store.write_row_as_is(&held).unwrap();
+    }
+    let written = stopped(&dir)
+        .accept_witness(None, "uid:1000", NOW + 20)
+        .unwrap()
+        .written
+        .unwrap();
+    assert_eq!(
+        written
+            .rows
+            .iter()
+            .map(|row| row.apex.clone())
+            .collect::<Vec<_>>(),
+        [wire("example.test")]
+    );
+    let rows = rows_of(&dir);
+    let example = row(&rows, "example.test").unwrap();
+    assert_eq!((example.first, example.serial), (0, 1));
+    assert!(
+        rows.quarantine
+            .iter()
+            .all(|row| row.apex != wire("lab.test"))
+    );
+}
+
+/// After a lost witness, `accept` with no flag counts the EXPIRE of the SOA of each zone in its
+/// quarantine row, and `--max-expire 3628800` counts 3,628,800. The audit row holds the value and
+/// the actor. Break: leave the stated value out of the write, and the second deadline is the
+/// first.
+#[test]
+fn an_accept_counts_the_stated_expire() {
+    for (stated, counted) in [(None, 604_800), (Some(3_628_800), 3_628_800)] {
+        let dir = lost_pair();
+        let written = stopped(&dir)
+            .accept_witness(stated, "uid:1000", NOW + 20)
+            .unwrap()
+            .written
+            .unwrap();
+        assert!(
+            written
+                .quarantine
+                .iter()
+                .all(|row| row.until == NOW + 20 + i64::from(counted))
+        );
+        let audit = ControlStore::open(&state_root(&dir))
+            .unwrap()
+            .witness_command(written.command)
+            .unwrap()
+            .unwrap();
+        assert_eq!(audit.actor, "uid:1000");
+        assert_eq!(audit.state, AuditState::Applied);
+        assert!(
+            audit
+                .intent
+                .rows
+                .iter()
+                .all(|row| row.stated == Some(counted))
+        );
+    }
+}
+
+/// On a frozen zone, `accept` writes H. A frozen zone whose fenced row lies 2^31 - 1 past H is left
+/// out and names the thaw and no reset, and the other zone lands in the same one audit row. The
+/// control: the frozen zone with no row is written at H, with no edit and with an edit of its files
+/// in the configuration root that changes a record and writes H + 5 (A4). Break: write the serial
+/// of the edited files of a frozen zone, and the edited case writes H + 5.
+#[test]
+fn an_accept_of_a_frozen_zone_writes_its_head() {
+    for (far, edited) in [(false, false), (false, true), (true, false)] {
+        let dir = lost_pair();
+        offline(&dir, NOW + 15, |manager| {
+            super::thaws::freeze(manager, "example-test", NOW + 15);
+        });
+        let head = super::thaws::frames_of(&dir, "example-test")
+            .last()
+            .map(|frame| frame.2)
+            .unwrap();
+        if edited {
+            let path = dir.path().join("config/zones/example-test/records.zone");
+            let text = std::fs::read_to_string(&path).unwrap();
+            // The serial of the SOA moves to H + 5 on the line that the export marks `; serial`.
+            let moved: String = text
+                .lines()
+                .map(|line| match line.trim_end().ends_with("; serial") {
+                    true => line.replacen(&head.to_string(), &(head + 5).to_string(), 1),
+                    false => line.to_string(),
+                })
+                .map(|line| line + "\n")
+                .collect();
+            assert_ne!(moved, text, "the SOA line of {text}");
+            std::fs::write(&path, format!("{moved}edited IN A 192.0.2.77\n")).unwrap();
+        }
+        if far {
+            let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
+            let serial = head.wrapping_add((1 << 31) - 1);
+            store
+                .write_row_as_is(&WitnessRow {
+                    apex: wire("example.test"),
+                    first: serial,
+                    serial,
+                    digest: Some([9; 32]),
+                    digest_version: 1,
+                    state: WitnessState::Fenced,
+                    zone_id: None,
+                    served_at: NOW,
+                    max_expire: Some(604_800),
+                    spent_at: None,
+                })
+                .unwrap();
+        }
+        let accepted = stopped(&dir)
+            .accept_witness(None, "uid:1000", NOW + 20)
+            .unwrap();
+        let rows = rows_of(&dir);
+        assert!(row(&rows, "lab.test").is_some());
+        match far {
+            false => {
+                assert_eq!(accepted.left_out, []);
+                assert_eq!(row(&rows, "example.test").unwrap().serial, head);
+            }
+            true => {
+                let (id, why) = &accepted.left_out[0];
+                assert_eq!(id.as_str(), "example-test");
+                assert!(why.contains("Thaw the zone first"), "{why}");
+                assert!(!why.contains("reset"), "{why}");
+                assert_eq!(accepted.written.unwrap().rows.len(), 1);
+            }
+        }
+    }
+}
+
+/// Each of `accept`, `raise` and `reset` refuses a finished witness whose mark is gone and whose
+/// file does not read, and leaves every name and octet of the store and no mark (R-W13B-001). The
+/// control: the same damage with the mark, where `reset` makes the store again with the mark of a
+/// lost history, and changes the files. Break: open the store as a start does with no mark, and a
+/// command moves the damaged file aside.
+#[test]
+fn every_command_with_no_mark_leaves_a_damaged_store_as_it_is() {
+    for marked in [false, true] {
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        drop(manager);
+        if !marked {
+            ControlStore::open(&state_root(&dir))
+                .unwrap()
+                .lock_for_tests()
+                .execute("DELETE FROM witness_since", [])
+                .unwrap();
+        }
+        std::fs::write(state_root(&dir).join("serials.sqlite"), b"not a database").unwrap();
+        let before = store_files(&dir);
+        if marked {
+            stopped(&dir)
+                .reset_witness("example.test", "uid:1000", NOW + 10)
+                .unwrap_err();
+            assert_ne!(store_files(&dir), before);
+            assert!(mark_of(&dir).is_some());
+            continue;
+        }
+        let refused = [
+            stopped(&dir)
+                .accept_witness(None, "uid:1000", NOW + 10)
+                .map(|_| ()),
+            stopped(&dir)
+                .raise_witness("example.test", 9, None, "uid:1000", NOW + 10)
+                .map(|_| ()),
+            stopped(&dir)
+                .reset_witness("example.test", "uid:1000", NOW + 10)
+                .map(|_| ()),
+        ];
+        for refused in refused {
+            assert!(
+                matches!(refused, Err(WitnessCommandError::Unmarked)),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(store_files(&dir), before);
+        assert_eq!(mark_of(&dir), None);
+    }
+}

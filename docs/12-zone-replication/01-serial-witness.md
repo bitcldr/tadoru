@@ -2522,7 +2522,7 @@ sees. Its line says so with "(ADR-194)".
         and to H plus 2^31 plus 1 is refused and names the thaw. A `raise` to H plus 2^31 - 2 is
         taken. No refusal of the bound from H names `reset`. A `raise` of an apex that no zone
         holds is refused without `--max-expire`.
-- [ ] 13e. `config`: `accept` (ADR-312).
+- [x] 13e. `config`: `accept` (ADR-312).
       - Tests: the start after `accept` moves nothing. An `accept` of new content at the serial of
         its row is refused, and names `raise` and `reset`. Its control, the same content at that
         serial, is taken. An `accept` of a row that exists leaves F. An `accept` of a frozen zone
