@@ -339,7 +339,8 @@ its field is not known. The first panel that draws content adds it to `WaitingPa
 
 ## Testing
 
-- `tests/lib/format.test.ts` and `tests/lib/api/query-string.test.ts`.
+- `tests/lib/format.test.ts`. `withQuery` and `tests/lib/api/query-string.test.ts` went once the
+  generated client built every query and `withQuery` had no caller.
 - `tests/lib/api/health.test.ts`, `stats.test.ts`, `blocklists.test.ts` and `info.test.ts`: each
   function calls
   its method and path, and gives the data or the problem of the answer.

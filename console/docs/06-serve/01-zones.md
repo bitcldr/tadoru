@@ -64,8 +64,8 @@ Each route is on `main` of the server, from `09-authoritative-zones/07-zone-type
   `from` and `version` of the page before. A 409 says that the records moved. A line is the text
   of a master file, such as `www.home.arpa. 300 IN A 192.168.1.10`, and `off` marks a line that
   `;off` turns off.
-- `exportZone` asks for `text/dns` and gives the text. `request` of `lib/api/client.ts` already
-  gives the text of a body that is not JSON.
+- `exportZone` asks for `text/dns` and gives the text. It asks the SDK to read the body as text,
+  whatever the `Content-Type` of the answer says.
 
 These functions have no route yet. Each stays out of the pages until its route lands (ADR-007).
 `docs/99-reference/server-requests.md` names each one:

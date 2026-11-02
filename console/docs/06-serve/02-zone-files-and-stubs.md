@@ -95,11 +95,11 @@ export function importZone(
 export function replaceRecords(id: string, text: string, guard: Guard, send?: typeof fetch): Promise<Result<Applied>>
 ```
 
-- `importZone` puts `name` in the query with `withQuery`. `replaceRecords` sends no query. Both put
-  the id in the path with `encodeURIComponent`.
-- `request` of `lib/api/client.ts` gets the option `text`. With `text`, it sends the string as plain
-  text in UTF-8: the content type is `text/plain` with `charset=utf-8`. `body` and `text` are never
-  both set. The rest of `request` stays as it is.
+- `importZone` puts `name` in the query. `replaceRecords` sends no query. The SDK puts the id in
+  the path with `encodeURIComponent`.
+- Both send the string as plain text in UTF-8: the content type is `text/plain` with
+  `charset=utf-8`. They call `import_` of the SDK, which sends the string as it is. The first
+  design gave `request` an option `text`, and that function is gone (`07-server-state.md`).
 - `addZone` stays as it is. `NewZone` of the OpenAPI document already holds `kind`, `primaries` and
   `servers`. `lib/api/zones.ts` adds the aliases `NewStubServer` and `NewZoneKind`, as
   `components["schemas"]["NewStubServer"]` and `components["schemas"]["NewZoneKind"]`.
@@ -458,8 +458,8 @@ These keys are new. The keys of `01-zones.md` stay as they are. Kind reuses `zon
 
 ## Testing
 
-- `tests/lib/api/client.test.ts`: `text` sends the string as it is, as plain text in UTF-8. `body`
-  still sends JSON.
+- `tests/lib/api/zones.test.ts`: a text body goes as it is, as plain text in UTF-8. A JSON body
+  still goes as JSON.
 - `tests/lib/api/zones.test.ts`: `importZone` sends `PUT` with the id encoded in the path and `name`
   in the query. It sends a key and no `If-Match`. `replaceRecords` sends no query, and the tag in
   `If-Match`. Both send the forgery token and the text. A 409, a 413 and a 422 give the problem of

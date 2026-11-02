@@ -16,8 +16,9 @@ import {
   thawZone,
   type ZoneRow,
 } from "../../../lib/api/zones.ts"
+import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import * as session from "../../../lib/session/store.ts"
-import { headersOf, json, problem, stubFetch } from "../../helpers.ts"
+import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
 const TAG = '"7.0123456789abcdef0123456789abcdef"'
@@ -130,6 +131,63 @@ test("exportZone asks for text/dns and gives the text", async () => {
   assert.deepEqual(result, { ok: true, data: text, etag: undefined })
 })
 
+test("exportZone gives the text of an answer with no Content-Type, as it came", async () => {
+  const text = '; a comment\n{"not": "json"}\n'
+  const { send } = stubFetch(() => new Response(new TextEncoder().encode(text)))
+  const result = await exportZone("home-arpa", undefined, send)
+  assert.deepEqual(result, { ok: true, data: text, etag: undefined })
+})
+
+test("readZones sends no forgery token, and asks for JSON", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(ROWS))
+  await readZones(undefined, send)
+  assert.equal(headersOf(calls[0]).get("x-csrf-token"), null)
+  assert.equal(headersOf(calls[0]).get("accept"), "application/json")
+})
+
+test("the reads and the changes pass their signal to fetch", async () => {
+  const sends = [
+    (signal: AbortSignal, send: typeof fetch) => readZones(signal, send),
+    (signal: AbortSignal, send: typeof fetch) => readZone("home-arpa", signal, send),
+    (signal: AbortSignal, send: typeof fetch) => readRecords("home-arpa", {}, signal, send),
+    (signal: AbortSignal, send: typeof fetch) => exportZone("home-arpa", signal, send),
+    (signal: AbortSignal, send: typeof fetch) => removeZone("home-arpa", { ...GUARD, signal }, send),
+    (signal: AbortSignal, send: typeof fetch) => importZone("a", "a.test", "x", { ...KEY_GUARD, signal }, send),
+    (signal: AbortSignal, send: typeof fetch) => thawZone("home-arpa", false, { ...KEY_GUARD, signal }, send),
+  ]
+  for (const start of sends) {
+    const { nextCall, send } = heldFetch()
+    const controller = new AbortController()
+    void start(controller.signal, send)
+    assert.ok(followsSignal(await nextCall(), controller))
+  }
+})
+
+test("an abort before the answer gives a network problem", async () => {
+  const controller = new AbortController()
+  const { nextCall, send: held } = heldFetch()
+  const send = ((input: Request) => {
+    void held(input)
+    return new Promise<Response>((_, reject) => {
+      input.signal.addEventListener("abort", () => reject(new DOMException("The call was aborted", "AbortError")))
+    })
+  }) as typeof fetch
+  const answer = readZone("home-arpa", controller.signal, send)
+  await nextCall()
+  controller.abort()
+  const result = await answer
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
+})
+
+test("changeRecords gives a network problem when fetch fails", async () => {
+  const send = (() => Promise.reject(new TypeError("Failed to fetch"))) as typeof fetch
+  const result = await changeRecords("home-arpa", CHANGE, { ifMatch: '"1"', idempotencyKey: "key-7" }, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, NETWORK_PROBLEM_TYPE)
+})
+
 test("freezeZone sends POST with the key and no If-Match and no body", async () => {
   const frozen = { zone: "home-arpa", serial: 7, since: 1_792_317_600 }
   const { calls, send } = stubFetch(() => json(frozen))
@@ -160,6 +218,7 @@ test("thawZone sends serial_bump when asked, and no body otherwise", async () =>
 const PROBLEMS = [
   [404, { type: "/problems/not-found", title: "No such zone" }],
   [409, { type: "/problems/zone-frozen", title: "The zone is frozen" }],
+  [412, { type: "/problems/precondition-failed", title: "The zone changed since the read" }],
   [422, { type: "/problems/invalid-zone", title: "No zone this server can make" }],
 ] as const
 

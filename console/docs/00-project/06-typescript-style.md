@@ -121,13 +121,11 @@ do not.
 - A failure becomes one `Problem` type. Branch on its `type`, never on its text.
 - Every route function calls a function of the generated SDK (`lib/api/gen/sdk.gen.ts`) through
   `call` of `lib/api/client.ts`. A change sends `If-Match` and `Idempotency-Key` in the `headers`
-  of that call. The routes of the zones still call `request(method, path, options, send)` until
-  they move. The
-  answer is a `Result`: `{ ok: true, data, etag }` or `{ ok: false, problem }`. The function does
-  not throw.
+  of that call. The answer is a `Result`: `{ ok: true, data, etag }` or `{ ok: false, problem }`.
+  The function does not throw.
 - `send` is the `fetch` to use, and it defaults to `globalThis.fetch`. A test gives its own `send`
   and never patches the global.
-- A 202 with a problem body is a success for `call` and `request`. A route function that can get one gives
+- A 202 with a problem body is a success for `call`. A route function that can get one gives
   its own union with a tag, such as `PassAnswer` (`done` or `running`) in `lib/api/blocklists.ts`.
   It tells the two shapes apart by the `type` and the `status` of the body, so the page never
   does.
@@ -162,7 +160,9 @@ do not.
   `features/zones/add.ts` is `tests/features/zones/add.test.ts`, and the test of
   `lib/drafts/save.ts` is `tests/lib/drafts/save.test.ts`.
 - They use `node:test` and `node:assert/strict`. There is no test framework.
-- Test behavior, not implementation. Mock the network at the API client.
+- Test behavior, not implementation. Mock the network at the API client. `stubFetch` and
+  `heldFetch` of `tests/helpers.ts` take the one `Request` that the client sends, and keep its
+  path, headers, body and signal. `followsSignal` says whether the call stops with an abort.
 - A test must be able to fail. Run it once against code that is wrong, and see it fail.
 - Every behavior change comes with a test. A fixed bug comes with the test that found it.
 - Put a rule that a test must reach in a pure file (`lib/` or `features/<feature>/`), as data or

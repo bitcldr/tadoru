@@ -1,11 +1,11 @@
 // The zone routes: list, read, add, remove and change a zone, read its
 // records in pages and change them, export it as a zone file, and freeze and
-// thaw it. Also
-// make a zone from a zone file, and replace the records of one. The design is
-// in docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md. Tests give
-// their own fetch as the last parameter.
-import { type Result, request } from "./client.ts"
-import { withQuery } from "./query-string.ts"
+// thaw it. Also make a zone from a zone file, and replace the records of one.
+// The design is in docs/06-serve/01-zones.md and 02-zone-files-and-stubs.md.
+// The client sends the forgery token. Tests give their own fetch as the last
+// parameter.
+import { call, type Result } from "./client.ts"
+import { change, create, delete_, export_, freeze, import_, list, one, patch, records, thaw } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import type { Applied, Guard, KeyGuard } from "./settings.ts"
 
@@ -32,47 +32,34 @@ export type ZoneChange = { enabled: boolean }
 // `version` of the page before for the rest.
 export type RecordsCursor = { from?: number; version?: string }
 
-function zonePath(id: string): string {
-  return `/api/zones/${encodeURIComponent(id)}`
-}
-
 // Each zone of an operator, sorted by id. The answer carries no ETag,
 // because the states of the rows move with no new revision.
 export function readZones(signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow[]>> {
-  return request<ZoneRow[]>("GET", "/api/zones", { signal }, send)
+  return call(list({ signal, fetch: send }))
 }
 
 // One zone, with `stub` for a stub zone and `anames` for a zone with ANAME
 // records. The answer carries the tag of its revision in its ETag, which a
 // change of the zone sends back in If-Match.
 export function readZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneRow>> {
-  return request<ZoneRow>("GET", zonePath(id), { signal }, send)
+  return call(one({ path: { id }, signal, fetch: send }))
 }
 
 // Makes a primary zone with the defaults of [zones] in server.toml. The list
-// has no tag, so the add sends a key and no If-Match. request sends the
-// forgery token.
+// has no tag, so the add sends a key and no If-Match.
 export function addZone(zone: NewZone, guard: KeyGuard, send?: typeof fetch): Promise<Result<Applied>> {
-  const { idempotencyKey, signal } = guard
-  return request<Applied>("POST", "/api/zones", { body: zone, idempotencyKey, signal }, send)
+  return call(create({ body: zone, ...keyed(guard), fetch: send }))
 }
 
 // A removal always sends the tag of a read of the zone in If-Match, so a
 // stale list never removes a zone that changed or came again under the same
 // id. The list has no tag, so a removal from the list reads the zone first.
 export function removeZone(id: string, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
-  const { ifMatch, idempotencyKey, signal } = guard
-  return request<Applied>("DELETE", zonePath(id), { ifMatch, idempotencyKey, signal }, send)
+  return call(delete_({ path: { id }, ...guarded(guard), fetch: send }))
 }
 
-export function changeZone(
-  id: string,
-  change: ZoneChange,
-  guard: Guard,
-  send?: typeof fetch,
-): Promise<Result<Applied>> {
-  const { ifMatch, idempotencyKey, signal } = guard
-  return request<Applied>("PATCH", zonePath(id), { body: change, ifMatch, idempotencyKey, signal }, send)
+export function changeZone(id: string, body: ZoneChange, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
+  return call(patch({ path: { id }, body, ...guarded(guard), fetch: send }))
 }
 
 // At most 1000 lines a page. A 409 says that the records moved since the
@@ -83,8 +70,7 @@ export function readRecords(
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<RecordsPage>> {
-  const path = withQuery(`${zonePath(id)}/records`, { from, version })
-  return request<RecordsPage>("GET", path, { signal }, send)
+  return call(records({ path: { id }, query: { from, version }, signal, fetch: send }))
 }
 
 // Adds, removes, turns off and turns on records, and sets the TTL of a whole
@@ -95,28 +81,21 @@ export function readRecords(
 // a change sent again after such a refusal needs a new key.
 export function changeRecords(
   id: string,
-  change: RecordChange,
+  body: RecordChange,
   guard: Guard,
   send?: typeof fetch,
 ): Promise<Result<RecordsChanged>> {
-  const { ifMatch, idempotencyKey, signal } = guard
-  return request<RecordsChanged>(
-    "POST",
-    `${zonePath(id)}/records`,
-    { body: change, ifMatch, idempotencyKey, signal },
-    send,
-  )
+  return call(change({ path: { id }, body, ...guarded(guard), fetch: send }))
 }
 
-// The zone as the text of a master file. request gives the text of a body
-// that is not JSON.
+// The zone as the text of a master file. The text is read as it came,
+// whatever the Content-Type of the answer says.
 export function exportZone(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<string>> {
-  return request<string>("GET", `${zonePath(id)}/export`, { accept: "text/dns", signal }, send)
+  return call(export_({ path: { id }, headers: { accept: "text/dns" }, parseAs: "text", signal, fetch: send }))
 }
 
 export function freezeZone(id: string, guard: KeyGuard, send?: typeof fetch): Promise<Result<Frozen>> {
-  const { idempotencyKey, signal } = guard
-  return request<Frozen>("POST", `${zonePath(id)}/freeze`, { idempotencyKey, signal }, send)
+  return call(freeze({ path: { id }, ...keyed(guard), fetch: send }))
 }
 
 // Makes the primary zone `id` at the apex `name` from the text of a master
@@ -128,27 +107,41 @@ export function importZone(
   guard: KeyGuard,
   send?: typeof fetch,
 ): Promise<Result<Applied>> {
-  const { idempotencyKey, signal } = guard
-  const path = withQuery(`${zonePath(id)}/import`, { name })
-  return request<Applied>("PUT", path, { text, idempotencyKey, signal }, send)
+  const { headers, signal } = keyed(guard)
+  return call(
+    import_({ path: { id }, query: { name }, body: text, headers: { ...headers, ...TEXT }, signal, fetch: send }),
+  )
 }
 
 // Replaces every record of the zone `id` with the text of a master file. It
 // sends the tag of a read of the zone in If-Match.
 export function replaceRecords(id: string, text: string, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
-  const { ifMatch, idempotencyKey, signal } = guard
-  return request<Applied>("PUT", `${zonePath(id)}/import`, { text, ifMatch, idempotencyKey, signal }, send)
+  const { headers, signal } = guarded(guard)
+  return call(import_({ path: { id }, body: text, headers: { ...headers, ...TEXT }, signal, fetch: send }))
 }
 
 // With serialBump, the server moves the serial of the edited file first.
-// Without it, the thaw sends no body.
+// Without it, the thaw sends no body, and so no Content-Type.
 export function thawZone(
   id: string,
   serialBump: boolean,
   guard: KeyGuard,
   send?: typeof fetch,
 ): Promise<Result<Thawed>> {
-  const { idempotencyKey, signal } = guard
   const body: ThawAsked | undefined = serialBump ? { serial_bump: true } : undefined
-  return request<Thawed>("POST", `${zonePath(id)}/thaw`, { body, idempotencyKey, signal }, send)
+  return call(thaw({ path: { id }, body, ...keyed(guard), fetch: send }))
+}
+
+// The text of a zone file goes as it is, in UTF-8. The generated route says
+// text/plain alone, so this names the charset, as the console always sent it.
+const TEXT = { "content-type": "text/plain; charset=utf-8" }
+
+// The headers of a change that sends the tag of a read and a key, and its signal.
+function guarded({ ifMatch, idempotencyKey, signal }: Guard) {
+  return { headers: { "if-match": ifMatch, "idempotency-key": idempotencyKey }, signal }
+}
+
+// The headers of a change that sends a key and no If-Match, and its signal.
+function keyed({ idempotencyKey, signal }: KeyGuard) {
+  return { headers: { "idempotency-key": idempotencyKey }, signal }
 }

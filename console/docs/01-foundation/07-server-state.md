@@ -212,13 +212,12 @@ The client of Hey API calls `fetch(request)` with one `Request`. The stubs of `t
   test reads them.
 - The stub reads the body as text with `await request.clone().text()`, before it keeps the call
   and before it answers. So `JSON.parse(String(call.init.body))` works with no new `await`. A
-  `Request` with no body keeps an undefined body, as `request` does now.
-- A call with a string and an `init` stays as it is now. The stub keeps it and answers it in the
-  same tick, so a test that reads `calls[0]` after one `await Promise.resolve()` does not change.
+  `Request` with no body keeps an undefined body.
 - The stub reads the bodies in turn, in a queue. So the calls keep the order in which `fetch` got
-  them, even where a call with no body is read faster than the call before it. While a `Request`
-  is in the queue, a later call with a string waits in it too. A body that fails to read rejects
-  its own call only, and the queue goes on with the next call.
+  them, even where a call with no body is read faster than the call before it. A body that fails
+  to read rejects its own call only, and the queue goes on with the next call.
+- The stubs took a call with a string and an `init` too, while `request` used it. The task that
+  removed `request` removed that form, and a stub now refuses a call that is not a `Request`.
 - A test that reads a `Request` call before the answer awaits `nextCall()` of the stub. It gives
   each call once, in order, and waits for a call that is not there yet.
 - The `signal` of a `Request` is a new object that follows the signal of the call. About 23
@@ -229,10 +228,11 @@ The client of Hey API calls `fetch(request)` with one `Request`. The stubs of `t
   `Request` as long as its calls, and a collection of garbage does not break `followsSignal`.
 - The generated client writes a space in a query as `%20`, where `URLSearchParams` wrote `+`. A
   route test that expects such a query changes its expected `url` when its route moves.
-- `tests/helpers.test.ts` sends the same requests through `request` of today and through the
-  generated client: a read with a query, a JSON body with `If-Match`, a text body, and no body. It
-  checks that the helper keeps the same `url`, method, headers and body for each. It is the one
-  test outside `lib/api/` that loads the generated client, with `tests/lib/api/gen.test.ts`.
+- `tests/helpers.test.ts` sends requests through the generated client: a read with a query, a
+  JSON body with `If-Match`, a text body, and no body. It checks that the helper keeps the `url`,
+  method, headers and body of each. Until `request` went, it compared each with the call of
+  `request`. It is the one test outside `lib/api/` that loads the generated client, with
+  `tests/lib/api/gen.test.ts`.
 
 ### Queries
 
@@ -613,7 +613,7 @@ gives the new path of each file.
       `stampRead` and `afterPage` of the zones. (about 300)
 - [x] Move the read of the devices in `features/query-log/path-panel.tsx` onto `devicesQuery`.
       (about 40)
-- [ ] Move the routes of the zones onto the generated SDK, and remove `request` and its tests.
+- [x] Move the routes of the zones onto the generated SDK, and remove `request` and its tests.
       Update "How a request travels", "Polling" and "State" of `01-architecture.md`,
       `02-api-client.md`, and "The API client" and "Tests" of `06-typescript-style.md`. Zeus adds
       the line of `lib/api/gen/` to the hard rules of `AGENTS.md`, and the line of `pnpm api:types`
@@ -630,8 +630,8 @@ gives the new path of each file.
   `console/network`, and so does an abort in the middle of the body. Broken JSON on a 200 gives
   `console/bad-body`. A 204 gives `undefined`. A body that is not a problem document gives
   `about:blank` with the status.
-- `tests/helpers.test.ts`: the helpers record the same calls through `request` and through the new
-  client.
+- `tests/helpers.test.ts`: the helpers record the path, the query, the headers, the body and the
+  signal of a call of the client.
 - `tests/lib/api/keys.test.ts`: each change of the table gives its actions, and no other.
 - `tests/lib/api/end-session.test.ts`: no read goes out after the end of a session, with an
   observer mounted.

@@ -141,10 +141,12 @@ dashboard layout opens the login page.
 
 ## How a request travels
 
-1. A component, or the read that it gives to `usePolling`, asks `lib/api/` for a resource, with the
-   selected node where the route is per node.
-2. The client sends the request to `/api` on the same origin, with the cookie of the session. A
-   change also sends `x-csrf-token`, and `If-Match` where the route takes the tag of a read. The
+1. A component reads a resource through a query of TanStack Query, whose query function calls a
+   route function of `lib/api/`, with the selected node where the route is per node. A change goes
+   through a mutation that calls a route function too.
+2. The route function calls the generated SDK of `lib/api/gen/` through `call` of
+   `lib/api/client.ts`. The client sends the request to `/api` on the same origin, with the cookie
+   of the session. A change also sends `x-csrf-token`, and `If-Match` where the route takes the tag of a read. The
    console sends a tag back as it came, and never builds one (ADR-029). A save of a
    settings form and a rollback also send an `Idempotency-Key`, so a resend never applies twice
    (ADR-023).
@@ -175,7 +177,9 @@ A page that polls (ADR-009) reads its routes again 15 seconds after the end of t
   time as a parameter, so a test reaches each rule with no timer. A hidden tab, a pause or a read
   in flight gives idle.
 - `usePolling` in `hooks/use-polling.ts` feeds `decide` the visibility of the tab, the pause and
-  the end of each read. It sets one timer. It stops the read in flight on unmount.
+  the end of each read. It sets one timer. It stops the read in flight on unmount. A page that
+  keeps its reads in queries gives `usePolling` their keys, and each poll reads those queries
+  again.
 - Each route of a poll cycle fills its own panel. `nextPanel` in `lib/polling/panel.ts` keeps the
   last data after a failed read. Only a panel without data shows its own error state, with a "Try
   again" button. `pollFailure` gives the problem that the poll bar names.
@@ -281,6 +285,10 @@ legend and the tip are HTML of the console, so the tokens follow the theme.
 
 - The server is the only source of truth. The console keeps a copy of what it read, with the time
   of the read, and reads again after a change.
+- The copy is the cache of TanStack Query, which `makeQueryClient` of `lib/api/query-client.ts`
+  makes, in memory only (ADR-046). Each read has its key in `lib/api/keys.ts`, and `afterChange`
+  gives the keys that a change reads again. A query goes when no component watches it, so a page
+  opened again shows its loading state.
 - The session is a cookie that the browser cannot read (`HttpOnly`). The forgery token is in memory
   only. Nothing secret goes to `localStorage` or `sessionStorage`. A test reads the source and fails
   on web storage in `lib/`.

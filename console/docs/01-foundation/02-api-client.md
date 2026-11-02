@@ -5,9 +5,7 @@
 The API client is the only code in the console that calls `fetch`. The generated SDK of
 `lib/api/gen/` makes each call, and `lib/api/client.ts` configures it: its interceptors add the
 headers and call one handler on a 401, and `call` turns each answer into a `Result`, with the
-problem document of a failure. The routes of the zones still use the older `request` function,
-which does the same, until they move (`07-server-state.md`). The client
-also holds the types that `pnpm api:types` generates from the OpenAPI document, the contract
+problem document of a failure (`07-server-state.md`). The client also holds the types that `pnpm api:types` generates from the OpenAPI document, the contract
 check, and the capability helper.
 
 ## Why
@@ -23,8 +21,7 @@ knows the cause before a page fails.
 | ----------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /api/openapi.json` | Open | Reads it at start and after each login or logout. Compares `info.version` with the supported contract, and gives the schema to the capability helper |
 
-Every other route goes through a function of the SDK and `call`, or `request` for the zones, and
-its feature file names it.
+Every other route goes through a function of the SDK and `call`, and its feature file names it.
 
 ## Design
 
@@ -42,18 +39,22 @@ the HTTP status. An empty body and broken JSON do the same. `toProblem(response)
 The type is written by hand, not taken from the generated types in `lib/api/gen/types.gen.ts`. The generated type needs `detail`, and a
 body that is not a problem document has none.
 
-### The request function
+### The client and `call`
 
-`request(method, path, options)` is in `lib/api/client.ts`. The options are `body`, `ifMatch`,
-`idempotencyKey`, `accept`, `ignoreUnauthorized` and `signal`. It answers
-`{ ok: true, data, etag } | { ok: false, problem }`.
+`lib/api/client.ts` configures the one client of the SDK, and gives `call(answer)`. A route
+function passes the promise of a function of the SDK to `call`, which answers
+`{ ok: true, data, etag } | { ok: false, problem }`. A call gives its headers, its `signal` and
+its `fetch` as options of the SDK, and the console option `ignoreUnauthorized` in `meta`.
 
-- Every read sends `Accept: application/json`, and no forgery token.
-- If the session store holds a token, every change sends it in `x-csrf-token`.
+- Every call sends `Accept: application/json`, unless it names another type. The export of a zone
+  asks for `text/dns`, and reads the body as text.
+- A read sends no forgery token. If the session store holds a token, every change to the origin
+  of the console sends it in `x-csrf-token`.
 - If the caller gives them, a change sends `If-Match` and `Idempotency-Key`.
+- The text of a zone file goes as it is, with `Content-Type: text/plain; charset=utf-8`.
 - The `ETag` of an answer comes back as `etag`.
 - A 401 runs the handler that `setUnauthorizedHandler(fn)` registered, one time, and answers the
-  problem. The handler gets the generation of the session store at the time the request went
+  problem. The handler gets the generation of the session store at the time the call went
   out. The session context registers `store.clear` as the handler, and it clears the store only
   if that generation is still the current one. So a late 401 to a request of an older session
   does not end a newer session. The dashboard layout then opens the login page, so one place
@@ -69,9 +70,9 @@ body that is not a problem document has none.
 - `signal` stops the request. If the answer has not come yet, the browser drops it, and also its
   cookie.
 - A network failure answers a problem with a type of its own.
-- A success with a body that the console cannot read answers a problem of the type
-  `console/bad-body`. Broken JSON and a connection that drops in the middle of the body do this.
-  So `request` never throws, and a form never stays busy.
+- A success with broken JSON answers a problem of the type `console/bad-body`. A connection that
+  drops, or an abort, in the middle of any body answers the network problem, because the console
+  cannot know what the server did. So `call` never throws, and a form never stays busy.
 - A problem of the console has the status 0, so no caller takes it for a success.
 - In tests, the client takes `fetch` as a parameter.
 
