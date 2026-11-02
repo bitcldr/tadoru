@@ -21,6 +21,9 @@ use crate::command::updates::tests::{add, generation};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
 use crate::live::Live;
 
+// The whole-zone time at run time (tasks 11a and 11b).
+mod whole_zone_time;
+
 /// The sender of every update, which the policy of each zone names.
 const SENDER: [u8; 4] = [192, 0, 2, 1];
 /// Two values of a challenge.

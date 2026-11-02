@@ -460,10 +460,13 @@ the command applier after the append of a journal command onto a zone that serve
 | The serve gate of a `SerialMove` that lands                           | `Fresh(Move)`, always     |
 | A generation that leaves the records of the zone as they were, a checkpoint included | `Generation`. Rule 3 keeps the list |
 | A freeze                                                              | `Zones::with_frozen`, which keeps the list |
-| Any publish of an apex inside its whole-zone time                     | `Fresh(WholeZoneTime)`, before every row above but `Move` |
+| Any publish of an apex inside its whole-zone time                     | `Fresh(WholeZoneTime)`, before every row above, `Move` included |
 | A stop, a zone deleted, a zone turned off                             | `with_stopped`, or the zone leaves: no list |
 
-A `SerialMove` is `Fresh(Move)` whatever the zone before. Its middle serials never served, and a
+The whole-zone time wins over `Move` too (IX5P-001 of the plan pass of task 11). Both empty the
+list, but only `WholeZoneTime` sends the whole zone to a client at the serial of the zone or ahead
+of it, and a new history can reuse that serial. Outside a whole-zone time, a `SerialMove` is
+`Fresh(Move)` whatever the zone before. Its middle serials never served, and a
 middle serial can land on a serial that the apex served with other content (`01-serial-witness.md`,
 "How a serial moves"). No difference starts at, ends at or crosses a
 middle serial, because the list starts empty at N. A client at the serial of a middle step holds no
@@ -611,10 +614,13 @@ stays, so the new zone still waits for the deadline. The rules:
   which frees its place at once, and keeps the quarantine row. A command that needs a new quarantine
   row while the quarantine is full is refused with a message that names the limit. A row whose
   deadline passed counts against no limit: each command prunes such rows first.
-- **Who reads it.** `config` reads the table at the start, keeps it in memory with the witness rows,
-  and reads it again after each command. A publish of an apex before `until` is
-  `Fresh(WholeZoneTime)`. The first publish after it adds a difference again, from a zone that
-  served in the whole-zone time.
+- **Who reads it.** `config` reads the table at the start and keeps each `until` in memory, in a
+  map of its own beside the witness rows, so a publish takes no lock of the witness (task 11a).
+  Every command that writes the table runs with the server stopped, so the start after it reads
+  it again. A publish of an apex before `until` is `Fresh(WholeZoneTime)`, whatever else the
+  publish is. The first publish after it that changes the zone adds a difference again, from a
+  zone that served in the whole-zone time. A zone that does not change after `until` keeps its
+  empty list, and so the whole zone, until its next change, which fails safe.
 - **What a client sees.** The whole zone, with the reason `whole-zone-time`.
 - **The clock.** `until` is a time of the wall clock, because it must outlive a restart. A clock
   that jumps ahead ends the time early. The commands print `until`, so an operator can check it.
@@ -1268,21 +1274,44 @@ A task that needs an ADR says so.
       - What it built: the first serial of the row in the middle-serial test is C plus 2, not C
         plus 1 as the plan said. At C plus 1 the serial after N lies 2^31 from it, so the witness
         refuses the update that the test makes after the move.
-- [ ] 11. `config`: the whole-zone time at run time (ADR-195). It needs tasks 5a, 6a, 13 and 17 of
-      `01-serial-witness.md`, which build `max_expire`, the table `quarantine`, its merge, its
-      backup and the flag `--max-expire`.
-      - `config` reads the quarantine rows at the start and after each command, and a publish before
-        `until` is `Fresh(WholeZoneTime)`.
-      - Tests: after `reset`, an IXFR from an old serial gets the whole zone with the reason
-        `whole-zone-time`. Under a clock moved past `until`, the first change after it adds a
-        difference again.
-      - Test of a reset with no zone: an apex served with EXPIRE 1,209,600 is deleted, `reset` drops
-        its witness row, and a zone is made there again. Every IXFR gets the whole zone until the
-        deadline of the reset plus 1,209,600 seconds, and a difference after it. Its control, the
-        same run without the quarantine row, sends a difference at once.
-      - Test of the statement: after a lost witness and `accept --max-expire 3628800`, every IXFR
-        gets the whole zone until the command time plus 3,628,800 seconds, and a difference after
-        it.
+- [x] 11a. `config`: the deadlines of the whole-zone time at run time (ADR-195). It needs tasks 5a,
+      6a and 13 of `01-serial-witness.md`, which build `max_expire`, the table `quarantine`, its
+      merge, and the commands at the library level. The CLI flag `--max-expire` (13g), the backup
+      of the table (17d to 17f) and the call of `open_witness` by the binary (task 7) come with the
+      wiring batch. Until then the change is dark in the binary, as tasks 9 to 14 are.
+      - `ConfigManager` keeps the `until` of each quarantine row in a map of its own, beside the
+        witness, which `open_witness` fills at the start in one call. Every writer of a quarantine
+        row runs with the server stopped (`reset`, `accept`, `raise`, a restore), so the start
+        after each command reads it again, and nothing reads it in between.
+      - `with_lists` names `Fresh(WholeZoneTime)` for each operator's zone whose apex is before
+        its `until` at `wall_now()`, before every other `Publish`, `Move` and `ServedNothing`
+        included.
+      - Tests: after `reset`, a start empties the list with the reason `whole-zone-time`, and an
+        update keeps it empty, so `Zones::in_whole_zone_time` holds, which the pipeline reads
+        (task 13). Under a clock moved to `until`, the first change adds a difference again, and
+        at `until - 1` it does not. A `SerialMove` inside the whole-zone time keeps the reason
+        `whole-zone-time`. A zone at another apex keeps its list. Each has its control.
+      - What it built. `ConfigManager::hold_whole_zone_times` fills the map, called on one line
+        at the end of `open_witness`, once the witness opened. `with_lists` reads `wall_now()`
+        first, then the leaf lock of the map. No caller of `with_lists` holds the lock of the
+        checkpoints. The lift of a wait takes the same branch as the move, so its test is the
+        move's. A reset writes a quarantine row only where it changes the row, so the tests serve
+        one update first: a reset of a row whose F is W already writes none. The plan's test that
+        no running writer touches the table was dropped (IX5P-003): the tests of task 5a hold it.
+        A zone that serves already, the same `Arc`, inside its whole-zone time keeps its own
+        `Publish`, so a publish of another zone walks it no more and logs no line for it
+        (R-IX15A-002 of the review).
+- [ ] 11b. `config`: the tests of a reset with no zone and of the statement of `accept` (ADR-195).
+      - Test of a reset with no zone: an apex served with EXPIRE 1,209,600 is deleted, `reset`
+        drops its witness row, and a zone is made there again. Every publish leaves it in the
+        whole-zone time until the deadline of the reset plus 1,209,600 seconds, and a change after
+        it adds a difference. Its control, at the same time before the deadline, is the same apex
+        with no quarantine row: the zone made again with no reset, whose next change adds a
+        difference at once (IX5P-002 of the plan pass).
+      - Test of the statement: after a lost witness and `accept_witness` with 3,628,800 seconds,
+        every publish leaves the zone in the whole-zone time until the command time plus
+        3,628,800 seconds, and a change after it adds a difference. Its control, `accept` with no
+        value, counts the EXPIRE of the SOA. The CLI flag of 13g passes the value through.
 - [x] 12a. `pipeline`: the gate `Settings::ixfr`, the kind `IxfrIncremental`, and a transfer that
       carries a run of differences (ADR-195).
       - `Ixfr` and `Settings::ixfr`, `Whole` by default and in the binary. A `Transfer` sends the
@@ -1338,7 +1367,17 @@ A task that needs an ADR says so.
         The `Arc::strong_count` of each difference of the list is the same before and after the
         run. Its control, the same run over TCP, moves both. The path may read whether the list
         is empty and why it started empty, for the whole-zone time (ADR-318).
-- [ ] 15. `tadoru`: incremental answers open for one node (needs task 11).
+- [ ] 14b. A reachable secondary that holds an old content at a serial that a new history reuses
+      keeps it past `until`. RFC 1034 section 4.3.5 restarts its timers at each serial check that
+      finds the serial unchanged, so the EXPIRE of the whole-zone time does not bound its copy. After
+      `until`, it can take a difference of the new history onto the old content (IX5P-005 of the
+      plan pass of task 11, an older fault of ADR-195 point 6). Two ways out: a forced full
+      retransfer of every secondary after `reset`, `accept` or `raise`, as a duty of the operator
+      that the manual states, or whole zones until the served serial is known to be ahead of every
+      old one. Either one changes ADR-195 point 6 (needs a decision of the maintainer).
+- [ ] 15. `tadoru`: incremental answers open for one node (needs tasks 11a, 11b and 14b, and task 7
+      of `01-serial-witness.md`, the call of `open_witness` at the start: before it, no zone enters
+      its whole-zone time).
       - `tadoru` sets `Settings::ixfr` to `Incremental` for a server of one node. The
         two gauges and the counter of empty lists.
       - `dns_ixfr_answers_total`, the fields `from`, `differences` and `reason` of the line `sent a
@@ -1347,6 +1386,16 @@ A task that needs an ADR says so.
         operator sees, so these wait for the gate to open.
       - Tests: a built server takes an update, and `dig ixfr=<serial>` over TCP gets one difference.
         After a restart, the same query gets the whole zone.
+      - Test of the whole-zone time through a built server (R-IX15A-001 of the review of task 11):
+        `tadoru zone witness reset` with the server stopped, then a start, and `dig ixfr=<serial>`
+        over TCP gets the whole zone with the reason `whole-zone-time`. The control, with no reset,
+        gets the SOA alone at the serial of the zone.
+      - The info line `an apex sends whole zones until its expire time`, with the apex, `until`
+        and the command, once for each apex inside its whole-zone time at the start. No code
+        writes it yet (the review of task 11).
+      - Test of the whole-zone time with a move (IX5P-001 of the plan pass of task 11): inside a
+        whole-zone time, a `SerialMove` lands at N. An IXFR at N, and one ahead of N, gets the
+        whole zone over TCP with the reason `whole-zone-time`, and TC over UDP.
 - [ ] 16. The manual and the RFC index.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
         `manual/query-log.md` and `manual/rfcs.md`. The row of RFC 1995 names this file.

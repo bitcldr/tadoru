@@ -582,8 +582,9 @@ CREATE TABLE quarantine (
   and the quarantine holds at most 100,000 rows of its own. A `reset` with no zone frees a place of
   the witness at once. A command that needs a new quarantine row while the quarantine is full is
   refused, before any change, with `StoreError::QuarantineFull`, whose message names the limit.
-- `config` reads the quarantine rows with the witness rows, at the start and after each command.
-  `pipeline` never reads them.
+- `config` reads the quarantine rows with the witness rows once, in `open_witness` at the start
+  (task 11a of `03-ixfr.md`). Every command that writes them runs with the server stopped, so the
+  start after it reads them again. `pipeline` never reads them.
 
 The content belongs to this node: it says what this node served. It is not replicated. That
 holds for one node, and it does not hold for a cluster as it stands. A move depends on inputs that
