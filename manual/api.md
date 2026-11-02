@@ -4678,8 +4678,8 @@ What the blocking test does with the name for this client.
 
 The search tests the rules alone. It does not resolve the name, so a block that a CNAME target
 causes is not here: the query log row of such a query holds `block_name` and `chain`. It does
-not apply the recursion access list, the refusal of `AXFR` and `IXFR`, or the answers the
-server gives of its own before the rules, such as under `resolver.arpa`. An address does not
+not apply the recursion access list, the decision of a zone transfer (`AXFR` and `IXFR`), or the
+answers the server gives of its own before the rules, such as under `resolver.arpa`. An address does not
 read an `arrived_on` selector, which needs the listener that a query came to.
 
 | Field | Type | Required | Description |
@@ -5212,7 +5212,7 @@ One of `unchecked`, `secure`, `insecure`, `bogus`, `indeterminate`.
 | `retry` | integer | no | How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by default. |
 | `serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | `soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
-| `transfer` | [`ZoneTransfer`](#schema-zonetransfer) | no | Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]` rules, written after every other key of `[zones]`. No rule by default, so no address can transfer a zone, loopback included. This release reads and checks the rules, and answers no transfer yet. A later release acts on them. |
+| `transfer` | [`ZoneTransfer`](#schema-zonetransfer) | no | Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]` rules, written after every other key of `[zones]`. No rule by default, so no address can transfer a zone, loopback included. A client also needs to be inside `query_from`. A transfer goes over plain TCP alone. |
 
 <a id="schema-zoneedits"></a>
 

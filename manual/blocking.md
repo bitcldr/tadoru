@@ -634,8 +634,10 @@ Three other modes answer differently:
 | `nxdomain` | NXDOMAIN                        | NXDOMAIN            |
 | `address`  | `block_v4`, `block_v6`, or both | NOERROR, no records |
 
-A transfer request, of type AXFR or IXFR, is REFUSED before the blocking test runs. The mode does
-not reach it, and the query log row for it names no rule.
+A zone transfer request, of type AXFR or IXFR, is decided before the blocking test runs: it gets the
+zone where its rules allow the client, and a refusal where they do not
+([Local Zones](zones.md#zone-transfers)). The mode does not reach it, and the query log row for it
+names no rule.
 
 `zero` is the shape that keeps a device talking to this server. A browser with its own resolver
 reads `nxdomain` as a broken one and looks for another. `nodata` is what a blocker rule asked
@@ -748,7 +750,7 @@ default, and only a `[[regex]]` rule with `qtype` reads it.
 The search tests the name you sent. It does not resolve it, so the answer leaves out a block that
 the target of an alias causes. The query log row of such a query names that block in `block_name`.
 It skips what the server does before the rules, such as a name under `resolver.arpa`, the recursion
-access list and the refusal of zone transfers. It reads no `arrived_on` selector, because that needs
+access list and the decision of a zone transfer. It reads no `arrived_on` selector, because that needs
 the address a query came to. A list that the group of the client does not use is not in `matches`.
 
 A viewer can search. The server does not take the operating system's word on the socket here, so
