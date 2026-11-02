@@ -90,10 +90,14 @@ fn scratch_roots(here: &Path) -> Roots {
     }
 }
 
-/// What the dry run says, and the zones whose frozen journals refuse the run with `--yes`.
+/// What the dry run says, the zones whose frozen journals refuse the run with `--yes`, and the
+/// directory of the scratch copy of the ledger of this node that the dry run settled. `ledger` is
+/// `None` where the dry run of the witness refused: the copy can be missing or empty then, and
+/// the run with `--yes` stops at that refusal before it judges a frozen journal (R-W14-001).
 pub(super) struct Preview {
     pub lines: Vec<String>,
     pub refused: BTreeSet<zone::ZoneId>,
+    pub ledger: Option<PathBuf>,
 }
 
 /// The dry run of the witness: the preflight on scratch copies of `control.sqlite`,
@@ -113,6 +117,7 @@ pub(super) fn preview(
     let mut preview = Preview {
         lines: Vec::new(),
         refused: BTreeSet::new(),
+        ledger: None,
     };
     let preflight = match config::WitnessRestore::dry_run(
         &roots.state.path,
@@ -122,7 +127,10 @@ pub(super) fn preview(
         now,
         &scratch,
     ) {
-        Ok(preflight) => preflight,
+        Ok(preflight) => {
+            preview.ledger = Some(scratch.join("here"));
+            preflight
+        }
         Err(refused) => {
             let mut lines = refused.lines();
             let refusal = lines.pop().unwrap_or_default();

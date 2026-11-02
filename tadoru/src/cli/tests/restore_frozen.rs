@@ -80,6 +80,14 @@ fn frozen(kind: Kind, serial: u32) -> (tempfile::TempDir, Roots, PathBuf) {
     (dir, roots, archive)
 }
 
+/// The octets of the ledger of `roots` and of its log, which a dry run leaves as they were.
+fn ledger_octets(roots: &Roots) -> Vec<Option<Vec<u8>>> {
+    ["", "-wal"]
+        .iter()
+        .map(|side| std::fs::read(roots.state.path.join(format!("control.sqlite{side}"))).ok())
+        .collect()
+}
+
 /// What a refused restore must leave: the pointer of the generations, the journal, and the files
 /// of the config root.
 fn kept(
@@ -153,5 +161,200 @@ fn each_kind_of_frozen_journal_past_the_reach_of_a_thaw_refuses_the_restore() {
                 (false, _) => run.unwrap_or_else(|error| panic!("{kind:?}: {error}")),
             }
         }
+    }
+}
+
+/// Task 17g. Inside the reach of a thaw, the dry run says what `--yes` then does with each kind of
+/// frozen journal, as the run judges it: the orphan, the damaged journal and the waiting thaw each
+/// say that the restore goes on, and none says that it is refused, and `--yes` goes on. The
+/// control: the held zone says that `--yes` refuses, and `--yes` refuses. The lines are in the
+/// report of the dry run, and the dry run changes no octet of the ledger of the node. Breaks run:
+/// judge the dry run from the files alone, and the orphan and the waiting thaw say that `--yes`
+/// refuses; judge it with a manager over the ledger in place, and its octets change.
+#[cfg(debug_assertions)]
+#[test]
+fn the_dry_run_says_what_yes_does_with_each_frozen_journal() {
+    let refused = "with --yes, this restore is refused: zone home-arpa is frozen at serial 1";
+    for kind in [Kind::Held, Kind::Orphan, Kind::Damaged, Kind::Waiting] {
+        let (_dir, roots, archive) = frozen(kind, 1);
+        let before = ledger_octets(&roots);
+        let mut report = Vec::new();
+        restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report).unwrap();
+        let previewed = String::from_utf8(report).unwrap();
+        assert!(
+            ledger_octets(&roots) == before,
+            "{kind:?}: the ledger changed"
+        );
+        let goes_on = previewed
+            .lines()
+            .filter(|line| line.contains("zone home-arpa") && line.contains("The restore goes on"))
+            .count();
+        assert!(
+            !previewed.contains("does not say which zone it holds"),
+            "{kind:?}: {previewed}"
+        );
+        let held = kind == Kind::Held;
+        assert_eq!(previewed.contains(refused), held, "{kind:?}: {previewed}");
+        assert_eq!(goes_on, usize::from(!held), "{kind:?}: {previewed}");
+        let run = restore(&roots, &archive, None, true, "0.1.0");
+        assert_eq!(run.is_err(), held, "{kind:?}: {run:?}");
+        if let Err(error) = run {
+            assert!(
+                error.contains("thaw it first with tadoru zone thaw home-arpa"),
+                "{error}"
+            );
+        }
+    }
+}
+
+/// The dry run of `roots` with `archive`, as its report.
+#[cfg(debug_assertions)]
+fn previewed(roots: &Roots, archive: &Path) -> String {
+    let mut report = Vec::new();
+    restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
+    String::from_utf8(report).unwrap()
+}
+
+/// The words of a frozen journal that a refused dry run of the witness names from its file.
+const UNJUDGED: &str = "zone home-arpa is frozen at serial 1 by its journal here. With --yes, the \
+                        refusal above stops this restore before it judges that journal";
+
+/// R-W14-001. Where the dry run of the witness refuses, here for a row of the witness past the
+/// bound, the run with `--yes` stops there before it judges a frozen journal. So the dry run names
+/// each of the orphan, the damaged journal and the waiting thaw from its file, with words that say
+/// so, and none says that the restore goes on; `--yes` is refused. The control: with the row inside
+/// the bound, the preflight passes, and each says that the restore goes on. Breaks run: judge the
+/// journals after a refused dry run over its scratch ledger, and the orphan says that the restore
+/// goes on; leave them unnamed after a refusal, and the zone is not named.
+#[cfg(debug_assertions)]
+#[test]
+fn a_refused_dry_run_of_the_witness_says_no_frozen_journal_goes_on() {
+    for kind in [Kind::Orphan, Kind::Damaged, Kind::Waiting] {
+        for refused in [true, false] {
+            let serial = if refused { 1 + (1 << 31) } else { 1 };
+            let (_dir, roots, archive) = frozen(kind, serial);
+            let said = previewed(&roots, &archive);
+            let case = format!("{kind:?} {refused}: {said}");
+            assert_eq!(said.contains(UNJUDGED), refused, "{case}");
+            assert_eq!(!said.contains("The restore goes on"), refused, "{case}");
+            assert_eq!(
+                restore(&roots, &archive, None, true, "0.1.0").is_err(),
+                refused,
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A-W14-001. A held journal where `serials.sqlite` is a link: the dry run of the witness refuses
+/// before it copies the ledger, so no judgment reads a missing scratch ledger. The dry run names
+/// the zone from its file, with no line that the state root does not say which zone it holds, and
+/// no path of the ledger of the node. The control: with the store a file, the dry run says that
+/// `--yes` refuses for the held zone. The breaks of the test above fail this one too.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_over_a_linked_witness_names_the_held_zone() {
+    for linked in [true, false] {
+        let (dir, roots, archive) = frozen(Kind::Held, 1);
+        let store = roots.state.path.join(state::witness::FILE);
+        if linked {
+            let aside = dir.path().join("elsewhere.sqlite");
+            std::fs::rename(&store, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, &store).unwrap();
+        }
+        let said = previewed(&roots, &archive);
+        let ledger = roots.state.path.join("control.sqlite");
+        assert!(!said.contains("does not say which zone it holds"), "{said}");
+        assert!(!said.contains(&ledger.display().to_string()), "{said}");
+        assert_eq!(said.contains(UNJUDGED), linked, "{linked}: {said}");
+        let judged = "with --yes, this restore is refused: zone home-arpa is frozen at serial 1, \
+                      and a restore would leave its files";
+        assert_eq!(said.contains(judged), !linked, "{linked}: {said}");
+    }
+}
+
+/// A node at revision 3, which imported `home-arpa` and `lab-test` at serial 1, through one start,
+/// and an archive of it. After the backup both zones are frozen at 1: `home-arpa` is held, or
+/// damaged where `damaged` says, with the row of its apex at `serial`; and a thaw of `lab-test`
+/// waits for the next start, inside the reach of a thaw.
+#[cfg(debug_assertions)]
+fn two_frozen(damaged: bool, serial: u32) -> (tempfile::TempDir, Roots, PathBuf) {
+    let (dir, roots) = adopted();
+    let home = zone_file(&dir, "home.zone", ZONE);
+    import_zone(&roots, "home-arpa", Some("home.arpa"), &home).unwrap();
+    let lab = zone_file(&dir, "lab.zone", ZONE);
+    import_zone(&roots, "lab-test", Some("lab.test"), &lab).unwrap();
+    super::witness_commands::a_start(&roots);
+    let archive = dir.path().join("node.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    freeze_zone(&roots, "home-arpa").unwrap();
+    freeze_zone(&roots, "lab-test").unwrap();
+    if damaged {
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        let mut bytes = std::fs::read(&journal).unwrap();
+        bytes.extend_from_slice(&[0xff; 64]);
+        std::fs::write(&journal, bytes).unwrap();
+    }
+    let records = roots.config.path.join("zones/lab-test/records.zone");
+    let edited = format!("{}new IN A 192.0.2.9\n", ZONE.replace("( 1 ", "( 2 "));
+    std::fs::write(records, edited).unwrap();
+    config::fail_next_thaw_append_for_tests();
+    let waits = thaw_zone(&roots, "lab-test", config::ThawSerial::AsWritten).unwrap_err();
+    assert!(
+        waits.contains("the next start, which writes the thaw"),
+        "{waits}"
+    );
+    row_at(&roots, serial);
+    (dir, roots, archive)
+}
+
+/// The words of the waiting thaw of `lab-test` that a refusal above leaves unjudged.
+const LAB_UNJUDGED: &str = "zone lab-test is frozen at serial 1 by its journal here. With --yes, \
+                            the refusal above stops this restore before it judges that journal";
+
+/// R-W14-001 of r-w14b. With two frozen journals, the run with `--yes` judges none past the first
+/// refusal. Where `home-arpa` refuses, damaged and past the reach of a thaw, or held, or where an
+/// entry that is neither a file nor a directory stops the sweep, the dry run gives the waiting thaw
+/// of `lab-test` the words of a refusal above, never that the restore goes on, and `--yes` is
+/// refused. The control: `home-arpa` damaged inside the reach, so `lab-test` says that the restore
+/// goes on, and `--yes` goes on. Breaks run: judge past a refusal of a journal, and the held case
+/// says that the restore goes on; judge past a sweep blocker, and the blocker case says so; judge
+/// past a journal beyond the reach of a thaw, and that case says so.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_judges_no_frozen_journal_past_a_refusal() {
+    let past = 1 + (1 << 31) - 1;
+    // (the case, damaged, the row of home.arpa, a sweep blocker, refused)
+    for (case, damaged, serial, blocked, refused) in [
+        ("past the reach", true, past, false, true),
+        ("held", false, 1, false, true),
+        ("a sweep blocker", true, 1, true, true),
+        ("control", true, 1, false, false),
+    ] {
+        let (_dir, roots, archive) = two_frozen(damaged, serial);
+        if blocked {
+            let going = roots.state.path.join("generations/999");
+            std::fs::create_dir_all(&going).unwrap();
+            std::os::unix::fs::symlink("/nowhere", going.join("link")).unwrap();
+        }
+        let said = previewed(&roots, &archive);
+        let lab: Vec<&str> = said
+            .lines()
+            .filter(|line| line.contains("zone lab-test"))
+            .collect();
+        assert_eq!(lab.len(), 1, "{case}: {said}");
+        assert_eq!(lab[0].starts_with(LAB_UNJUDGED), refused, "{case}: {said}");
+        assert_eq!(
+            !lab[0].contains("The restore goes on"),
+            refused,
+            "{case}: {said}"
+        );
+        assert_eq!(
+            !said.contains("The restore goes on"),
+            refused,
+            "{case}: {said}"
+        );
+        let run = restore(&roots, &archive, None, true, "0.1.0");
+        assert_eq!(run.is_err(), refused, "{case}: {run:?}");
     }
 }
