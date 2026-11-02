@@ -730,7 +730,8 @@ Each type that the dialog offers now has fields, so the sentence now says that, 
 
 What the check found and left: the note of `zones.form.nameDoubled` ends with two dots, as in
 "This name becomes www.home.arpa.home.arpa.. End it with a dot", because the name ends with its
-final dot. The key belongs to `01-zones.md`.
+final dot. The key belongs to `01-zones.md`. This is fixed: the name in the note has no final dot,
+so the dot of the sentence ends it.
 
 The check also found that the line of an AAAA record kept the address as typed, such as
 `2001:DB8:0::10`, where the server writes `2001:db8::10`. This is fixed: the line writes the

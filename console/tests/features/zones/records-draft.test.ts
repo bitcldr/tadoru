@@ -282,11 +282,13 @@ test("the TTL of a set stays its own change through the edits of the other rows 
 })
 
 test("nameHint names the doubled name of a name that ends with the apex and has no final dot", () => {
+  // The sentence of the note gives the final dot, so the name has none.
   assert.deepEqual(nameHint("www.home.arpa", APEX), {
     key: "zones.form.nameDoubled",
-    values: { name: "www.home.arpa.home.arpa." },
+    values: { name: "www.home.arpa.home.arpa" },
   })
-  assert.equal(nameHint("Home.Arpa", APEX)?.values.name, "Home.Arpa.home.arpa.")
+  assert.equal(nameHint(" Home.Arpa ", APEX)?.values.name, "Home.Arpa.home.arpa")
+  assert.equal(nameHint("www.home.arpa", "home.arpa")?.values.name, "www.home.arpa.home.arpa")
   assert.equal(nameHint("www.home.arpa.", APEX), null)
   assert.equal(nameHint("www", APEX), null)
   assert.equal(nameHint("@", APEX), null)

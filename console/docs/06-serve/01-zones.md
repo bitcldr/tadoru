@@ -788,7 +788,7 @@ the feature fills it. Another page of one object can use the same slot.
 - [x] Show the data of the SOA, NS, MX, SRV, CAA and HINFO as labeled fields, with the short form
       of each time and of the TTL, and ask the server for the time of the last answer and of the
       last change of each record. The maintainer asked for it on 2026-11-01.
-- [ ] The note "name becomes" ends with one dot, not two: `www.home.arpa.home.arpa.`, not
+- [x] The note "name becomes" ends with one dot, not two: `www.home.arpa.home.arpa.`, not
       `www.home.arpa.home.arpa..`. The check of the record dialog in Chrome found it. About 40 lines.
 
 ## Testing
