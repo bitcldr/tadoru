@@ -35,6 +35,7 @@ mod query_cursor;
 #[path = "routes/query_filter.rs"]
 mod query_filter;
 
+pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
 
 /// Every route under `/api`.
@@ -4293,17 +4294,30 @@ pub struct Range {
     /// One client, as `client_name` names it. A new row written with `store_clients` off has
     /// none, so this does not find it.
     pub client_name: Option<String>,
-    /// How many rows at most, newest first, from 1 to 1000. A thousand by default. 0 reads as 1,
-    /// and more than 1000 as 1000. The answer says the number it used in `limit`.
+    /// How many rows at most, in the order of `sort` and `order`, from 1 to 1000. A thousand by
+    /// default. 0 reads as 1, and more than 1000 as 1000. The answer says the number it used in
+    /// `limit`.
     #[param(example = 100)]
     pub limit: Option<usize>,
-    /// Walk on to older rows: the `before` of the answer before, sent back as it came. It holds
-    /// the place that the walk reached and the newest row it can give, so a row written since is
-    /// left to `after`, and each row comes once. Not with `after`.
+    /// What the rows are sorted by: `time`, when the query arrived, or `duration`, how long the
+    /// answer took. `time` by default. Rows of equal duration are sorted by time, in the same
+    /// direction.
+    #[param(value_type = Option<QuerySort>)]
+    pub sort: Option<String>,
+    /// Which way the rows run: `desc`, the newest or the slowest first, or `asc`, the oldest or
+    /// the fastest first. `desc` by default.
+    #[param(value_type = Option<QueryOrder>)]
+    pub order: Option<String>,
+    /// Walk on to the next page, in the order of `sort` and `order`: the `before` of the answer
+    /// before, sent back as it came. Newest first, that is the older rows. It holds the place that
+    /// the walk reached and the newest row it can give, so a row written since is left to
+    /// `after`, and each row comes once. A cursor of another `sort` or `order` is refused
+    /// (`bad-cursor`). Not with `after`.
     #[param(example = "v1.1789137500000.120.130")]
     pub before: Option<String>,
     /// Read the rows written since: the `after` of the answer before, sent back as it came. A row
-    /// that the server wrote late comes here whatever its `at`. Not with `before`.
+    /// that the server wrote late comes here whatever its `at`. It reads under any `sort` and
+    /// `order`, and its rows come in that order. Not with `before`.
     pub after: Option<String>,
 }
 
@@ -4422,17 +4436,18 @@ pub struct Query {
 /// What a range query answered, and whether it is the whole answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Queries {
-    /// The rows, newest first. One answer reads 65 536 rows of the log at most, so it can hold
-    /// fewer rows than `limit`, or none, and still carry `before`.
+    /// The rows, in the order of `sort` and `order`. One answer reads 65 536 rows of the log at
+    /// most, so it can hold fewer rows than `limit`, or none, and still carry `before`.
     pub rows: Vec<Query>,
     /// How many rows were dropped inside the interval asked for.
     ///
     /// Not zero means the answer is incomplete, and by how much. A log with gaps
     /// and no way to know is worse than one that says how many rows it lost.
     pub dropped_in_range: u64,
-    /// Send this as `before` for the next older page. Absent where the walk reached `from`, and
-    /// in the answer of an `after` read, which keeps the `before` it had. Present where the walk
-    /// stopped at the rows that one answer reads, with no row or a few.
+    /// Send this as `before`, with the same `sort` and `order`, for the next page: the next older
+    /// one newest first. Absent where the walk reached its end, and in the answer of an `after`
+    /// read, which keeps the `before` it had. Present where the walk stopped at the rows that one
+    /// answer reads, with no row or a few.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "v1.1789137428125.99.130")]
     pub before: Option<String>,
@@ -4449,6 +4464,12 @@ pub struct Queries {
     /// The most rows that this answer holds, from 1 to 1000: the `limit` asked for, as the
     /// server read it.
     pub limit: usize,
+    /// What the rows are sorted by, as the server read `sort`.
+    #[schema(value_type = QuerySort)]
+    pub sort: String,
+    /// Which way the rows run, as the server read `order`.
+    #[schema(value_type = QueryOrder)]
+    pub order: String,
     /// How many rows this answer passed over because this build cannot read them, such as a row
     /// that a newer build wrote. The cursors still move past them. Not zero means the rows are
     /// incomplete, and by how much.
@@ -4462,6 +4483,10 @@ pub struct Queries {
 /// across the pages of one walk. A cursor carries no filter: change a filter, and an old cursor
 /// reads the new filter from its place.
 ///
+/// `sort` and `order` give another order, such as the slowest answers first with
+/// `sort=duration`. A `before` walks on in the order it was made in, so send it back with the
+/// same `sort` and `order`. An `after` reads the rows written since under any order.
+///
 /// Role: any role.
 #[utoipa::path(
     get,
@@ -4469,8 +4494,8 @@ pub struct Queries {
     tag = "query log",
     params(Range),
     responses(
-        (status = 200, body = Queries, description = "The rows, newest first", example = json!({"rows": [{"id": 99, "at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0, "after": "v1.130", "caught_up": true, "limit": 100, "unreadable": 0})),
-        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a filter this cannot read, with what the filter takes, `subtree` without `name` or with the root, a cursor that is not one of this server (`bad-cursor`), or both `before` and `after`"),
+        (status = 200, body = Queries, description = "The rows, in the order of `sort` and `order`", example = json!({"rows": [{"id": 99, "at": 1789137428125_i64, "client": "192.0.2.10", "name": "example.com.", "qtype": 1, "rcode": 0, "answers": 2, "elapsed_us": 14213, "source": "forwarded", "policy": "applied", "extended_errors": [], "kind": "query"}], "dropped_in_range": 0, "after": "v1.130", "caught_up": true, "limit": 100, "sort": "time", "order": "desc", "unreadable": 0})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A range, a filter, a `sort` or an `order` this cannot read, with what it takes, `subtree` without `name` or with the root, a cursor that is not one of this server or is of another `sort` or `order` (`bad-cursor`), or both `before` and `after`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
@@ -4514,14 +4539,15 @@ async fn queries(
         Ok(filter) => filter,
         Err(problem) => return problem.into_response(),
     };
-    let cursor = match query_cursor::cursor_of(
-        asked.before.as_deref(),
-        asked.after.as_deref(),
-        state::telemetry::Order::NEWEST_FIRST,
-    ) {
-        Ok(cursor) => cursor,
+    let order = match query_cursor::order_of(asked.sort.as_deref(), asked.order.as_deref()) {
+        Ok(order) => order,
         Err(problem) => return problem.into_response(),
     };
+    let cursor =
+        match query_cursor::cursor_of(asked.before.as_deref(), asked.after.as_deref(), order) {
+            Ok(cursor) => cursor,
+            Err(problem) => return problem.into_response(),
+        };
     // The reader reads 0 as 1 and caps the rest at its most.
     let limit = asked.limit.unwrap_or(state::telemetry::MAX_PAGE);
 
@@ -4529,7 +4555,9 @@ async fn queries(
     // history is a slow query and it must not stall ingestion
     // (`08-state-stores.md`).
     let read = tokio::task::spawn_blocking(move || {
-        store.reader()?.filtered(from, to, &filter, cursor, limit)
+        store
+            .reader()?
+            .sorted(from, to, &filter, order, cursor, limit)
     })
     .await;
 
@@ -4575,9 +4603,16 @@ async fn queries(
             after: query_cursor::after_text(page.after),
             caught_up: page.caught_up,
             limit: page.limit,
+            sort: query_cursor::sort_word(order.sort).to_string(),
+            order: query_cursor::direction_word(order.direction).to_string(),
             unreadable: page.unreadable,
         })
         .into_response(),
+        // The cursor's order was checked above, and `state` checks it again. Its refusal is the
+        // same 400.
+        Ok(Err(state::StoreError::Refused { problem })) => {
+            query_cursor::refused(&problem).into_response()
+        }
         Ok(Err(error)) => {
             Problem::query_log("The query log could not be read", NOTHING_TO_READ, &error)
                 .into_response()
@@ -6743,6 +6778,8 @@ pub(crate) fn now_seconds() -> i64 {
         TopKind,
         QuerySource,
         QueryPolicy,
+        QuerySort,
+        QueryOrder,
         crate::info::Info,
         crate::search::Search,
         crate::search::SearchRule,
@@ -12977,6 +13014,117 @@ mod tests {
         drop(writer);
     }
 
+    /// The sort through the route: a walk of `before` cursors slowest first gives each row once
+    /// in that order, ties newest first, and fastest first the other way round. The same `after`
+    /// gives the same rows under two orders, each in its own. A cursor of another order is
+    /// refused. Break: a route that reads `filtered` and drops the order, or a `before` that loses
+    /// its words.
+    #[tokio::test]
+    async fn the_sort_walks_each_row_once_in_its_order() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Viewer);
+        let log = state.query_log.clone().expect("a query log");
+        let record = |at: i64, elapsed_us: u64, name: &str| {
+            log.record(state::QueryRow {
+                name: Some(name.to_string()),
+                elapsed_us,
+                ..state::QueryRow::new(at, 1, 0, state::telemetry::Source::Forwarded)
+            });
+        };
+        // The two rows of the test server took 0 µs, at 1000 and 2000.
+        for (at, elapsed_us, name) in [(3000, 50, "c."), (1500, 900, "b."), (2500, 50, "d.")] {
+            record(at, elapsed_us, name);
+        }
+        let router = crate::testing::router(state, crate::Door::Socket);
+        wait_for_rows(&router, 5).await;
+
+        let walk = |order: &'static str| {
+            let router = router.clone();
+            async move {
+                let base = format!("/api/queries?limit=2&sort=duration&order={order}");
+                let mut page = page_of(&router, &base).await;
+                assert_eq!(page["sort"], "duration", "{page}");
+                assert_eq!(page["order"], order, "{page}");
+                let mut seen = names_of(&page);
+                for _ in 0..10 {
+                    let Some(before) = page["before"].as_str().map(String::from) else {
+                        return (seen, page["after"].as_str().expect("after").to_string());
+                    };
+                    assert!(
+                        before.starts_with(&format!("v2.duration.{order}.")),
+                        "{before}"
+                    );
+                    page = page_of(&router, &format!("{base}&before={before}")).await;
+                    seen.extend(names_of(&page));
+                }
+                panic!("the walk does not end: {seen:?}");
+            }
+        };
+        let (slowest, after) = walk("desc").await;
+        assert_eq!(slowest, ["b.", "c.", "d.", "two.example.", "one.example."]);
+        let (fastest, _) = walk("asc").await;
+        assert_eq!(fastest, ["one.example.", "two.example.", "d.", "c.", "b."]);
+
+        // Rows written since come with `after` under any order, each in its own.
+        record(500, 10, "late.");
+        record(4000, 70, "new.");
+        wait_for_rows(&router, 7).await;
+        let newer = page_of(
+            &router,
+            &format!("/api/queries?sort=duration&after={after}"),
+        )
+        .await;
+        assert_eq!(names_of(&newer), ["new.", "late."], "{newer}");
+        let newer = page_of(&router, &format!("/api/queries?order=asc&after={after}")).await;
+        assert_eq!(names_of(&newer), ["late.", "new."], "{newer}");
+        assert_eq!(newer["sort"], "time", "{newer}");
+        assert_eq!(newer["order"], "asc", "{newer}");
+
+        // Newest first, the answer names the order of before the sort, and its cursor is `v1`.
+        let first = page_of(&router, "/api/queries?limit=1").await;
+        assert_eq!(
+            (&first["sort"], &first["order"]),
+            (&"time".into(), &"desc".into())
+        );
+        let v1 = first["before"].as_str().expect("before").to_string();
+        assert!(v1.starts_with("v1."), "{v1}");
+        let sorted = page_of(&router, "/api/queries?limit=1&sort=duration").await;
+        let v2 = sorted["before"].as_str().expect("before").to_string();
+        for (path, says) in [
+            (
+                format!("/api/queries?sort=duration&before={v1}"),
+                "of another sort",
+            ),
+            (format!("/api/queries?before={v2}"), "of another sort"),
+            (
+                format!("/api/queries?sort=duration&order=asc&before={v2}"),
+                "of another sort",
+            ),
+            (String::from("/api/queries?sort=took"), "sort: \"took\""),
+            (String::from("/api/queries?order=up"), "order: \"up\""),
+        ] {
+            let (status, body) = call(&router, get(&path)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+            let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let detail = problem["detail"].as_str().unwrap_or_default();
+            assert!(detail.contains(says), "{path}: {body}");
+        }
+        // The same `v2` reads with its own words: after `b.`, the slowest, comes `new.`.
+        let next = page_of(
+            &router,
+            &format!("/api/queries?limit=1&sort=duration&before={v2}"),
+        )
+        .await;
+        assert_eq!(names_of(&next), ["new."], "{next}");
+
+        // No credential reads no order.
+        let bare = Request::builder()
+            .uri("/api/queries?sort=duration")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(&router, bare).await.0, StatusCode::UNAUTHORIZED);
+        drop(writer);
+    }
+
     /// With `to` left out, a row of the current second comes in the first read and a later one in
     /// the poll. A default `to` of the start of this second, or of now, left both out, and the
     /// poll moved past them for good. Break: `to` of `now_seconds() * 1000` again.
@@ -13054,10 +13202,22 @@ mod tests {
                 "group",
                 "client_name",
                 "limit",
+                "sort",
+                "order",
                 "before",
                 "after"
             ]
         );
+        // `sort` and `order` are closed words, in the parameters and in the answer.
+        for (name, schema) in [("sort", "QuerySort"), ("order", "QueryOrder")] {
+            let reference = format!("#/components/schemas/{schema}");
+            let parameter = parameters
+                .iter()
+                .find(|parameter| parameter["name"] == name);
+            assert_eq!(parameter.unwrap()["schema"]["$ref"], reference.as_str());
+            let field = &document["components"]["schemas"]["Queries"]["properties"][name];
+            assert_eq!(field["$ref"], reference.as_str(), "{field}");
+        }
         for parameter in &parameters {
             assert_eq!(parameter["in"], "query", "{parameter}");
             assert_ne!(parameter["required"], true, "{parameter}");
