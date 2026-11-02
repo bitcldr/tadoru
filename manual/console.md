@@ -3,8 +3,9 @@
 `console_listen` serves the web console and the management API on one address, over TLS. `api_listen` serves the API
 alone, so a script on another host can call it with an API token. The socket in the runtime directory keeps serving as
 before. Only a binary built with the console holds the web console.
-[Build and test from source](building.md#build-with-the-web-console) says how to build one. Such a build needs the
-first release of the console that this server takes, and the repository does not name one yet.
+[Build and test from source](building.md#build-with-the-web-console) says how to build one. Such a build holds the
+console release that the repository names, now `0.1.0-alpha.1`. While the console repository is private, the build
+needs a GitHub token with read access to it.
 
 ## Turn on `api_listen`
 

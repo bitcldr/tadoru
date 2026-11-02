@@ -82,6 +82,29 @@ fn runs(attributes: &str) -> bool {
         .contains(&kind.as_str())
 }
 
+/// The attributes of each `<script>` start tag of `html`, as the text between the name and the
+/// `>`.
+fn script_tags(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(start) = lower[at..]
+        .find("<script")
+        .map(|found| at + found + "<script".len())
+    {
+        at = start;
+        if !lower[start..].starts_with(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/') {
+            continue;
+        }
+        let Some(close) = lower[start..].find('>').map(|found| start + found) else {
+            break;
+        };
+        found.push(html[start..close].to_owned());
+        at = close;
+    }
+    found
+}
+
 /// The value of the attribute `name` among `attributes`, quoted or bare, or `None` where it is
 /// not there.
 fn attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
@@ -181,20 +204,35 @@ fn unlisted<'a>(
 #[test]
 fn the_policy_holds_the_hash_of_each_inline_script_and_style() {
     let files = api::console::Files::embedded();
-    let pages = files
+    let pages: Vec<(&str, &[u8])> = files
         .files()
         .iter()
         .filter(|file| file.path.ends_with(".html"))
-        .map(|file| (file.path, file.body));
+        .map(|file| (file.path, file.body))
+        .collect();
     assert!(
         !files.policy().contains("'unsafe-"),
         "the policy lets a script run that it does not name: {}",
         files.policy()
     );
-    let (counted, missing) = unlisted(files.policy(), pages);
-    // Every page of a Next.js export carries inline scripts, so none found is a check that
-    // missed them.
-    assert!(counted > 0, "no inline script in any page of the console");
+    // Each page of the console loads its code from a `<script>` element. The pinned release loads
+    // every script from a file and carries no inline one, so the count of inline scripts can be
+    // zero. A page with no `<script>` at all is a check that read nothing, and a `<script src>`
+    // that the check took as inline is a check that reads the markup wrong.
+    for (path, body) in &pages {
+        let html = std::str::from_utf8(body).expect("a page of the console is UTF-8");
+        let tags = script_tags(html);
+        assert!(!tags.is_empty(), "no script element in {path}");
+        for attributes in tags {
+            if attribute(&attributes, "src").is_some() {
+                assert!(
+                    !runs(&attributes),
+                    "{path}: <script{attributes}> is not inline"
+                );
+            }
+        }
+    }
+    let (_, missing) = unlisted(files.policy(), pages);
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
 
@@ -239,6 +277,26 @@ fn the_check_takes_the_inline_scripts() {
             Inline::Script("line\nbreak\nend".to_owned()),
         ]
     );
+}
+
+/// Each script start tag is found with its attributes, and a `<script src>` never runs its text.
+#[test]
+fn each_script_tag_is_found_and_one_with_src_is_not_inline() {
+    let html = "<script src=\"/theme.js\"></script>\
+        <SCRIPT type=\"module\" crossorigin src=\"/assets/a.js\"></SCRIPT>\
+        <scripts></scripts><script>a()</script>";
+    let tags = script_tags(html);
+    assert_eq!(
+        tags,
+        [
+            " src=\"/theme.js\"",
+            " type=\"module\" crossorigin src=\"/assets/a.js\"",
+            "",
+        ]
+    );
+    assert!(!runs(&tags[0]));
+    assert!(!runs(&tags[1]));
+    assert!(runs(&tags[2]));
 }
 
 /// A cut of a page anywhere reads without a panic.
