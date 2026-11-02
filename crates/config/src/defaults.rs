@@ -874,9 +874,10 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: Privacy {{{
 
-#: Whether the query log stores the name that was asked for. Turning this off
-#: stops new rows carrying it; the rows already written keep theirs until they
-#: are redacted or age out.
+#: Whether the query log stores the name that was asked for, and the upstream
+#: that answered, whose address can tell which suffix the name was under.
+#: Turning this off stops new rows carrying them; the rows already written keep
+#: theirs until they are redacted or age out.
 #:
 #: What is not written cannot leak, which is why this is decided when the row is
 #: written rather than when it is read.

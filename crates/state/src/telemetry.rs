@@ -502,7 +502,9 @@ pub struct QueryRow {
     /// How long the client waited, in microseconds.
     pub elapsed_us: u64,
     pub source: Source,
-    /// Which upstream answered, when one did.
+    /// Which upstream answered, when one did: the address of the server whose reply the answer
+    /// came from. `store_names` covers it, because the servers of a `[[forward]]` name the suffix
+    /// that the name is under (`10-web-console/06-query-log.md`, "Privacy").
     pub upstream: Option<String>,
     /// The validation state, from phase 07.
     pub dnssec: Option<String>,
@@ -1176,7 +1178,8 @@ pub struct QueryLog {
 /// "which machine".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Column {
-    /// The name that was asked for.
+    /// The name that was asked for, and every column that names part of it: the rule, the name
+    /// and the chain of a block, and the upstream that answered.
     Name,
     /// Who asked: the address, the client the operator named, and that client's group.
     Client,
@@ -1665,7 +1668,8 @@ impl TelemetryStore {
                   WHERE name IS NOT NULL
                      OR block_rule IS NOT NULL
                      OR block_name IS NOT NULL
-                     OR chain IS NOT NULL"
+                     OR chain IS NOT NULL
+                     OR upstream IS NOT NULL"
             }
             Column::Client => {
                 "SELECT COUNT(*) FROM queries
@@ -2174,7 +2178,9 @@ fn redact_column(
     // about whether it happened.
     // Clearing the name clears every column that holds one. The rule a block matched, the name
     // a chain matched and the chain itself are all names, and leaving them behind left the value
-    // an operator asked to be gone readable in another column. Found by review.
+    // an operator asked to be gone readable in another column. Found by review. The upstream
+    // goes too, because the servers of a `[[forward]]` name the suffix that the name is under
+    // (`10-web-console/06-query-log.md`, "Privacy").
     //
     // Clearing the client clears the name of the client for the same reason. An address gone
     // and `kids-tablet` left behind still says which machine asked. The relay in `via` goes too,
@@ -2185,11 +2191,13 @@ fn redact_column(
     let statement = match column {
         Column::Name => {
             "UPDATE queries
-                SET name = NULL, block_rule = NULL, block_name = NULL, chain = NULL
+                SET name = NULL, block_rule = NULL, block_name = NULL, chain = NULL,
+                    upstream = NULL
               WHERE name IS NOT NULL
                  OR block_rule IS NOT NULL
                  OR block_name IS NOT NULL
-                 OR chain IS NOT NULL"
+                 OR chain IS NOT NULL
+                 OR upstream IS NOT NULL"
         }
         Column::Client => {
             "UPDATE queries
@@ -2345,7 +2353,10 @@ fn write_batch(
                 // measurement, and saturating keeps the row rather than losing it.
                 i64::try_from(row.elapsed_us).unwrap_or(i64::MAX),
                 row.source.label(),
-                row.upstream,
+                // The upstream that answered names part of the name: a `[[forward]]` sends one
+                // suffix to its own servers. So it follows the same switch as `name`
+                // (`10-web-console/06-query-log.md`, "Privacy").
+                row.upstream.as_deref().filter(|_| names),
                 row.dnssec,
                 // The group follows the same switch as the address, because a group of one
                 // machine is that machine's name
@@ -4588,6 +4599,87 @@ mod tests {
             .connection
             .query_row(
                 "SELECT rows FROM redactions WHERE column_name = 'client'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(counted, 1, "the record of the redaction counts the row");
+    }
+
+    /// The upstream follows `store_names`, in the writer, the count and the redaction. A row that
+    /// carries an upstream from a query that read the old settings is written without it once names
+    /// are off, and the control with names on keeps it. Clients off leaves it. The redaction of the
+    /// name clears it and counts the row that held it alone. Breaks: write `row.upstream` without the
+    /// filter, and the first row keeps it. Leave it out of the `SET` or the `WHERE` of the
+    /// redaction, and it stays. Leave it out of `carrying`, and the count is 0.
+    #[test]
+    fn the_upstream_follows_the_switch_that_the_name_follows() {
+        let answered = || QueryRow {
+            upstream: Some(String::from("192.0.2.53:53")),
+            ..QueryRow::new(1000, 1, 0, Source::Forwarded)
+        };
+        let stored = |telemetry: &Telemetry| {
+            telemetry
+                .store
+                .reader()
+                .unwrap()
+                .between(0, i64::MAX, None, 10)
+                .unwrap()
+                .rows
+        };
+
+        // Names off while the row waits for the writer: it is written without its upstream.
+        let dir = tempfile::tempdir().unwrap();
+        let off = opened(dir.path(), Retention::default());
+        off.store.reload(Retention::default(), false, true);
+        off.log.record(answered());
+        wait_for_rows(&off.store.reader().unwrap(), 1);
+        let rows = stored(&off);
+        assert_eq!(rows.len(), 1, "the row went as well as the upstream");
+        assert_eq!(
+            rows[0].upstream, None,
+            "an upstream was written with names off"
+        );
+
+        // Names on and clients off: the upstream is kept, and counted under the name.
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = opened(dir.path(), Retention::default());
+        telemetry.store.reload(Retention::default(), true, false);
+        telemetry.log.record(answered());
+        wait_for_rows(&telemetry.store.reader().unwrap(), 1);
+        assert_eq!(
+            stored(&telemetry)[0].upstream.as_deref(),
+            Some("192.0.2.53:53")
+        );
+        assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 1);
+        assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
+
+        // The client goes, and the upstream stays.
+        telemetry
+            .log
+            .redact(Column::Client, false, "alice", 2000)
+            .unwrap();
+        assert_eq!(
+            stored(&telemetry)[0].upstream.as_deref(),
+            Some("192.0.2.53:53")
+        );
+
+        // The name goes, and the upstream with it, from the row that held the upstream alone.
+        telemetry
+            .log
+            .redact(Column::Name, false, "alice", 3000)
+            .unwrap();
+        assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
+        let rows = stored(&telemetry);
+        assert_eq!(rows.len(), 1, "the row stays, and only the upstream goes");
+        assert_eq!(rows[0].upstream, None);
+        let counted: i64 = telemetry
+            .store
+            .reader()
+            .unwrap()
+            .connection
+            .query_row(
+                "SELECT rows FROM redactions WHERE column_name = 'name'",
                 [],
                 |row| row.get(0),
             )

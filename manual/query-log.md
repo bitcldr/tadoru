@@ -118,8 +118,11 @@ code is not kept. Neither privacy setting clears the numbers, because a number n
 nor a name. [When something is refused](troubleshooting.md) says what each code means, under "An `EDE:` line
 in `dig`".
 
-There is a column for the upstream that answered, and nothing fills it in yet. The reply
-does not carry which address gave it, and reporting that is still to be built.
+`upstream` names the upstream that answered a forwarded query: its address and port, such as
+`9.9.9.9:853`. It is the server whose reply the client got, so where every upstream failed, it is
+the one whose failure code the client got, and not one that stayed silent after it. A query that
+no upstream replied to has none, and so does an answer from the cache or from a zone of this
+server. A recursed answer has none in this build. Rows that an older build wrote have none.
 
 ## Updates
 
@@ -238,7 +241,10 @@ Each of the two covers every column that holds the same fact. `store_clients` of
 the address, the client name, `via` and the group together. The address of a load balancer can
 name one machine as well. A row that says `kids-tablet` still says
 which machine asked, and a group of one machine says it again. `store_names` off leaves out
-the name asked for and the rule that matched it.
+the name asked for, the rule that matched it, and the upstream that answered. A `[[forward]]` sends
+one suffix, such as `home.lan`, to its own servers, so its address tells which suffix the name was
+under. Clearing `name` clears the upstream as well, and the count of rows that still carry the name
+counts a row that holds an upstream alone.
 
 Turning a setting off does not erase the rows already there. The answer to that change says
 how many rows still carry the value. Saying nothing leaves you believing the rows are

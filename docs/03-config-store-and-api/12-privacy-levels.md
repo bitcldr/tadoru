@@ -32,7 +32,7 @@ No RFC. This is a policy decision, and the rules make it enforceable.
 
 | Setting          | Default | What it stores                                 |
 | ---------------- | ------- | ---------------------------------------------- |
-| `store_names`    | on      | The name the query asked for                   |
+| `store_names`    | on      | The name the query asked for, and the upstream that answered |
 | `store_clients`  | on      | Who asked: the address, the client's name, its group |
 | `retention_days` | 30      | How long any of it is kept (`11-query-log.md`) |
 
@@ -58,7 +58,11 @@ once per switch.
 ### Redaction is not a shorter string
 
 With `store_names` off, the name column is empty. Not truncated to the
-registered domain, not hashed, not replaced by a length.
+registered domain, not hashed, not replaced by a length. The `upstream` column is empty
+too: a `[[forward]]` sends one suffix, such as `home.lan`, to its own servers, so the address of
+the upstream that answered tells which suffix the name was under. The writer clears it from the one
+reading of the switches for each row, the redaction of `name` clears it, and `carrying` counts it
+(`10-web-console/06-query-log.md`, "Privacy").
 
 A hash is not redaction: the space of names people visit is small enough to
 enumerate, so a hashed log is a log with an extra step. A truncated name still
@@ -81,8 +85,8 @@ address, the name in `client_name`, the relay in `via`, and the group in `client
 still says which machine asked, and a group of one machine is that name again
 (`04-blocking-and-first-deploy/05-client-identity.md`,
 `04-blocking-and-first-deploy/06-client-groups.md`). `store_names` off leaves
-out the question's name, the rule that matched, the name that matched and the alias chain, for
-the same reason. So `state::telemetry::Column` has two variants and not one per column, and the
+out the question's name, the rule that matched, the name that matched, the alias chain and the
+upstream that answered, for the same reason. So `state::telemetry::Column` has two variants and not one per column, and the
 count of what is still stored asks about every column the redaction clears.
 
 `block_origin` is one column neither switch covers
