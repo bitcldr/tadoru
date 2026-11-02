@@ -1,13 +1,11 @@
-// 07-server-state.md, "The test helpers of fetch" (ADR-046). request of lib/api/client.ts calls
-// fetch(path, init), and the client of Hey API calls fetch(request). The stubs keep the same call
-// for each form, so the tests of the route functions do not change when a route moves.
+// 07-server-state.md, "The test helpers of fetch" (ADR-046). The client of Hey API calls
+// fetch(request), and the stubs keep the path, the headers, the body and the signal of each call.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setTimeout as tick } from "node:timers/promises"
 import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
 
-import { request } from "../lib/api/client.ts"
 import { createClient } from "../lib/api/gen/client/index.ts"
 import { type Call, followsSignal, headersOf, heldFetch, json, stubFetch } from "./helpers.ts"
 
@@ -30,21 +28,13 @@ const CASES: Case[] = [
   { name: "no body", method: "DELETE", path: "/api/tokens/4" },
 ]
 
-// The call as request of today sends it.
-async function byRequest(item: Case): Promise<Call | undefined> {
-  const { calls, send } = stubFetch(() => json({}))
-  const path = item.query ? `${item.path}?${new URLSearchParams(item.query)}` : item.path
-  const payload = item.text === undefined ? { body: item.json } : { text: item.text }
-  await request(item.method, path, { ...payload, ifMatch: item.ifMatch }, send)
-  return calls[0]
-}
-
-// The same call as the client of Hey API sends it.
+// The call as the client of Hey API sends it.
 async function byClient(item: Case): Promise<Call | undefined> {
   const { calls, send } = stubFetch(() => json({}))
   const client = createClient({ baseUrl: ORIGIN, fetch: send })
-  const headers: Record<string, string> = { accept: "application/json" }
+  const headers: Record<string, string> = {}
   if (item.ifMatch) headers["if-match"] = item.ifMatch
+  if (item.json !== undefined) headers["content-type"] = "application/json"
   if (item.text !== undefined) headers["content-type"] = "text/plain; charset=utf-8"
   await client.request({
     method: item.method,
@@ -57,17 +47,16 @@ async function byClient(item: Case): Promise<Call | undefined> {
   return calls[0]
 }
 
-function shapeOf(call: Call | undefined) {
-  assert.ok(call, "fetch was not called")
-  const headers = [...headersOf(call).entries()].sort()
-  return { url: call.url, method: call.init.method, headers, body: call.init.body }
-}
-
 for (const item of CASES) {
-  test(`the stubs keep the same call for both forms: ${item.name}`, async () => {
-    const before = shapeOf(await byRequest(item))
-    assert.deepEqual(shapeOf(await byClient(item)), before)
-    assert.ok(!before.url.startsWith(ORIGIN))
+  test(`the stub keeps the path, the query, the headers and the body of a call: ${item.name}`, async () => {
+    const call = await byClient(item)
+    assert.ok(call, "fetch was not called")
+    const query = item.query ? `?${new URLSearchParams(item.query)}` : ""
+    assert.equal(call.url, item.path + query)
+    assert.equal(call.init.method, item.method)
+    assert.equal(headersOf(call).get("if-match"), item.ifMatch ?? null)
+    const body = item.text ?? (item.json === undefined ? undefined : JSON.stringify(item.json))
+    assert.equal(call.init.body, body)
   })
 }
 
@@ -75,12 +64,6 @@ test("a JSON body of a Request reads back with JSON.parse", async () => {
   const { calls, send } = stubFetch(() => json({}))
   await send(new Request(`${ORIGIN}/api/cache/flush`, { method: "POST", body: JSON.stringify({ purge: true }) }))
   assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { purge: true })
-})
-
-test("a call of the first form shows in calls in the same tick", () => {
-  const { calls, send } = heldFetch()
-  void send("/api/health", { method: "GET" })
-  assert.equal(calls[0]?.url, "/api/health")
 })
 
 test("nextCall waits for a Request and gives each call once, in order", async () => {
@@ -94,19 +77,10 @@ test("nextCall waits for a Request and gives each call once, in order", async ()
   answer(json({}))
 })
 
-test("calls of both forms keep their order behind a Request in the queue", async () => {
-  const { calls, send, nextCall } = heldFetch()
-  void send(new Request(`${ORIGIN}/a`, { method: "POST", body: "1" }))
-  void send("/b", {})
-  assert.equal(calls.length, 0)
-  assert.equal((await nextCall()).url, "/a")
-  assert.equal((await nextCall()).url, "/b")
-})
-
 test("nextCall gives a call that is already in calls once", async () => {
-  const { calls, send, nextCall } = heldFetch()
-  void send("/a", {})
-  void send("/b", {})
+  const { calls, send, nextCall } = stubFetch(() => json({}))
+  await send(new Request(`${ORIGIN}/a`))
+  await send(new Request(`${ORIGIN}/b`))
   assert.equal(calls.length, 2)
   assert.equal((await nextCall()).url, "/a")
   assert.equal((await nextCall()).url, "/b")
@@ -134,7 +108,7 @@ test("a body that fails rejects its send, and the stub keeps later calls", async
     })
     const broken = new Request(`${ORIGIN}/a`, { method: "POST", body, duplex: "half" } as RequestInit)
     await assert.rejects(send(broken), /the body broke/)
-    await send("/x", {})
+    await send(new Request(`${ORIGIN}/x`))
     assert.deepEqual(
       calls.map((call) => call.url),
       ["/x"],
@@ -162,12 +136,7 @@ test("followsSignal holds after a collection of garbage", async () => {
   assert.equal(followsSignal(calls[0], controller), true)
 })
 
-test("followsSignal holds for both forms and fails for a call with another signal", async () => {
-  const plain = new AbortController()
-  const held = heldFetch()
-  void held.send("/api/health", { signal: plain.signal })
-  assert.equal(followsSignal(held.calls[0], plain), true)
-
+test("followsSignal holds for a call of the client and fails for a call with another signal", async () => {
   const derived = new AbortController()
   const viaClient = heldFetch()
   void createClient({ baseUrl: ORIGIN, fetch: viaClient.send }).get({ url: "/api/health", signal: derived.signal })

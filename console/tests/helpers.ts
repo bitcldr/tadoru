@@ -10,18 +10,14 @@ export type Call = { url: string; init: RequestInit }
 
 type Recorder = {
   calls: Call[]
-  // Gives a promise only for a Request, so a call of the first form keeps
-  // its timing: the stub answers it in the same tick, as before.
-  record: (input: RequestInfo | URL, init: RequestInit | undefined) => Promise<void> | undefined
+  record: (input: RequestInfo | URL) => Promise<void>
   nextCall: () => Promise<Call>
 }
 
-// Keeps the calls of a stub of fetch in one shape for the two forms of a
-// call. The form fetch(path, init) of request in lib/api/client.ts gives the
-// path and the init as they are, at once. The form fetch(request) of the
-// client of Hey API gives the path and the query of the request, with no
-// origin, and its method, headers, body and signal. nextCall gives each call
-// once, in order, and waits for a call that is not there yet.
+// Keeps each call of a stub of fetch in one shape. The client of Hey API
+// calls fetch(request), so a call is the path and the query of the request,
+// with no origin, and its method, headers, body and signal. nextCall gives
+// each call once, in order, and waits for a call that is not there yet.
 function recorder(): Recorder {
   const calls: Call[] = []
   const waiting = new Map<number, (call: Call) => void>()
@@ -36,24 +32,16 @@ function recorder(): Recorder {
   const requests: Request[] = []
   // The body of each Request is read in turn, so the calls keep the order in
   // which fetch got them. A body that fails rejects its own call only: the
-  // queue waits for it to settle, and never rejects.
-  let queue: Promise<void> | undefined
-  const record = (input: RequestInfo | URL, init: RequestInit = {}) => {
-    if (input instanceof Request) requests.push(input)
-    const call = callOf(input, init)
-    if (!(call instanceof Promise) && !queue) {
-      keep(call)
-      return undefined
-    }
-    const kept = Promise.all([queue, call]).then(([, next]) => keep(next))
-    const settled = kept.then(
+  // queue never rejects.
+  let queue: Promise<void> = Promise.resolve()
+  const record = (input: RequestInfo | URL) => {
+    assert.ok(input instanceof Request, "the client calls fetch with one Request")
+    requests.push(input)
+    const kept = Promise.all([queue, callOf(input)]).then(([, next]) => keep(next))
+    queue = kept.then(
       () => {},
       () => {},
     )
-    queue = settled
-    void settled.then(() => {
-      if (queue === settled) queue = undefined
-    })
     return kept
   }
   const nextCall = () => {
@@ -66,14 +54,13 @@ function recorder(): Recorder {
 }
 
 // The call as a test reads it. The body of a Request is a stream, so this
-// reads it as text from a clone, and gives a promise. A Request with no body
-// gives an undefined body, as the first form does.
-function callOf(input: RequestInfo | URL, init: RequestInit): Call | Promise<Call> {
-  if (!(input instanceof Request)) return { url: String(input), init }
+// reads it as text from a clone. A Request with no body gives an undefined
+// body.
+async function callOf(input: Request): Promise<Call> {
   const { pathname, search } = new URL(input.url)
   const { method, headers, signal } = input
-  const body = input.body === null ? Promise.resolve(undefined) : input.clone().text()
-  return body.then((text) => ({ url: pathname + search, init: { method, headers, body: text, signal } }))
+  const body = input.body === null ? undefined : await input.clone().text()
+  return { url: pathname + search, init: { method, headers, body, signal } }
 }
 
 // A stub of fetch that keeps each call and gives back one answer.
@@ -83,9 +70,8 @@ export function stubFetch(answer: () => Response): {
   nextCall: () => Promise<Call>
 } {
   const { calls, record, nextCall } = recorder()
-  const send = async (input: RequestInfo | URL, init?: RequestInit) => {
-    const kept = record(input, init)
-    if (kept) await kept
+  const send = async (input: RequestInfo | URL) => {
+    await record(input)
     return answer()
   }
   return { calls, send: send as typeof fetch, nextCall }
@@ -169,9 +155,8 @@ export function heldFetch(): {
   const held = new Promise<Response>((resolve) => {
     answer = resolve
   })
-  const send = async (input: RequestInfo | URL, init?: RequestInit) => {
-    const kept = record(input, init)
-    if (kept) await kept
+  const send = async (input: RequestInfo | URL) => {
+    await record(input)
     return held
   }
   return { calls, send: send as typeof fetch, nextCall, answer }

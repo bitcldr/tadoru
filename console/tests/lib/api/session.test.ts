@@ -1,7 +1,8 @@
 import assert from "node:assert/strict"
 import { afterEach, test } from "node:test"
 
-import { request, setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import { setUnauthorizedHandler } from "../../../lib/api/client.ts"
+import { readHealth } from "../../../lib/api/health.ts"
 import { keys } from "../../../lib/api/keys.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { BAD_BODY_PROBLEM_TYPE, SUPERSEDED_PROBLEM_TYPE, UNKNOWN_ROLE_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
@@ -326,7 +327,7 @@ test("a 401 to another request through the handler ends with the reason expired"
   setUnauthorizedHandler(session.clear)
   session.set({ identity: ADMIN, csrf: "token-1" })
   const { send } = stubFetch(() => problem(401, "Not logged in", "no session"))
-  await request("GET", "/api/health", {}, send)
+  await readHealth(undefined, send)
   assert.deepEqual(session.state(), { kind: "none", reason: "expired" })
 })
 
@@ -468,7 +469,7 @@ test("a logout that answers after a newer login keeps the newer session", async 
   session.set({ identity: ADMIN, csrf: "token-1" })
   const held = heldFetch()
   const leaving = logOut(held.send)
-  await request("GET", "/api/health", {}, (async () => problem(401, "Not logged in", "no session")) as typeof fetch)
+  await readHealth(undefined, (async () => problem(401, "Not logged in", "no session")) as typeof fetch)
   assert.deepEqual(session.state(), { kind: "none", reason: "logout" })
   await logIn({ user: "bob", password: "a long enough passphrase" }, (async () =>
     json({ ...BOB, csrf: "token-2" })) as typeof fetch)
