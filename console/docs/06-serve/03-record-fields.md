@@ -331,9 +331,18 @@ never leaves the browser. Only the data that the console makes from it goes in t
 `associationData(text, selector, matching, digest)` gives `{ kind: "data"; hex }` or
 `{ kind: "problem"; phrase }`. `digest` is `globalThis.crypto?.subtle`, so a test gives its own.
 The field runs it in the callback of a change of the text, the selector or the matching type, not
-in an effect. The result shows under the field, after "The console makes this data from the
-certificate:". A newer result replaces an older one only where its inputs are still the inputs of
-the field. "Add to changes" waits for a result that is still to come.
+in an effect. The result shows under the field: "The console made these 32 bytes from the PEM
+text:", with the hex under it. It says "PEM text", because the text can be a public key. The result
+is `made` of the form of TLSA, so a switch to the text and back keeps nothing that a remount loses.
+`withMade` puts a newer result in the form only where its inputs are still the inputs of the
+field. The line of the record holds the data that the console made, and never the PEM text. A
+problem shows under the field as the user types, and after "Add to changes" it is the error of the
+field.
+
+"Add to changes" waits for a result that is still to come, and adds the record when that result
+comes and applies to the field. A change of the fields, of the type or of the view drops the wait,
+and the user adds the record again. While the result is still to come, "Write the data as text"
+does nothing, so the paste is not lost.
 
 The text is PEM where it holds `-----BEGIN `. Each block needs its `-----END` line with the same
 label, and base64 with `=` only at the end. The DER walk reads only short tags, and a length of one
@@ -380,8 +389,10 @@ with `zones.fields.pemKey`, because a key has no whole certificate.
 - "Write the data as text" and "Use the fields" move the focus to the first field of the new view.
   The notes under the switch and under a name field are in an element with `role="status"`. It
   stays mounted, and it is empty while there is no note, so a screen reader reads each new note.
-- The data that the console makes from a certificate, and its problem, are in an element with
-  `aria-live="polite"`, because the result comes after the user types. The line of the record is
+- The phrase of the data that the console makes from PEM text, with its count of bytes, and its
+  problem, are in an element with `aria-live="polite"`, because the result comes after the user
+  types. The hex shows under that element, outside it and outside `aria-describedby`, so a screen
+  reader does not read 64 digits on each change. The line of the record is
   not live, because it changes with each key.
 - A select is the native select, so the keyboard and the screen reader of the system work.
 
@@ -497,7 +508,12 @@ as `DANE-EE` and `ECDSAP256SHA256`, are data, and not keys.
 | `zones.fields.selector`        | Selector                                                                                                             |
 | `zones.fields.matching`        | Matching type                                                                                                        |
 | `zones.fields.association`     | Certificate data                                                                                                     |
-| `zones.fields.associationHelp` | In hex: the certificate or its public key, in full or as a hash. SHA2-256 makes 32 bytes, SHA2-512 makes 64.         |
+| `zones.fields.associationHelp` | In hex, or as a certificate or a public key in PEM form. SHA2-256 makes 32 bytes, SHA2-512 makes 64.                 |
+| `zones.fields.made`            | The console made these {{bytes}} bytes from the PEM text:                                                            |
+| `zones.fields.pemBad`          | Paste one whole CERTIFICATE or PUBLIC KEY block, from its BEGIN line to its END line. This text is not one.          |
+| `zones.fields.pemPrivate`      | The text holds a private key. The console sends none of it. Paste the certificate or the public key.                 |
+| `zones.fields.pemKey`          | A public key has no whole certificate. Choose the selector SPKI (1), or paste the certificate.                       |
+| `zones.fields.noHash`          | A hash needs HTTPS or localhost. Choose Full (0), enter the hash in hex, or run tadoru zone tlsa on the server.      |
 
 ### What this feature does not do
 
@@ -538,7 +554,7 @@ fields". Each task adds its words to the table above.
       tests. Update `manual/zones.md`. About 350 lines.
 - [x] Add the form of TLSA with data in hex, and its length checks, with their tests. Update
       `manual/zones.md`. About 250 lines.
-- [ ] Write `features/zones/certificate.ts` (`pemBlocks`, `spkiOf`, `associationData`) with a test
+- [x] Write `features/zones/certificate.ts` (`pemBlocks`, `spkiOf`, `associationData`) with a test
       certificate and the hashes that `openssl` gives for it, and a test with no Web Crypto. Add
       the PEM path to the TLSA field. Update `manual/zones.md`. About 350 lines.
 - [ ] Add the forms of SVCB and HTTPS: Priority, Target, and Parameters with `mandatory`, `alpn`,

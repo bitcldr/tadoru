@@ -10,11 +10,14 @@ import {
   formData,
   formErrors,
   formOf,
+  formWaits,
   hasForm,
   type RecordForm,
   strictIpv4,
+  type TlsaForm,
   withSplit,
 } from "../../../features/zones/record-forms.ts"
+import type { Made } from "../../../features/zones/certificate.ts"
 import { editOfRow, sameData } from "../../../features/zones/records-draft.ts"
 
 const APEX = "home.arpa."
@@ -806,12 +809,13 @@ test("two texts of one APL record are the same data, so an unchanged edit adds n
 // A SHA-256 hash of TLSA, 32 bytes, as the server writes it.
 const HASH = "DD6D23ED338B24A325764C9639D762089DC276A9E83FEF2D74E9042BCADA9A77"
 
-const tlsa = (association: string, matching = "1"): RecordForm => ({
+const tlsa = (association: string, matching = "1"): TlsaForm => ({
   type: "TLSA",
   usage: "3",
   selector: "1",
   matching,
   association,
+  made: null,
 })
 
 test("TLSA starts at 3 1 1, and writes its data in capitals with no separator", () => {
@@ -830,6 +834,7 @@ test("TLSA starts at 3 1 1, and writes its data in capitals with no separator", 
     selector: "0",
     matching: "0",
     association: "30820122",
+    made: null,
   })
   assert.deepEqual(formOf("TLSA", "3 1 1", APEX), tlsa(""))
 })
@@ -871,6 +876,33 @@ test("formErrors of TLSA: hex, and the length that the matching type fixes", () 
   for (const association of ["AB", HASH, HASH.repeat(30)])
     assert.deepEqual(keysOf(tlsa(association, "0")), {}, association)
   assert.deepEqual(keysOf(tlsa(HASH.replace(/(..)/g, "$1:"))), {})
+})
+
+test("PEM text writes the data that the console made, and its problem is the error", () => {
+  const pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+  const withMade = (made: Made | null): RecordForm => ({ ...tlsa(pem), made })
+  assert.equal(formData(withMade({ kind: "data", hex: HASH }), APEX), `3 1 1 ${HASH}`)
+  // While the data is still to come, the line has none, and the dialog waits.
+  assert.equal(formData(withMade({ kind: "waiting" }), APEX), "3 1 1")
+  assert.ok(formWaits(withMade({ kind: "waiting" })))
+  assert.deepEqual(keysOf(withMade({ kind: "waiting" })), {})
+  assert.ok(!formWaits(withMade({ kind: "data", hex: HASH })))
+  assert.ok(!formWaits(tlsa(HASH)))
+  assert.deepEqual(keysOf(withMade({ kind: "data", hex: HASH })), {})
+  const problem = { kind: "problem" as const, phrase: { key: "zones.fields.noHash", values: {} } }
+  assert.equal(formData(withMade(problem), APEX), "3 1 1")
+  assert.deepEqual(keysOf(withMade(problem)), { association: "zones.fields.noHash" })
+  // The switch to the text gives the data, never the PEM text.
+  const switched = entryAfterSwitch(
+    { entry: { kind: "fields", form: withMade({ kind: "data", hex: HASH }) }, note: null },
+    "TLSA",
+    "",
+    APEX,
+  )
+  assert.equal(switched.data, `3 1 1 ${HASH}`)
+  // While the data is still to come, the switch keeps the fields and the paste.
+  const waiting: Entry = { entry: { kind: "fields", form: withMade({ kind: "waiting" }) }, note: null }
+  assert.deepEqual(entryAfterSwitch(waiting, "TLSA", "", APEX), { entry: waiting, data: "" })
 })
 
 test("hex that differs only in case or in its words is the same data", () => {

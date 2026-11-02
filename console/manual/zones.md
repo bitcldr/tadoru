@@ -385,6 +385,27 @@ needs. Full takes data of any length, but not none. A record opens as text if on
 not in the list, such as a TLSA usage of 255, or if a number is written as a name, such as
 `ECDSAP256SHA256` or `DANE-EE`. An edit that changes only the case of the hex is no change.
 
+"Certificate data" also takes a certificate or a public key in PEM form: the text from a line
+`-----BEGIN CERTIFICATE-----` or `-----BEGIN PUBLIC KEY-----` to its END line. Paste the text of
+the file, and the console makes the hex from it, with the selector and the matching type that you
+chose. The hex shows under the field, and the line of the record holds the hex. The PEM text does
+not leave the browser. Text around the block, such as the subject line that `openssl` prints, is
+left out. From a chain, the console uses the first certificate, which is the certificate of the
+server, as the server does. Blocks of other labels, such as `EC PARAMETERS`, are left out too. For
+DANE-TA (2) or PKIX-TA (0), paste the certificate of the authority alone. A text with no
+certificate gives its public key. The console refuses these texts, and says why under the field:
+
+- A private key, alone or beside other blocks. The console sends none of it.
+- A public key with the selector Cert (0), because a key has no whole certificate.
+- A text with no certificate and no public key, a block with no END line, or a block whose content
+  is broken.
+- A text of more than 64 KiB.
+
+A hash of PEM text needs Web Crypto, which the browser gives only over HTTPS or on `localhost`.
+If you open the console over plain HTTP from another machine, Full (0) still works, but SHA2-256
+and SHA2-512 give an error. Then enter the hash in hex, or run `tadoru zone tlsa` on the server.
+"Add to changes" waits for the hash, and then adds the record.
+
 An APL record holds a list of networks. Each network has its own row, "Network 1", "Network 2" and
 so on, with a check box "Leave this network out". Write each network with its prefix, such as
 `192.168.0.0/16` or `2001:db8::/32`. The dialog writes the family, 1 for IPv4 and 2 for IPv6, and

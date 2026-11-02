@@ -20,13 +20,16 @@ type RecordFormFieldsProps = {
   apex: string
   errors: FormErrors
   onChange: (form: RecordForm) => void
+  // A change that comes later, such as the data of PEM text. It gives null
+  // where the form no longer takes it.
+  onLater: (update: (form: RecordForm) => RecordForm | null) => void
 }
 
 // The fields of the data of one record type, in one column. The fields of
 // each type live in `fields/`, and the pieces that they share in
 // `fields/parts.tsx`. Each field carries `data-record-field="form.<field>"`,
 // so the dialog can move the focus to the first field with an error.
-export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFieldsProps): React.JSX.Element {
+export function RecordFormFields({ form, apex, errors, onChange, onLater }: RecordFormFieldsProps): React.JSX.Element {
   switch (form.type) {
     case "A":
     case "AAAA":
@@ -57,7 +60,7 @@ export function RecordFormFields({ form, apex, errors, onChange }: RecordFormFie
     case "SSHFP":
       return <SshfpFields form={form} errors={errors} onChange={onChange} />
     case "TLSA":
-      return <TlsaFields form={form} errors={errors} onChange={onChange} />
+      return <TlsaFields form={form} errors={errors} onChange={onChange} onLater={onLater} />
     case "APL":
       return <AplFields form={form} errors={errors} onChange={onChange} />
     case "DHCID":

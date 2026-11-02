@@ -9,6 +9,7 @@ import { test } from "node:test"
 import type { ZoneRow } from "../../../lib/api/zones.ts"
 import { DAY_MS } from "../../../lib/hours.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
+import { associationData, type Digest } from "../../../features/zones/certificate.ts"
 import { formErrors } from "../../../features/zones/record-forms.ts"
 import { nameHint, recordFieldErrors } from "../../../features/zones/records-draft.ts"
 import { recordsStep } from "../../../features/zones/records-outcome.ts"
@@ -411,9 +412,29 @@ test("each key that the checks of the record fields give has a text", () => {
     }),
     formErrors({ type: "DHCID", identity: "x" }),
     formErrors({ type: "DHCID", identity: "Zh==" }),
-    formErrors({ type: "TLSA", usage: "3", selector: "1", matching: "1", association: "AB" }),
+    formErrors({ type: "TLSA", usage: "3", selector: "1", matching: "1", association: "AB", made: null }),
   ]
   const keys = checks.flatMap((errors) => Object.values(errors).map((phrase) => phrase?.key ?? ""))
   assert.equal(new Set(keys).size, 20)
+  for (const key of keys) assert.equal(typeof english(key), "string", key)
+})
+
+test("each problem of PEM text has a text", async () => {
+  const block = (label: string, body = "MAA=") => `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----\n`
+  // An SPKI with an empty algorithm and an empty key: the shape is enough.
+  const key = block("PUBLIC KEY", "MAQwAAMA")
+  const texts: [string, string, string, Digest | undefined][] = [
+    [block("CERTIFICATE"), "1", "1", undefined],
+    [block("PRIVATE KEY"), "1", "1", undefined],
+    [key, "0", "1", undefined],
+    [key, "1", "1", undefined],
+  ]
+  const keys = []
+  for (const [text, selector, matching, digest] of texts) {
+    const made = await associationData(text, selector, matching, digest)
+    assert.equal(made.kind, "problem", text)
+    if (made.kind === "problem") keys.push(made.phrase.key)
+  }
+  assert.equal(new Set(keys).size, texts.length)
   for (const key of keys) assert.equal(typeof english(key), "string", key)
 })
