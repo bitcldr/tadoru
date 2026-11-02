@@ -14,6 +14,7 @@ import {
   forgottenFreeze,
   idFromName,
   insideZone,
+  lineTypeInfoKey,
   needsAddresses,
   oneLabel,
   splitRecord,
@@ -430,4 +431,18 @@ test("draftWaits gives the reason why changes wait: the role, a freeze, or a zon
 test("draftWaits gives its own reason for a zone that is not primary", () => {
   assert.equal(draftWaits(zone({ kind: "secondary" } as unknown as Partial<ZoneRow>), "admin", 1), "kind")
   assert.equal(draftWaits(zone({ kind: "stub", state: "static" }), "admin", 1), "kind")
+})
+
+// A class other than IN comes before the type, as in "CH TXT". The type keeps
+// its description.
+test("lineTypeInfoKey describes the type of a line, also after a class other than IN", () => {
+  assert.equal(
+    lineTypeInfoKey(splitRecord("mail.home.arpa. 300 IN MX 10 mx.home.arpa.", "home.arpa").type),
+    "queries.path.typeInfo.MX",
+  )
+  const chaos = splitRecord('version.bind. 0 CH TXT "tadoru"', "home.arpa").type
+  assert.equal(chaos, "CH TXT")
+  assert.equal(lineTypeInfoKey(chaos), "queries.path.typeInfo.TXT")
+  assert.equal(lineTypeInfoKey("TYPE65534"), null)
+  assert.equal(lineTypeInfoKey(""), null)
 })

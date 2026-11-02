@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import type { Query } from "../../lib/api/queries.ts"
 import {
+  recordTypeInfoKey,
   deviceLabel,
   deviceName,
   HIDDEN_KEY,
@@ -180,4 +181,11 @@ test("the time of a row in a longer range has the month and the day", () => {
       assert.equal(timeOf(Date.UTC(2026, 9, 18, 21, 40, 12), range), "10-18 21:40:12", range)
     }
   })
+})
+
+test("recordTypeInfoKey gives the key of the description of a type by its name, in any case", () => {
+  assert.equal(recordTypeInfoKey("AAAA"), "queries.path.typeInfo.AAAA")
+  assert.equal(recordTypeInfoKey("mx"), "queries.path.typeInfo.MX")
+  assert.equal(recordTypeInfoKey("TYPE65280"), null)
+  assert.equal(recordTypeInfoKey("OPT"), null)
 })

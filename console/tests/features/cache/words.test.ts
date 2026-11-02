@@ -74,6 +74,8 @@ test("the labels of the values use keys of the table", () => {
     "cache.addresses",
     "cache.staleSent",
     "cache.ttl",
+    "cache.ttlInfo",
+    "cache.dnssecInfo",
   ]) {
     assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
     assert.ok(table.has(key), `the words table has no ${key}`)

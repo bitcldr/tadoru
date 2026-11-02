@@ -257,7 +257,9 @@ The table has one row for each record, in the order of the zone:
 
 - "Name": the name of the record, relative to the zone. `@` is the zone itself, and `ns` is
   `ns.home.arpa` in `home.arpa`. A name outside the zone shows in full.
-- "Type": the type of the record, such as `A` or `SOA`. A record of a class other than `IN`
+- "Type": the type of the record, such as `A` or `SOA`. A type with a dotted line under it has
+  a short description: tap it, click it, or press Enter on it. "TTL" in the header opens its
+  description in the same way. A record of a class other than `IN`
   shows the class too, such as `CH TXT`.
 - "TTL": how many seconds a resolver keeps the record, with a short form under it, such as
   `3600` and `(1h)`.
@@ -275,7 +277,8 @@ The table has one row for each record, in the order of the zone:
 
 A record that is turned off shows in gray, with the word "Off" at the end of its row. The table has
 no filter. On a phone, each record has two lines: the name and the type, then the TTL and the data.
-The page does not scroll sideways.
+The page does not scroll sideways. The label "TTL" of each record opens its description, as the
+header does on a wider screen.
 
 The table shows 10 records at a time. If the zone has more, a line under the table says where you
 are, such as "11–20 of 230", with "Rows per page" and the buttons "Previous" and "Next". Click

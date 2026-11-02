@@ -2,6 +2,8 @@ import { RiArrowLeftSLine, RiArrowRightSLine } from "@remixicon/react"
 import { useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
+import { CodeTip } from "@/components/feedback/code-tip"
+import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { type DataField, dataView, durationText } from "@/features/zones/data-fields"
@@ -19,7 +21,7 @@ import {
   placePhrase,
 } from "@/features/zones/record-pages"
 import { editedData, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
-import { type RecordMenuItem, splitRecord } from "@/features/zones/view"
+import { lineTypeInfoKey, type RecordMenuItem, splitRecord } from "@/features/zones/view"
 
 type Line = ReturnType<typeof splitRecord> & { off: boolean; source: RecordLine }
 
@@ -209,7 +211,7 @@ function Rows({
                   {t("zones.type")}
                 </th>
                 <th scope="col" className="px-3 text-right font-medium">
-                  {t("zones.ttl")}
+                  <CodeTip info={t("zones.ttlInfo")}>{t("zones.ttl")}</CodeTip>
                 </th>
                 <th scope="col" className="px-3 font-medium">
                   {t("zones.data")}
@@ -271,11 +273,17 @@ function Rows({
                   <td className="flex flex-col gap-0.5 px-3 py-2">
                     <div className="flex items-center gap-3">
                       <span className={`min-w-0 font-medium wrap-anywhere ${struck}`}>{line.owner}</span>
-                      <span className="text-muted-foreground shrink-0">{line.type}</span>
+                      <span className="text-muted-foreground shrink-0">
+                        <PhoneLabel text={t("zones.type")} />
+                        <RecordType type={line.type} />
+                      </span>
                       {actions ? <div className="ml-auto">{actions}</div> : null}
                     </div>
                     <div className="flex items-baseline gap-3">
-                      <span className="shrink-0">{ttl}</span>
+                      <span className="flex shrink-0 items-baseline">
+                        <PhoneLabel text={t("zones.ttl")} info={t("zones.ttlInfo")} />
+                        {ttl}
+                      </span>
                       {data}
                       {off}
                     </div>
@@ -283,7 +291,9 @@ function Rows({
                 ) : (
                   <>
                     <td className={`px-3 py-2 font-medium wrap-anywhere ${struck}`}>{line.owner}</td>
-                    <td className="px-3 py-2">{line.type}</td>
+                    <td className="px-3 py-2">
+                      <RecordType type={line.type} />
+                    </td>
                     <td className="px-3 py-2 text-right [&>span]:items-end">{ttl}</td>
                     <td className="px-3 py-2">
                       <div className="flex items-baseline gap-3">
@@ -351,4 +361,12 @@ function Field({ field }: { field: DataField }) {
       </dd>
     </>
   )
+}
+
+// A record type, such as MX or CH TXT, with its plain description where the
+// console has one.
+function RecordType({ type }: { type: string }) {
+  const { t } = useTranslation()
+  const key = lineTypeInfoKey(type)
+  return <CodeTip info={key === null ? null : t(key)}>{type}</CodeTip>
 }

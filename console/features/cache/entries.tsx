@@ -2,9 +2,11 @@ import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-tab
 import { useId, useMemo } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
+import { CodeTip } from "@/components/feedback/code-tip"
 import { Empty } from "@/components/feedback/states"
 import type { CacheEntry, CacheView, ValidationState } from "@/lib/api/cache"
 import { entryPart, entryWhat, ROOT, rootHelp, validationOf, type ValidationWord } from "@/features/cache/view"
+import { recordTypeInfoKey } from "@/lib/query-rows"
 
 const VALIDATION_CLASS: Readonly<Record<NonNullable<ValidationWord["color"]>, string>> = {
   pine: "text-pine",
@@ -60,12 +62,16 @@ export function Entries({ view }: { view: CacheView }) {
               <span className="text-ochre font-medium tabular-nums">{t("cache.staleSent", { ttl: denial.ttl })}</span>
             ) : (
               <span className="tabular-nums">
-                <Label text={t("cache.ttl")} />
+                <span className="text-muted-foreground mr-2">
+                  <CodeTip info={t("cache.ttlInfo")}>{t("cache.ttl")}</CodeTip>
+                </span>
                 {t("cache.seconds", { ttl: denial.ttl })}
               </span>
             )}
             <span>
-              <Label text={t("cache.dnssec")} />
+              <span className="text-muted-foreground mr-2">
+                <CodeTip info={t("cache.dnssecInfo")}>{t("cache.dnssec")}</CodeTip>
+              </span>
               <Validation state={denial.validation} />
             </span>
           </p>
@@ -80,6 +86,18 @@ export function Entries({ view }: { view: CacheView }) {
       {delegation ? <Delegation delegation={delegation} /> : null}
       {nothing && !root ? <Empty title={t("cache.empty")} description={t("cache.emptyHelp")} /> : null}
     </section>
+  )
+}
+
+// A record type, such as AAAA, with its plain description where the console
+// has one.
+function TypeCode({ type }: { type: string }) {
+  const { t } = useTranslation()
+  const key = recordTypeInfoKey(type)
+  return (
+    <CodeTip info={key === null ? null : t(key)} className="font-mono">
+      {type}
+    </CodeTip>
   )
 }
 
@@ -126,7 +144,7 @@ function EntryTable({ view }: { view: CacheView }) {
   const columns = useMemo(
     () =>
       helper.columns([
-        helper.accessor("type", { header: t("cache.type"), cell: (info) => info.getValue() }),
+        helper.accessor("type", { header: t("cache.type"), cell: (info) => <TypeCode type={info.getValue()} /> }),
         helper.display({
           id: "what",
           header: t("cache.what"),
@@ -155,12 +173,12 @@ function EntryTable({ view }: { view: CacheView }) {
         }),
         helper.display({
           id: "ttl",
-          header: t("cache.ttl"),
+          header: () => <CodeTip info={t("cache.ttlInfo")}>{t("cache.ttl")}</CodeTip>,
           cell: ({ row }) => <Ttl ttl={row.original.ttl} stale={row.original.stale} />,
         }),
         helper.display({
           id: "dnssec",
-          header: t("cache.dnssec"),
+          header: () => <CodeTip info={t("cache.dnssecInfo")}>{t("cache.dnssec")}</CodeTip>,
           cell: ({ row }) => <Validation state={row.original.validation} />,
         }),
         helper.display({
@@ -227,10 +245,12 @@ function Tailored({ view }: { view: CacheView }) {
               </span>
               <span>
                 <Label text={t("cache.type")} />
-                <span className="font-mono">{answer.type}</span>
+                <TypeCode type={answer.type} />
               </span>
               <span className="tabular-nums">
-                <Label text={t("cache.ttl")} />
+                <span className="text-muted-foreground mr-2">
+                  <CodeTip info={t("cache.ttlInfo")}>{t("cache.ttl")}</CodeTip>
+                </span>
                 {t("cache.seconds", { ttl: answer.ttl })}
               </span>
             </p>
