@@ -230,7 +230,7 @@ fn decide(
     };
     let empty = |reason: Emptied| {
         (
-            Differences::empty(after, digest).map(Arc::new),
+            Differences::empty(after, digest).map(|list| Arc::new(list.started_for(reason))),
             Some(reason),
         )
     };
@@ -289,11 +289,10 @@ fn decide(
         Ok(difference) => match list.with_difference(difference, digest) {
             Ok(list) => (Some(Arc::new(list)), None),
             Err(Unfit::Bound { whole_octets }) => (
-                Some(Arc::new(Differences::empty_at(
-                    soa.clone(),
-                    digest,
-                    whole_octets,
-                ))),
+                Some(Arc::new(
+                    Differences::empty_at(soa.clone(), digest, whole_octets)
+                        .started_for(Emptied::Bound),
+                )),
                 Some(Emptied::Bound),
             ),
             Err(Unfit::Unchained) => empty(Emptied::Refused),

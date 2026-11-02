@@ -741,8 +741,20 @@ of the zone is Z.
   open those owners without a word. Each `Difference` keeps the list of those owners as it is
   built, so the check reads no record. ADR-303 supersedes the child check of ADR-195 point 9.
 - **The retained budget.** Where the footprint of the differences from C passes the room left in
-  `RETAINED_BUDGET`, the answer is the whole zone, with the reason `budget`. The whole zone of the
-  live version costs that budget nothing (`02-axfr.md`).
+  `RETAINED_BUDGET`, the answer is the whole zone, with the reason `budget`. The whole zone goes
+  through the admission of its version, as an AXFR does. A version that a transfer holds already
+  costs nothing more. Else the budget reserves it too (ADR-306), so the whole zone can get the
+  SERVFAIL of a limit in its turn. The plan first said that the whole zone of the live version
+  costs the budget nothing, which ADR-306 changed (D4 of the plan of tasks 12 to 14, as built in
+  task 13).
+- **The whole-zone time.** `zone::Differences::started` keeps the reason that a list last started
+  empty. Where a list started with `Fresh(WholeZoneTime)` holds no difference yet
+  (`Zones::in_whole_zone_time`), every IXFR gets the whole zone with the reason `whole-zone-time`,
+  before the serial of the client is judged: a client at the serial of the zone or ahead of it
+  too, because a new history can reuse the serial of an old content that it still holds. Over UDP
+  such an answer sets TC with no record, so the client asks over TCP (task 14). Any other empty
+  list gives `empty`. Task 11 then needs no change of the pipeline. As built in task 13 (C-001 of
+  the review).
 - **The reasons** of a whole answer: `undefined`, `empty` (the list holds no difference),
   `not-held` (it holds some, and none starts at C), `whole-zone-time`, `stale`, `child` and
   `budget`. No client reaches `child` while the descendant check of ADR-303 stands.
@@ -1282,12 +1294,13 @@ A task that needs an ADR says so.
         after an empty list each get the whole zone with its reason. A zone that changes after the
         decision still sends the old differences whole. With the gate at `Whole`, every answer is
         the answer of `02-axfr.md`.
-- [ ] 13. `pipeline`: the descendants, the owners of the differences and the retained budget
+- [x] 13. `pipeline`: the descendants, the owners of the differences and the retained budget
       (ADR-195, ADR-303).
       - The descendant check of `02-axfr.md` for an IXFR, the second guard at the NS and DS owners
         of the differences, and the fall back to the whole zone past `RETAINED_BUDGET`, through the
         admission of the version, which can give SERVFAIL. The reason `whole-zone-time` comes from
-        the reason that the list started empty, which `zone::Differences` keeps.
+        the reason that the list started empty, which `zone::Differences` keeps, and holds for a
+        client at any serial. A transfer takes its place before it reads a list.
       - Tests: a client that a descendant refuses gets REFUSED with code 18 and the text of the
         descendant, over TCP, for a descendant at a cut, one below a cut and one with no cut, and
         for a cut of a hosted zone that a difference adds and a later one removes. Each control, a
@@ -1296,7 +1309,8 @@ A task that needs an ADR says so.
         `budget`, and differences that fit it exactly go.
       - Test: the check of the owners alone, called with a hosted zone at an owner that refuses the
         client, gives the reason `child`. No test through the decision reaches it (ADR-303).
-      - Test: a list that started empty for the whole-zone time gives `whole-zone-time`.
+      - Test: a list that started empty for the whole-zone time gives `whole-zone-time`, to a
+        client behind, at the serial of the zone and ahead of it.
 - [ ] 14. `pipeline`: IXFR over UDP (ADR-195).
       - The check of the transport behind the gate, the SOA alone in place of a transfer, outside the
         admission of a transfer, and the row of the query log. A refusal over UDP carries the codes
