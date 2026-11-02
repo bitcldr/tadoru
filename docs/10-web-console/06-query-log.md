@@ -871,7 +871,7 @@ what it adds too.
       read that SQLite sorts, both inside the bound of 65,536 rows.
 - [x] The cursor of a sort in `api`: the `v2` text with its order and value, its parse and its
       refusals, with newest first still `v1`.
-- [ ] The sort in `api`: `sort` and `order` in `GET /api/queries`, the answer fields, and the
+- [x] The sort in `api`: `sort` and `order` in `GET /api/queries`, the answer fields, and the
       refusal of a cursor of another sort.
 - [ ] The health report says the state of the query log: `opening`, `ready` or `off`, from
       `TelemetryStore::lifecycle`, in `GET /api/health` and in `tadoru health`.
