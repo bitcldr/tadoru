@@ -36,7 +36,7 @@ pub(super) fn cursor_of(before: Option<&str>, after: Option<&str>) -> Result<Cur
              rows written since",
         )),
         (Some(text), None) => match numbers(text).as_deref() {
-            Some(&[at, id, ceiling]) => Ok(Cursor::Before(Position { at, id, ceiling })),
+            Some(&[at, id, ceiling]) => Ok(Cursor::Before(Position::newest_first(at, id, ceiling))),
             _ => Err(bad_cursor("before", text)),
         },
         (None, Some(text)) => match numbers(text).as_deref() {
@@ -81,32 +81,20 @@ mod tests {
     #[test]
     fn a_cursor_reads_back_as_the_server_wrote_it() {
         assert_eq!(
-            before_text(Position {
-                at: 1_789_137_428_125,
-                id: 42,
-                ceiling: 99
-            }),
+            before_text(Position::newest_first(1_789_137_428_125, 42, 99)),
             "v1.1789137428125.42.99"
         );
         assert_eq!(after_text(99), "v1.99");
         assert_eq!(
             cursor_of(Some("v1.1789137428125.42.99"), None).unwrap(),
-            Cursor::Before(Position {
-                at: 1_789_137_428_125,
-                id: 42,
-                ceiling: 99
-            })
+            Cursor::Before(Position::newest_first(1_789_137_428_125, 42, 99))
         );
         assert_eq!(cursor_of(None, Some("v1.99")).unwrap(), Cursor::After(99));
         assert_eq!(cursor_of(None, None).unwrap(), Cursor::Newest);
         // A moment before the epoch is a number too.
         assert_eq!(
             cursor_of(Some("v1.-5.1.1"), None).unwrap(),
-            Cursor::Before(Position {
-                at: -5,
-                id: 1,
-                ceiling: 1
-            })
+            Cursor::Before(Position::newest_first(-5, 1, 1))
         );
     }
 
@@ -278,11 +266,8 @@ mod tests {
     fn every_cursor_the_server_writes_reads_back() {
         for seed in 1..=4096_u64 {
             let mut random = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-            let position = Position {
-                at: random.number(),
-                id: random.number(),
-                ceiling: random.number(),
-            };
+            let position =
+                Position::newest_first(random.number(), random.number(), random.number());
             assert_eq!(
                 cursor_of(Some(&before_text(position)), None).unwrap(),
                 Cursor::Before(position)
