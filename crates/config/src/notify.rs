@@ -7,11 +7,13 @@
 //! watches the files of the config root (`watcher.rs`).
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use zone::NotifyTargets;
+use zone::{NotifyTargets, Origin, Requester, Zone, ZoneId, Zones};
 
 use crate::error::ConfigError;
+use crate::node::Node;
+use crate::transfer::{Family, Listed};
 use crate::zone_defaults::ZoneDefaults;
 
 /// The port of a target that names none: the port of DNS.
@@ -223,6 +225,139 @@ fn written(text: &str) -> Option<SocketAddr> {
         true => format!("[{text}]:{PORT}").parse().ok(),
         false => None,
     }
+}
+
+/// The most targets that one warning names, before it counts the rest.
+pub const TARGETS_IN_A_WARNING: usize = 8;
+
+/// Something about the NOTIFY of a zone that a revision passes and an operator wants to know
+/// (`04-notify.md`, "The warnings of a revision"). Nothing here refuses a revision (ADR-313
+/// point 7): a secondary can transfer from another address than the one it listens on, and a node
+/// can gain an address later.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotifyWarning {
+    /// Targets whose address no transfer rule of the zone allows, or that the `query_from` of the
+    /// zone leaves out. Such a secondary gets the NOTIFY and cannot transfer the zone from that
+    /// address.
+    #[error(
+        "zone {id} notifies {targets}, and its transfer rules or its query_from refuse {}",
+        targets.them()
+    )]
+    Refused {
+        id: ZoneId,
+        targets: Listed<SocketAddr>,
+    },
+    /// The zone holds an ANAME, so no transfer carries it (ADR-068), and it sends no NOTIFY.
+    #[error("zone {id} holds an ANAME, which no transfer carries, so it sends no NOTIFY")]
+    Aname { id: ZoneId },
+    /// Targets of a family that `outbound_addresses` of `node.toml` does not name, where it names
+    /// addresses. A round to one of them fails before any send, by the source rule (ADR-313
+    /// point 4).
+    #[error(
+        "zone {id} notifies {targets}, and outbound_addresses names no {family} address, so no \
+         NOTIFY goes there"
+    )]
+    NoSource {
+        id: ZoneId,
+        family: Family,
+        targets: Listed<SocketAddr>,
+    },
+}
+
+/// The warnings about the NOTIFY of the zones of `zones`, each with the file it is about, relative
+/// to the config root: the file of the list, `zones/<id>/zone.toml` or `server.toml`, for a target
+/// that the zone refuses, `zones/<id>/records.zone` for an ANAME, and `node.toml` for a family
+/// with no source address.
+///
+/// A zone counts where an operator wrote it, it is turned on, and its list names a target. A zone
+/// with an ANAME sends nothing, so it gets that warning alone. The zones below a zone are left to
+/// the warning of its transfer rules, which names them (ADR-303). The work is one probe of the
+/// rules and of `query_from` for each target: 200 zones of 16 targets at most.
+///
+/// `node` is the `node.toml` of this node, so two nodes can warn apart. An empty
+/// `outbound_addresses` warns nothing, because the system then picks the source address.
+pub fn warnings(
+    defaults: &ZoneDefaults,
+    node: &Node,
+    zones: &Zones,
+) -> Vec<(PathBuf, NotifyWarning)> {
+    let mut out = Vec::new();
+    for zone in zones
+        .iter()
+        .filter(|zone| zone.origin() == Origin::Operator && zone.enabled())
+    {
+        let targets = targets_of(zone, defaults).targets();
+        if targets.is_empty() {
+            continue;
+        }
+        let id = zone.id();
+        let directory = Path::new(crate::zones::DIR).join(id.as_str());
+        if !zone.anames().is_empty() {
+            out.push((
+                directory.join(crate::zones::RECORDS),
+                NotifyWarning::Aname { id: id.clone() },
+            ));
+            continue;
+        }
+        let list = match zone.overrides().notify() {
+            Some(_) => directory.join(crate::zones::META),
+            None => PathBuf::from(crate::server::FILE),
+        };
+        let refused: Vec<SocketAddr> = targets
+            .iter()
+            .filter(|target| !reaches(zone, defaults, target.ip()))
+            .copied()
+            .collect();
+        if !refused.is_empty() {
+            out.push((
+                list,
+                NotifyWarning::Refused {
+                    id: id.clone(),
+                    targets: Listed::of(refused, TARGETS_IN_A_WARNING),
+                },
+            ));
+        }
+        let sources = node.outbound_addresses();
+        if sources.is_empty() {
+            continue;
+        }
+        for family in [Family::V4, Family::V6] {
+            if sources
+                .iter()
+                .any(|source| Family::of_address(*source) == family)
+            {
+                continue;
+            }
+            let lacking: Vec<SocketAddr> = targets
+                .iter()
+                .filter(|target| Family::of_address(target.ip()) == family)
+                .copied()
+                .collect();
+            if !lacking.is_empty() {
+                out.push((
+                    PathBuf::from(crate::node::FILE),
+                    NotifyWarning::NoSource {
+                        id: id.clone(),
+                        family,
+                        targets: Listed::of(lacking, TARGETS_IN_A_WARNING),
+                    },
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a client at `address` can transfer `zone` by its own rules and its own `query_from`:
+/// those of the zone where it names them, and else those of `[zones]`, as the query path reads
+/// them.
+fn reaches(zone: &Zone, defaults: &ZoneDefaults, address: IpAddr) -> bool {
+    let rules = zone.overrides().transfer().unwrap_or(defaults.transfer());
+    let query_from = zone
+        .overrides()
+        .query_from()
+        .unwrap_or(defaults.query_from());
+    rules.allows(&Requester::new(address)) && query_from.iter().any(|net| net.contains(address))
 }
 
 #[cfg(test)]
