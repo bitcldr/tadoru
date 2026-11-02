@@ -1504,12 +1504,31 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         through an update. The test of the old words reads every page, `README.md` and the default
         `server.toml`. The text of `tadoru regex-test` for a transfer names the decision of a
         transfer in place of a refusal.
-- [ ] The differential test, `differential/run.sh --secondary`.
+- [x] The differential test, `differential/run.sh --secondary`.
       - BIND runs as a secondary of every zone of the fixture, over AXFR from this server, the zone
         with an ANAME included.
       - It waits for each transfer. Then it asks both servers every question of `questions.txt`. The
         answers must agree, with the names of the ANAME zone left out of the comparison alone.
       - The run checks that BIND logged the refusal of the ANAME zone.
+      - What it built: a third zone of the fixture, `aname.test`, holds an ANAME, and each
+        `zone.toml` has a rule for 127.0.0.1. BIND runs in the network of the host, bound to
+        127.0.0.1 on the port of `--theirs` alone, with no published port, no control channel and
+        no NOTIFY. The run waits 30 seconds at most for each zone that must load, by its SOA with
+        AA set, and names a zone that did not. It checks the refusal of `aname.test` on its own,
+        in the log of BIND, and that BIND does not hold it. `sockets.py` reads the open sockets of
+        BIND and of this server, and stops the run where either listens beyond loopback.
+        `compare.py --leave-out` asks neither server a question of a zone with an ANAME, in every
+        form of the run. It refuses a zone at or above the origin, and stops where BIND answers
+        the SOA of a zone left out with AA. As a primary, BIND leaves that zone out of
+        `named.conf`, because it reads no ANAME in a file. `run.sh --control` drops the rule of
+        `sub.example.test`, and BIND must then load every other zone and not that one, and log the
+        refusal (Codex plan pass, AO-003). `tadoru/tests/differential.rs` holds the fixture: it
+        reads the pattern by which `run.sh` finds an ANAME out of the script and runs it, and it
+        agrees with the zone reader (review A-AXD-001). Each zone has the rule that the control
+        can drop, and the zone of the control holds no ANAME.
+        Here, with BIND 9.20.30, `--secondary` transferred both zones, logged the refusal, and 60
+        of 60 questions agreed with 3 left out. `--control` held, and the run as a primary and with
+        `--exports` still agree. The workflow runs all four.
 - [x] `pipeline`: the fuzz target `pipeline` gains a mode of a stream transport.
       - AXFR and IXFR questions against the zones of its fixture. Each answer reads back through
         `Reader`, in its mode, to the records of its zone.

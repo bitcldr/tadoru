@@ -1,5 +1,10 @@
 # The zone of the differential test that holds an ANAME. No transfer carries an ANAME (ADR-068),
-# and BIND reads no ANAME in a file, so BIND never serves it. `run.sh` leaves it out of
-# `named.conf`, and `compare.py` leaves its names out of the comparison.
+# so this server refuses to transfer the zone, and BIND reads no ANAME in a file. `run.sh` leaves it
+# out of `named.conf` as a primary, makes BIND a secondary of it with `--secondary`, and checks the
+# refusal in the log of BIND. `compare.py` leaves its names out of the comparison.
 name = "aname.test"
 kind = "primary"
+
+# The rule reaches the zone, so the refusal comes from the ANAME rather than from a missing rule.
+[[transfer.allow]]
+from = ["127.0.0.1"]
