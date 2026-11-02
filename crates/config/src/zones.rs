@@ -857,7 +857,8 @@ pub fn stub_set_refused(root: &Path, error: &zone::StubSetError) -> ConfigError 
 /// leaves the table to decide. A stub takes none of them: it holds no records to add, moves no
 /// serial, the recursion list already decides who resolves through it, and it has nothing to
 /// transfer. The rules of `[[transfer.allow]]` replace those of `[zones]` whole
-/// (`12-zone-replication/02-axfr.md`).
+/// (`12-zone-replication/02-axfr.md`), and so does the list of `notify`
+/// (`12-zone-replication/04-notify.md`).
 pub fn overrides_of(
     raw: &raw::Zone,
     checked: &ZoneMeta,
@@ -868,6 +869,7 @@ pub fn overrides_of(
         ("default_ttl", raw.default_ttl.is_some()),
         ("serial", raw.serial.is_some()),
         ("query_from", raw.query_from.is_some()),
+        ("notify", raw.notify.is_some()),
         ("transfer", raw.transfer.is_some()),
     ] {
         if stub && set {
@@ -903,8 +905,15 @@ pub fn overrides_of(
         .as_deref()
         .map(|entries| crate::node::client_ranges(meta, "query_from", entries))
         .transpose()?;
+    let notify = raw
+        .notify
+        .as_deref()
+        .map(|entries| crate::notify::list_of(meta, "notify", entries))
+        .transpose()?;
     let transfer = crate::transfer::rules_of(meta, "transfer.allow", raw.transfer.as_ref())?;
-    Ok(zone::Overrides::new(default_ttl, serial, query_from).with_transfer(transfer))
+    Ok(zone::Overrides::new(default_ttl, serial, query_from)
+        .with_transfer(transfer)
+        .with_notify(notify))
 }
 
 /// Check `zone.toml` on its own, and answer with what it says the zone is.
@@ -3702,6 +3711,33 @@ pub(crate) mod tests {
                 "{closed:?}"
             );
         }
+        // No key lets `[zones]` decide, and `notify = []` names a list of nobody.
+        assert_eq!(read_meta("").notify(), None);
+        assert_eq!(
+            read_meta("notify = []\n").notify(),
+            Some(&zone::NotifyTargets::default())
+        );
+        // A link-local target keeps its link here too, so one address on two links is two.
+        let linked = read_meta("notify = [\"[fe80::53%2]:53\", \"fe80::53%3\"]\n");
+        assert_eq!(
+            linked
+                .notify()
+                .map(|list| list.targets().iter().map(ToString::to_string).collect()),
+            Some(vec![
+                String::from("[fe80::53%2]:53"),
+                String::from("[fe80::53%3]:53")
+            ])
+        );
+        let two = read_meta("notify = [\"192.0.2.53\", \"[2001:db8::53]:5300\"]\n");
+        assert_eq!(
+            two.notify().map(zone::NotifyTargets::targets),
+            Some(
+                &[
+                    "192.0.2.53:53".parse().unwrap(),
+                    "[2001:db8::53]:5300".parse().unwrap()
+                ][..]
+            )
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path().join(DIR).join("home");
@@ -3768,6 +3804,30 @@ pub(crate) mod tests {
                 "[[transfer.allow]]\nfrom = [\"10.0.0.0/33\"]\n",
                 "transfer.allow[0].from",
                 "10.0.0.0/33",
+            ),
+            // A stub has no serial to notify of, with `[]` too. The control is the same key on a
+            // primary, which `the_keys_of_the_zone_defaults_are_read` reads.
+            (
+                "kind = \"stub\"\nnotify = []\n",
+                "notify",
+                "is a key of a primary zone, and this zone is \"stub\"",
+            ),
+            (
+                "kind = \"stub\"\nnotify = [\"192.0.2.53\"]\n",
+                "notify",
+                "set kind = \"primary\"",
+            ),
+            // The reader of `[zones]` refuses an entry here with the same words, at its place in
+            // this file.
+            (
+                "notify = [\"192.0.2.53\", \"224.0.0.1\"]\n",
+                "notify[1]",
+                "is a multicast address, and a NOTIFY goes to one secondary",
+            ),
+            (
+                "notify = [\"fe80::53\"]\n",
+                "notify[0]",
+                "is a link-local address with no link",
             ),
         ] {
             let raw = meta_of(lines);

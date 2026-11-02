@@ -1,9 +1,10 @@
 //! `notify`: the secondaries that a zone notifies when its serial changes, read and checked
 //! (`docs/12-zone-replication/04-notify.md`, ADR-313).
 //!
-//! The list stands in `[zones]` of `server.toml` for every zone that names none. One reader checks
-//! it, so a later reader of `zone.toml` refuses an entry with the same words. This is not the
-//! `notify` crate, which watches the files of the config root (`watcher.rs`).
+//! The list stands in `[zones]` of `server.toml` for every zone that names none, and in
+//! `zone.toml` of a primary, which replaces the list of `[zones]` whole. One reader checks both, so
+//! the two files refuse an entry with the same words. This is not the `notify` crate, which
+//! watches the files of the config root (`watcher.rs`).
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -11,12 +12,20 @@ use std::path::Path;
 use zone::NotifyTargets;
 
 use crate::error::ConfigError;
+use crate::zone_defaults::ZoneDefaults;
 
 /// The port of a target that names none: the port of DNS.
 const PORT: u16 = 53;
 
+/// The list that `zone` notifies: its own, where its `zone.toml` names one, and else the list of
+/// `[zones]`, whole in either case. `notify = []` in `zone.toml` notifies nobody, whatever
+/// `[zones]` names (ADR-313).
+pub fn targets_of<'z>(zone: &'z zone::Zone, defaults: &'z ZoneDefaults) -> &'z NotifyTargets {
+    zone.overrides().notify().unwrap_or(defaults.notify())
+}
+
 /// The list of `entries` of `file`, checked. `setting` is the dotted name of the list:
-/// `zones.notify` in `server.toml`. A refusal of one entry names it by its place, such as
+/// `zones.notify` in `server.toml`, and `notify` in `zone.toml`. A refusal of one entry names it by its place, such as
 /// `zones.notify[1]`, counted from 0.
 ///
 /// Each entry is an address, with a port after it or without one for 53, in the forms of
@@ -72,10 +81,10 @@ pub(crate) fn list_of(
 }
 
 /// The text of a file after a `Set` of `setting`, where [`crate::edit_text`] wrote `changed` from
-/// `text`. For the notify list of the file, `zones.notify` of `server.toml`, the text stays as it
-/// was where both texts check to the same list: `GET /api/server` answers `192.0.2.53:53` for an
-/// entry written `192.0.2.53`, and a `PATCH` of that answer changes nothing (review R-NT8-002).
-/// Any other setting, and a text that the check refuses, gets `changed`.
+/// `text`. For a notify list, `zones.notify` of `server.toml` and `notify` of `zone.toml`, the text
+/// stays as it was where both texts check to the same list: `GET /api/server` answers
+/// `192.0.2.53:53` for an entry written `192.0.2.53`, and a `PATCH` of that answer changes nothing
+/// (review R-NT8-002). Any other setting, and a text that the check refuses, gets `changed`.
 pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed: String) -> String {
     let named = |name: &str, keys: &[&str]| {
         path.file_name().and_then(std::ffi::OsStr::to_str) == Some(name)
@@ -86,13 +95,24 @@ pub(crate) fn kept(file: &Path, path: &Path, setting: &str, text: &str, changed:
                     .eq(keys.iter().copied())
             })
     };
-    if changed == text || !named(crate::server::FILE, &["zones", "notify"]) {
+    if changed == text {
         return changed;
     }
-    let list = |text: &str| {
-        let raw = toml::from_str::<crate::raw::Server>(text).ok()?;
-        let server = crate::Server::validate(raw, file).ok()?;
-        Some(server.zone_defaults().notify().clone())
+    // The list of each text after the check, `None` where it does not check. A zone that names no
+    // list of its own and one that names `[]` hold two lists.
+    let list = |text: &str| -> Option<Option<NotifyTargets>> {
+        if named(crate::server::FILE, &["zones", "notify"]) {
+            let raw = toml::from_str::<crate::raw::Server>(text).ok()?;
+            let server = crate::Server::validate(raw, file).ok()?;
+            return Some(Some(server.zone_defaults().notify().clone()));
+        }
+        if named(crate::zones::META, &["notify"]) {
+            let raw = toml::from_str::<crate::raw::Zone>(text).ok()?;
+            let meta = crate::zones::validate_meta(&raw, file).ok()?;
+            let overrides = crate::zones::overrides_of(&raw, &meta, file).ok()?;
+            return Some(overrides.notify().cloned());
+        }
+        None
     };
     match (list(text), list(&changed)) {
         (Some(old), Some(new)) if old == new => text.to_string(),

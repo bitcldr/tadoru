@@ -985,12 +985,22 @@ no datagram of the binary changes.
         `fe80::53%2` with no port takes 53. A `Set` of `zones.notify` that checks to the list of
         the file keeps the text (`notify::kept`, called from `edit_text`), so a `GET` sent back
         as a `PATCH` changes nothing.
-- [ ] `config`: `notify` in `zone.toml`, which replaces the list of `[zones]` whole.
+- [x] `config`: `notify` in `zone.toml`, which replaces the list of `[zones]` whole.
       - `config::notify::targets_of`. Tests: with `[zones]` naming A, a zone with no key notifies
         A, a zone that names B notifies B alone, and a zone with `notify = []` notifies nobody. A
         stub with `notify` is refused with the message of a key of a primary.
       - `PATCH /api/server` with `zones.notify` and `PATCH /api/zones/{id}` with `notify`: a list,
         `[]` and `null`, each read back. A list equal to the one in the file spends no revision.
+      - What it built. `zones::overrides_of` reads the key with `notify::list_of`, so a refusal
+        names `notify[1]` with the words of `[zones]`, and a stub refuses the key, `[]` included.
+        `GET /api/zones/{id}` answers no key of `zone.toml` yet, so the test of a zone reads each
+        write back from `zone.toml` and from the revision that runs, through `targets_of`. The
+        test of the server reads it from `GET /api/server` and from the revision. The manual gains
+        "NOTIFY: `notify`" under `zone.toml`.
+      - After review R-NT8. `notify::kept` compares the lists of `zone.toml` too, so a `PATCH` of
+        `["198.51.100.53:53"]` to a file that writes `["198.51.100.53"]` changes nothing. Each
+        route has a test of a read sent back, with the file and the revision unchanged. The reader
+        of `zone.toml` keeps the scope of a link-local target, and refuses one with no scope.
 - [ ] `config`: the three warnings of a revision, logged with the warnings of the transfer rules
       under one bound of 64 lines.
       - Tests: a target that no rule allows warns, and its control, a target that a rule allows,

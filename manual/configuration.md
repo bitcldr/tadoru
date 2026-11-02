@@ -1245,6 +1245,8 @@ notify = ["192.0.2.53", "[2001:db8::53]:5300"]
 - `GET /api/server` answers each entry with its port, such as `192.0.2.53:53`. A `PATCH` of a list
   that reads as the one in the file, such as that answer sent back, changes nothing.
 - Write `notify` above the first `[[zones.transfer.allow]]` block, as every other key of `[zones]`.
+- A zone whose `zone.toml` names `notify` takes that list in place of this one
+  ([NOTIFY](#notify-notify)).
 
 `[[zones.transfer.allow]]` names who can transfer a zone. A zone transfer copies a whole zone to
 another server, a secondary. This release reads and checks the rules, and answers no transfer yet.
@@ -1888,8 +1890,8 @@ refused](troubleshooting.md) has the message.
 A `primary` zone holds its records here, in `records.zone`. A `stub` zone is on other servers,
 and this server knows their names. A stub takes its name servers from `primaries`, or, without
 `primaries`, from its `records.zone`. A stub with `primaries` has no `records.zone`.
-`primaries`, `dnssec` and `rebind_protection` are keys of a stub alone, and `[[update.allow]]`
-and `[[transfer.allow]]` are keys of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
+`primaries`, `dnssec` and `rebind_protection` are keys of a stub alone, and `[[update.allow]]`,
+`[[transfer.allow]]` and `notify` are keys of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
 
 This build serves both kinds of stub ([Local Zones](zones.md)). A static stub has its servers in
 its `records.zone`. A stub with `primaries` learns them from the first primary that answers, and
@@ -2021,6 +2023,42 @@ from = ["198.51.100.0/28"]
 
 `PATCH /api/zones/{id}` does not change the rules yet. It refuses `transfer.allow` and `transfer`
 with 400, whatever their value: a list of rules, an empty list or `null`. Change them in the file, or with `tadoru config edit`.
+
+### NOTIFY: `notify`
+
+A zone can name the secondaries that it notifies when its serial changes, in place of `notify` of
+`[zones]` in `server.toml` ([Defaults of a zone](#defaults-of-a-zone)). This release reads and
+checks the list, and sends no NOTIFY yet.
+
+```toml
+# zones/example-com/zone.toml: this zone notifies one server, in place of the list of [zones]
+name = "example.com"
+notify = ["192.0.2.53"]
+```
+
+```toml
+# zones/lab/zone.toml: this zone notifies nobody, whatever the list of [zones]
+name = "lab.example.com"
+notify = []
+```
+
+| Key      | Default        | Range              | What it does                                                   |
+| -------- | -------------- | ------------------ | -------------------------------------------------------------- |
+| `notify` | From `[zones]` | Up to 16 addresses | The secondaries that this zone notifies, in place of `[zones]` |
+
+- The list here replaces `notify` of `[zones]` whole. A zone that writes no `notify` takes the list
+  of `[zones]`.
+- `notify = []` notifies nobody, whatever `[zones]` names.
+- An entry takes the forms of `notify` of `[zones]`, and the same refusals. A refusal names the
+  entry by its place, such as `notify[1]`.
+- The list stands on a primary alone. A stub zone refuses it.
+- Write `notify` above the first `[[update.allow]]` or `[[transfer.allow]]` block. A key below a
+  block belongs to that block, and the server refuses the file.
+
+`PATCH /api/zones/{id}` changes the list as one key, such as `{"notify": ["192.0.2.53"]}`.
+`{"notify": []}` notifies nobody, and `{"notify": null}` takes the key out, so the zone takes the
+list of `[zones]` again. `PATCH /api/server` changes `zones.notify` the same way. A list that reads
+as the one in the file changes nothing, such as `["192.0.2.53:53"]` for `notify = ["192.0.2.53"]`.
 
 ### Aging: `[update.aging]`
 
