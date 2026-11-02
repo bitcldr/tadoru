@@ -11,7 +11,7 @@ use crate::command::witness::MoveOutcome;
 /// A start over `dir` at `now` in the order of the binary: the witness, the recovery, the
 /// adoption, the pass of the start over the configuration root, the replay and its publish, then
 /// the moves that wait. It gives the manager, the live snapshot and the outcome of each move.
-fn a_start(
+pub(super) fn a_start(
     dir: &tempfile::TempDir,
     now: i64,
 ) -> (

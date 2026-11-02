@@ -197,7 +197,7 @@ fn pointer_of(dir: &tempfile::TempDir) -> String {
 
 /// Submit `payload` as command `name` at `now`, with the process crashing at `at`, and drop the
 /// manager as a crash leaves it.
-fn crashed_at(
+pub(super) fn crashed_at(
     manager: ConfigManager,
     at: crate::command::CrashBefore,
     name: &str,

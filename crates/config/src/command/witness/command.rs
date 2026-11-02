@@ -10,8 +10,9 @@
 //! command line stays judged by the next start alone (ADR-312 Decision 1).
 
 use state::{
-    ControlStore, SerialWitness, SettledCommand, WitnessFile, WitnessFound, WitnessLook,
-    WitnessRows,
+    AppliedState, AuditState, ControlStore, IntendedRow, QuarantineRow, SerialWitness,
+    SettledCommand, WitnessCommandKind, WitnessFile, WitnessFound, WitnessLook, WitnessRows,
+    WitnessWrite,
 };
 
 use super::super::ConfigManager;
@@ -91,6 +92,101 @@ pub enum WitnessCommandError {
     /// The command refused before its audit row, and wrote nothing of its own.
     #[error("{0}")]
     Refused(String),
+    /// Step 2 of the audit reported a failure. The command settled its audit row at once, by the
+    /// entry that the store holds, so `settled` says whether the rows landed.
+    #[error("{}", step_two_text(.error, .settled.as_ref()))]
+    StepTwo {
+        error: state::StoreError,
+        /// How the audit row settled, or `None` where that settle failed too.
+        settled: Option<AuditState>,
+    },
+}
+
+/// The words of a failed step 2, by how its audit row settled.
+fn step_two_text(error: &state::StoreError, settled: Option<&AuditState>) -> String {
+    match settled {
+        Some(AuditState::Applied) => format!(
+            "the write of the serial witness reported a failure, and its rows landed all the same: \
+             {error}. The command is done"
+        ),
+        Some(AuditState::Failed) => format!(
+            "the write of the serial witness failed, and no row changed: {error}. Run the command \
+             again"
+        ),
+        Some(AuditState::Unknown | AuditState::Received) | None => format!(
+            "the write of the serial witness failed, and nothing proves yet whether its rows \
+             landed: {error}. The next start or command settles it. Read the rows with `tadoru \
+             zone witness list` before you run it again"
+        ),
+    }
+}
+
+/// What an audited command wrote, for its output.
+#[derive(Debug)]
+pub struct WitnessCommandDone {
+    /// What the open found: `Marked`, or `Lost` or `Damaged` where it made the store again.
+    pub found: WitnessFound,
+    /// Each audit row that the last run left, settled before the command.
+    pub settled: Vec<SettledCommand>,
+    /// The id of the command, which the audit row holds.
+    pub command: [u8; 16],
+    /// Each apex with its row before and after, and its quarantine row, as the audit row holds it.
+    pub rows: Vec<IntendedRow>,
+    /// The quarantine row of each apex of `rows` after the command, for the end of its
+    /// whole-zone time.
+    pub quarantine: Vec<QuarantineRow>,
+    /// The settle of step 3 that failed, where it did. The rows landed all the same, and the next
+    /// start or command settles the audit row.
+    pub unsettled: Option<state::StoreError>,
+    /// The read of the quarantine rows after step 3 that failed, where it did. The rows landed all
+    /// the same, and `quarantine` is empty: `tadoru zone witness list` shows them (R-W13-C4).
+    pub unread: Option<state::StoreError>,
+}
+
+/// Where a test stops an audited command, as a crash there leaves it (W13P-003, task 14).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum CommandStop {
+    /// After the open and the settle, before step 1.
+    BeforeStepOne,
+    /// Step 2 fails before its commit.
+    StepTwoFails,
+    /// Step 2 commits, and then reports a failure.
+    StepTwoFailsAfterCommit,
+    /// The read of the quarantine rows after step 3 fails.
+    ReadFailsAfterStepThree,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The stop of the next audited command of this thread.
+    static STOP: std::cell::Cell<Option<CommandStop>> = const { std::cell::Cell::new(None) };
+}
+
+/// Stop the next audited command of this thread at `stop`. The tests that set a stop need the
+/// hooks of the store, which a build without debug assertions does not hold.
+#[cfg(all(test, debug_assertions))]
+pub(in crate::command) fn stop_next_command(stop: CommandStop) {
+    STOP.with(|next| next.set(Some(stop)));
+}
+
+/// The stop that the test set for this point, taken.
+#[cfg(test)]
+fn stop_here(point: CommandStop) -> bool {
+    STOP.with(|next| {
+        let here = next.get() == Some(point);
+        if here {
+            next.set(None);
+        }
+        here
+    })
+}
+
+/// The lowercased wire form of the apex `text`, or the refusal of a text that is no name.
+fn apex_of_text(text: &str) -> Result<(Vec<u8>, dns_proto::Name<'static>), WitnessCommandError> {
+    let name = dns_proto::Name::from_text(text)
+        .ok_or_else(|| WitnessCommandError::Refused(format!("{text} is not a name of a zone")))?;
+    Ok((name.wire().to_ascii_lowercase(), name))
 }
 
 /// `list`: what the store of `roots` holds, read with nothing written. The caller holds the lock of
@@ -168,6 +264,179 @@ pub struct OpenedWitness {
 }
 
 impl ConfigManager {
+    /// `reset <apex>` at `now` by `actor`: the history of the apex starts again on purpose. With a
+    /// zone of the running revision at the apex, turned on or off and of any id, F becomes W
+    /// (ADR-312 D5). With none, the row goes, and its quarantine row stays.
+    ///
+    /// # Errors
+    ///
+    /// [`WitnessCommandError::Refused`] for a text that is no name and for an apex with no row,
+    /// before any audit row. The errors of [`ConfigManager::open_for_command`] and of the audit.
+    pub fn reset_witness(
+        &self,
+        apex: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<WitnessCommandDone, WitnessCommandError> {
+        let (wire, name) = apex_of_text(apex)?;
+        self.next_start_decides()?;
+        let opened = self.open_for_command("reset", now)?;
+        let rows = opened.store.read_all()?;
+        let held = rows.rows.iter().any(|row| row.apex == wire)
+            || rows.past_bound.iter().any(|row| row.apex == wire);
+        if !held {
+            let raise = match opened.store.file()?.history_lost {
+                Some(_) => format!(
+                    ". The serial witness was lost, so run `tadoru zone witness raise {name} \
+                     <serial>` with the serial that its secondaries hold"
+                ),
+                None => String::new(),
+            };
+            return Err(WitnessCommandError::Refused(format!(
+                "the serial witness holds no row of {name}, so there is no history to start \
+                 again{raise}"
+            )));
+        }
+        let write = match self.zone_at_apex(&wire)? {
+            true => WitnessWrite::Reset { apex: wire },
+            false => WitnessWrite::Forget { apex: wire },
+        };
+        self.audited(opened, WitnessCommandKind::Reset, &[write], actor, now)
+    }
+
+    /// The refusal of a command of the witness while the next start must decide what a zone
+    /// serves first: a command of the last run that did not finish, which can stage a zone at an
+    /// apex, or a thaw that waits for its append (R-W13-C2). The command writes nothing then.
+    ///
+    /// # Errors
+    ///
+    /// [`WitnessCommandError::Refused`] with the advice to start the server once, and a ledger or
+    /// a record of a thaw that does not read.
+    pub(in crate::command) fn next_start_decides(&self) -> Result<(), WitnessCommandError> {
+        let next_start = |what: String| {
+            WitnessCommandError::Refused(format!(
+                "{what}, which the next start decides, so the zones that it serves are not known \
+                 yet. Start the server once, then stop it and run this again"
+            ))
+        };
+        if let Some(command) = self.control.unfinished()?.first() {
+            return Err(next_start(format!(
+                "command {} of the last run is {}",
+                command.id, command.state
+            )));
+        }
+        if let Some((zone, why)) = self
+            .waiting_thaw()
+            .map_err(|error| WitnessCommandError::Refused(error.to_string()))?
+        {
+            return Err(next_start(format!("{why} of zone {zone}")));
+        }
+        Ok(())
+    }
+
+    /// Whether a zone of the operator in the running revision serves the apex `wire`, turned on or
+    /// off, under any id.
+    fn zone_at_apex(&self, wire: &[u8]) -> Result<bool, WitnessCommandError> {
+        let Some(revision) = self
+            .generations
+            .current()
+            .map_err(|error| WitnessCommandError::Refused(error.to_string()))?
+        else {
+            return Ok(false);
+        };
+        let snapshot = self
+            .snapshot_of(revision)
+            .map_err(|error| WitnessCommandError::Refused(error.to_string()))?;
+        Ok(snapshot
+            .zones
+            .iter()
+            .any(|zone| zone.origin() == zone::Origin::Operator && super::apex_of(zone) == wire))
+    }
+
+    /// The three steps of the audit of the command `kind` that writes `writes` at `now` by
+    /// `actor`, into the store that `opened` holds: the intent, step 1 in the ledger, step 2 in the
+    /// store, then step 3, the settle of both (ADR-194 Decision 2).
+    fn audited(
+        &self,
+        opened: OpenedWitness,
+        kind: WitnessCommandKind,
+        writes: &[WitnessWrite],
+        actor: &str,
+        now: i64,
+    ) -> Result<WitnessCommandDone, WitnessCommandError> {
+        let OpenedWitness {
+            store,
+            found,
+            settled,
+        } = opened;
+        let intent = store.intent_of(kind, writes, now)?;
+        #[cfg(test)]
+        if stop_here(CommandStop::BeforeStepOne) {
+            return Err(WitnessCommandError::Refused(String::from(
+                "the test stops the command before step 1",
+            )));
+        }
+        let command = state::new_command_id();
+        let audit =
+            self.control
+                .record_witness_command(command, &intent, actor, &store.file()?, now)?;
+        #[cfg(test)]
+        {
+            if stop_here(CommandStop::StepTwoFails) {
+                #[cfg(debug_assertions)]
+                store.fail_next_write();
+            }
+            if stop_here(CommandStop::StepTwoFailsAfterCommit) {
+                #[cfg(debug_assertions)]
+                store.fail_next_write_after_commit();
+            }
+        }
+        if let Err(error) = store.record_command(&audit.applied_command(), writes, now) {
+            let mut settles = Vec::new();
+            let settled =
+                state::settle_witness_commands_into(&self.control, &store, now, &mut settles)
+                    .ok()
+                    .and_then(|()| {
+                        settles
+                            .iter()
+                            .find(|settle| settle.command == command)
+                            .map(|settle| settle.state)
+                    });
+            return Err(WitnessCommandError::StepTwo { error, settled });
+        }
+        let unsettled = self
+            .control
+            .settle_witness_command(command, AuditState::Applied, now)
+            .and_then(|()| store.settle_applied(command, AppliedState::Applied, now))
+            .err();
+        let apexes: Vec<&[u8]> = intent.rows.iter().map(|row| row.apex.as_slice()).collect();
+        #[cfg(test)]
+        if stop_here(CommandStop::ReadFailsAfterStepThree) {
+            #[cfg(debug_assertions)]
+            store.fail_next_read();
+        }
+        // The rows landed: a read for the answer that fails leaves the command done (R-W13-C4).
+        let (quarantine, unread) = match store.read_all() {
+            Ok(rows) => (
+                rows.quarantine
+                    .into_iter()
+                    .filter(|row| apexes.contains(&row.apex.as_slice()))
+                    .collect(),
+                None,
+            ),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        Ok(WitnessCommandDone {
+            found,
+            settled,
+            command,
+            rows: intent.rows,
+            quarantine,
+            unsettled,
+            unread,
+        })
+    }
+
     /// Open the witness for the command `word` at `now`, as a start opens it: the mark must stand,
     /// a lost store is made again with the mark of a lost history, each audit row left at
     /// `received` settles, and the prune of `applied` and of the quarantine runs. The caller holds

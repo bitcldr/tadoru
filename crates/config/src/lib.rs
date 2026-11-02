@@ -54,9 +54,9 @@ pub use command::{
     ConfigManager, Cut, CutDecision, DryRun, Freeze, Gone, HandCheckpoint, JournalCommandError,
     JournalCount, MoveOutcome, Overwrite, Payload, Projected, RecordTag, Remake, RemakeDecision,
     Replayed, SkippedFiles, StoppedCheckpoint, Thaw, ThawSerial, UpdateDone, UpdateFailed,
-    UpdatesWaiting, WitnessCommandError, WitnessListing, ZoneState, command_id, command_id_against,
-    command_id_for_key, edit_text, holds_record, record_tag_of, skipped_record_refusal,
-    witness_list,
+    UpdatesWaiting, WitnessCommandDone, WitnessCommandError, WitnessListing, ZoneState, command_id,
+    command_id_against, command_id_for_key, edit_text, holds_record, record_tag_of,
+    skipped_record_refusal, witness_list,
 };
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use journal::fail_next_new_journal_for_tests;
