@@ -44,6 +44,7 @@ jobs:
           - { crate: dns-proto, target: name_offsets }
           - { crate: dns-proto, target: transfer_pack }
           - { crate: dns-proto, target: transfer_read }
+          - { crate: dns-proto, target: notify_read }
           - { crate: pipeline, target: pipeline }
           - { crate: server, target: doh_request }
           - { crate: server, target: proxy_header }

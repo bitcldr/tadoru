@@ -1,5 +1,6 @@
 //! The fuzz targets of a transfer. The checks live here rather than in `fuzz/`, so that `cargo
-//! test` runs every seed and every regression through them, with no nightly toolchain.
+//! test` runs every seed and every regression through them, with no nightly toolchain. The target
+//! `notify_read` reads its inputs through `inputs` too.
 
 mod pack;
 mod read;
@@ -14,7 +15,7 @@ pub use read::transfer_read_for_fuzzing;
 /// failed has none: only its absence is passed over, and any other error fails the replay
 /// (review R-AX-005).
 #[cfg(test)]
-fn inputs(target: &str) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+pub(crate) fn inputs(target: &str) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz");
     read_inputs(
         &root.join("seeds").join(target),
