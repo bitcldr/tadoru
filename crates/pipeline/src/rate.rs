@@ -774,8 +774,9 @@ impl Keys {
 }
 
 /// The prefix a client is counted by beside its own address: a `/24` for IPv4 and a `/56` for
-/// IPv6, held as its first address.
-pub(crate) fn prefix_of(client: IpAddr) -> IpAddr {
+/// IPv6, held as its first address. The limits of a zone transfer count by it too, and so does the
+/// plan of the NOTIFY rounds of the binary, which keeps near them.
+pub fn prefix_of(client: IpAddr) -> IpAddr {
     match client {
         IpAddr::V4(four) => IpAddr::V4(Ipv4Addr::from(u32::from(four) & 0xffff_ff00)),
         IpAddr::V6(six) => IpAddr::V6(Ipv6Addr::from(u128::from(six) & !((1u128 << 72) - 1))),

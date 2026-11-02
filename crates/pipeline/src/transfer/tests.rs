@@ -922,6 +922,64 @@ mod limits {
         drop(two);
     }
 
+    /// `DnsService::transfer_places` reads the places of an address and of its prefix, which the
+    /// plan of the NOTIFY rounds reads. Two transfers of one address read 2 and 2, and another
+    /// address of the prefix reads 0 and 1 for one of its own. A dropped transfer gives its place
+    /// back. The IPv6 form of an IPv4 address reads the same, and an IPv6 prefix is a `/56`.
+    #[tokio::test]
+    async fn the_places_that_a_client_and_its_prefix_hold() {
+        let service = of_example(roomy());
+        let places = |client: &str| service.transfer_places(ip(client));
+        let read = |address, prefix| crate::TransferPlaces { address, prefix };
+        assert_eq!(places("192.0.2.1"), read(0, 0));
+        let first = transfer(from(&service, "192.0.2.1").await);
+        assert_eq!(places("192.0.2.1"), read(1, 1));
+        let second = transfer(from(&service, "192.0.2.1").await);
+        assert_eq!(places("192.0.2.1"), read(2, 2));
+        assert_eq!(places("::ffff:192.0.2.1"), read(2, 2));
+        assert_eq!(places("192.0.2.2"), read(0, 2));
+        drop((first, second));
+        let other = transfer(from(&service, "192.0.2.2").await);
+        assert_eq!(places("192.0.2.1"), read(0, 1));
+        assert_eq!(places("192.0.2.2"), read(1, 1));
+        assert_eq!(places("192.0.3.1"), read(0, 0));
+        drop(other);
+        assert_eq!(places("192.0.2.2"), read(0, 0));
+        let six = transfer(from(&service, "2001:db8:0:1::1").await);
+        assert_eq!(places("2001:db8:0:ff::2"), read(0, 1));
+        assert_eq!(places("2001:db8:0:100::1"), read(0, 0));
+        drop(six);
+    }
+
+    /// The places count every transfer that runs, whatever it holds: a place alone, a place that
+    /// holds a run of differences of an incremental transfer, and one that holds a version of its
+    /// zone. Each reads 1 for the address and the prefix, and two read 2. Another address of the
+    /// prefix reads them in its prefix alone. Break: count the holders of the versions in place of
+    /// the places, and the place alone and the run read 0.
+    #[test]
+    fn the_places_count_a_place_a_run_and_a_version() {
+        let zone = Arc::new(zone_of("example.test.", EXAMPLE, None, None));
+        let counts = Arc::new(Transfers::new(roomy()));
+        let (client, other) = (ip("192.0.2.1"), ip("192.0.2.2"));
+        let read = |address, prefix| crate::TransferPlaces { address, prefix };
+        counts.start(client, Instant::now());
+        let place = counts.place(client, Instant::now()).expect("a place");
+        assert_eq!(counts.places_of(client), read(1, 1));
+        let run = place.with_run(4096).expect("room for the run");
+        assert_eq!(counts.places_of(client), read(1, 1));
+        let version = counts
+            .place(client, Instant::now())
+            .expect("a place")
+            .with_version(&zone)
+            .expect("room for the version");
+        assert_eq!(counts.places_of(client), read(2, 2));
+        assert_eq!(counts.places_of(other), read(0, 2));
+        drop(run);
+        assert_eq!(counts.places_of(client), read(1, 1));
+        drop(version);
+        assert_eq!(counts.places_of(client), read(0, 0));
+    }
+
     /// (AP-001) The starts of one address count every transfer query on plain TCP, a FORMERR and a
     /// refusal included, and their limit is enforced after the checks of the client. The seventh
     /// query of a minute keeps its FORMERR where it is malformed, and its REFUSED where no rule
