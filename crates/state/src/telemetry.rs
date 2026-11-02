@@ -40,7 +40,7 @@ mod room;
 #[cfg(test)]
 mod start_tests;
 
-/// Writes a query log of an older build under `state_root`: the schema of `version` (9 or 10)
+/// Writes a query log of an older build under `state_root`: the schema of `version` (9, 10 or 11)
 /// and `rows` rows with a name in mixed case. For the tests of what a restore says of an
 /// archive's query log, which cannot reach the migrations.
 #[cfg(all(debug_assertions, feature = "test-support"))]
@@ -922,6 +922,18 @@ const MIGRATIONS: &[Migration] = &[
         -- missing name stays missing, because `NULL <> NULL` is not true. The prepare of this
         -- step checks the room that the fold needs (`room.rs`).
         UPDATE queries SET name = lower(name) WHERE name <> lower(name);
+    ",
+    },
+    Migration {
+        version: 12,
+        statements: "
+        -- The order of the sort by the time an answer took (`10-web-console/06-query-log.md`,
+        -- \"The index of the sort by time taken\"). The index holds `(elapsed_us, at, id)`, which is the key of the sort, so a
+        -- page walks it in order with no sort, and checks its range of `at` in the index before it
+        -- reads a row. It is a cost on every insert, and the one index that a sort adds:
+        -- `elapsed_us` never changes after the write, so a row keeps its place across pages. The
+        -- prepare of this step checks the room that the index needs (`room.rs`).
+        CREATE INDEX queries_by_duration ON queries (elapsed_us, at);
     ",
     },
 ];

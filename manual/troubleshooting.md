@@ -2356,6 +2356,12 @@ The server log has the line `the query log could not be opened, so nothing is re
 The copy needs about twice the size of the query log, and 8 MiB more. Lowering `max_size` does not
 help, because the log prunes nothing while it is off.
 
+The upgrade also builds an index for the sort by time taken, after the copy. It checks the room
+for it in the same way, and the first row of the table above is its refusal too. The index needs
+about 128 bytes for each row of the log, and 8 MiB more, less the free pages already in the file.
+Where it refuses, the steps before it stay done, so the next start checks the room of the index
+alone.
+
 The check does not count the temporary files of the copy. When the copy builds an index larger than
 about 128 MiB, which a log near the default limit of 512 MiB can have, SQLite sorts part of it in
 temporary files. It puts them in the first of these that it can write: `SQLITE_TMPDIR`, `TMPDIR`,
@@ -2371,12 +2377,13 @@ error of the log says `database or disk is full`.
 
 A restore of an archive from an older build upgrades its query log too. It does so on a copy in a
 staging directory, a temporary directory under `TMPDIR` (or `/tmp` where `TMPDIR` is not set) that
-the restore removes when it ends. Both the copy and the rewrite of the names need room there. The
+the restore removes when it ends. The copy, the rewrite of the names and the index of the sort
+need room there. The
 restore tells these cases apart:
 
 | The restore says                                                                  | What it means and what to do |
 | --------------------------------------------------------------------------------- | ---------------------------- |
-| `... its upgrade rewrites it. The upgrade needs N bytes free and had M in the staging directory D` | The staging directory had too little room, so the upgrade did not run. The restored server upgrades the log at its start, and needs that room free on the state root then. To upgrade it during the restore, free space on the disk of `TMPDIR`, or run the restore with `TMPDIR` on a disk with room for about twice the log |
+| `... its upgrade writes much of it ... The upgrade needs N bytes free and had M in the staging directory D` | The staging directory had too little room, so the upgrade did not run. The restored server upgrades the log at its start, and needs that room free on the state root then. To upgrade it during the restore, free space on the disk of `TMPDIR`, or run the restore with `TMPDIR` on a disk with room for about twice the log |
 | `the upgrade of this archive's query log did not finish in the staging directory D ...` | The upgrade stopped, for a cause such as a full disk or an error of the step. The file is whole at the last step that committed, which the note names. The restored server tries the upgrade again at its start. Read the error: if it names the disk, free space on the disk of `TMPDIR` and on the state root. If it fails again, the server log has the line `the query log could not be opened, so nothing is recorded`, and the table above applies |
 | `the upgrade of this archive's query log to version N found a schema that is not the one its version names ...` | Somebody changed the file by hand. A new try fails the same way. Move `telemetry.sqlite` out of the state root after the restore, and the server starts an empty log |
 | `the open of this archive's query log failed in the staging directory D ...`      | The open failed for a cause that is not the file, such as a full disk. The restored server tries again at its start. Free space on the disk of `TMPDIR` |

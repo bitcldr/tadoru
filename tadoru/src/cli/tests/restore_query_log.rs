@@ -1,5 +1,5 @@
-//! What a restore says of the query log of an archive from an older build, at versions 9 and 10
-//! (`10-web-console/06-query-log.md`). The check runs on the staged copy, as the restore runs it.
+//! What a restore says of the query log of an archive from an older build, at versions 9, 10 and
+//! 11 (`10-web-console/06-query-log.md`). The check runs on the staged copy, as the restore runs it.
 
 use state::telemetry::gate::{self, Reported, Room};
 
@@ -12,19 +12,19 @@ fn staged_at(version: usize) -> tempfile::TempDir {
     dir
 }
 
-/// An archive at 9 or at 10 with no room in the staging folder is not called unreadable: the note
+/// An archive at 9, 10 or 11 with no room in the staging folder is not called unreadable: the note
 /// names the staging folder and the room, the file stays at its version, and the same files with
-/// room upgrade and give no note. Break: send `NoRoom` to the arm of a file this build cannot read,
+/// room upgrade and give no note. At 11 the room is the room of the index of the sort. Break: send `NoRoom` to the arm of a file this build cannot read,
 /// and the note says the file is not one this build can read.
 #[test]
-fn an_archive_at_9_or_10_with_no_room_says_what_the_upgrade_needs() {
-    for version in [9, 10] {
+fn an_archive_at_9_10_or_11_with_no_room_says_what_the_upgrade_needs() {
+    for version in [9, 10, 11] {
         let dir = staged_at(version);
         {
             let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
             let note = query_log_warning(dir.path()).unwrap().expect("a note");
             assert!(
-                note.contains("its upgrade rewrites it"),
+                note.contains("its upgrade writes much of it"),
                 "{version}: {note}"
             );
             assert!(

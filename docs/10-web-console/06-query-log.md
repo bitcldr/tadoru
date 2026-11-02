@@ -432,6 +432,34 @@ first: `before` and `limit`.
 `limit` above 1000 is still read as 1000. The answer gains `limit`, the number that the server used,
 so the change is no longer silent.
 
+### The index of the sort by time taken
+
+Migration 12 builds `queries_by_duration ON queries (elapsed_us, at)`, for a sort of the query log
+by the time an answer took, which the next task of this file adds. The maintainer chose that sort
+on 2026-11-01. The index ends in `id` like every index, so it holds the whole key
+`(elapsed_us, at, id)` of that sort. `at` in it lets a step drop the rows outside the
+range before it reads them. The prepare of the step checks its room in `room.rs`:
+
+1. A stop that gave up on the open refuses it, as for the copy and the fold.
+2. A table with no row goes on at once.
+3. The rows are counted, a read of the smallest index. A bound from the span of the ids counted
+   the gaps that pruning leaves, and refused a log whose index fits. Review found it (QS-C01).
+4. An entry takes 64 bytes at most: three integers of up to 8 bytes, the headers of its record
+   and its cell, and its pointer, 32 bytes, twice over for half-full leaves and the pages above
+   them. The new pages go to the write-ahead log first, each with the header of its frame. The
+   checkpoint after the step moves them into the file, which reuses its free pages first and
+   grows by the rest. So the room is the pages of the log, the growth of the file past its free
+   pages, and the margin of migration 10. Without the credit for the free pages, a refusal kept
+   them, because the give-back runs only after an open that succeeds, and each start refused
+   again (QS-A01). With less room free, the step answers `NoRoom`. The log stays at version 11
+   and is off for the run, and the next start tries again.
+
+The temporary files of the sort that builds the index are not counted, as for the copy of
+migration 10. A full disk there fails the step with the error of SQLite for version 12, and the
+step rolls back. The step is one transaction, so a crash leaves version 11 with no index, and the
+next start builds it again. A restore of an archive at version 9, 10 or 11 builds it in the
+staging directory, and the note of the restore covers it as it covers the copy.
+
 ### The path of an answer
 
 #### What the resolver records
@@ -616,7 +644,7 @@ cost a round trip on the network. A cache answer makes no path.
 
 #### What the row records
 
-Migration 12 adds `path TEXT`, JSON in the manner of `chain`:
+Migration 13 adds `path TEXT`, JSON in the manner of `chain`:
 
 ```json
 {
@@ -764,13 +792,21 @@ what it adds too.
       bounded by `MAX_STEPS`.
 - [ ] `ask_forwarders` resolves a stub server through `resolve_spending` with a child, absorbed as `Lookup`.
 - [ ] `upstream` of a recursed row, from the last step with the purpose `answer` that replied.
-- [ ] Migration 12 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
+- [ ] Migration 13 in `state`: the column `path`, cleared by `write_batch` and by the redaction, counted by
       `carrying`, and left out whole past `MAX_PATH_TEXT`.
 - [ ] `path` written by `row_for`, cut at `MAX_PATH_TEXT` by dropping steps from the end, with its property test.
 - [ ] `Query::path` in `api`. `03-config-store-and-api/11-query-log.md` and `12-privacy-levels.md` name the new
       columns. (#341)
 - [ ] The console uses the filters, the cursor and the path, and the pin of `01-console-listener.md`
       moves to a console release that has them (needs the release workflow).
+- [x] Migration 12 in `state`: `queries_by_duration`, the check of its room from the count of the
+      rows and the free pages of the file, and the note of a restore of an archive at version 11.
+- [ ] The sort in `state`: `Sort`, `Direction`, `Order` and `Reader::sorted`, the walk of the
+      duration index, and the time sort oldest first. A position of another order is refused.
+- [ ] The read of a small range whole for a sort in `state`: a count of the index alone, and a
+      read that SQLite sorts, both inside the bound of 65,536 rows.
+- [ ] The sort in `api`: `sort` and `order` in `GET /api/queries`, the cursor of a sort, and its
+      refusals.
 - [ ] The health report says the state of the query log: `opening`, `ready` or `off`, from
       `TelemetryStore::lifecycle`, in `GET /api/health` and in `tadoru health`.
 

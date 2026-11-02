@@ -76,7 +76,7 @@ once for the phase, at the last task of the phase that changes a type.
 
 ### Two new facts of a row
 
-Migration 13 adds two columns to `queries`:
+Migration 14 adds two columns to `queries`:
 
 - `transport TEXT`: `row_for` writes `ctx.transport.label()`, and `update::row` writes the transport
   of the update. A query on `doh.sock` is `https`, the transport that it came over.
@@ -89,7 +89,7 @@ A row of an older build has neither. `Query` of `GET /api/queries` gains `transp
 
 ### The new counts of an hour
 
-Migration 14 adds these columns to `stats_hourly`, each nullable:
+Migration 15 adds these columns to `stats_hourly`, each nullable:
 
 | Column                               | Counts the questions of the hour                     |
 | ------------------------------------ | ---------------------------------------------------- |
@@ -125,7 +125,7 @@ Every count is of questions alone (`kind = 'query'`), as every bucket is today.
 
 ### Three new tables
 
-Migration 15 adds three tables in one migration, in one task:
+Migration 16 adds three tables in one migration, in one task:
 
 ```sql
 CREATE TABLE stats_qtypes (
@@ -312,15 +312,15 @@ a route or a field of the OpenAPI document". Each task that adds a route or a fi
 `manual/api.md` again, in the same commit: `TADORU_WRITE_API_REFERENCE=1 cargo test -p api
 reference`. It changes `manual/query-log.md`, where the statistics are, for what it adds too.
 
-- [ ] Migration 13: `transport` and `authoritative`, written by `row_for` and `update::row`.
+- [ ] Migration 14: `transport` and `authoritative`, written by `row_for` and `update::row`.
       `Query` gains both.
 - [ ] `bucket_of` and `top_of`, read-only, and `fold_hours` rebuilt on them. The tests of
       `13-stats.md` pass unchanged, which is the proof that the folding did not move.
-- [ ] Migration 14: `devices`, `authoritative`, the five sources, `failures` and the five transports
+- [ ] Migration 15: `devices`, `authoritative`, the five sources, `failures` and the five transports
       in `stats_hourly`, folded.
-- [ ] The fields of `Hour` for migration 14: `devices`, `authoritative`, the five sources,
+- [ ] The fields of `Hour` for migration 15: `devices`, `authoritative`, the five sources,
       `failures` and `transports`. (#345, #347, #348)
-- [ ] Migration 15: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
+- [ ] Migration 16: `stats_qtypes`, `stats_rcodes` and `stats_blocked`, folded with their remainder
       rows, cleared for an hour of updates alone, pruned, and dropped by a purge of `name` for
       `stats_blocked`.
 - [ ] `qtypes` and `rcodes` of `Hour`. (#346)
@@ -370,7 +370,7 @@ reference`. It changes `manual/query-log.md`, where the statistics are, for what
 - **The bounds hold.** A live hour with more rows than `LIVE_ROWS` answers its bucket. Two reads at
   once count the rows once. Two reads ten seconds apart with no new row count once.
 - **A live read writes nothing.** The file and the watermark do not move across a read.
-- **An old bucket keeps NULL.** A bucket from before migration 14, with no new row in its hour,
+- **An old bucket keeps NULL.** A bucket from before migration 15, with no new row in its hour,
   answers no `forwarded`, and its `queries` is unchanged.
 - **A viewer reads `top-blocked`**, and a caller with no credential does not.
 

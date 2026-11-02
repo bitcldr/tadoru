@@ -7,7 +7,8 @@
 //! crash inside the copy. Each test builds a file at version 9 through the migrations of that
 //! version, and writes its rows by SQL, with the rowids it names. Migration 11: the column
 //! `client_group`, and the fold of the names that builds since migration 10 wrote, with the check
-//! of its room. Those tests build a file at version 10 the same way.
+//! of its room. Those tests build a file at version 10 the same way. Migration 12: the index of
+//! the sort by time taken, the check of its room, and a crash inside it, from a file at version 11.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -779,8 +780,9 @@ fn the_fold_writes_no_row_that_is_already_folded() {
     assert!(pages > 100, "{pages}");
     assert_eq!(wal_bytes(&path), 0);
 
-    // The open of `open.rs` alone, so no checkpoint and no give-back runs after the step.
-    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    // The open of `open.rs` alone, so no checkpoint and no give-back runs after the step, and up
+    // to the fold, so the index of migration 12 writes no frame of its own.
+    let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..11]).unwrap();
     assert!(has_column(&connection, "queries", "client_group"));
     let frames = wal_bytes(&path) / (4096 + 24);
     assert!(frames < 16, "{frames} frames for a step of {pages} pages");
@@ -837,16 +839,24 @@ fn short_room_leaves_a_log_at_10_unfolded() {
 /// A log with no name to fold is not measured, and opens with no room at all: a file at 10 whose
 /// names are in lower case. A file at 9 in mixed case opens with the room of the copy alone, and
 /// no more: the copy writes each name in lower case in the same open, so the fold finds no row
-/// and a file at 9 is never measured for it (M11-05). Break: measure before the count of the rows,
-/// and the file at 10 refuses.
+/// and a file at 9 is never measured for it (M11-05). The index of migration 12 is measured, so
+/// with no room the file at 10 stops at 11, and the refusal names the room of the index. Break:
+/// measure before the count of the rows, and the file at 10 stays at 10.
 #[test]
 fn a_log_with_no_name_to_fold_is_not_measured() {
     let ten = tempfile::tempdir().unwrap();
     at_ten_with_rows(ten.path(), 500, true);
     {
         let _room = Room::report(ten.path(), Reported::Free(0)).unwrap();
-        upgrade(ten.path());
+        let refused = TelemetryStore::open(ten.path(), Retention::default()).map(|_| ());
+        assert!(
+            matches!(refused, Err(StoreError::NoRoom { needed, .. })
+                if needed == index_room_of(ten.path(), 500)),
+            "{refused:?}"
+        );
     }
+    assert_eq!(gate::version(ten.path()).unwrap(), 11);
+    upgrade(ten.path());
     assert_eq!(gate::version(ten.path()).unwrap(), LATEST);
 
     let nine = tempfile::tempdir().unwrap();
@@ -1868,4 +1878,216 @@ fn a_full_disk_rolls_the_copy_back() {
     std::fs::remove_file(&filler).unwrap();
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+}
+
+/// A file at version 11 with the rows of `ids`, each with its own time taken.
+fn at_eleven_with_rows(state_root: &Path, ids: impl IntoIterator<Item = i64>) {
+    let connection = open(
+        &state_root.join(FILE),
+        Durability::Relaxed,
+        &MIGRATIONS[..11],
+    )
+    .unwrap();
+    for id in ids {
+        connection
+            .execute(
+                "INSERT INTO queries (id, at, name, qtype, rcode, answers, elapsed_us, source)
+                 VALUES (?1, ?2, 'a.example.', 1, 0, 1, ?3, 'forwarded')",
+                params![id, HOUR + id, (id * 7919) % 1000],
+            )
+            .unwrap();
+    }
+}
+
+fn has_index(connection: &Connection, name: &str) -> Option<String> {
+    connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+/// Migration 12 builds `queries_by_duration` on `(elapsed_us, at)`, and changes no row: each keeps
+/// its `id`, and the file is whole. A walk of the index gives the rows in the order of the sort.
+/// Break: leave `at` out of the index, and the check of its text fails.
+#[test]
+fn a_log_at_version_11_gains_the_index_of_the_sort() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(dir.path(), 1..=50);
+    assert_eq!(has_index(&raw(dir.path()), "queries_by_duration"), None);
+    upgrade(dir.path());
+
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    let connection = raw(dir.path());
+    let text = has_index(&connection, "queries_by_duration").unwrap();
+    assert!(text.ends_with("(elapsed_us, at)"), "{text}");
+    assert_eq!(ids(&connection), (1..=50).collect::<Vec<i64>>());
+    let mut statement = connection
+        .prepare(
+            "SELECT elapsed_us, at, id FROM queries INDEXED BY queries_by_duration
+             ORDER BY elapsed_us DESC, at DESC, id DESC",
+        )
+        .unwrap();
+    let walked: Vec<(i64, i64, i64)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut sorted = walked.clone();
+    sorted.sort_by(|a, b| b.cmp(a));
+    assert_eq!(walked, sorted);
+    let check: String = connection
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+}
+
+/// The room that the index of `rows` rows needs in the file under `state_root`, from its pages
+/// after a checkpoint, as the prepare reads them.
+fn index_room_of(state_root: &Path, rows: u64) -> u64 {
+    let connection = raw(state_root);
+    connection
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap();
+    room::index_needed(
+        rows,
+        pragma_number(&connection, "page_size"),
+        pragma_number(&connection, "freelist_count"),
+    )
+}
+
+/// Too little free space stops the index before it begins: the file stays at version 11 with no
+/// index, and the refusal is `NoRoom`. The rows are counted, so ids with a gap of a million
+/// between them count as the 200 rows that they are (QS-C01). The room that it names is enough,
+/// and one byte less is not. Breaks: no check for version 12 in the prepare, and the short space
+/// builds the index. Count the span of the ids, and the figure is of a million rows.
+#[test]
+fn short_room_leaves_a_log_at_11_without_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(dir.path(), (1..=100).chain(1_000_000..1_000_100));
+    let asked = needed(dir.path());
+    assert_eq!(asked, index_room_of(dir.path(), 200));
+    assert!(asked < room::index_needed(10_000, 4096, 0), "{asked}");
+    assert_eq!(gate::version(dir.path()).unwrap(), 11);
+    assert_eq!(has_index(&raw(dir.path()), "queries_by_duration"), None);
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked - 1)).unwrap();
+        let refused = TelemetryStore::open(dir.path(), Retention::default()).map(|_| ());
+        assert!(
+            matches!(refused, Err(StoreError::NoRoom { needed, .. }) if needed == asked),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 11);
+
+    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    assert!(has_index(&raw(dir.path()), "queries_by_duration").is_some());
+}
+
+/// The free pages already in the file count toward the room of the index: the checkpoint after
+/// the step reuses them before it grows the file. A log at 10 that pruned most of its rows asks
+/// less than the same rows in a file with no free page, and opens with that room. Without the
+/// credit, a refusal kept the free pages, because the give-back runs only after a good open, and
+/// each start refused again (QS-A01). Break: leave `freelist_count` out of the figure, and the
+/// open with the room it names refuses.
+#[test]
+fn the_free_pages_of_the_file_count_toward_the_room_of_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    at_ten_with_rows(dir.path(), 5000, true);
+    raw(dir.path())
+        .execute("DELETE FROM queries WHERE id <= 4000", [])
+        .unwrap();
+    let free_pages = {
+        let connection = raw(dir.path());
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        pragma_number(&connection, "freelist_count")
+    };
+    assert!(free_pages > 50, "{free_pages}");
+    let asked = needed(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), 11);
+    assert_eq!(asked, index_room_of(dir.path(), 1000));
+    assert!(asked < room::index_needed(1000, 4096, 0), "{asked}");
+
+    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+}
+
+/// A stop that gave up before the index refuses it at once, and names version 12. A log with no
+/// row is not measured. Break: no check of `cancelled` for the index, and the prepare answers `Ok`.
+#[test]
+fn a_stop_that_gave_up_refuses_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(dir.path(), 1..=20);
+    let path = dir.path().join(FILE);
+    let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
+    let refused = room::prepare(&raw(dir.path()), &path, 12, &|| true);
+    match &refused {
+        Err(StoreError::MigrationFailed {
+            version: 12,
+            problem,
+            ..
+        }) => assert!(problem.contains("the stop gave up"), "{problem}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 11);
+
+    let empty = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(empty.path(), []);
+    let _short = Room::report(empty.path(), Reported::Free(0)).unwrap();
+    upgrade(empty.path());
+    assert_eq!(gate::version(empty.path()).unwrap(), LATEST);
+}
+
+/// A process killed inside the transaction of the index leaves the file at version 11 with no
+/// index, and a later open builds it. Break: the gate after the `COMMIT` of the step, and the
+/// version reads 12 after the kill.
+#[test]
+#[cfg(debug_assertions)]
+fn a_crash_inside_the_index_leaves_version_11_and_a_retry_builds_it() {
+    let dir = tempfile::tempdir().unwrap();
+    at_eleven_with_rows(dir.path(), 1..=500);
+    let place = tempfile::tempdir().unwrap();
+    let file = place.path().join("gate");
+    std::fs::write(&file, "").unwrap();
+
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "telemetry::migration_tests::child_opens_the_log",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .env(gate::VARIABLE, format!("in-step:{}", file.display()))
+        .env(gate::ROOT, dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let marker = gate::reached_marker(&file);
+    let began = Instant::now();
+    while !marker.exists() && began.elapsed() < OUTER {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reached = marker.exists();
+    let running = child.try_wait().unwrap().is_none();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(reached, "the child never reached the step");
+    assert!(running, "the child ended inside the step");
+
+    assert_eq!(gate::version(dir.path()).unwrap(), 11);
+    assert_eq!(has_index(&raw(dir.path()), "queries_by_duration"), None);
+    assert_eq!(ids(&raw(dir.path())).len(), 500);
+
+    upgrade(dir.path());
+    assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
+    assert!(has_index(&raw(dir.path()), "queries_by_duration").is_some());
 }
