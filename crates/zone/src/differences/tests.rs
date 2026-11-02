@@ -245,3 +245,194 @@ fn the_memory_of_a_list_counts_each_part() {
     let with_long = one.with_difference(long, digest()).unwrap();
     assert!(with_long.heap_size() >= with_short.heap_size() + 60);
 }
+
+/// The two zones of the tests of the setters, `home.arpa` and `example.org`, with `body` in the
+/// first.
+fn pair(body: &str) -> (crate::Zone, crate::Zone) {
+    let read = |id: &str, apex: &str, body: &str| {
+        crate::Zone::read(
+            crate::ZoneId::new(id).unwrap(),
+            name(apex),
+            &format!(
+                "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\n\
+                 ns IN A 192.0.2.1\n{body}"
+            ),
+        )
+        .unwrap()
+    };
+    (
+        read("home-arpa", "home.arpa", body),
+        read("example-org", "example.org", ""),
+    )
+}
+
+fn id(text: &str) -> crate::ZoneId {
+    crate::ZoneId::new(text).unwrap()
+}
+
+/// A set of the two zones, each with its empty list put beside it by hand, as only
+/// `Zones::with_published` puts one.
+fn listed() -> crate::Zones {
+    let (home, example) = pair("");
+    let mut zones = crate::Zones::new(vec![home, example], crate::Served::Upstream).unwrap();
+    for zone in zones
+        .zones
+        .clone()
+        .iter()
+        .filter(|zone| zone.origin == crate::Origin::Operator)
+    {
+        let list = Differences::empty(zone, zone.digest()).unwrap();
+        zones.lists.set(zone.id().clone(), Arc::new(list));
+    }
+    zones
+}
+
+/// The list beside the operator's zone `zone` of `zones`.
+fn listed_at<'z>(zones: &'z crate::Zones, zone: &str) -> Option<&'z Differences> {
+    let held = zones
+        .iter()
+        .find(|held| held.origin() == crate::Origin::Operator && held.id().as_str() == zone)?;
+    zones.differences(held)
+}
+
+/// Whether the two sets hold the same list beside `zone`: the same `Arc`, so no setter copied
+/// or rebuilt it.
+fn same_list(one: &crate::Zones, other: &crate::Zones, zone: &str) -> bool {
+    match (one.lists.get(&id(zone)), other.lists.get(&id(zone))) {
+        (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+        _ => false,
+    }
+}
+
+/// `with_zone` drops the list of the zone that it replaces and keeps the other one, the same
+/// `Arc`. The control replaces the other zone, and the lists swap roles.
+#[test]
+fn with_zone_drops_the_list_of_the_zone_it_replaces() {
+    let zones = listed();
+    let (home, example) = pair("h IN A 192.0.2.9\n");
+    let replaced = zones.with_zone(home).unwrap();
+    assert!(listed_at(&replaced, "home-arpa").is_none());
+    assert!(same_list(&zones, &replaced, "example-org"));
+    let other = zones.with_zone(example).unwrap();
+    assert!(listed_at(&other, "example-org").is_none());
+    assert!(same_list(&zones, &other, "home-arpa"));
+}
+
+/// `with_zones` drops the list of each zone that it replaces, and keeps the others.
+#[test]
+fn with_zones_drops_the_list_of_each_zone_it_replaces() {
+    let zones = listed();
+    let (home, example) = pair("h IN A 192.0.2.9\n");
+    let both = zones.with_zones(vec![home.clone(), example]).unwrap();
+    assert!(listed_at(&both, "home-arpa").is_none());
+    assert!(listed_at(&both, "example-org").is_none());
+    let one = zones.with_zones(vec![home]).unwrap();
+    assert!(listed_at(&one, "home-arpa").is_none());
+    assert!(same_list(&zones, &one, "example-org"));
+}
+
+/// `with_zones_from` drops the list of each zone that it takes from the other set, and keeps the
+/// others.
+#[test]
+fn with_zones_from_drops_the_list_of_each_zone_it_takes() {
+    let zones = listed();
+    let (home, _) = pair("h IN A 192.0.2.9\n");
+    let from = zones.with_zone(home).unwrap();
+    let back = zones.with_zones_from(&from, &[id("home-arpa")]).unwrap();
+    assert!(listed_at(&back, "home-arpa").is_none());
+    assert!(same_list(&zones, &back, "example-org"));
+}
+
+/// `with_stopped` drops the list of each zone that it stops, and keeps the others. An id that the
+/// set does not hold drops nothing.
+#[test]
+fn with_stopped_drops_the_list_of_each_zone_it_stops() {
+    let zones = listed();
+    let stopped = zones.with_stopped(&[(id("home-arpa"), Arc::from("damaged"))]);
+    assert!(listed_at(&stopped, "home-arpa").is_none());
+    assert!(same_list(&zones, &stopped, "example-org"));
+    let none = zones.with_stopped(&[(id("other-zone"), Arc::from("damaged"))]);
+    assert!(same_list(&zones, &none, "home-arpa") && same_list(&zones, &none, "example-org"));
+}
+
+/// `with_frozen` changes no record, so it keeps every list, the same `Arc`.
+#[test]
+fn with_frozen_keeps_every_list() {
+    let zones = listed();
+    let frozen = zones.with_frozen(&[(
+        id("home-arpa"),
+        crate::journal::Frozen {
+            serial: 1,
+            sequence: 0,
+            since: 0,
+        },
+    )]);
+    assert!(
+        frozen.iter().any(|zone| zone.frozen().is_some()),
+        "a zone froze"
+    );
+    assert!(same_list(&zones, &frozen, "home-arpa") && same_list(&zones, &frozen, "example-org"));
+}
+
+/// A set that a generation, a start or a check builds has no list: `Zones::new`, and
+/// `Zones::unchecked` then `check`. A zone this build serves itself never has one.
+#[test]
+fn a_set_built_new_has_no_list() {
+    let (home, example) = pair("");
+    let fresh =
+        crate::Zones::new(vec![home.clone(), example.clone()], crate::Served::Upstream).unwrap();
+    let checked = crate::Zones::unchecked(vec![home, example], crate::Served::Upstream)
+        .unwrap()
+        .check()
+        .unwrap();
+    for set in [&fresh, &checked] {
+        assert!(set.iter().all(|zone| set.differences(zone).is_none()));
+    }
+    let zones = listed();
+    let served = zones
+        .iter()
+        .find(|zone| zone.origin() != crate::Origin::Operator)
+        .unwrap();
+    assert!(zones.differences(served).is_none());
+    assert!(listed_at(&zones, "home-arpa").is_some(), "the control");
+}
+
+/// An operator's zone may carry the id of a zone that this build serves itself. The list beside
+/// the operator's zone is read through that zone alone: the built-in zone of the same id reads
+/// none, and so does a copy of the operator's zone that the set does not hold. The control reads
+/// the list through the zone of the set (C-001 of the review).
+#[test]
+fn a_list_is_read_through_its_own_zone_alone() {
+    let built_in = crate::Zones::new(Vec::new(), crate::Served::Upstream)
+        .unwrap()
+        .iter()
+        .find(|zone| zone.origin() != crate::Origin::Operator)
+        .unwrap()
+        .id()
+        .clone();
+    let twin = crate::Zone::read(
+        built_in.clone(),
+        name("lan.example"),
+        "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
+    )
+    .unwrap();
+    let mut zones = crate::Zones::new(vec![twin.clone()], crate::Served::Upstream).unwrap();
+    let list = Differences::empty(&twin, twin.digest()).unwrap();
+    zones.lists.set(built_in.clone(), Arc::new(list));
+    let both: Vec<&crate::Zone> = zones.iter().filter(|zone| *zone.id() == built_in).collect();
+    assert_eq!(
+        both.len(),
+        2,
+        "the operator's zone and the built-in zone share the id"
+    );
+    for zone in both {
+        match zone.origin() {
+            crate::Origin::Operator => assert!(zones.differences(zone).is_some(), "the control"),
+            _ => assert!(zones.differences(zone).is_none(), "the built-in zone"),
+        }
+    }
+    assert!(
+        zones.differences(&twin).is_none(),
+        "a copy that the set does not hold"
+    );
+}
