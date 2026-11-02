@@ -79,6 +79,12 @@ pub enum UpstreamError {
     #[error("upstream has no addresses")]
     NoAddresses,
 
+    /// The source addresses of this client name none of the family of `address`, so nothing went
+    /// to it. A NOTIFY alone meets this: it never lets the system pick for a family that a list
+    /// with addresses leaves out (`12-zone-replication/04-notify.md`).
+    #[error("outbound_addresses names no address of the family of {address}")]
+    NoSource { address: SocketAddr },
+
     /// The socket budget is full. Refused rather than queued, because a queue
     /// is memory whose size a client chooses.
     #[error("all {limit} query sockets are in use")]
@@ -184,6 +190,7 @@ impl UpstreamError {
             Self::Unwalkable { .. } => "unwalkable",
             Self::NoTransport { .. } => "no_transport",
             Self::NoAddresses => "no_addresses",
+            Self::NoSource { .. } => "no_source",
             Self::NoSocketsLeft { .. } => "no_sockets_left",
             Self::DeadlineSpent { .. } => "deadline_spent",
             Self::Resting => "resting",
@@ -233,6 +240,7 @@ impl UpstreamError {
             },
             Self::NoTransport { protocol } => Self::NoTransport { protocol },
             Self::NoAddresses => Self::NoAddresses,
+            Self::NoSource { address } => Self::NoSource { address: *address },
             Self::Resting => Self::Resting,
             Self::NoSocketsLeft { limit } => Self::NoSocketsLeft { limit: *limit },
             Self::EdnsRefused { address } => Self::EdnsRefused { address: *address },

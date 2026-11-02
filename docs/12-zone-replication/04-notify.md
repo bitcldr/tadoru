@@ -391,7 +391,8 @@ pub enum NotifyOutcome {
     Replied(Rcode),
     /// No reply after the last wait.
     Unanswered,
-    /// The system said that nothing listens at the port (ICMP port unreachable).
+    /// The system said that the target cannot be reached: a hard error of ICMP, such as port
+    /// unreachable.
     Unreachable,
     /// No source address of the family, the socket could not be made, or a send failed.
     Failed(UpstreamError),
@@ -405,8 +406,11 @@ pub enum NotifyOutcome {
   address cannot be bound, the round fails with no fall back, and no datagram goes out. A round that
   fails ends with `Failed` before any send. The socket is connected to the target. So it takes
   datagrams from the target address and port alone, which is the match of RFC 1996 section 3.6. On
-  Linux, an ICMP port unreachable then ends a read with `ConnectionRefused`, which is `Unreachable`.
-  Another system can report nothing, and the round then ends as `Unanswered`.
+  Linux, a hard error of ICMP then ends a read or a send, and the round ends as `Unreachable`. The
+  errors are port unreachable (`ConnectionRefused`), host or network unreachable
+  (`HostUnreachable`, `NetworkUnreachable`), and a filter that refused the datagram
+  (`PermissionDenied`). Each says that the target cannot hear the NOTIFY, so more copies help
+  nothing. Another system can report nothing, and the round then ends as `Unanswered`.
 - The ID is random, from the source of `transaction_id`. Every send of one round carries the same
   ID and the same bytes, as the RFC asks of a retransmission.
 - The round sends once for each wait, and waits after each send for a reply. The waits are 2, 4,
@@ -655,7 +659,7 @@ next start sends one for each zone.
 | The target holds 2 places, rounds in `Sending` included       | Its rounds wait until a place frees, within the bound of REFRESH |
 | A round leads to a transfer that a limit refuses              | The secondary asks again at the RETRY of the SOA, and the next change notifies it again. The pacing is best effort |
 | No reply after the last wait                                  | `Unanswered`, a warning for the target                         |
-| ICMP port unreachable                                         | `Unreachable`, a warning for the target, and the round ends (RFC 1996 section 3.6) |
+| ICMP port unreachable, or another hard error of ICMP          | `Unreachable`, a warning for the target, and the round ends (RFC 1996 section 3.6) |
 | A reply of NOTIMP                                             | The round ends, with an info line once for the target (RFC 1996 section 3.12) |
 | A reply of REFUSED or another code                            | The round ends, with a warning for the target. A BIND secondary refuses a NOTIFY from an address that is not its primary |
 | A forged reply that passes the check                          | The round ends early. The secondary polls at its refresh. A forger needs the random ID and port, off the path |
@@ -1024,7 +1028,7 @@ no datagram of the binary changes.
         publishing lock, so it moves with no receiver too, and a reader that subscribes later
         starts from the count of now. A test holds that. A publish of the same revision again
         moves the count, because it publishes the zones.
-- [ ] `resolver`: `bind_exact` and `UpstreamClient::exchange_notify`, one round to one target.
+- [x] `resolver`: `bind_exact` and `UpstreamClient::exchange_notify`, one round to one target.
       - The socket from `bind_exact`, connected, under the socket budget, by the source rule, with
         no fall back from an address that the operator named (NT1P-002, R-NT-003). The same bytes
         and ID on each send. One send for each wait, and no send after the last one. The waits as an
@@ -1044,6 +1048,21 @@ no datagram of the binary changes.
           above and of the next one.
         - An entry that this machine no longer holds gives `Failed`, with no datagram (NT1P-002).
           Break: fall back as `bind_ephemeral` does, and this test fails.
+      - What it built. The round is `resolver::notify` (`src/notify.rs`), with `NotifyExchange` and
+        `NotifyOutcome`, and `bind_exact` stands beside `bind_ephemeral` in `client.rs`. A list
+        with no address of the family is the new `UpstreamError::NoSource`, labelled `no_source`.
+        An address that is gone is the error of its bind, `AddrNotAvailable`. Every hard error of
+        ICMP is `Unreachable`, on a send as on a read (review A-003): `ConnectionRefused`,
+        `HostUnreachable`, `NetworkUnreachable` and `PermissionDenied`. A test of the mapping holds
+        each, beside four other errors as its control. Beside the tests above: on Linux,
+        a list of `::1`, `127.0.0.2` and `127.0.0.3` sends from `127.0.0.2` each time, and the fall
+        back of `bind_ephemeral` fails it, because that picks at random. A budget of no socket
+        gives `Failed` with no datagram, and a budget of one serves two rounds in turn. The socket
+        keeps to the ports outside `exclude_ports`, and picks again past a port in use: at least
+        18 of 20 binds land on the one free port (review A-002). Breaks run: fail on an empty list,
+        let the system pick for a family that the list lacks, fall back as `bind_ephemeral` does,
+        a seventh send, a reply that ends the round unchecked, `HostUnreachable` left out of the
+        mapping, and one pick of a port. Each fails its test.
 - [ ] `pipeline`: `DnsService::transfer_places`, the places of a transfer that an address and its
       prefix hold now.
       - Tests: two transfers of one address read 2 and 2, a transfer of another address of the
