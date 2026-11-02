@@ -953,6 +953,8 @@ fn a_remake_that_fails_names_what_it_moved() {
     assert!(ended.history_lost);
 }
 
+#[cfg(debug_assertions)]
+mod commands;
 mod crashes;
 mod freeze;
 mod gate;

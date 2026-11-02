@@ -492,8 +492,9 @@ pub use thaw::fail_next_thaw_append_for_tests;
 pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 pub use witness::{
-    MoveOutcome, STOP_BOUND, STOP_FENCED, STOP_FREEZE_UNCERTAIN, STOP_HISTORY_LOST, STOP_WAITS,
-    WitnessStartError, WitnessStarted,
+    MoveOutcome, OpenedWitness, STOP_BOUND, STOP_FENCED, STOP_FREEZE_UNCERTAIN, STOP_HISTORY_LOST,
+    STOP_WAITS, WitnessCommandError, WitnessListing, WitnessStartError, WitnessStarted,
+    witness_list,
 };
 
 /// The one writer of every config file.
