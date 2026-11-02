@@ -3332,7 +3332,7 @@ learns that a time client set the clock.
 `tadoru health` names the clock while the server does not trust it:
 
 ```
-ok, revision 12, 3 of 3 blocklists serving, clock unconfirmed: time servers answer unvalidated
+ok, revision 12, 3 of 3 blocklists serving, query log ready, clock unconfirmed: time servers answer unvalidated
 ```
 
 The `clock` object of `tadoru health --json` holds the whole report:
