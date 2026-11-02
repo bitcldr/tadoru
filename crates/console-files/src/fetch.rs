@@ -29,20 +29,69 @@ const RELEASE: &str = "TadoruDNS/tadoru-console/releases/download/v0.1.0";
 const ZIP: &str = "tadoru-console-0.1.0.zip";
 const CHUNK: &str = "_next/static/chunks/app/(dashboard)/page-1a2b.js";
 const FILE: u32 = 0o100_644;
+/// The token that the stand-in of the GitHub API takes.
+const TOKEN: &str = "ghp_TadoruTest0123";
 
 /// Serves a directory over HTTPS on 127.0.0.1, with the certificate and key named. A path under
 /// `/moved/` answers 302 to the same path over plain HTTP.
+///
+/// It also plays the GitHub API under `/api`, for the token `TOKEN`. The release of a tag lists the
+/// files of its directory as assets, in pretty JSON with an uploader, as the API does. An asset
+/// with `Accept: application/octet-stream` answers 302 to `/objects/` on the host `localhost`,
+/// which serves the file. With the file `private` in the root, a plain download of a release
+/// answers 404. Each request goes into the log as its path, whether it had the token, whether it
+/// had any `Authorization`, and its Accept header.
 const SERVE: &str = r#"
-import functools, http.server, ssl, sys
-root, chain, key = sys.argv[1:4]
+import functools, http.server, json, os, ssl, sys
+root, chain, key, log = sys.argv[1:5]
+assets = {}
 class Handler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+    def answer(self, status, body=b"", location=None):
+        self.send_response(status)
+        if location:
+            self.send_header("Location", location)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
     def do_GET(self):
+        auth = self.headers.get("Authorization")
+        with open(log, "a") as out:
+            out.write("%s token=%s auth=%s accept=%s\n" % (self.path, auth == "Bearer ghp_TadoruTest0123", auth is not None, self.headers.get("Accept")))
+        parts = self.path.split("/")
         if self.path.startswith("/moved/"):
-            self.send_response(302)
-            self.send_header("Location", "http://127.0.0.1:%d/%s" % (port, self.path[7:]))
-            self.end_headers()
+            self.answer(302, location="http://127.0.0.1:%d/%s" % (port, self.path[7:]))
+        elif self.path.startswith("/api/"):
+            if auth != "Bearer ghp_TadoruTest0123":
+                self.answer(404)
+            elif parts[5:7] == ["releases", "tags"]:
+                owner, repo, tag = parts[3], parts[4], parts[7]
+                folder = os.path.join(root, owner, repo, "releases", "download", tag)
+                if not os.path.isdir(folder):
+                    return self.answer(404)
+                base = "https://127.0.0.1:%d/api/repos/%s/%s" % (port, owner, repo)
+                user = {"login": "bot", "id": 1, "url": "https://127.0.0.1/api/users/bot"}
+                listed = []
+                for at, name in enumerate(sorted(os.listdir(folder)), start=70):
+                    assets[str(at)] = "/".join([owner, repo, "releases", "download", tag, name])
+                    listed.append({"url": "%s/releases/assets/%d" % (base, at), "id": at,
+                        "node_id": "N%d" % at, "name": name, "label": "", "uploader": user,
+                        "browser_download_url": "https://127.0.0.1/%s" % assets[str(at)]})
+                release = {"url": base + "/releases/1", "assets_url": base + "/releases/1/assets",
+                    "author": user, "name": tag, "assets": listed}
+                self.answer(200, json.dumps(release, indent=2).encode())
+            elif parts[5:7] == ["releases", "assets"] and parts[7] in assets:
+                if self.headers.get("Accept") != "application/octet-stream":
+                    return self.answer(415)
+                self.answer(302, location="https://localhost:%d/objects/%s" % (port, assets[parts[7]]))
+            else:
+                self.answer(404)
+        elif self.path.startswith("/objects/"):
+            self.path = self.path[8:]
+            super().do_GET()
+        elif os.path.exists(os.path.join(root, "private")):
+            self.answer(404)
         else:
             super().do_GET()
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=root))
@@ -205,10 +254,11 @@ impl Release {
         let ca = params.self_signed(&key).expect("the CA signs");
         let issuer = rcgen::Issuer::new(params, key);
         let leaf_key = rcgen::KeyPair::generate().expect("a key");
-        let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
-            .expect("a leaf")
-            .signed_by(&leaf_key, &issuer)
-            .expect("the CA signs the leaf");
+        let leaf =
+            rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned(), "localhost".to_owned()])
+                .expect("a leaf")
+                .signed_by(&leaf_key, &issuer)
+                .expect("the CA signs the leaf");
         fs::write(at("ca.pem"), ca.pem()).expect("the CA");
         fs::write(at("leaf.pem"), leaf.pem()).expect("the leaf");
         fs::write(at("leaf.key"), leaf_key.serialize_pem()).expect("the key");
@@ -220,6 +270,7 @@ impl Release {
                 .arg(at("www"))
                 .arg(at("leaf.pem"))
                 .arg(at("leaf.key"))
+                .arg(at("requests"))
                 .stdout(Stdio::piped())
                 .spawn()
                 .expect("python3 starts"),
@@ -242,6 +293,8 @@ impl Release {
             root,
         };
         release.publish(files);
+        // No token of the machine reaches a test: a `gh` that knows none stands first.
+        release.shim("gh", "exit 1");
         Some(release)
     }
 
@@ -315,8 +368,14 @@ impl Release {
     }
 
     fn named(&self, script: &str, args: &[&str]) -> Command {
+        self.named_with(&[], script, args)
+    }
+
+    /// `named`, with options of bash before the script, such as `-x`.
+    fn named_with(&self, bash: &[&str], script: &str, args: &[&str]) -> Command {
         let mut command = Command::new("bash");
         command
+            .args(bash)
             .arg(self.path(&format!("repo/scripts/{script}")))
             .args(args)
             .env("TADORU_CONSOLE_CA", self.path("ca.pem"))
@@ -324,6 +383,13 @@ impl Release {
                 "TADORU_CONSOLE_RELEASES",
                 format!("https://127.0.0.1:{}/TadoruDNS/tadoru-console", self.port),
             )
+            .env(
+                "TADORU_CONSOLE_API",
+                format!("https://127.0.0.1:{}/api", self.port),
+            )
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("TADORU_CONSOLE_TEST_TOKEN")
             .env("CURL_HOME", self.path("bin"))
             .env("LC_ALL", self.locale)
             .env("LANG", self.locale)
@@ -1030,5 +1096,389 @@ fn a_local_run_that_stops_leaves_the_pin_and_the_console_as_they_were() {
             ["console.toml", "unpacked"],
             "{message}"
         );
+    }
+}
+
+/// The release is private: a plain download answers 404.
+fn private(release: &Release) {
+    fs::write(release.path("www/private"), "").expect("the mark of a private release");
+}
+
+/// A shim of curl that records its arguments, its environment and its standard input, then runs
+/// the real curl.
+fn recording_curl(release: &Release) {
+    let real = which("curl").expect("curl");
+    recording_curl_then(
+        release,
+        &format!(
+            "case \" $* \" in *' --config - '*) tee -a '{}' | exec '{real}' \"$@\" ;; *) exec '{real}' \"$@\" ;; esac",
+            release.path("curl-input").display()
+        ),
+    );
+}
+
+/// A shim of curl that records its arguments and its environment, then runs `then`.
+fn recording_curl_then(release: &Release, then: &str) {
+    let (args, environment) = (release.path("curl-args"), release.path("curl-env"));
+    release.shim(
+        "curl",
+        &format!(
+            "printf '%s\\n' \"$@\" >> '{}'\nenv >> '{}'\n{then}",
+            args.display(),
+            environment.display()
+        ),
+    );
+}
+
+/// No child process got a token in its environment: curl ran, and none of the three variables
+/// reached it.
+fn no_token_in_the_environment(release: &Release) {
+    let environment = fs::read_to_string(release.path("curl-env")).expect("curl ran");
+    for name in ["GH_TOKEN=", "GITHUB_TOKEN=", "TADORU_CONSOLE_TEST_TOKEN="] {
+        assert!(
+            !environment.lines().any(|line| line.starts_with(name)),
+            "curl inherited {name}"
+        );
+    }
+    assert!(!environment.contains(TOKEN), "curl inherited the token");
+}
+
+fn requests(release: &Release) -> String {
+    fs::read_to_string(release.path("requests")).unwrap_or_default()
+}
+
+/// No output, message, argument, file or pin of a run holds the token.
+fn token_kept(release: &Release, output: &Output) {
+    let mut texts = vec![
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr(output),
+        fs::read_to_string(release.path("curl-args")).unwrap_or_default(),
+    ];
+    texts.extend(release.pinned());
+    for text in texts {
+        assert!(!text.contains(TOKEN), "the token leaked: {text}");
+    }
+    no_token_in_the_environment(release);
+    // Only the standard input of curl carried it.
+    let input = fs::read_to_string(release.path("curl-input")).unwrap_or_default();
+    assert!(
+        input.contains(TOKEN),
+        "curl got the token on its input: {input}"
+    );
+    let crate_dir = release.path("repo/crates/console-files");
+    let leaked = Command::new("grep")
+        .args(["-rl", TOKEN])
+        .arg(&crate_dir)
+        .output()
+        .expect("grep runs");
+    assert!(leaked.stdout.is_empty(), "a file holds the token");
+}
+
+#[test]
+fn a_token_reads_a_private_release_through_the_api() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    private(&release);
+    recording_curl(&release);
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env("TADORU_CONSOLE_TEST_TOKEN", TOKEN);
+    let output = release.finish(command);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let pin = release.pinned().expect("a pin");
+    // The pin names the release by its URL, never the API.
+    let url = format!(
+        "https://127.0.0.1:{}/TadoruDNS/tadoru-console/releases/download/v{VERSION}/{ZIP}",
+        release.port
+    );
+    assert!(pin.contains(&format!("url = \"{url}\"")), "{pin}");
+    assert!(!pin.contains("/api/"), "{pin}");
+    Pin::read(&pin).expect("the reader takes the pin");
+    token_kept(&release, &output);
+    // The token went to the API alone, and not to the host of the redirect.
+    let log = requests(&release);
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(
+        lines.iter().any(|line| line
+            .starts_with("/api/repos/TadoruDNS/tadoru-console/releases/tags/v0.1.0 token=True")),
+        "{log}"
+    );
+    assert!(
+        lines
+            .iter()
+            .filter(|line| line.starts_with("/api/") && line.contains("/assets/"))
+            .count()
+            == 2,
+        "{log}"
+    );
+    for line in &lines {
+        assert_eq!(
+            line.starts_with("/api/"),
+            line.contains("token=True"),
+            "{log}"
+        );
+    }
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("/objects/") && line.ends_with(ZIP_LOG)),
+        "{log}"
+    );
+
+    // A run with no argument takes the same way, and checks the zip against the pin.
+    fs::remove_file(release.path("curl-input")).expect("the record of the input");
+    let mut command = release.script(&[]);
+    command.env("TADORU_CONSOLE_TEST_TOKEN", TOKEN);
+    let output = release.finish(command);
+    assert!(output.status.success(), "{}", stderr(&output));
+    token_kept(&release, &output);
+    assert!(release.unpacked("index.html").exists());
+}
+
+/// The end of the log line of the zip after the redirect: no token, and the Accept of the API.
+const ZIP_LOG: &str =
+    "tadoru-console-0.1.0.zip token=False auth=False accept=application/octet-stream";
+
+/// A pin of the release on github.com, which a shim of curl stands in for: it records what it was
+/// given and fails, so nothing reaches the network.
+fn github_pin(release: &Release) {
+    release.pin_text(&format!(
+        "version = \"{VERSION}\"\nurl = \"https://github.com/{RELEASE}/{ZIP}\"\nsha256 = \"{}\"\n",
+        "0f".repeat(32)
+    ));
+    recording_curl_then(
+        release,
+        &format!("cat >> '{}'\nexit 22", release.path("curl-input").display()),
+    );
+}
+
+/// With no stand-in API, a real token goes to https://api.github.com alone, on the standard input
+/// of curl, and to no child process in its environment. The token comes from GH_TOKEN, GITHUB_TOKEN
+/// or `gh auth token`.
+#[test]
+fn a_real_token_goes_to_the_github_api_alone() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let tags =
+        format!("https://api.github.com/repos/TadoruDNS/tadoru-console/releases/tags/v{VERSION}");
+    for variable in ["GH_TOKEN", "GITHUB_TOKEN", "gh"] {
+        github_pin(&release);
+        for record in ["curl-args", "curl-env", "curl-input"] {
+            let _ = fs::remove_file(release.path(record));
+        }
+        let mut command = release.script(&[]);
+        command.env_remove("TADORU_CONSOLE_API");
+        match variable {
+            "gh" => release.shim(
+                "gh",
+                &format!("[ \"$*\" = 'auth token' ] && echo {TOKEN} && exit 0\nexit 1"),
+            ),
+            name => {
+                release.shim("gh", "exit 1");
+                command.env(name, TOKEN);
+            }
+        }
+        let output = release.finish(command);
+        fails_with(&output, &format!("could not download {tags}"));
+        let args = fs::read_to_string(release.path("curl-args")).expect("curl ran");
+        assert_eq!(args.lines().last(), Some(tags.as_str()), "{variable}");
+        assert!(!args.contains(TOKEN), "{variable}");
+        let input = fs::read_to_string(release.path("curl-input")).expect("the input of curl");
+        assert!(
+            input.contains(&format!("Bearer {TOKEN}")),
+            "{variable}: {input}"
+        );
+        assert!(!stderr(&output).contains(TOKEN), "{variable}");
+        no_token_in_the_environment(&release);
+    }
+    release.shim("gh", "exit 1");
+}
+
+/// Where TADORU_CONSOLE_API names a stand-in API, the script reads no real token: GH_TOKEN,
+/// GITHUB_TOKEN and gh never reach it, and neither reaches a child process.
+#[test]
+fn a_stand_in_api_never_gets_a_real_token() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    private(&release);
+    recording_curl(&release);
+    let asked = release.path("gh-asked");
+    release.shim("gh", &format!("touch '{}'\necho {TOKEN}", asked.display()));
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env("GH_TOKEN", TOKEN).env("GITHUB_TOKEN", TOKEN);
+    let output = release.finish(command);
+    fails_with(&output, "read access");
+    let log = requests(&release);
+    assert!(!log.is_empty(), "the run asked the server");
+    assert!(!log.contains("auth=True"), "{log}");
+    assert!(!asked.exists(), "gh was asked for a token");
+    assert!(
+        !fs::read_to_string(release.path("curl-input"))
+            .unwrap_or_default()
+            .contains(TOKEN)
+    );
+    no_token_in_the_environment(&release);
+    assert!(release.pinned().is_none());
+}
+
+#[test]
+fn a_private_release_with_no_token_names_the_read_access() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    private(&release);
+    fails_with(&release.run(&["--pin", VERSION]), "read access");
+    assert!(release.pinned().is_none());
+    // A token that the API does not take names the access too.
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env("TADORU_CONSOLE_TEST_TOKEN", "ghp_Another0123");
+    let output = release.finish(command);
+    fails_with(&output, "The token has no read access");
+    assert!(!stderr(&output).contains("ghp_Another0123"));
+    assert!(release.pinned().is_none());
+}
+
+#[test]
+fn the_api_way_keeps_every_check() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    private(&release);
+    let api = |args: &[&str]| {
+        let mut command = release.script(args);
+        command.env("TADORU_CONSOLE_TEST_TOKEN", TOKEN);
+        release.finish(command)
+    };
+    // A .sha256 that differs from the zip.
+    release.sha256_file(&format!("{}  {ZIP}\n", "0f".repeat(32)));
+    fails_with(&api(&["--pin", VERSION]), "Nothing was unpacked");
+    assert!(release.pinned().is_none());
+    // A release with no .sha256.
+    fs::remove_file(release.path(&format!("www/{RELEASE}/{ZIP}.sha256"))).expect("the .sha256");
+    fails_with(
+        &api(&["--pin", VERSION]),
+        "has no file tadoru-console-0.1.0.zip.sha256",
+    );
+    // A pin whose digest differs from the zip.
+    release.pin(&"0f".repeat(32));
+    fails_with(&api(&[]), "Nothing was unpacked");
+    assert!(!release.unpacked("").exists());
+    // A token with a character that is not a letter, a digit or _, which the message never shows.
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env("TADORU_CONSOLE_TEST_TOKEN", "ghp_bad\"token");
+    let output = release.finish(command);
+    fails_with(&output, "the GitHub token holds a character");
+    assert!(!stderr(&output).contains("bad\"token"));
+    // An API that is not HTTPS.
+    let mut command = release.script(&["--pin", VERSION]);
+    command.env("TADORU_CONSOLE_TEST_TOKEN", TOKEN).env(
+        "TADORU_CONSOLE_API",
+        format!("http://127.0.0.1:{}/api", release.port),
+    );
+    fails_with(&release.finish(command), "TADORU_CONSOLE_API");
+}
+
+#[test]
+fn a_token_goes_to_no_api_for_a_release_off_github_unless_one_is_named() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    let mut command = release.script(&["--pin", VERSION]);
+    command
+        .env("GH_TOKEN", TOKEN)
+        .env_remove("TADORU_CONSOLE_API");
+    let output = release.finish(command);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        !requests(&release).contains("/api/"),
+        "{}",
+        requests(&release)
+    );
+}
+
+/// A trace of the shell never shows the token: not with `bash -x`, not with xtrace in an exported
+/// SHELLOPTS, and not with a BASH_ENV that turns it on. Neither the errors of the run nor a file
+/// that it writes hold any part of the token. Only the standard input of curl carries it.
+#[test]
+fn a_trace_of_the_shell_never_shows_the_token() {
+    let Some(release) = Release::start(&console()) else {
+        return;
+    };
+    // A token of its own, whose parts appear in no path and no URL of the run.
+    const TRACED: &str = "ghp_Zq8Wx3Vy7Kp2Jm5Lr9";
+    let tracing = release.path("tracing.sh");
+    fs::write(&tracing, "set -x\n").expect("the file of BASH_ENV");
+    // Any 6 bytes of the token in a row count as a part of it.
+    let parts: Vec<&str> = (0..=TRACED.len() - 6)
+        .map(|at| &TRACED[at..at + 6])
+        .collect();
+    for way in ["bash -x", "SHELLOPTS", "BASH_ENV"] {
+        github_pin(&release);
+        for record in ["curl-args", "curl-env", "curl-input"] {
+            let _ = fs::remove_file(release.path(record));
+        }
+        let mut command = match way {
+            "bash -x" => release.named_with(&["-x"], "fetch-console.sh", &[]),
+            _ => release.script(&[]),
+        };
+        command
+            .env_remove("TADORU_CONSOLE_API")
+            .env("GH_TOKEN", TRACED);
+        match way {
+            "SHELLOPTS" => command.env("SHELLOPTS", "xtrace"),
+            "BASH_ENV" => command.env("BASH_ENV", &tracing),
+            _ => &mut command,
+        };
+        let output = release.finish(command);
+        let tags = format!(
+            "https://api.github.com/repos/TadoruDNS/tadoru-console/releases/tags/v{VERSION}"
+        );
+        fails_with(&output, &format!("could not download {tags}"));
+        // The control: the shell traced a command, so the trace was on.
+        assert!(
+            stderr(&output).lines().any(|line| line.starts_with("+ ")),
+            "{way}: {}",
+            stderr(&output)
+        );
+        let input = fs::read_to_string(release.path("curl-input")).expect("the input of curl");
+        assert!(input.contains(TRACED), "{way}: curl got the token");
+        let mut written = vec![
+            ("stderr".to_owned(), stderr(&output)),
+            (
+                "stdout".to_owned(),
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+            ),
+        ];
+        for record in ["curl-args", "curl-env"] {
+            written.push((
+                record.to_owned(),
+                fs::read_to_string(release.path(record)).unwrap_or_default(),
+            ));
+        }
+        let mut files = vec![release.path("repo/crates/console-files")];
+        while let Some(path) = files.pop() {
+            match path.is_dir() {
+                true => files.extend(
+                    fs::read_dir(&path)
+                        .expect("a directory")
+                        .map(|entry| entry.expect("an entry").path()),
+                ),
+                false => written.push((
+                    path.display().to_string(),
+                    String::from_utf8_lossy(&fs::read(&path).expect("a file")).into_owned(),
+                )),
+            }
+        }
+        for (name, text) in &written {
+            for part in &parts {
+                assert!(
+                    !text.contains(part),
+                    "{way}: {name} holds {part:?} of the token"
+                );
+            }
+        }
+        no_token_in_the_environment(&release);
     }
 }

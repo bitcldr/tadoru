@@ -56,6 +56,12 @@ console files are UTF-8. It downloads the release that `console.toml` names, che
 `crates/console-files/unpacked/`. The build then checks every unpacked file against `console.toml` again, and fails
 on a file that differs.
 
+The console repository is private for now. So the script needs a GitHub token with read access to it. Log in with
+`gh auth login`, or set `GH_TOKEN` (or `GITHUB_TOKEN`) to such a token. The script then reads the release through the
+GitHub API, and makes the same checks. It sends the token only to `https://api.github.com`. It never prints the token,
+it writes it to no file, and it takes it out of the environment of every program that it starts. Without a token, the
+download fails with 404, and the message names the token that it needs.
+
 To use a console that is unpacked somewhere else, name its directory in `TADORU_CONSOLE_DIR`. A relative directory
 counts from `crates/console-files/`, so name an absolute one:
 

@@ -871,23 +871,58 @@ What was built adds these details:
   path that is both a file and a directory. A test in `check.rs` reads the committed
   `console.toml` with that reader, once it exists, so every change of the pin meets it. A file
   that is missing passes that test, and any other error of the read fails it.
-- **The variables of the tests.** Neither lets anything but HTTPS through.
-  `TADORU_CONSOLE_RELEASES` sets the releases that `--pin` reads,
-  `https://github.com/TadoruDNS/tadoru-console` by default. The URL it gives must still have the
-  layout of a release. `TADORU_CONSOLE_CA` names a file of certificates that curl trusts in place
-  of its own, with `--cacert`.
+- **A private repository.** While `tadoru-console` is private, a plain download of its release
+  answers 404. The maintainer chose on 2026-11-02 to keep it private for now. So where `GH_TOKEN`,
+  `GITHUB_TOKEN` or `gh auth token` gives a token, and the release is on `github.com`, the script
+  reads the release through the GitHub API, `https://api.github.com`. It asks
+  `/repos/<owner>/<repo>/releases/tags/v<version>` for the list of the files of the release, finds
+  the asset of each name, and downloads it with `Accept: application/octet-stream`. The API answers
+  with a redirect to another host, and curl sends the token to no other host. The owner, the
+  repository and the version come from the URL of the release, after its check. The checks stay as
+  they are: the `.sha256` against the zip, and the zip against the pin. The token is letters, digits
+  and `_` alone, or the script stops. The script reads `GH_TOKEN`, `GITHUB_TOKEN` and
+  `TADORU_CONSOLE_TEST_TOKEN` into variables of its own as it starts, and unsets the three before
+  its first child process, so no child inherits a token. Its first command is `set +x`, before it
+  reads a token, so `bash -x`, an exported `SHELLOPTS` with `xtrace` or a `BASH_ENV` that turns the
+  trace on prints no token. It also takes `SHELLOPTS` out of the environment and unsets `BASH_ENV`
+  and `ENV`, so no shell that it starts traces. The token goes to curl on its standard input, as a
+  line of configuration, so it is in no argument that another user sees with `ps`, in no URL, in no
+  message, in no file and in no pin. The script reads the JSON of the API with shell tools: each
+  value of a key `url` that names an asset starts the object of that asset, and the key `name`
+  before the next `url` names it. A release with no file of that name, or with two, stops it.
+  Without a token, a 404 says that a private repository needs a token with read access. With one, a
+  404 says that the token has no read access, or that the release is not there.
+- **The variables of the tests.** None lets anything but HTTPS through. `TADORU_CONSOLE_RELEASES`
+  sets the releases that `--pin` reads, `https://github.com/TadoruDNS/tadoru-console` by default.
+  The URL it gives must still have the layout of a release. `TADORU_CONSOLE_API` names a stand-in
+  for the GitHub API. Where it is set, the script reads no real token: not `GH_TOKEN`, not
+  `GITHUB_TOKEN` and not `gh`. It sends the stand-in only the token of `TADORU_CONSOLE_TEST_TOKEN`,
+  which it reads nowhere else. So a variable cannot send a real token to another host. Review found
+  the first form, which sent a real token to the host of `TADORU_CONSOLE_API` and left it in the
+  environment of curl. `TADORU_CONSOLE_CA` names a file of certificates that curl trusts in place of
+  its own, with `--cacert`.
 - **The tests.** They sit in `crates/console-files/src/fetch.rs`, beside the reader of the pin,
-  because the module that reads it exists only in the tests. They copy the script into a
-  temporary tree, so they never touch the real pin or directory. They serve a release from a local
-  HTTPS server in `python3`, with a certificate that `rcgen` makes, and run the script in a UTF-8
-  locale, in its own process group, which a deadline of two minutes kills. A shim first on the
-  `PATH` stands in for `unzip`, `mv` or `curl`. It shows that `unzip` never ran, makes a rename
-  fail or stops the run with a signal at each step, and records the URL that `curl` was given
-  without touching the network. The tests of `UNZIP` and of `.curlrc` first check that the tool
-  reads them at all. A test is skipped, with a message, where `bash`, `curl`, `unzip`, `python3`,
-  a UTF-8 locale, or both `sha256sum` and `shasum`, are missing, where it runs as root, which
-  reads a file of mode 000, and where that check of `unzip` or `curl` does not hold. With
-  `TADORU_REQUIRE_FETCH_TESTS=1`, which CI sets, each of those skips fails the test instead.
+  because the module that reads it exists only in the tests. They copy the script into a temporary
+  tree, so they never touch the real pin or directory. They serve a release from a local HTTPS
+  server in `python3`, with a certificate that `rcgen` makes, and run the script in a UTF-8 locale,
+  in its own process group, which a deadline of two minutes kills. A shim first on the `PATH` stands
+  in for `unzip`, `mv` or `curl`. It shows that `unzip` never ran, makes a rename fail or stops the
+  run with a signal at each step, and records the URL that `curl` was given without touching the
+  network. The same server plays the GitHub API for one token, and makes a release private, so the
+  tests hold the way through the API: the token reaches the API alone, never the host of the
+  redirect, an argument, a message, a file or the pin, and every check of the zip still holds. A
+  shim of `gh` that knows no token stands first on the `PATH`, and the tests remove `GH_TOKEN`,
+  `GITHUB_TOKEN` and `TADORU_CONSOLE_TEST_TOKEN`, so no token of the machine reaches them. A
+  stand-in for curl writes its environment to a file, which holds none of the three. With a stand-in
+  API and a real token set, the stand-in sees no `Authorization` at all. With no stand-in, a
+  stand-in for curl shows that a token from each of the three sources goes to
+  `https://api.github.com` alone. A run with `bash -x`, with `SHELLOPTS=xtrace` and with a
+  `BASH_ENV` that turns on the trace leaves no six bytes of the token in a row in its errors or in a
+  file that it writes. The tests of `UNZIP` and of `.curlrc` first check that the tool reads them at
+  all. A test is skipped, with a message, where `bash`, `curl`, `unzip`, `python3`, a UTF-8 locale,
+  or both `sha256sum` and `shasum`, are missing, where it runs as root, which reads a file of mode
+  000, and where that check of `unzip` or `curl` does not hold. With `TADORU_REQUIRE_FETCH_TESTS=1`,
+  which CI sets, each of those skips fails the test instead.
 
 **The build.** `build.rs` runs its checks only with the feature `embed`. Without it, it does
 nothing. It fetches nothing and unpacks nothing. A build script that downloads breaks an offline
