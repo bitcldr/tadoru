@@ -1332,7 +1332,12 @@ of Codex and Athena (RW7-001 to RW7-010, RW7A-001 to RW7A-008) shaped it:
   witness, so the code of this task changes no start. The maintainer chose on 2026-10-29 that the
   call lands with task 13, which gives a lost witness its way out, and with task 17. A restore
   onto a new machine carries the mark in `control.sqlite`, and without a backup of
-  `serials.sqlite` it would read as a lost witness and stop every zone.
+  `serials.sqlite` it would read as a lost witness and stop every zone. The plan pass of the batch
+  that opens the witness (BP-001 to BP-003) set its shape on 2026-11-02 (decision 91): no command,
+  no step of a backup or a restore and no step of the start changes before the call. The parts that
+  no route reaches land before it, in `config` and `state`. The commit of the call adds the
+  commands, the copy of a backup, the steps of a restore and the open at the start, with every
+  page of `manual/` that they change. Zone transfers open in their own commit right after it.
 
 ### Backup and restore (decided on 2026-10-27)
 
@@ -1771,7 +1776,14 @@ sees. Its line says so with "(ADR-194)".
       13 and 17 on 2026-10-29, and 15 with D5 of task 12: once the binary opens the witness,
       `freeze-uncertain` stops zones, and only `settle-freeze` lifts it. 11g2 came with the plan
       pass of task 13 (W13P-001). Without its mark, a restart serves a zone that a writer stopped
-      at the end of its history.
+      at the end of its history. Decision 91 of 2026-11-02 (BP-001, BP-002): the commit of the call
+      also adds the commands of tasks 13 and 15, the copy of task 17d and the restore of tasks 17e1
+      and 18b, with each manual page and troubleshooting row that they change. Each of those tasks
+      lands its part that no route reaches before the call. Two tests of the built binary in that
+      commit fail when the call at the start goes: a fresh state root whose `raise` is refused until
+      one start, and a zone backed up at 100 that serves 105 and answers past 105 after a restore.
+      A test of `manual/backup.md` refuses its old sentence that the restore goes on over a frozen
+      journal that no thaw takes.
       - The durable order of the first start, with a new lineage, and the reconcile of a file with
         no mark.
       - An open of the store that reports `WitnessOpened::New` while the mark `witness_since`
@@ -2326,8 +2338,9 @@ sees. Its line says so with "(ADR-194)".
         older build refuses the new schema, and leaves the mark. In `config`, the rows held keep
         the mark where W stays, and the store marks exactly where `Witnessed::thaw_to` gives
         `Exhausted`, over the edges of the circle.
-- [ ] 11g2. `config` and `tadoru`: a writer writes the mark, and the start stops its apex from it.
-      The call of the binary of task 7 waits for this task (W13P-001).
+- [ ] 11g2. `config`: a writer writes the mark, and the start stops its apex from it. The call of
+      the binary of task 7 waits for this task (W13P-001). Its part in `tadoru` was the preview of
+      a restore, which the commit of the call prints from `restore_judgments` (decision 91).
       - The writer sends `Spend` before it publishes the stop. A failed write keeps the stop in
         memory, logs the line of a failed write, and reads the rows back. `open_witness` stops
         each apex with a mark with `witness-bound`, and warns once for each apex whose marked row
@@ -2521,7 +2534,8 @@ sees. Its line says so with "(ADR-194)".
       13a to 13f land before the call of the binary of task 7. No path of the binary reaches them,
       but after migration 20 of 13a an older binary refuses `control.sqlite`, as after migration
       19 (W13P-002). The commands and their manual text show only in the commit that opens the
-      witness (W13P-007). So 13g lands in it, and 13h to 13j come after it.
+      witness (W13P-007). So the words of 13g land before it in `config`, the commands, 13i, 13j
+      and 13k land in it, and the tests of 13h come after it (decision 91).
 - [x] 13a1. `state`: migration 20 of `control.sqlite`. It makes `witness_commands` again so that
       it takes an intent of version 2, with its index of the rows at `received`. It adds the
       columns of the quarantine row and of the stated value to `witness_command_rows`.
@@ -2609,10 +2623,13 @@ sees. Its line says so with "(ADR-194)".
         the thaw with the server stopped and a start. Tests run each printed way out until the
         zone serves, each with a control that has room, and a property holds the room of a raise
         to the serials that it takes.
-- [ ] 13g. `tadoru`: the commands of `tadoru zone witness` and `manual/cli.md`. It lands in the
-      commit that opens the witness (task 7, W13P-007).
+- [ ] 13g. `config` and `tadoru`: the commands of `tadoru zone witness` and `manual/cli.md`. Their
+      words, the lines that each command prints and the exit status of `accept`, land before the
+      call in `config`, where no route reaches them. The commands and `manual/cli.md` land in the
+      commit of the call (task 7, W13P-007, decision 91).
       - The four commands, `--max-expire`, the rows of "Which commands need the server stopped",
-        and the manual text that task 10 owes in `manual/cli.md`: the rollback counts from the
+        and the manual text that task 10 owes in `manual/cli.md`, which becomes true in that
+        commit and not before (D13 of the plan of the batch): the rollback counts from the
         serial witness, a serial never refuses a rollback, and where no serial can be chosen its
         zone stops until a restart. `--serial-bump` moves past the serial witness with no change of
         a record. A plain thaw behind it is refused.
@@ -2621,21 +2638,23 @@ sees. Its line says so with "(ADR-194)".
 - [ ] 13h. `tadoru`: a test of the built binary, after the call: delete the file, start, `raise`
       one apex, and the other zones still answer SERVFAIL. `accept` lifts the rest, and the start
       after it moves nothing.
-- [ ] 13i. `manual/troubleshooting.md`, after the call: the stop `witness` of a rollback, the
-      refused plain thaw, a thaw refused with the reset where the history of the apex is spent, and
-      a thaw that no frame reaches with its way out, without a cut or a remake (R-W102-005). The
-      SERVFAIL of an update and the `503` `unavailable` of a change of records whose row of the
-      witness cannot be written, and a zone that a change stops with `witness-bound` (task 11).
-      Each refusal of `accept`, `raise` and `reset`, and a full quarantine (ADR-177).
-- [ ] 13j. `manual/zones.md`, after the call: `--serial-bump` moves past the serial witness with no
-      change of a record, a plain thaw behind it is refused, and a thaw that no frame reaches runs
-      with the server stopped. The sentence on a hand edit that keeps its serial changes in the
-      commit of the call, where it becomes false.
+- [ ] 13i. `manual/troubleshooting.md`, in the commit of the call (decision 91): the stop `witness`
+      of a rollback, the refused plain thaw, a thaw refused with the reset where the history of the
+      apex is spent, and a thaw that no frame reaches with its way out, without a cut or a remake
+      (R-W102-005). The SERVFAIL of an update and the `503` `unavailable` of a change of records
+      whose row of the witness cannot be written, and a zone that a change stops with
+      `witness-bound` (task 11). Each refusal of `accept`, `raise` and `reset`, and a full
+      quarantine (ADR-177).
+- [ ] 13j. `manual/zones.md`, in the commit of the call (decision 91): `--serial-bump` moves past
+      the serial witness with no change of a record, a plain thaw behind it is refused, and a thaw
+      that no frame reaches runs with the server stopped. The sentence on a hand edit that keeps its
+      serial changes there too, where it becomes false.
 - [ ] 13k. `tadoru`: `accept`, `raise` and `reset` refuse while `restore-unfinished` stands, as
       `tadoru zone export` does, and write nothing. A gate of the commit that opens the witness: a
       command between two runs of a restore would write an audit row at `received` into the ledger
-      that the next run settles `unknown` (ADR-317 point 4).
-      - Test: each of the three refuses under the mark and writes no row, with the control of a
+      that the next run settles `unknown` (ADR-317 point 4). `list` refuses too: the ledger that
+      it reads can be the archive's (D4 of the plan of the batch).
+      - Test: each of the four refuses under the mark and writes no row, with the control of a
         finished restore.
 - [ ] 14. `tadoru`: the crashes of an audited command (ADR-194).
       - Tests: for each of `accept`, `raise` and `reset`, a crash through a seam at each row of the
@@ -2651,8 +2670,8 @@ sees. Its line says so with "(ADR-194)".
       pass of Codex (W15P-001) changed the statement over a freeze that stands, and split the task
       into 15a to 15f. 15a to 15d land before the call of the binary of task 7: no path of the
       binary reaches them, and after migration 21 of 15a an older build refuses `control.sqlite`, as
-      after migration 20. 15e and 15f land in the commit that opens the witness, with 13g and 17.
-      It waits for 15e and 15f.
+      after migration 20. The words of 15e land before the call in `config`. The command, 15f and
+      15g land in the commit of the call, with 13g and 17 (decision 91). It waits for 15e to 15g.
 - [x] 15a. `state`: migration 21 of `control.sqlite`, the table `freeze_statements` with the column
       `bound` (`read` or `gone`), and its writes and reads: a statement at `received` with its
       command, a statement `activated` with the highest sequence of its journal, and the statements
@@ -2699,16 +2718,17 @@ sees. Its line says so with "(ADR-194)".
       `--frozen-at <SERIAL>`, checked in the code with the message of the table, the actor
       `uid:<n>` from the kernel, the report with the edit that waits, and `manual/cli.md`. A cut
       and a remake that record `unread` print that the freeze state of the zone is not certain, and
-      name the command for before the next start. It waits for the commit that opens the witness
-      (task 7), with 13g and 17.
+      name the command for before the next start. Its words, the report, the message of the flags
+      and the line of a cut and a remake, land before the call in `config`. The command and
+      `manual/cli.md` land in the commit of the call (decision 91).
       - Tests: a running server refuses it and it writes nothing. Neither flag and both give the
         message. The actor of the row is the uid of the process. The line of a cut and a remake.
 - [ ] 15f. `manual/troubleshooting.md` and `manual/zones.md`: `freeze-uncertain`, its causes, how
       to tell whether the zone was frozen, the two statements, that the server cannot check them,
       that a cut or a remake of a damaged journal under the witness leaves the zone
       `freeze-uncertain` until a statement, that a lost journal stops its zone so, and the way out
-      of a zone that was frozen when its journal went. It waits for the commit that opens the
-      witness (task 7).
+      of a zone that was frozen when its journal went. It lands in the commit of the call
+      (decision 91).
 - [ ] 15g. `tadoru`: `settle-freeze` refuses while `restore-unfinished` stands, and writes nothing.
       A gate of the commit that opens the witness, as 13k.
       - Test: it refuses under the mark and writes no statement, with the control of a finished
@@ -2730,7 +2750,7 @@ sees. Its line says so with "(ADR-194)".
         refuses a freeze until an update makes it again, then takes it.
 - [ ] 16c. `tadoru`: a test of the built binary: a remade journal over a damaged one stops its zone
       at a start, `settle-freeze --not-frozen` with the server stopped, and the next start serves
-      it. It waits for the commit that opens the witness (task 7) and for 15e.
+      it. It comes after the commit of the call.
 - [ ] 16d. `config`: the tests of a statement that need fixtures the witness tests do not have yet.
       It waits for a fixture of a zone in doubt that a change of records also stops (ADR-170), which
       the tests of `record_recovery` build in their own module, and for a prune of a journal in
@@ -2739,11 +2759,13 @@ sees. Its line says so with "(ADR-194)".
         after a statement, of a zone that a change of records stops, carries it, and the next start
         serves (t16b-1); the walk test of 15b holds the rule meanwhile. A prune of a stated journal
         keeps the statement (t16b-2).
-- [ ] 17. Backup and restore (ADR-194, ADR-317). The plan pass of Codex (W17P-001 to W17P-007)
-      split it into 17a1 to 17f. 17a1 to 17c land before the commit that opens the witness: no path of
-      the binary reaches them but the refusal of the names of 17a1, which no archive of `tadoru backup`
-      meets. 17d to 17f land in it, with 13g, 15e and 18, and 17f after 13g. Before it, a restore onto
-      a new machine carries the mark of the witness in `control.sqlite` and no `serials.sqlite`, which
+- [ ] 17. Backup and restore (ADR-194, ADR-317). The plan pass of Codex (W17P-001 to W17P-007) split
+      it into 17a1 to 17f. 17a1 to 17c land before the commit that opens the witness: no path of the
+      binary reaches them but the refusal of the names of 17a1, which no archive of `tadoru backup`
+      meets. The parts of 17d and 17e1 that no route reaches land before it too. The copy of `tadoru
+      backup`, the steps of `tadoru restore` and every page of 17d to 17f land in it, with 13g, 15e
+      and 18b. The tests of 17e2 and 17f come after it (decision 91). Before it, a restore onto a
+      new machine carries the mark of the witness in `control.sqlite` and no `serials.sqlite`, which
       a start reads as a lost witness.
 - [x] 17a1. `state`: the names of an archive (W17P-001). ADR-317 in the log. It applies to `main` as
       it stands: a path that names `.` passed beside the check of a name named twice and of a secret.
@@ -2870,30 +2892,50 @@ sees. Its line says so with "(ADR-194)".
       - Tests: a state root with the file carries the copy with its rows, and one without carries
         none. A row written after the generations is in the copy. No `witness-copy` file is placed
         in the state root or listed as written or replaced, and the staged copy reaches the merge.
-- [ ] 17e. `tadoru`: the restore runs the preflight before its mark, the dry run on scratch copies of
-      the two databases, the merge after the files, the mark, and the revision with the witness held
-      (W17P-005). Each settle and each line of the merge is printed on its report.
-      - Tests: the dry run changes no database, no witness file and no installation file: a snapshot
-        of the whole root allows only the roots and the locks of `manual/backup.md`, with an empty
-        root as the control. The rows and the restored serials of the dry run equal those of the run.
-        60,000 and 60,000 refuse before the mark, and the octets of the root stay. A crash at each
-        step of the restore, then the same archive again, ends with the rows of a run with no crash.
-- [ ] 17f. `tadoru`: a test of the built binary, after 13g: a zone backed up at 100 serves 105, and is
-      restored on the same node. Its SOA answers 106 at once. A restore onto an empty state root stops
-      each restored zone until `accept`. `manual/backup.md` with the line of "What the guarantee
-      covers" and the two losses, and a node with no witness of its own, an archive of a node whose
-      witness was lost, and the later whole-zone time that a restore keeps (ADR-195).
-      `manual/troubleshooting.md` names each refusal of the merge.
-- [ ] 18. The preflight of a restore for frozen journals (ADR-194). It lands in the commit that
-      opens the witness, with task 17 (W17P-004): it reads the merged W of the preflight of 17b.
-      - The zone id of the header, H from the freeze frame, the apex from the staged `zone.toml` of
-        that id, the merged W from the staged merge, and the run again under the lock with `--yes`.
-      - Tests: a restore fails before any change for each of the four kinds of frozen journal, where
-        its H lies 2^31 - 1 or more behind the merged W. One of them comes from a state root whose
-        manager does not open. A zone whose apex changed while it was frozen is checked against the
-        apex of its staged `zone.toml`, not an older name. A journal of a zone id that the staged
-        configuration does not hold is not checked, and a later import over it is. A journal whose H
-        does not read fails the restore, and names it. Each has its control inside the bound.
+      - Its `state` part lands before the call, with the copy off at every caller of
+        `state::backup::write`. The commit of the call turns the copy on, with `manual/backup.md`
+        (decision 91).
+- [ ] 17e1. `config` and `tadoru`: the restore runs the preflight before its mark, the dry run on
+      scratch copies of the two databases, the merge after the files, the mark, and the revision
+      with the witness held where a store stands (W17P-005, ADR-317 points 6 and 7). Each settle
+      and each line of the merge is printed on its report. The dry run, the lines and whether the
+      restore holds the witness land before the call in `config`; `tadoru restore` calls them in
+      the commit of the call (decision 91).
+      - Tests in `config`: the dry run leaves the octets of both databases and of the witness, a
+        damaged witness file included, and its rows equal those of the run.
+- [ ] 17e2. `tadoru`, after the call: the tests of the restore.
+      - The dry run changes no database, no witness file and no installation file: a snapshot of
+        the whole root allows only the roots and the locks of `manual/backup.md`, with an empty
+        root as the control. The rows and the restored serials of the dry run equal those of the
+        run. 60,000 and 60,000 refuse before the mark, and the octets of the root stay. A crash at
+        each step of the restore, then the same archive again, ends with the rows of a run with no
+        crash, except that a crash after the revision of the restore can end one serial further
+        than the first preview, and never behind: the second revision judges against the row that
+        the first one raised (SWA-12, D12 of the plan of the batch).
+- [ ] 17f. `tadoru`: a test of the built binary, after the call: a zone backed up at 100 serves 105,
+      and is restored on the same node. Its SOA answers 106 at once. A restore onto an empty state
+      root stops each restored zone until `accept`. `manual/backup.md` with the line of "What the
+      guarantee covers" and the two losses, and a node with no witness of its own, an archive of a
+      node whose witness was lost, and the later whole-zone time that a restore keeps (ADR-195).
+      `manual/troubleshooting.md` names each refusal of the merge. The pages land in the commit of
+      the call, and the first test of this line is one of its two tests (decision 91).
+- [ ] 18. The preflight of a restore for frozen journals (ADR-194). It reads the merged W of the
+      preflight of 17b (W17P-004). Its check lands before the call (18a), and its call in the
+      restore in the commit of the call (18b, decision 91).
+- [ ] 18a. `config`: the check. The zone id of the header, H from the freeze frame, the apex from
+      the staged `zone.toml` of that id, and the merged W from the staged merge. It reads the files
+      alone, so a state root whose manager does not open is checked too.
+      - Tests: each frozen journal, whole or with a damaged frame after its freeze, is refused where
+        its H lies 2^31 - 1 or more behind the merged W. A zone whose apex changed while it was
+        frozen is checked against the apex of its staged `zone.toml`, not an older name. A journal
+        of a zone id that the staged configuration does not hold is not checked, and a later import
+        over it is. A journal whose H does not read fails the restore, and names it. Each has its
+        control inside the bound.
+- [ ] 18b. `tadoru`, in the commit of the call: the restore runs the check of 18a under the lock
+      with `--yes` before its mark, and its dry run says what `--yes` refuses.
+      - Tests: the restore fails before any change for each of the four kinds of frozen journal that
+        a restore meets (held, orphan, damaged and waiting), one of them from a state root whose
+        manager does not open, each with its control inside the bound.
 - [ ] 19. What an operator sees (ADR-194).
       - The log lines, the health report, the five metrics, and `served_serial` and `first_serial`
         with the state of `GET /api/zones/{id}`.

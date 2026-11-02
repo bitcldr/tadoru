@@ -164,12 +164,14 @@ and fuzz campaign run in this file.
 
 Until that task, the listeners of the binary refuse every transfer (decided on 2026-11-01). The
 binary does not open the serial witness yet (task 7 of `01-serial-witness.md`, which waits for tasks
-11g, 13, 15 and 17), and ADR-191 puts the witness before any transfer. So `server::tcp::serve_bound`
-and DNS over TLS serve each connection with `Transfers::Refused`: every query goes through
-`DnsService::handle`, which refuses a transfer at its check of the transport, with REFUSED and
-Extended DNS Error 18. A rule of `zone.toml` or of `[zones]` is read and checked, and opens nothing.
-The task that opens transfers in the binary turns the gate to `Transfers::Streamed`, with the
-witness wiring, the manual pages and the transfer half of the witness test in the same commit. The
+11g, 12h, 13, 15, 17 and 18), and ADR-191 puts the witness before any transfer. So
+`server::tcp::serve_bound` and DNS over TLS serve each connection with `Transfers::Refused`: every
+query goes through `DnsService::handle`, which refuses a transfer at its check of the transport,
+with REFUSED and Extended DNS Error 18. A rule of `zone.toml` or of `[zones]` is read and checked,
+and opens nothing. The task that opens transfers in the binary turns the gate to
+`Transfers::Streamed`, with the manual pages and the transfer half of the witness test, in a commit
+of its own right after the commit that opens the witness, in the same landing run (decision 91 of
+2026-11-02). Where that commit fails, the witness lands without it, and transfers stay shut. The
 tests of the stream build their connections with `Transfers::Streamed`.
 
 The reader is pure, and it is the check that every test of the serving half reads its stream with.
@@ -1465,8 +1467,11 @@ Each task is one commit of about 400 changed lines, tests included, in this orde
         `server.toml` refuses every client of a zone with no rule, loopback included, and an
         allowed client reads the zone back whole through `Reader`.
 - [ ] `tadoru` and `server`: open zone transfers in the binary (needs task 7 of
-      `01-serial-witness.md`, which waits for tasks 11g, 13, 15 and 17). It lands with the
-      witness wiring of the binary, in one commit with every page below (AO-001, AO-002).
+      `01-serial-witness.md`, which waits for tasks 11g, 12h, 13, 15, 17 and 18). It is one commit
+      with every page below (AO-001). It comes right after the commit that opens the witness and
+      the tests of that commit, in the same landing run, so a failure of it lands the witness
+      without it and transfers stay shut (AO-002, decision 91 of 2026-11-02, which amends
+      decision 64).
       - The listeners take `Transfers::Streamed`.
       - `manual/zones.md`, `manual/troubleshooting.md`, `manual/observability.md`,
         `manual/query-log.md`, `manual/rfcs.md`, `manual/blocking.md` and the line of `README.md`
