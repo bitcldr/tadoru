@@ -1017,9 +1017,13 @@ no datagram of the binary changes.
         with an ANAME gets that warning alone, because it sends nothing. The first warning names
         the file of the list, the second `records.zone`, and the third `node.toml`. A warning
         names each target with its port, such as `192.0.2.53:53`.
-- [ ] `config`: `Live::zones_changed`, moved by `publish_after` and by `publish_zones`.
+- [x] `config`: `Live::zones_changed`, moved by `publish_after` and by `publish_zones`.
       - Tests: `publish_zones` moves `zones_changed` and leaves `changed` as it was. `publish_after`
         moves both. Break: leave out the send in `publish_zones`, and its test fails.
+      - What it built. The count moves with `send_modify`, after the store and outside the
+        publishing lock, so it moves with no receiver too, and a reader that subscribes later
+        starts from the count of now. A test holds that. A publish of the same revision again
+        moves the count, because it publishes the zones.
 - [ ] `resolver`: `bind_exact` and `UpstreamClient::exchange_notify`, one round to one target.
       - The socket from `bind_exact`, connected, under the socket budget, by the source rule, with
         no fall back from an address that the operator named (NT1P-002, R-NT-003). The same bytes
