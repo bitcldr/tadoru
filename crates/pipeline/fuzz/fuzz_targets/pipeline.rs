@@ -43,6 +43,13 @@
 //!   `Reader` to the records of the zone. The checks live in
 //!   `crates/pipeline/src/transfer/fuzzing.rs`, so `cargo test` runs the seeds
 //!   through them (`12-zone-replication/02-axfr.md`).
+//! - Divided by 20, an odd first byte opens the gate `Settings::ixfr` of that
+//!   mode over zones whose lists hold differences, and takes UDP too, through
+//!   `handle`. Each answer to the named client is the one that the fixture
+//!   expects, a run of differences applies strictly to the version at the
+//!   serial of the client and gives the zone, and a query over UDP reads no
+//!   list. Divided by 40, an odd byte makes the budget of a transfer tight
+//!   (`12-zone-replication/03-ixfr.md`).
 
 #![no_main]
 
