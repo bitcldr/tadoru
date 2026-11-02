@@ -2668,7 +2668,7 @@ sees. Its line says so with "(ADR-194)".
         lists the zone with no anchor, as a restore leaves it. A zone made again over a stated journal takes the statement. The walk over
         hand cases and a seeded sample of chains with statements, held to a rule that folds
         forward. The reasons name the flags, and a gone journal names `--not-frozen` alone.
-- [ ] 15c. `config`: the decision of a statement and its refusals (`command/statement.rs`).
+- [x] 15c. `config`: the decision of a statement and its refusals (`command/statement.rs`).
       - Tests: another serial is refused with the head serial. `--frozen-at` that appends where
         W - H is 2^31 - 1, 2^31 or 2^31 + 1 is refused, and 2^31 - 2 and a W one behind H are
         taken. A certain zone is refused. A journal that does not read is refused with either flag.

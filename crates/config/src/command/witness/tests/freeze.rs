@@ -316,7 +316,7 @@ pub(super) fn remade(dir: &tempfile::TempDir) -> [u8; 16] {
 
 /// Cut the journal of `example.test` at its last good frame with the server stopped, after a
 /// damaged tail, as `tadoru zone journal cut` does.
-fn cut_after_damage(dir: &tempfile::TempDir) {
+pub(super) fn cut_after_damage(dir: &tempfile::TempDir) {
     let path = example_journal(dir);
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.extend_from_slice(&[0xff; 64]);
