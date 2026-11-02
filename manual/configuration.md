@@ -1162,6 +1162,7 @@ query_from = ["0.0.0.0/0", "::/0"]
 | `expire`         | `1209600`               | `refresh` + `retry` to 2147483647 seconds | How long a secondary serves the zone without a check     |
 | `minimum`        | `300`                   | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
 | `query_from`     | `["0.0.0.0/0", "::/0"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
+| `notify`         | `[]`                    | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
 | `transfer`       |                         | A table that holds `allow`                | Who can transfer a zone. Without a rule, nobody          |
 | `transfer.allow` |                         | Up to 16 rules                            | The rules, one `[[zones.transfer.allow]]` each           |
 
@@ -1216,6 +1217,34 @@ zone:
 An update from a sender outside the list gets REFUSED with no code, as a sender that no rule names
 does. A change counts from the next query, with no restart. [Zones](zones.md) says what the list
 does not hide.
+
+`notify` names the secondaries that a zone notifies when its serial changes. A secondary that gets
+a NOTIFY asks for the SOA record of the zone, and transfers the zone where the serial is new. This
+release reads and checks the list, and sends no NOTIFY yet. The list covers every zone of yours
+whose `zone.toml` names no list of its own. Nobody is notified by default.
+
+```toml
+[zones]
+notify = ["192.0.2.53", "[2001:db8::53]:5300"]
+```
+
+- Each entry is an IP address, with a port after it or left out for 53: `192.0.2.53`,
+  `192.0.2.53:5300`, `2001:db8::53` or `[2001:db8::53]:5300`. A name is refused, so no record of a
+  zone can choose where this server sends a NOTIFY.
+- A list holds 16 entries at most. `notify = []` notifies nobody.
+- An IPv4 address written in its mapped IPv6 form, such as `::ffff:192.0.2.53`, reads as the IPv4
+  address. The old compatible form, such as `::192.0.2.53`, is refused, and the refusal names the
+  IPv4 address to write.
+- A loopback address is a target, for a secondary on the same machine.
+- A link-local address names its link with the number after a `%`: `fe80::53%2` or
+  `[fe80::53%2]:5300`. One address on two links is two entries. A link-local address with no link
+  is refused.
+- The check refuses an entry that names no secondary: `0.0.0.0` and `::`, a multicast address,
+  `255.255.255.255`, port zero, a scheme such as `tls://`, and an entry that the list already
+  names. A refusal names the entry by its place, counted from 0, such as `zones.notify[1]`.
+- `GET /api/server` answers each entry with its port, such as `192.0.2.53:53`. A `PATCH` of a list
+  that reads as the one in the file, such as that answer sent back, changes nothing.
+- Write `notify` above the first `[[zones.transfer.allow]]` block, as every other key of `[zones]`.
 
 `[[zones.transfer.allow]]` names who can transfer a zone. A zone transfer copies a whole zone to
 another server, a secondary. This release reads and checks the rules, and answers no transfer yet.

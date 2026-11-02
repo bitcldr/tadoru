@@ -482,6 +482,11 @@ pub struct ZoneDefaults {
     /// The networks whose clients get answers from a zone. Every address by default. 64 entries
     /// at most.
     pub query_from: Option<Vec<String>>,
+    /// The secondaries that a zone notifies when its serial changes, for every zone that names no
+    /// list of its own. Up to 16 entries, each an address with a port after it or left out for
+    /// 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. This release reads
+    /// and checks the list, and sends no NOTIFY yet.
+    pub notify: Option<Vec<String>>,
     /// Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`
     /// rules, written after every other key of `[zones]`. No rule by default, so no address can
     /// transfer a zone, loopback included. This release reads and checks the rules, and answers
@@ -1222,6 +1227,7 @@ mod tests {
             expire: Some(1_209_600),
             minimum: Some(300),
             query_from: Some(vec![String::from("0.0.0.0/0")]),
+            notify: Some(vec![String::from("192.0.2.53")]),
             transfer: Some(ZoneTransfer { allow: None }),
         };
         let mut out = vec![String::from("zones")];
