@@ -1,0 +1,215 @@
+//! The lists of differences of each publish of zones (`docs/12-zone-replication/03-ixfr.md`,
+//! "Each publish, and its `Publish`", ADR-195, ADR-311, ADR-316).
+//!
+//! A list changes only with its zone, in [`zone::Zones::with_published`]. Each caller that
+//! publishes zones names what its publish is ([`PublishedAs`]), and
+//! [`ConfigManager::with_lists`] names a [`zone::Publish`] for every operator's zone of the set
+//! after and decides the lists against the set that serves now. Every publish of zones holds the
+//! lock of the applier, so the set that serves now is the set that the publish replaces.
+//!
+//! A manager keeps no list until [`ConfigManager::with_difference_lists`] turns them on. The
+//! binary does that with the gate of the pipeline, so nothing pays for a list that no answer
+//! reads.
+
+use dns_proto::Name;
+use zone::{Emptied, Origin, Publish, Published, Zone, ZoneId, Zones};
+
+use super::ConfigManager;
+
+// The tests apply each list strictly through `zone::testing`, which a build without debug
+// assertions does not hold.
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
+
+/// Whether a manager keeps the differences of each zone beside it, for the incremental answers of
+/// `03-ixfr.md`. `Off` by default: the binary keeps them where it answers IXFR with them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DifferenceLists {
+    /// No list: every publish keeps the set that its setters built, which holds none.
+    #[default]
+    Off,
+    /// Each publish decides the list of each zone (`Zones::with_published`).
+    Kept,
+}
+
+/// What one publish of zones is, for the lists of its zones.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::command) enum PublishedAs<'a> {
+    /// A journal command onto zone `id`: an update, the record of an ACME challenge, a change of
+    /// records. `base` is the zone that its change was applied to, and `change` is its change,
+    /// whose owners the journal publish walks.
+    Journal {
+        id: &'a ZoneId,
+        base: &'a Zone,
+        change: &'a zone::Change,
+    },
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread built the owners of a change for a publish, so a test holds
+    /// that a manager that keeps no list builds none (R-IX9-001 of the review).
+    pub(super) static OWNERS_BUILT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+impl PublishedAs<'_> {
+    /// How `zone`, an operator's zone of the set after, publishes, where `before` serves now, and
+    /// `owners` are the owners of the change of a journal command.
+    ///
+    /// The zone of a journal command publishes as a journal publish only where the zone that
+    /// serves is the very zone that its change was applied to: the owners of the change cover the
+    /// difference from that zone alone. Else it takes the difference over every owner, which is
+    /// exact for any two versions. Under the lock of the applier the two are always one.
+    ///
+    /// Every other zone publishes as a generation (ADR-316). It is the zone that serves, the same
+    /// `Arc`, so rule 3 keeps its list for two SOA records compared, and no digest. A setter that
+    /// put it back from the set that serves, such as `Zones::with_zones_from`, dropped its list.
+    fn of<'o>(&self, zone: &Zone, before: &Zones, owners: &'o [Name<'static>]) -> Publish<'o> {
+        match *self {
+            Self::Journal { id, base, .. } if zone.id() == id => {
+                let serves_base = before.iter().any(|held| {
+                    held.origin() == Origin::Operator && held.id() == id && std::ptr::eq(held, base)
+                });
+                match serves_base {
+                    true => Publish::Journal { owners },
+                    false => Publish::Generation,
+                }
+            }
+            Self::Journal { .. } => Publish::Generation,
+        }
+    }
+
+    /// The owners of the change of a journal command ([`zone::Change::owners`]), which
+    /// [`ConfigManager::with_lists`] builds only once it knows that it decides lists.
+    fn owners(&self) -> Vec<Name<'static>> {
+        match self {
+            Self::Journal { change, .. } => {
+                #[cfg(test)]
+                OWNERS_BUILT.with(|count| count.set(count.get() + 1));
+                change.owners()
+            }
+        }
+    }
+}
+
+/// The set that a publish puts in force, with the list of each zone, and the lines of the lists
+/// that start empty, which the caller logs once the set is published.
+#[derive(Debug)]
+pub(in crate::command) struct Listed {
+    pub(in crate::command) zones: Zones,
+    pub(in crate::command) emptied: EmptiedLists,
+}
+
+/// The lists of a publish that start empty, each with its zone, its apex, its serial and its
+/// reason. [`EmptiedLists::log`] writes their lines. The caller calls it once its publish landed,
+/// so a publish that fails after its lists were decided, at the row, the journal, the append or
+/// a hook, says nothing of lists that never served (R-IX9A-004 of the review).
+#[derive(Debug, Default)]
+pub(in crate::command) struct EmptiedLists(Vec<(ZoneId, Name<'static>, u32, Emptied)>);
+
+impl EmptiedLists {
+    /// The lists of `zones` that `emptied` names.
+    fn of(zones: &Zones, emptied: Vec<(ZoneId, Emptied)>) -> Self {
+        Self(
+            emptied
+                .into_iter()
+                .filter_map(|(id, reason)| {
+                    let zone = zones
+                        .iter()
+                        .find(|zone| zone.origin() == Origin::Operator && zone.id() == &id)?;
+                    Some((id, zone.apex().clone(), zone.soa().serial, reason))
+                })
+                .collect(),
+        )
+    }
+
+    /// The line of each list that started empty: a debug line for each reason, and a warning for
+    /// another content at the serial of the list, which the serial witness never lets through
+    /// (`03-ixfr.md`, "Log lines").
+    pub(in crate::command) fn log(&self) {
+        for (id, apex, serial, reason) in &self.0 {
+            match reason {
+                Emptied::Digest => tracing::warn!(
+                    zone = %id,
+                    %apex,
+                    serial,
+                    "a zone published another content at its serial"
+                ),
+                _ => tracing::debug!(
+                    zone = %id,
+                    %apex,
+                    serial,
+                    reason = reason.label(),
+                    "the differences of a zone start empty"
+                ),
+            }
+        }
+    }
+}
+
+impl ConfigManager {
+    /// Keep the differences of each zone beside it, or not (`03-ixfr.md`).
+    #[must_use]
+    pub fn with_difference_lists(mut self, lists: DifferenceLists) -> Self {
+        self.difference_lists = lists;
+        self
+    }
+
+    /// `after`, the set that a publish puts in force, with the list of each operator's zone
+    /// decided against the set that serves now, as `how` names the publish, and the lines of the
+    /// lists that start empty. `None` where this manager keeps no list or publishes nowhere, and
+    /// where the publish is refused: the caller then publishes `after` as its setters built it,
+    /// whose replaced zones hold no list. Nothing of a change is built before those checks.
+    ///
+    /// The caller holds the lock of the applier, which every publish of zones holds, so no other
+    /// publish comes between this read of the set that serves and the publish of the set that it
+    /// gives.
+    pub(in crate::command) fn with_lists(
+        &self,
+        after: &Zones,
+        how: PublishedAs<'_>,
+    ) -> Option<Listed> {
+        if self.difference_lists == DifferenceLists::Off {
+            return None;
+        }
+        let before = self.live.as_ref()?.snapshot();
+        let owners = how.owners();
+        let named: Vec<Published<'_>> = after
+            .iter()
+            .filter(|zone| zone.origin() == Origin::Operator)
+            .map(|zone| Published {
+                id: zone.id(),
+                how: how.of(zone, &before.zones, &owners),
+            })
+            .collect();
+        match after.with_published(&before.zones, &named) {
+            Ok(publishing) => {
+                let emptied = EmptiedLists::of(&publishing.zones, publishing.emptied);
+                Some(Listed {
+                    zones: publishing.zones,
+                    emptied,
+                })
+            }
+            // The names come from the set after, each zone once, so no publish is refused. Where
+            // one is all the same, the set goes in force without the lists that it names.
+            Err(error) => {
+                tracing::error!(%error, "the differences of a publish were refused, and its zones publish without them");
+                None
+            }
+        }
+    }
+
+    /// [`ConfigManager::with_lists`] for a caller that publishes `after` either way: the set to
+    /// publish, and the lines to log once it is published.
+    pub(in crate::command) fn listed(
+        &self,
+        after: Zones,
+        how: PublishedAs<'_>,
+    ) -> (Zones, EmptiedLists) {
+        match self.with_lists(&after, how) {
+            Some(Listed { zones, emptied }) => (zones, emptied),
+            None => (after, EmptiedLists::default()),
+        }
+    }
+}

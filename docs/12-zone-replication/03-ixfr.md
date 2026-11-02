@@ -135,7 +135,7 @@ No crate is added, and no dependency rule changes.
 | `dns-proto` | `transfer::Difference`, and the incremental form of `Reader`                            |
 | `zone`      | `Zone::difference`, `Owners`, `DifferenceError`, `Differences`, `Zones::with_published`, `Publish`, `Fresh`, and the test helper `testing::apply_strict` |
 | `state`     | Nothing in this file. `01-serial-witness.md` builds `max_expire` and `quarantine`       |
-| `config`    | The `Publish` of each publish, and the whole-zone time of each apex                     |
+| `config`    | The `Publish` of each publish (`command/lists.rs`), the switch `DifferenceLists`, and the whole-zone time of each apex |
 | `pipeline`  | The kind `IxfrIncremental` of a `Transfer`, the IXFR answer over UDP, the gate `Settings::ixfr`, and the metrics |
 | `tadoru`    | The gate set for one node. `01-serial-witness.md` builds `--max-expire`                 |
 
@@ -447,7 +447,7 @@ the command applier after the append of a journal command onto a zone that serve
 | Path                                                                  | `Publish`                 |
 | --------------------------------------------------------------------- | ------------------------- |
 | The command applier, after the append of a journal command onto a zone that serves | `Journal`, with the owners of the records of its frames |
-| A change of times alone, at an equal serial                           | `Journal`. Rule 3 keeps the list |
+| A change of times alone, at an equal serial                           | `Journal`. Rule 3 keeps the list. No writer of the applier makes one yet: the aging sweep of A6b will |
 | The serve gate at the start, for each zone                            | `Fresh(Start)`            |
 | The serve gate of a generation, for a zone whose content changed      | `Generation`. Rule 2 empties the list where the zone before did not serve |
 | The serve gate of a generation, for a zone turned on                  | `Fresh(ServedNothing)`    |
@@ -471,6 +471,33 @@ zone after is the zone before, the same `Arc`. So each publish computes the dige
 one that `01-serial-witness.md` computes for the witness, which task 19 measures (C-002 of the
 review). A generation walks every owner up to the bound. A benchmark measures that walk, and
 how long it holds the lock of the publish ("Tasks").
+
+**How `config` names them, as built** (task 9a, ADR-316). One helper, `ConfigManager::with_lists`
+in `command/lists.rs`, decides the lists of each publish. Its caller says what the publish is, and
+the helper names a `Publish` for every operator's zone of the set after. It reads the set that
+serves now from `Live`, under the lock of the applier, which every publish of zones holds, so that
+set is the one that the publish replaces.
+
+- **The journal path** decides after `set_with`, before the journal, the row of the witness and
+  the append. A panic there writes nothing, and a failure after it publishes nothing.
+  `serve_append` publishes the set that it was given.
+- **The zone of the command** is `Journal`, with `Change::owners`, only where the zone that serves
+  is the zone that the change was applied to (pointer equality). The helper builds the owners only
+  after it knows that it decides lists, so the switch `Off` costs nothing (R-IX9-001). Else it is `Generation`, which is
+  exact for any two versions. Under the lock of the applier the two are always one.
+- **Every other zone** is `Generation` (ADR-316). It is the zone that serves, the same `Arc`, so
+  rule 3 keeps its list at the cost of two SOA records compared. `set_with` puts a held zone back
+  with `with_zones_from`, which drops its list, and a held zone whose head did not settle still
+  serves. With one `Published`, as ADR-311 forecast, that zone lost its list at each journal
+  command of another zone.
+
+The lines of the lists that start empty go out once the publish of their set lands: the helper
+gives them with the set, and the caller logs them after its publish. A publish that fails after
+its lists were decided logs nothing (R-IX9A-004).
+
+The switch `DifferenceLists` is `Off` by default. Then the helper does nothing, and no list exists.
+Task 15 turns it on with `Settings::ixfr`, so each task before it runs in tests alone, and a
+cluster pays for no list that it never sends.
 
 ### The witness rules
 
@@ -1158,7 +1185,7 @@ A task that needs an ADR says so.
         `01-wire-format-and-transports/08-fuzzing.md` lists the target, and `ci.yml` and
         `nightly-fuzz.yml` run it, in the same commit. Zeus adds it to `AGENTS.md`, which git does
         not track (IX2P-006 of the plan pass).
-- [ ] 9a. `config`: the lists of the journal path of an update (ADR-195, ADR-311, ADR-316).
+- [x] 9a. `config`: the lists of the journal path of an update (ADR-195, ADR-311, ADR-316).
       - `DifferenceLists` and `ConfigManager::with_difference_lists`, off by default.
         `command/lists.rs` with `ConfigManager::with_lists`, and `zone::Change::owners`, which the
         property test of `Owners::Of` and the fuzz target `zone_differences` take in place of their
@@ -1335,4 +1362,4 @@ A task that needs an ADR says so.
 - `09-authoritative-zones/07-zone-types.md` - records turned off.
 - `06-advanced-cache/` - how the cache counts memory with `heap_size`.
 - ADR-007, ADR-068, ADR-069, ADR-070, ADR-079, ADR-095, ADR-151, ADR-156, ADR-170, ADR-172,
-  ADR-190, ADR-192, ADR-193, ADR-194, ADR-195, ADR-196 and ADR-311.
+  ADR-190, ADR-192, ADR-193, ADR-194, ADR-195, ADR-196, ADR-311 and ADR-316.

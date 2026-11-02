@@ -203,15 +203,7 @@ fuzz_target!(|data: &[u8]| {
         let Ok(applied) = before.update(&update, SerialScheme::Increment, now) else {
             continue;
         };
-        let change = &applied.change;
-        let owners: Vec<Name<'static>> = change
-            .removed
-            .iter()
-            .chain(&change.added)
-            .chain(&change.off_removed)
-            .chain(&change.off_added)
-            .map(|record| record.name.clone())
-            .collect();
+        let owners = applied.change.owners();
         let after = applied.zone;
         let moved = after.soa().serial != before.soa().serial;
         // Two versions that served, the serial ahead, always give a difference with no limit, and
