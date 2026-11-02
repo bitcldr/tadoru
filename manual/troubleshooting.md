@@ -2616,6 +2616,21 @@ the three shapes. Ask the publisher of the name what their answer is for. To sen
 anyway, put `cname_blocking = false` in `blocking.toml`, which turns the second test off for every
 name. One group in `clients.toml` can carry that setting on its own.
 
+## A secondary does not hear of a change
+
+This release reads and checks the notify lists, and sends no NOTIFY yet. A secondary then learns of
+a change at the refresh time of the zone. The warnings below come as a revision starts to run.
+Each names a zone whose NOTIFY cannot work as written, and none refuses the revision.
+
+| The warning says                                    | What it means, and what to check                                                                                                                                                                                        |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `its transfer rules or its query_from refuse`       | The secondary gets the NOTIFY and cannot transfer the zone from that address. Add the address to a `[[transfer.allow]]` rule and to `query_from`, or check that the secondary transfers from an address that both allow |
+| `holds an ANAME, which no transfer carries`         | The zone sends no NOTIFY, because no transfer of it can follow. Move the ANAME to a zone with no secondary, or delete the notify list of the zone                                                                       |
+| `outbound_addresses names no IPv4 address`, or IPv6 | No NOTIFY goes to the targets of that family. Add an address of that family to `outbound_addresses` of `node.toml`, or empty the list to let the system pick the source address                                         |
+
+A secondary checks the source address of a NOTIFY against its primaries. So on a machine with
+several addresses, `outbound_addresses` names the address that each secondary knows.
+
 ## A listed address that gets no answer
 
 A source in `proxy_protocol_from` must send a PROXY header on every DNS listener. A query from it

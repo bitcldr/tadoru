@@ -915,7 +915,9 @@ mod warnings {
             "{logged}"
         );
         assert!(
-            logged.contains("6 more warnings about zone transfers are not logged one by one"),
+            logged.contains(
+                "6 more warnings about zone transfers and NOTIFY are not logged one by one"
+            ),
             "{logged}"
         );
         // The control: at the cap, no line counts a rest.

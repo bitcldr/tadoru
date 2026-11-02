@@ -246,3 +246,303 @@ fn a_set_of_the_same_list_keeps_the_text() {
     let other = set(text, r#"["192.0.2.54"]"#);
     assert!(other.contains("notify = [\"192.0.2.54\"]"), "{other}");
 }
+
+/// The warnings of a revision (`04-notify.md`, "The warnings of a revision").
+mod warnings {
+    use std::path::PathBuf;
+
+    use dns_proto::{IpNet, Name};
+    use zone::{NotifyTargets, Overrides, Zone, ZoneId, Zones};
+
+    use super::at;
+    use crate::node::Node;
+    use crate::notify::{NotifyWarning, warnings};
+    use crate::transfer::{Family, Listed};
+    use crate::zone_defaults::ZoneDefaults;
+
+    /// `[zones]` of `text`, checked.
+    fn table(text: &str) -> ZoneDefaults {
+        let raw: crate::raw::Server = toml::from_str(text).unwrap();
+        crate::Server::validate(raw, std::path::Path::new("server.toml"))
+            .unwrap()
+            .zone_defaults()
+            .clone()
+    }
+
+    /// `[zones]` whose rules let every address transfer, and whose `query_from` is every address,
+    /// so no target is refused.
+    fn open() -> ZoneDefaults {
+        table("[[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\", \"::/0\"]\n")
+    }
+
+    /// `node.toml` with `outbound_addresses` of `sources`.
+    fn node(sources: &[&str]) -> Node {
+        let quoted: Vec<String> = sources.iter().map(|text| format!("{text:?}")).collect();
+        let raw: crate::raw::Node =
+            toml::from_str(&format!("outbound_addresses = [{}]\n", quoted.join(", "))).unwrap();
+        Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
+    }
+
+    /// The zone `id` at `id.example`, with `lines` after its SOA and NS, its own notify list of
+    /// `targets` and its own `query_from` where given.
+    fn zone(id: &str, lines: &str, targets: Option<&[&str]>, query_from: Option<&[&str]>) -> Zone {
+        let text = format!(
+            "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+             @ IN NS ns.example.\n{lines}"
+        );
+        let notify = targets
+            .map(|list| NotifyTargets::new(list.iter().map(|text| at(text)).collect()).unwrap());
+        let query_from = query_from.map(|list| {
+            list.iter()
+                .map(|text| IpNet::parse(text).unwrap())
+                .collect()
+        });
+        Zone::read(
+            ZoneId::new(id).unwrap(),
+            Name::from_text(&format!("{id}.example")).unwrap(),
+            &text,
+        )
+        .unwrap()
+        .with_overrides(Overrides::new(None, None, query_from).with_notify(notify))
+    }
+
+    fn set(zones: Vec<Zone>) -> Zones {
+        Zones::new(zones, zone::Served::Upstream).unwrap()
+    }
+
+    fn id(text: &str) -> ZoneId {
+        ZoneId::new(text).unwrap()
+    }
+
+    fn listed(targets: &[&str], more: usize) -> Listed<std::net::SocketAddr> {
+        Listed {
+            shown: targets.iter().map(|text| at(text)).collect(),
+            more,
+        }
+    }
+
+    /// A target that no rule allows warns, with the file of its list and its words. The control,
+    /// a target that a rule allows, warns nothing. A zone turned off warns nothing either.
+    #[test]
+    fn a_target_that_no_rule_allows_warns() {
+        let defaults = table("[[zones.transfer.allow]]\nfrom = [\"192.0.2.0/24\"]\n");
+        let allowed = zone("home", "", Some(&["192.0.2.53:53"]), None);
+        assert_eq!(
+            warnings(&defaults, &Node::default(), &set(vec![allowed])),
+            []
+        );
+        let found = warnings(
+            &defaults,
+            &Node::default(),
+            &set(vec![zone("home", "", Some(&["198.51.100.53:53"]), None)]),
+        );
+        assert_eq!(
+            found,
+            [(
+                PathBuf::from("zones/home/zone.toml"),
+                NotifyWarning::Refused {
+                    id: id("home"),
+                    targets: listed(&["198.51.100.53:53"], 0),
+                }
+            )]
+        );
+        assert_eq!(
+            found[0].1.to_string(),
+            "zone home notifies 198.51.100.53:53, and its transfer rules or its query_from \
+             refuse it"
+        );
+        let off = zone("home", "", Some(&["198.51.100.53:53"]), None).with_enabled(false);
+        assert_eq!(warnings(&defaults, &Node::default(), &set(vec![off])), []);
+    }
+
+    /// A target outside the `query_from` of the zone warns, though a rule allows it. The control,
+    /// a target inside it, warns nothing. A list of `[zones]` names `server.toml`.
+    #[test]
+    fn a_target_outside_query_from_warns() {
+        let defaults = table(
+            "[zones]\nnotify = [\"192.0.2.53\"]\n\
+             [[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n",
+        );
+        let narrow: &[&str] = &["10.0.0.0/8"];
+        let found = warnings(
+            &defaults,
+            &Node::default(),
+            &set(vec![zone("home", "", None, Some(narrow))]),
+        );
+        assert_eq!(
+            found,
+            [(
+                PathBuf::from("server.toml"),
+                NotifyWarning::Refused {
+                    id: id("home"),
+                    targets: listed(&["192.0.2.53:53"], 0),
+                }
+            )]
+        );
+        let inside = zone("home", "", Some(&["10.0.0.53:53"]), Some(narrow));
+        assert_eq!(
+            warnings(&defaults, &Node::default(), &set(vec![inside])),
+            []
+        );
+    }
+
+    /// A zone with an ANAME and a list warns that it sends nothing, and nothing else. The same zone
+    /// with no list warns nothing, and so does the same list with no ANAME.
+    #[test]
+    fn a_zone_with_an_aname_and_a_list_warns() {
+        let aname = "@ IN ANAME lb.example.net.\n";
+        let refused: &[&str] = &["198.51.100.53:53"];
+        let closed = table("[zones]\n");
+        let found = warnings(
+            &closed,
+            &node(&["2001:db8::10"]),
+            &set(vec![zone("home", aname, Some(refused), None)]),
+        );
+        assert_eq!(
+            found,
+            [(
+                PathBuf::from("zones/home/records.zone"),
+                NotifyWarning::Aname { id: id("home") }
+            )]
+        );
+        assert_eq!(
+            found[0].1.to_string(),
+            "zone home holds an ANAME, which no transfer carries, so it sends no NOTIFY"
+        );
+        assert_eq!(
+            warnings(
+                &closed,
+                &Node::default(),
+                &set(vec![zone("home", aname, None, None)])
+            ),
+            []
+        );
+        let plain = warnings(
+            &open(),
+            &Node::default(),
+            &set(vec![zone("home", "", Some(refused), None)]),
+        );
+        assert_eq!(plain, []);
+    }
+
+    /// A list of 10 refused targets names 8 and counts 2.
+    #[test]
+    fn a_long_list_names_eight_and_counts_the_rest() {
+        let ten: Vec<String> = (1..=10).map(|n| format!("198.51.100.{n}:53")).collect();
+        let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+        let found = warnings(
+            &table("[zones]\n"),
+            &Node::default(),
+            &set(vec![zone("home", "", Some(&ten), None)]),
+        );
+        assert_eq!(
+            found[0].1,
+            NotifyWarning::Refused {
+                id: id("home"),
+                targets: listed(&ten[..8], 2),
+            }
+        );
+        assert_eq!(
+            found[0].1.to_string(),
+            "zone home notifies 198.51.100.1:53, 198.51.100.2:53, 198.51.100.3:53, \
+             198.51.100.4:53, 198.51.100.5:53, 198.51.100.6:53, 198.51.100.7:53, \
+             198.51.100.8:53 and 2 more, and its transfer rules or its query_from refuse them"
+        );
+    }
+
+    /// The source rule (R-NT-003). An IPv4 target with `outbound_addresses` that names IPv6 alone
+    /// warns, with `node.toml`. The controls warn nothing: an IPv4 entry, an empty list, where the
+    /// system picks the source, and a list of IPv6 then IPv4, whose second entry is the source.
+    /// An IPv6 target with IPv4 alone warns for IPv6.
+    #[test]
+    fn a_target_of_a_family_with_no_source_warns() {
+        let zones = set(vec![zone("home", "", Some(&["192.0.2.53:53"]), None)]);
+        let found = warnings(&open(), &node(&["2001:db8::10"]), &zones);
+        assert_eq!(
+            found,
+            [(
+                PathBuf::from("node.toml"),
+                NotifyWarning::NoSource {
+                    id: id("home"),
+                    family: Family::V4,
+                    targets: listed(&["192.0.2.53:53"], 0),
+                }
+            )]
+        );
+        assert_eq!(
+            found[0].1.to_string(),
+            "zone home notifies 192.0.2.53:53, and outbound_addresses names no IPv4 address, so \
+             no NOTIFY goes there"
+        );
+        for sources in [
+            &["192.0.2.10"][..],
+            &[][..],
+            &["2001:db8::10", "192.0.2.10"][..],
+        ] {
+            assert_eq!(warnings(&open(), &node(sources), &zones), [], "{sources:?}");
+        }
+        let six = set(vec![zone(
+            "home",
+            "",
+            Some(&["192.0.2.53:53", "[2001:db8::53]:53"]),
+            None,
+        )]);
+        let found = warnings(&open(), &node(&["192.0.2.10"]), &six);
+        assert_eq!(
+            found,
+            [(
+                PathBuf::from("node.toml"),
+                NotifyWarning::NoSource {
+                    id: id("home"),
+                    family: Family::V6,
+                    targets: listed(&["[2001:db8::53]:53"], 0),
+                }
+            )]
+        );
+    }
+
+    /// The warnings of NOTIFY are logged after those of transfers, under one bound of 64 lines a
+    /// revision. 40 zones give 40 of each: 40 of transfers and 24 of NOTIFY are named, and one line
+    /// counts the 16 others. The control: 32 zones give 64, and no line counts a rest.
+    #[test]
+    fn the_log_shares_one_bound_with_the_transfers() {
+        // Every address of IPv4 can transfer each zone, which is one warning of transfers, and
+        // each notifies an IPv6 secondary that no rule allows, which is one of NOTIFY.
+        let raw: crate::raw::Server = toml::from_str(
+            "[zones]\nnotify = [\"2001:db8::53\"]\n\
+             [[zones.transfer.allow]]\nfrom = [\"0.0.0.0/0\"]\n",
+        )
+        .unwrap();
+        let server = crate::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let logged = |count: usize| {
+            let zones: Vec<Zone> = (0..count)
+                .map(|at| zone(&format!("z{at}"), "", None, None))
+                .collect();
+            let snapshot = crate::Snapshot::new(
+                2,
+                Node::default(),
+                server.clone(),
+                crate::Blocking::default(),
+                crate::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::new(set(zones)),
+            );
+            crate::zones::tests::logged(|| crate::transfer::log_warnings(&snapshot))
+        };
+        let forty = logged(40);
+        assert_eq!(
+            forty.matches("every address of IPv4").count(),
+            40,
+            "{forty}"
+        );
+        assert_eq!(forty.matches("notifies [2001:db8::53]:53").count(), 24);
+        assert!(
+            forty.contains("16 more warnings about zone transfers and NOTIFY are not logged"),
+            "{forty}"
+        );
+        let thirty_two = logged(32);
+        assert_eq!(thirty_two.matches("every address of IPv4").count(), 32);
+        assert_eq!(thirty_two.matches("notifies [2001:db8::53]:53").count(), 32);
+        assert!(!thirty_two.contains("more warnings"), "{thirty_two}");
+    }
+}

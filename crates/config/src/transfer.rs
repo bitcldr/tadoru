@@ -126,7 +126,12 @@ pub enum Family {
 impl Family {
     /// The family of `net`.
     fn of(net: &IpNet) -> Self {
-        match net.address() {
+        Self::of_address(net.address())
+    }
+
+    /// The family of `address`.
+    pub(crate) fn of_address(address: IpAddr) -> Self {
+        match address {
             IpAddr::V4(_) => Self::V4,
             IpAddr::V6(_) => Self::V6,
         }
@@ -161,7 +166,7 @@ pub struct Listed<T> {
 
 impl<T> Listed<T> {
     /// The first `cap` of `items`, and the count of the rest.
-    fn of(items: Vec<T>, cap: usize) -> Self {
+    pub(crate) fn of(items: Vec<T>, cap: usize) -> Self {
         let mut shown = items;
         let more = shown.len().saturating_sub(cap);
         shown.truncate(cap);
@@ -182,6 +187,14 @@ impl<T> Listed<T> {
         match self.len() {
             1 => "it",
             _ => "each",
+        }
+    }
+
+    /// `it` for one item, `them` for more.
+    pub(crate) fn them(&self) -> &'static str {
+        match self.len() {
+            1 => "it",
+            _ => "them",
         }
     }
 }
@@ -275,24 +288,31 @@ fn more_records(more: usize) -> String {
     }
 }
 
-/// The most warnings about transfers that the log of one revision writes one by one.
+/// The most warnings about transfers and NOTIFY that the log of one revision writes one by one.
 pub const LOGGED_WARNINGS: usize = 64;
 
-/// Log the warnings about the transfers of `snapshot`, at the level `warn`, each with its file
-/// (`02-axfr.md`). At most [`LOGGED_WARNINGS`], then one line that counts the rest, so a large set
-/// cannot fill the log at each revision (review AC-002). [`crate::Live::publish_after`] calls it
-/// once for each new revision, after the revision runs.
+/// Log the warnings about the transfers of `snapshot`, and then those about its NOTIFY
+/// ([`crate::notify::warnings`]), at the level `warn`, each with its file (`02-axfr.md`,
+/// `04-notify.md`). At most [`LOGGED_WARNINGS`] of the two together, then one line that counts the
+/// rest, so a large set cannot fill the log at each revision (review AC-002).
+/// [`crate::Live::publish_after`] calls it once for each new revision, after the revision runs.
 pub fn log_warnings(snapshot: &crate::Snapshot) {
-    let found = warnings(snapshot.server.zone_defaults(), &snapshot.zones);
-    let rest = found.len().saturating_sub(LOGGED_WARNINGS);
-    for (path, warning) in found.into_iter().take(LOGGED_WARNINGS) {
+    let defaults = snapshot.server.zone_defaults();
+    let transfers = warnings(defaults, &snapshot.zones);
+    let notifies = crate::notify::warnings(defaults, &snapshot.node, &snapshot.zones);
+    let rest = (transfers.len() + notifies.len()).saturating_sub(LOGGED_WARNINGS);
+    for (path, warning) in transfers.iter().take(LOGGED_WARNINGS) {
+        tracing::warn!(path = %path.display(), "{warning}");
+    }
+    let room = LOGGED_WARNINGS.saturating_sub(transfers.len());
+    for (path, warning) in notifies.iter().take(room) {
         tracing::warn!(path = %path.display(), "{warning}");
     }
     if rest > 0 {
         tracing::warn!(
             path = crate::server::FILE,
-            "{rest} more warnings about zone transfers are not logged one by one. Fix the ones \
-             above first"
+            "{rest} more warnings about zone transfers and NOTIFY are not logged one by one. Fix \
+             the ones above first"
         );
     }
 }
