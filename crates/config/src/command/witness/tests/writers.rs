@@ -9,7 +9,7 @@ use crate::command::updates::UpdateFailed;
 use crate::command::updates::tests::update;
 
 /// `example-test` at `example.test`, at serial 1, with its row at 1, after a start.
-fn example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+pub(super) fn example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     drop(manager);
     let (manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
@@ -23,7 +23,7 @@ fn example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 
 /// Make the next write of the witness of `manager` fail, after its commit where `committed`.
 #[cfg(debug_assertions)]
-fn fail_next(manager: &ConfigManager, committed: bool) {
+pub(super) fn fail_next(manager: &ConfigManager, committed: bool) {
     let witness = manager.witness_lock();
     let store = &witness.as_ref().unwrap().store;
     match committed {
@@ -884,7 +884,7 @@ fn a_checkpoint_keeps_a_row_ahead_of_what_it_serves() {
 
 /// The records of `example.test` at `serial` with the record `a` that `add("a", 1)` adds, as a
 /// file writes them.
-fn records_with_a(serial: u32) -> String {
+pub(super) fn records_with_a(serial: u32) -> String {
     format!(
         "{}a 300 IN A 192.0.2.1\n",
         crate::command::tests::ZONE_RECORDS.replace("( 1 3600", &format!("( {serial} 3600"))

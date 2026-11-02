@@ -170,6 +170,25 @@ pub(super) fn past_bound_reason(name: &dns_proto::Name<'_>, first: u32, serial: 
     )
 }
 
+/// The reason of the stop of a zone at `name` whose row holds the mark of a spent history
+/// (ADR-308): a journal writer found no next serial past `serial` inside 2^31 from the first
+/// serial `first`. The start, a generation, the answer of a statement and the preview of a restore
+/// give it, with the way out.
+pub(super) fn spent_reason(name: &dns_proto::Name<'_>, first: u32, serial: u32) -> String {
+    format!(
+        "{STOP_BOUND}: the serial witness marks the history of {name} spent at serial {serial}, \
+         from its first serial {first}: a change found no next serial inside 2^31 from the first \
+         serial, so the zone takes no change and serves nothing. Stop the server, and run `tadoru \
+         zone witness reset {name}` to start its history again on purpose"
+    )
+}
+
+/// The reason of a zone that another stop holds, `stop`, which the serial witness stops too for
+/// `reason`. The start, a generation and the report of a statement compose the two this one way.
+pub(super) fn with_witness_stop(stop: &str, reason: &str) -> String {
+    format!("{stop}. The serial witness stops it too: {reason}")
+}
+
 /// Whether the witness covers `zone`: a zone of an operator that is turned on. A zone that this
 /// build serves itself has no row, and a zone turned off serves nothing.
 fn witnessed(zone: &zone::Zone) -> bool {
@@ -246,6 +265,14 @@ impl Held {
         }
         if let Some(reason) = self.spent.get(&apex) {
             return Some(Stop::Spent(reason.clone()));
+        }
+        // The mark of a spent history that the store holds, which a journal writer wrote in this
+        // process or before it (ADR-308). It lasts until a reset with the server stopped, and it
+        // stops whichever zone serves the apex, worked out at each publish by the apex and never
+        // kept by a zone id (R-SP-001). It comes before a fence: `accept` keeps the mark, and only
+        // the reset lifts it.
+        if let Some(row) = self.rows.get(&apex).filter(|row| row.spent_at.is_some()) {
+            return Some(Stop::Spent(spent_reason(name, row.first, row.serial)));
         }
         match self.rows.get(&apex) {
             Some(row) if row.state == WitnessState::Fenced => Some(Stop::Lasting(format!(
@@ -405,6 +432,43 @@ impl ConfigManager {
             }
         }
         stops
+    }
+
+    /// At the start, the line of the bound for each zone of `zones` whose row holds the mark of a
+    /// spent history (ADR-308, task 12a), which the replay stops through
+    /// [`ConfigManager::witness_stops_of`]. A marked row that has room, which only a hand edit of
+    /// the file makes, stops its zone all the same, with one warning more.
+    pub(super) fn log_spent_at_start(&self, zones: &zone::Zones) {
+        let lines: Vec<(gate::BoundLine, bool)> = {
+            let held = self.witness_lock();
+            let Some(held) = held.as_ref() else {
+                return;
+            };
+            zones
+                .iter()
+                .filter(|zone| witnessed(zone))
+                .filter(|zone| !held.past_bound.contains_key(&apex_of(zone)))
+                .filter_map(|zone| {
+                    let row = held.rows.get(&apex_of(zone))?;
+                    row.spent_at?;
+                    let room = zone::is_inside_bound(row.serial.wrapping_add(1), row.first);
+                    Some((gate::BoundLine::new(zone, row.first, row.serial), room))
+                })
+                .collect()
+        };
+        for (line, room) in lines {
+            if room {
+                tracing::warn!(
+                    zone = %line.zone,
+                    apex = %line.apex,
+                    first = line.first,
+                    serial = line.serial,
+                    "the serial witness marks the history of an apex spent, and its row has room, \
+                     so the zone stops until a reset all the same"
+                );
+            }
+            line.log();
+        }
     }
 
     /// The stop of each zone of `zones` at an apex whose history a journal writer found spent, for

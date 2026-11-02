@@ -569,10 +569,11 @@ fn a_restore_keeps_the_later_whole_zone_time_of_each_apex() {
     assert_eq!(until(&other), Some(archived));
 }
 
-/// A row with the mark of a spent history: the preview names the mark and says what the
-/// revision does, which serves the zone, since the gate of this build does not read the mark until
-/// task 11g2 (C-002). The control: the same row with no mark gives no line. Break: give the mark
-/// as a stop, and the preview says the zone stops while the start serves it.
+/// A row with the mark of a spent history: the preview says that the zone stops with
+/// `witness-bound` and names the reset, and the start after the restore stops it with the same
+/// reason (ADR-308, task 11g2). The control: the same row with no mark gives no line, and the zone
+/// serves. Break: give the mark a note and no stop, as before task 11g2, and the preview says that
+/// the zone serves while the start stops it.
 #[test]
 fn the_preview_names_a_row_with_the_mark_of_a_spent_history() {
     for spent in [true, false] {
@@ -598,14 +599,23 @@ fn the_preview_names_a_row_with_the_mark_of_a_spent_history() {
             .map(|judged| judged.outcome.clone())
             .collect();
         let (serial, stop) = lab_after_a_start(&dir, NOW + 30);
-        assert_eq!((serial, stop), (100, None), "spent {spent}");
+        assert_eq!(serial, 100, "spent {spent}");
         match spent {
-            false => assert_eq!(lab, []),
+            false => {
+                assert_eq!(lab, []);
+                assert_eq!(stop, None);
+            }
             true => {
-                assert_eq!(lab, [RestoreOutcome::Spent { serial: 100 }]);
-                let line = judged[0].line();
-                assert!(line.contains("spent history"), "{line}");
-                assert!(line.contains("tadoru zone witness reset"), "{line}");
+                let [RestoreOutcome::Stops(reason)] = lab.as_slice() else {
+                    panic!("one stop, not {lab:?}");
+                };
+                assert!(reason.starts_with("witness-bound: "), "{reason}");
+                assert!(reason.contains("spent at serial 100"), "{reason}");
+                assert!(
+                    reason.contains("tadoru zone witness reset lab.test"),
+                    "{reason}"
+                );
+                assert_eq!(stop.as_ref(), Some(reason), "the start gives the same stop");
             }
         }
     }

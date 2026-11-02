@@ -172,7 +172,7 @@ impl ConfigManager {
                     // The history of the apex is spent: the stop holds the apex, whichever zone
                     // serves it, and not this zone id (R-W11-001).
                     zone::ThawStop::Exhausted => {
-                        self.spend(id, &applied.zone, &reason);
+                        self.spend(id, &applied.zone, &reason, now);
                         BoundLine::new(before, first, witness).log();
                     }
                     zone::ThawStop::OutOfReach => self.stop_zone(id, &reason),
@@ -185,14 +185,50 @@ impl ConfigManager {
     /// Hold the apex of `zone`, the zone `id` of a writer, as spent for `reason`, and publish the
     /// zone stopped. Each later publish stops whichever zone serves the apex
     /// ([`ConfigManager::witness_spent_of`]).
-    fn spend(&self, id: &zone::ZoneId, zone: &zone::Zone, reason: &str) {
+    ///
+    /// First it writes the mark of a spent history into the store at `now`, so the next start
+    /// stops the apex too (ADR-308, task 11g2). The mark comes before the publish of the stop: a
+    /// crash between the two leaves a mark, and the next start stops the zone. A write that fails
+    /// can be on the disk all the same, so the rows read back from the store. The stop of this
+    /// process stands either way: it never waits for the disk. Where the rows do not read back
+    /// either, nothing says what the store holds, so the apex stops until the process ends with one
+    /// reason, the spent history and the failed read together (R-SPA-001). That reason too is kept
+    /// by the apex and never by the zone id, so an id moved to another apex serves there, and
+    /// another id at the spent apex stops (R-BAT3-001, decision 94).
+    fn spend(&self, id: &zone::ZoneId, zone: &zone::Zone, reason: &str, now: i64) {
+        let apex = apex_of(zone);
+        let mut reason = reason.to_owned();
         if let Some(held) = self.witness_lock().as_mut() {
-            held.spent.insert(apex_of(zone), reason.to_owned());
+            let write = WitnessWrite::Spend {
+                apex: apex.clone(),
+                at: now,
+            };
+            match held.store.record(&[write]) {
+                Ok(()) => {
+                    if let Some(row) = held.rows.get_mut(&apex) {
+                        row.spent_at.get_or_insert(now);
+                    }
+                }
+                Err(error) => {
+                    let reloaded = held.reload();
+                    tracing::error!(
+                        zone = %id,
+                        serial = zone.soa().serial,
+                        %error,
+                        read_back = reloaded.is_ok(),
+                        "a write of the serial witness failed, so the change of a zone is refused"
+                    );
+                    if let Err(read) = reloaded {
+                        reason = format!("{reason}. {}", super::unread_reason(&read));
+                    }
+                }
+            }
+            held.spent.insert(apex, reason.clone());
         }
         tracing::error!(zone = %id, %reason, "the zone is stopped");
         if let Some(live) = &self.live {
             let published = live.snapshot();
-            let stop = [(id.clone(), std::sync::Arc::from(reason))];
+            let stop = [(id.clone(), std::sync::Arc::from(reason.as_str()))];
             live.publish_zones(
                 std::sync::Arc::new(published.zones.with_stopped(&stop)),
                 |zones| {

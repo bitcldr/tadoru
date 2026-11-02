@@ -975,6 +975,7 @@ mod restores;
 #[cfg(debug_assertions)]
 mod rollback_edges;
 mod rollbacks;
+mod spent;
 mod start;
 mod stated;
 mod statement_crashes;

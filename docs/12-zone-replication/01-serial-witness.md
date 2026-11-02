@@ -1182,8 +1182,9 @@ Task 11g1 builds the store. With task 11g2, a writer that finds no next serial w
 before it publishes its stop, and the start stops the apex of each row with a mark, whichever zone
 serves it, until `tadoru zone witness reset <apex>` with the server stopped. A mark on a row with
 room, which only a hand edit of the file makes, then reads as spent, with a warning, and moves no
-file aside. Until task 11g2, nothing writes the mark, and the stop lasts until the process ends,
-as task 11d built it.
+file aside. A write of the mark that fails keeps the stop of the process, as task 11d built it.
+Where that write did not commit, the start after it serves the zone, until the next change stops
+it again. Where it committed before it failed, the start reads the mark and stops the zone.
 
 ### A hand edit that keeps the serial (decided on 2026-10-28)
 
@@ -2221,7 +2222,7 @@ sees. Its line says so with "(ADR-194)".
         serial one frame from H, after which the start stops the zone with `witness-bound` and the
         thaw is refused with that stop (R-W10A-002). The stop names the reset, which keeps W and so
         does not free that zone: task 13 owns its way out (R-W102-003).
-- [ ] 11. `config`: the journal writers (ADR-194). The plan pass of Codex (W11-001, W11-002) split
+- [x] 11. `config`: the journal writers (ADR-194). The plan pass of Codex (W11-001, W11-002) split
       it into 11a to 11g.
       - The update, the change of records and the ACME record count from the row, and write the
         row before the append. An SOA that an update sends is judged. A change that keeps its
@@ -2316,7 +2317,7 @@ sees. Its line says so with "(ADR-194)".
         the move and the zone that serves its serial. An update does not meet the case: a start
         gives no head to a zone whose journal holds no frame past its files, and a journal with
         such a frame reads as lost where it goes, so nothing is made again.
-- [ ] 11g. `state` and `config`: the stop of a spent history across a restart (ADR-308). The
+- [x] 11g. `state` and `config`: the stop of a spent history across a restart (ADR-308). The
       maintainer decided on 2026-11-01: a mark of its own in `serials.sqlite`. The plan pass of
       Codex (WS-P01, WS-P05, WS-P08) split it into 11g1 and 11g2.
 - [x] 11g1. `state`: migration 4, the column `spent_at` of `witness`, and the write `Spend`.
@@ -2338,7 +2339,7 @@ sees. Its line says so with "(ADR-194)".
         older build refuses the new schema, and leaves the mark. In `config`, the rows held keep
         the mark where W stays, and the store marks exactly where `Witnessed::thaw_to` gives
         `Exhausted`, over the edges of the circle.
-- [ ] 11g2. `config`: a writer writes the mark, and the start stops its apex from it. The call of
+- [x] 11g2. `config`: a writer writes the mark, and the start stops its apex from it. The call of
       the binary of task 7 waits for this task (W13P-001). Its part in `tadoru` was the preview of
       a restore, which the commit of the call prints from `restore_judgments` (decision 91).
       - The writer sends `Spend` before it publishes the stop. A failed write keeps the stop in
@@ -2355,6 +2356,30 @@ sees. Its line says so with "(ADR-194)".
         that commits and then fails reads the mark back. A marked row with room stops its zone
         with a warning. A preview of a restore names a marked row. The control: a thaw to the last
         serial serves after a restart (10f).
+      - What it built. The writer's `spend` takes the time of the change and records
+        `WitnessWrite::Spend` under the lock of the witness before it publishes the stop. The rows
+        held take the mark. A write that fails logs the line of a failed write and reads the rows
+        back, and where they do not read back the zone stops as for the row of a writer. The stop of
+        the process stands either way. `Held::stop_of` gives a row with the mark the stop of a spent
+        history, whose reason, `spent_reason`, names the mark, the first serial, the serial and the
+        reset. It comes after a row past the bound and before a fence, since `accept` keeps the
+        mark. The stop holds the apex and never a zone id: the start and each publish work it out
+        again from the rows (`witness_spent_of`), so an id moved to another apex serves there, and a
+        zone made again at the apex stops (R-SP-001). Where a zone holds another stop too, the two
+        reasons join through `with_witness_stop`, the one helper of the start, a generation and the
+        report of a statement (R-SP-002). Where the write of the mark fails and the rows do not read
+        back either, the apex stops with one reason, the spent history and the failed read together,
+        kept by the apex as every spent stop is (R-SPA-001, R-BAT3-001). `log_spent_at_start` gives
+        the line of the bound of 12a for each such zone at the start, and one warning more where the
+        marked row has room. The report of the next start that a statement gives (`next_start`) and
+        `restore_judgments` give the same reason as a stop. `RestoreOutcome::Spent`, the note of
+        task 17c, is gone. Tests (`witness/tests/spent.rs`): a spent history stops its apex across a
+        restart, also for a zone made again under another id, and logs the line of the bound, with
+        the control of a zone at its last serial with no refused change; a reset with the server
+        stopped lets the next start serve and the next update land; a write of the mark that fails
+        before and after its commit; and a mark on a row with room. The test of 17c's preview of a
+        marked row now asserts the stop, which the start gives word for word, and the report of a
+        statement names a marked row.
 - [x] 12. `config` and `tadoru`: the start and the freeze (ADR-194, ADR-309). The plan pass of
       Codex found nothing, and the maintainer took each decision of the plan (D1 to D13, with D4 as
       B: the statement of a freeze state stays in task 15). It split the task into 12a to 12g.
@@ -2899,20 +2924,22 @@ sees. Its line says so with "(ADR-194)".
         `until` stays. The preview names each move, each fence, each lost history and each mark of
         a spent history (ADR-308). A property over a seeded sample: no restored zone serves behind
         the local W or at it with other records.
-      - What it built. `config::restore_judgments` judges each zone of the revision that a restore puts
-        back against the rows of `WitnessPreflight`, with `zone::Witnessed::judge` and the scheme of
-        the zone, and gives a `RestoreJudgment` for each zone that moves (`RestoreOutcome::Moves`,
-        with the old serial, the new one and the W that it passes) or stops, with the words of the
-        gate for a fence, a lost history and the bound. A mark of a spent history gets a note of its
-        own and no stop, because the gate of this build serves such a zone until task 11g2 (C-002). The revision itself needs no code: the gate of task 9 judges `Payload::Adopt` once
-        the process holds the witness, which task 17e gives the restore. The tests
-        (`witness/tests/restored.rs`) run the order of a restore over copies of the files: the exit
-        criterion with its control, the digests and a row with no digest, a newer archive before
-        `accept` with the control of an archive of this node, a lost witness with its control, a zone
-        made again at a fenced apex with its control, the later whole-zone time, and a seeded
-        property that the rows of a restore never lower a row of this node, and a row with the mark of
-        a spent history, written by hand until task 11g2 writes it, that the preview names while the
-        start serves it, with its control.
+      - What it built. `config::restore_judgments` judges each zone of the revision that a restore
+        puts back against the rows of `WitnessPreflight`, with `zone::Witnessed::judge` and the
+        scheme of the zone, and gives a `RestoreJudgment` for each zone that moves
+        (`RestoreOutcome::Moves`, with the old serial, the new one and the W that it passes) or
+        stops, with the words of the gate for a fence, a lost history and the bound. A mark of a
+        spent history gets a note of its own and no stop, because the gate of this build served such
+        a zone until task 11g2 (C-002). Task 11g2 made it a stop, as the start gives it. The
+        revision itself needs no code: the gate of task 9 judges `Payload::Adopt` once the process
+        holds the witness, which task 17e gives the restore. The tests (`witness/tests/restored.rs`)
+        run the order of a restore over copies of the files: the exit criterion with its control,
+        the digests and a row with no digest, a newer archive before `accept` with the control of an
+        archive of this node, a lost witness with its control, a zone made again at a fenced apex
+        with its control, the later whole-zone time, and a seeded property that the rows of a
+        restore never lower a row of this node, and a row with the mark of a spent history, written
+        by hand, that the preview names, with its control. Task 11g2 turned that test: the preview
+        and the start now both stop the zone.
 - [ ] 17d. `state` and `tadoru`: the copy in the archive, `witness-copy/serials.sqlite`, copied after
       the generations, put in no place, and `manual/backup.md` for what an archive holds.
       - The restore takes the copy only from the manifest entry `witness-copy/serials.sqlite`, and
