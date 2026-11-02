@@ -312,7 +312,7 @@ The unit tests have the same hole: all 210 passed with a 256-byte name accepted.
           they run thousands of times slower than `header_parse`, which parses
           twelve bytes. Execution count alone does not say which target searched
           hardest.
-- [ ] `crates/pipeline/fuzz/Cargo.lock` lags the workspace: `state` now depends
+- [x] `crates/pipeline/fuzz/Cargo.lock` lags the workspace: `state` now depends
       on `dns-proto`, so each build of the target rewrites the lock. Refresh it in
       a commit of its own. Found by the review of the stream mode of `pipeline`
       (`12-zone-replication/02-axfr.md`).
