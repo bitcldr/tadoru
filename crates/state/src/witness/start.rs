@@ -72,6 +72,12 @@ pub enum WitnessFound {
         moved: Vec<PathBuf>,
         problem: String,
     },
+    /// No mark and no store, and a restore that brings the copy of an archive: the node has no
+    /// witness of its own (SWC-002, ADR-317). The restore wrote the mark `witness_since` first,
+    /// moved aside what stood under the names of the store, and made a new store with the mark of
+    /// a lost history at `now`, so the merge fences each row that the copy brings. `moved` names
+    /// each file that it moved aside, such as an empty file.
+    Unowned { moved: Vec<PathBuf> },
 }
 
 /// The store that a start opened, what it found, and the rows that it read.
@@ -83,7 +89,7 @@ pub struct WitnessStart {
 }
 
 /// What stands under the name of the store, as a read that writes no schema finds it.
-enum Probe {
+pub(super) enum Probe {
     Absent,
     /// No file, and a `-wal` or a `-shm` of one: a store existed. An open would make a new file
     /// beside an old log, which SQLite can replay into it.
@@ -99,11 +105,24 @@ enum Probe {
 enum Loss {
     Gone,
     Damaged(String),
+    /// No mark and no store, beside the copy of an archive that a restore merges.
+    Unowned,
+}
+
+/// What an open does where neither the mark nor a store stands.
+#[derive(Clone, Copy)]
+enum NoStore {
+    /// A start makes the store with a new lineage: the first start of this build.
+    Make,
+    /// A restore that brings no copy makes nothing, and leaves the next start to decide.
+    Leave,
+    /// A restore that brings a copy makes the store with the mark of a lost history.
+    Unowned,
 }
 
 /// A step of the remake of a lost store, which names a failure, and where a test stops a start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
     /// The name aside is chosen and recorded in [`ASIDE_FILE`].
     Chosen,
     /// The file moved aside, and the directory synced.
@@ -121,7 +140,7 @@ enum Step {
 }
 
 impl Step {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Chosen => "choosing a name aside",
             Self::File => "moving the file aside",
@@ -137,7 +156,7 @@ impl Step {
 #[cfg(test)]
 thread_local! {
     /// The step after which a test stops the remake, as a crash there leaves it.
-    static STOP_AFTER: std::cell::Cell<Option<Step>> = const { std::cell::Cell::new(None) };
+    pub(super) static STOP_AFTER: std::cell::Cell<Option<Step>> = const { std::cell::Cell::new(None) };
     /// What a test puts under the names of the store after the probe and before the moves, as a
     /// `-wal` and a `-shm` that a crash leaves beside a file.
     static BEFORE_MOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -173,17 +192,61 @@ impl SerialWitness {
         control: &ControlStore,
         now: i64,
     ) -> Result<WitnessStart, StoreError> {
+        Self::opened_at(state_root, control, now, NoStore::Make)?
+            .ok_or_else(|| StoreError::failed("opening the serial witness", &"no store was made"))
+    }
+
+    /// Open the witness under `state_root` for the merge of a restore, after the restore put its
+    /// files in place, with the mark `witness_since` of `control`, the ledger that now stands, at
+    /// `now` (ADR-317). `copy` says whether the archive carries a copy of the witness.
+    ///
+    /// It opens as [`SerialWitness::open_at_start`] does, a loss included: the mark first where
+    /// none stands, then the move aside, then the new store with the mark of a lost history. A
+    /// `-wal` or a `-shm` with no file is such a loss (W17P-002). Where neither the mark nor a
+    /// store stands, it makes no store and gives `None` when the archive carries no copy, and it
+    /// takes the path of a loss when it does, as [`WitnessFound::Unowned`]. It checks the three
+    /// names of the store first ([`SerialWitness::check_names`]).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`SerialWitness::open_at_start`], and [`StoreError::WitnessNotPlain`].
+    pub fn open_at_restore(
+        state_root: &Path,
+        control: &ControlStore,
+        now: i64,
+        copy: bool,
+    ) -> Result<Option<WitnessStart>, StoreError> {
+        Self::check_names(state_root)?;
+        let absent = match copy {
+            true => NoStore::Unowned,
+            false => NoStore::Leave,
+        };
+        Self::opened_at(state_root, control, now, absent)
+    }
+
+    fn opened_at(
+        state_root: &Path,
+        control: &ControlStore,
+        now: i64,
+        absent: NoStore,
+    ) -> Result<Option<WitnessStart>, StoreError> {
         let path = state_root.join(FILE);
         let marked = control.witness_since()?.is_some();
         let loss = match probe(&path)? {
+            Probe::Absent | Probe::NoSchema if !marked && matches!(absent, NoStore::Leave) => {
+                return Ok(None);
+            }
+            Probe::Absent | Probe::NoSchema if !marked && matches!(absent, NoStore::Unowned) => {
+                Loss::Unowned
+            }
             Probe::Absent | Probe::NoSchema if !marked => {
                 let (store, _) = Self::open(state_root)?;
                 let rows = store.read_all()?;
-                return Ok(WitnessStart {
+                return Ok(Some(WitnessStart {
                     store,
                     found: WitnessFound::First,
                     rows,
-                });
+                }));
             }
             Probe::Absent | Probe::NoSchema | Probe::Orphans => Loss::Gone,
             Probe::Damaged(problem) => Loss::Damaged(problem),
@@ -201,7 +264,7 @@ impl SerialWitness {
                         (None, false) => WitnessFound::Unmarked,
                     };
                     clear_record(state_root);
-                    return Ok(WitnessStart { store, found, rows });
+                    return Ok(Some(WitnessStart { store, found, rows }));
                 }
                 // A migration that meets another schema than its version names, such as a table
                 // that is gone, is damage too (R5AA-004). Any other failure of it moves nothing.
@@ -213,6 +276,8 @@ impl SerialWitness {
             },
         };
         // A store existed, so a crash from here on must read as a loss and never as a first start.
+        // A restore onto a node with no witness of its own writes the mark first too, so a crash
+        // after it reads as the same loss.
         if !marked {
             control.mark_witness_since(now)?;
         }
@@ -240,8 +305,9 @@ impl SerialWitness {
         let found = match loss {
             Loss::Damaged(problem) => WitnessFound::Damaged { moved, problem },
             Loss::Gone => WitnessFound::Lost { moved },
+            Loss::Unowned => WitnessFound::Unowned { moved },
         };
-        Ok(WitnessStart { store, found, rows })
+        Ok(Some(WitnessStart { store, found, rows }))
     }
 }
 
@@ -410,7 +476,7 @@ fn read_header(connection: &Connection) -> rusqlite::Result<Result<u32, String>>
 /// database or as malformed, whose integrity check fails, or whose schema version does not read,
 /// is damaged. Any other failure to read it is an error, and moves nothing. The connection closes
 /// before this returns, so nothing holds the file when it moves.
-fn probe(path: &Path) -> Result<Probe, StoreError> {
+pub(super) fn probe(path: &Path) -> Result<Probe, StoreError> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let [_, wal, shm] = sides(path);
@@ -457,7 +523,7 @@ fn probe(path: &Path) -> Result<Probe, StoreError> {
 /// The store under `state_root` and its rows, where it reads whole. The open brings the schema to
 /// this build first, so the check of each table and column reads the schema of this build, and an
 /// older file is held to the columns that its migrations give it.
-fn reads(state_root: &Path) -> Result<(SerialWitness, WitnessRows), StoreError> {
+pub(super) fn reads(state_root: &Path) -> Result<(SerialWitness, WitnessRows), StoreError> {
     let (store, _) = SerialWitness::open(state_root)?;
     store.file()?;
     store.check_schema()?;
@@ -514,7 +580,7 @@ fn stands(path: &Path) -> bool {
 }
 
 /// The three names of the database at `path`: the file, its `-wal` and its `-shm`.
-fn sides(path: &Path) -> [PathBuf; 3] {
+pub(super) fn sides(path: &Path) -> [PathBuf; 3] {
     [
         path.to_path_buf(),
         with_suffix(path, "-wal"),
@@ -525,7 +591,14 @@ fn sides(path: &Path) -> [PathBuf; 3] {
 /// The name aside that [`ASIDE_FILE`] records, where it records one of [`DAMAGED_FILE`]. A record
 /// of any other name is passed over.
 fn recorded_aside(state_root: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(state_root.join(ASIDE_FILE)).ok()?;
+    use std::os::unix::fs::MetadataExt as _;
+    // A record that is no regular file of one name is no record: a link would read another file.
+    let record = state_root.join(ASIDE_FILE);
+    let found = std::fs::symlink_metadata(&record).ok()?;
+    if !found.file_type().is_file() || found.nlink() != 1 {
+        return None;
+    }
+    let text = std::fs::read_to_string(&record).ok()?;
     let name = text.trim();
     let valid = name == DAMAGED_FILE
         || name
@@ -628,7 +701,7 @@ fn clear_record(state_root: &Path) {
 /// mark back from the file alone, flushes it, and renames it into place. The next open takes
 /// write-ahead logging again. Nothing stands under the names of the store: the caller moved it
 /// aside.
-fn make_lost(state_root: &Path, now: i64) -> Result<(), (Step, String)> {
+pub(super) fn make_lost(state_root: &Path, now: i64) -> Result<(), (Step, String)> {
     let built = |problem: String| (Step::Built, problem);
     let new = state_root.join(NEW_FILE);
     for path in sides(&new)
@@ -689,9 +762,21 @@ fn make_lost(state_root: &Path, now: i64) -> Result<(), (Step, String)> {
 }
 
 /// Write `octets` to `path` and sync the file.
+///
+/// Whatever stands at `path` goes first, a link as a link, and the file is made new, so no write
+/// follows a link or reaches a file of a second name (R-W17-001).
 fn write_synced(path: &Path, octets: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
-    std::fs::File::create(path)
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {error}", path.display()));
+        }
+        _ => {}
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
         .and_then(|mut file| {
             file.write_all(octets)?;
             file.sync_all()
