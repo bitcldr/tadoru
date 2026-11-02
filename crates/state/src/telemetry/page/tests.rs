@@ -7,8 +7,10 @@ use dns_proto::Name;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    Bound, Cursor, Edge, Filter, MAX_PAGE, Page, Position, Range, Walk, edge, rows as between,
+    Bound, Cursor, Direction, Edge, Filter, MAX_PAGE, Order, Page, Position, Range, Sort, Walk,
+    edge, rows as between,
 };
+use crate::error::StoreError;
 use crate::telemetry::{
     NameFilter, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore, Values, write_batch,
 };
@@ -194,11 +196,7 @@ fn a_cursor_from_another_log_starts_again() {
         (ids(&newer), newer.after, newer.caught_up),
         (vec![3, 2, 1], 3, true)
     );
-    let far = Position {
-        at: 25,
-        id: i64::MAX,
-        ceiling: 1000,
-    };
+    let far = Position::newest_first(25, i64::MAX, 1000);
     let older = log.page(Cursor::Before(far), 2);
     assert_eq!(ids(&older), [3, 2]);
     assert_eq!(older.before.map(|position| position.ceiling), Some(3));
@@ -230,11 +228,7 @@ fn a_deep_page_reads_only_its_rows() {
             client,
             ..Filter::default()
         };
-        let start = Walk::Older(Position {
-            at: 0,
-            id: 0,
-            ceiling: 0,
-        });
+        let start = Walk::Older(Position::newest_first(0, 0, 0));
         let range = Range { from: 0, to: 0 };
         let statements = [
             between(start, None, range, &filter).text,
@@ -252,11 +246,7 @@ fn a_deep_page_reads_only_its_rows() {
             })
         };
         let first = steps(Cursor::Newest);
-        let deep = steps(Cursor::Before(Position {
-            at: 5000,
-            id: 5001,
-            ceiling: 10_000,
-        }));
+        let deep = steps(Cursor::Before(Position::newest_first(5000, 5001, 10_000)));
         for (statement, (deep, first)) in ["rows", "far end"]
             .into_iter()
             .zip(deep.into_iter().zip(first))
@@ -296,11 +286,7 @@ fn a_page_reads_a_bounded_number_of_rows() {
             .unwrap()
     };
     let first = page(&none, Cursor::Newest);
-    let at = |id| Position {
-        at: 1,
-        id,
-        ceiling: 250,
-    };
+    let at = |id| Position::newest_first(1, id, 250);
     assert_eq!((ids(&first), first.before), (vec![], Some(at(151))));
     let second = page(&none, Cursor::Before(at(151)));
     assert_eq!((ids(&second), second.before), (vec![], Some(at(51))));
@@ -395,18 +381,18 @@ fn each_walk_reads_along_its_index() {
             .collect();
         details.join("; ")
     };
-    let older = Walk::Older(Position {
-        at: 0,
-        id: 0,
-        ceiling: 0,
-    });
+    let older = Walk::Older(Position::newest_first(0, 0, 0));
     let newer = Walk::Newer { after: 0 };
     let client = Some(A.parse().unwrap());
     let zone = Name::from_text("example.com.").unwrap();
     let name = Some(NameFilter::exact(&zone));
     let subtree = NameFilter::subtree(&zone);
     let range = Range { from: 0, to: 0 };
-    let edge_at = Some(Edge { at: 0, id: 0 });
+    let edge_at = Some(Edge {
+        value: 0,
+        at: 0,
+        id: 0,
+    });
     for (walk, filter, index) in [
         (
             older,
@@ -645,6 +631,396 @@ fn each_row_comes_once_while_rows_are_written_and_pruned() {
                 let walk = if id <= ceiling { &older } else { &newer_set };
                 assert!(walk.contains(&id), "seed {seed}: row {id} never came");
             }
+        }
+    }
+}
+
+const ORDERS: [Order; 4] = [
+    Order::NEWEST_FIRST,
+    Order {
+        sort: Sort::Time,
+        direction: Direction::Ascending,
+    },
+    Order {
+        sort: Sort::Duration,
+        direction: Direction::Descending,
+    },
+    Order {
+        sort: Sort::Duration,
+        direction: Direction::Ascending,
+    },
+];
+
+/// The key of a row in `order`, as the design gives it, from what the test wrote.
+fn key_of(order: Order, at: i64, elapsed_us: i64, id: i64) -> (i64, i64, i64) {
+    match order.sort {
+        Sort::Time => (at, at, id),
+        Sort::Duration => (elapsed_us, at, id),
+    }
+}
+
+/// Whether `pair` runs strictly in `order`.
+fn runs(order: Order, pair: &[(i64, i64, i64)]) -> bool {
+    match order.direction {
+        Direction::Descending => pair[0] > pair[1],
+        Direction::Ascending => pair[0] < pair[1],
+    }
+}
+
+impl Log {
+    /// Write one batch of `(at, client, elapsed_us)`, and answer the ids that it took. The name
+    /// of a row is `NAMES[at % 5]`, as for [`Log::write`].
+    fn write_timed(&self, rows: &[(i64, &str, u64)]) -> Vec<i64> {
+        let rows: Vec<QueryRow> = rows
+            .iter()
+            .map(|&(at, client, elapsed_us)| QueryRow {
+                client: Some(client.parse().unwrap()),
+                name: NAMES[usize::try_from(at.rem_euclid(5)).unwrap()].map(str::to_string),
+                elapsed_us,
+                ..QueryRow::new(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
+            })
+            .collect();
+        write_batch(&self.writer, &rows, &self.privacy).unwrap();
+        let last = self.writer.last_insert_rowid();
+        let first = last - i64::try_from(rows.len()).unwrap() + 1;
+        (first..=last).collect()
+    }
+
+    fn walk(&self, order: Order, cursor: Cursor, filter: &Filter, bound: Bound) -> Page {
+        self.reader
+            .walked(
+                Range {
+                    from: i64::MIN,
+                    to: i64::MAX,
+                },
+                filter,
+                order,
+                cursor,
+                3,
+                bound,
+            )
+            .unwrap()
+    }
+}
+
+/// In each of the four orders, under filters of the client, the type and the name, the subtree
+/// among them, the pages of one walk, put end to end, are the rows that match,
+/// sorted by the key of the order, ties and all, with none left out and none twice. Where rows
+/// land and go between the pages, each row still comes once, in order, under the ceiling, and
+/// every row that matches and outlives the walk comes. The durations are few, so most keys tie on
+/// their first part, and the bound is low, so walks stop at it as well as at `limit`. Break: order
+/// a duration walk by `elapsed_us, id`, and the ties come in the wrong order. Start an ascending
+/// walk at the top, and it gives no row.
+#[test]
+fn each_order_gives_every_row_once_in_its_order() {
+    for seed in 1..=96_u64 {
+        let mut random = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let order = ORDERS[usize::try_from(seed % 4).unwrap()];
+        let moving = seed % 8 >= 4;
+        let log = log();
+        let (from, to) = if random.below(2) == 0 {
+            (i64::MIN, i64::MAX)
+        } else {
+            (40, 160)
+        };
+        let client: Option<IpAddr> = (random.below(3) == 0).then(|| A.parse().unwrap());
+        let aaaa = random.below(3) == 0;
+        // No name, one of the four names alone, or the subtree of `example.`.
+        let named = random.below(6);
+        let zone = Name::from_text("example.").unwrap();
+        let name = match named {
+            0..=3 => {
+                let text = NAMES[usize::try_from(named).unwrap()].unwrap();
+                Some(NameFilter::exact(&Name::from_text(text).unwrap()))
+            }
+            4 => NameFilter::subtree(&zone),
+            _ => None,
+        };
+        let filter = Filter {
+            name,
+            client,
+            qtype: Values::new(vec![28]).filter(|_| aaaa),
+            ..Filter::default()
+        };
+        let bound = Bound {
+            first: 1,
+            step: usize::try_from(random.below(3) + 1).unwrap(),
+            most: usize::try_from(random.below(8) + 1).unwrap(),
+        };
+        let matches = |&(at, row_client, _): &(i64, &str, u64)| {
+            let place = at.rem_euclid(5);
+            (from..=to).contains(&at)
+                && client.is_none_or(|asked| asked.to_string() == row_client)
+                && (!aaaa || at % 3 == 0)
+                && match named {
+                    0..=3 => place == i64::try_from(named).unwrap(),
+                    4 => place <= 1,
+                    _ => true,
+                }
+        };
+        let mut alive: BTreeMap<i64, (i64, &str, u64)> = BTreeMap::new();
+        let write = |random: &mut Seeded, alive: &mut BTreeMap<i64, (i64, &str, u64)>| {
+            let rows: Vec<(i64, &str, u64)> = (0..random.below(6) + 1)
+                .map(|_| {
+                    let client = if random.below(2) == 0 { A } else { B };
+                    (random.at(), client, random.below(4) * 1000)
+                })
+                .collect();
+            for (id, row) in log.write_timed(&rows).into_iter().zip(rows) {
+                alive.insert(id, row);
+            }
+        };
+        for _ in 0..random.below(10) + 1 {
+            write(&mut random, &mut alive);
+        }
+        let key = |id: i64, &(at, _, elapsed): &(i64, &str, u64)| {
+            key_of(order, at, i64::try_from(elapsed).unwrap(), id)
+        };
+        let mut reference: Vec<(i64, i64, i64)> = alive
+            .iter()
+            .filter(|(_, row)| matches(row))
+            .map(|(&id, row)| key(id, row))
+            .collect();
+        reference.sort_unstable();
+        if order.direction == Direction::Descending {
+            reference.reverse();
+        }
+
+        let mut walked: Vec<(i64, i64, i64)> = Vec::new();
+        let mut cursor = Cursor::Newest;
+        let mut ceiling = None;
+        for step in 0.. {
+            assert!(step < 2000, "seed {seed}: the walk did not end");
+            if moving && step < 40 {
+                match random.below(3) {
+                    0 => write(&mut random, &mut alive),
+                    1 if !alive.is_empty() => {
+                        let skip = usize::try_from(random.below(alive.len() as u64)).unwrap();
+                        let id = *alive.keys().nth(skip).unwrap();
+                        log.prune(id);
+                        alive.remove(&id);
+                    }
+                    _ => {}
+                }
+            }
+            let limit = usize::try_from(random.below(4) + 1).unwrap();
+            let page = log
+                .reader
+                .walked(Range { from, to }, &filter, order, cursor, limit, bound)
+                .unwrap();
+            let ceiling = *ceiling.get_or_insert(page.after);
+            let keys: Vec<(i64, i64, i64)> = page
+                .rows
+                .iter()
+                .map(|logged| {
+                    let row = &alive[&logged.id];
+                    assert!(matches(row), "seed {seed}: {} does not match", logged.id);
+                    assert!(logged.id <= ceiling, "seed {seed}: past the ceiling");
+                    key(logged.id, row)
+                })
+                .collect();
+            assert!(keys.windows(2).all(|pair| runs(order, pair)), "seed {seed}");
+            walked.extend(keys);
+            match page.before {
+                Some(position) => {
+                    assert_eq!(position.order, order, "seed {seed}");
+                    cursor = Cursor::Before(position);
+                }
+                None => break,
+            }
+        }
+
+        assert!(
+            walked.windows(2).all(|pair| runs(order, pair)),
+            "seed {seed}: {walked:?}"
+        );
+        if moving {
+            let came: BTreeSet<i64> = walked.iter().map(|key| key.2).collect();
+            let ceiling = ceiling.unwrap();
+            for (&id, row) in &alive {
+                if matches(row) && id <= ceiling {
+                    assert!(came.contains(&id), "seed {seed}: row {id} never came");
+                }
+            }
+        } else {
+            assert_eq!(walked, reference, "seed {seed}: {order:?}");
+        }
+    }
+}
+
+/// A position read under another order is refused, both ways, because its place means nothing
+/// there. Break: drop the check, and the newest-first position walks the duration index from the
+/// time of a row.
+#[test]
+fn a_position_of_another_order_is_refused() {
+    let log = log();
+    log.write_timed(&[(10, A, 5), (20, A, 7)]);
+    let bound = super::BOUND;
+    let newest = log.walk(
+        Order::NEWEST_FIRST,
+        Cursor::Newest,
+        &Filter::default(),
+        bound,
+    );
+    assert_eq!(ids(&newest), [2, 1]);
+    let slow = ORDERS[2];
+    let held = Position::newest_first(20, 2, 2);
+    for (order, position) in [
+        (slow, held),
+        (
+            Order::NEWEST_FIRST,
+            Position {
+                order: slow,
+                value: 7,
+                ..held
+            },
+        ),
+    ] {
+        let refused = log.reader.sorted(
+            i64::MIN,
+            i64::MAX,
+            &Filter::default(),
+            order,
+            Cursor::Before(position),
+            10,
+        );
+        assert!(
+            matches!(&refused, Err(StoreError::Refused { problem }) if problem.contains("order")),
+            "{refused:?}"
+        );
+    }
+}
+
+/// A duration walk counts the entries that it reads outside the range too, and each page that
+/// stops at the bound moves the walk past them. So a walk of `before` cursors through 300 slow
+/// rows outside the range, ten pages with no row, reaches the three fast rows inside it, gives each
+/// once, and ends. Break: answer the cursor at the start of the step where the bound stops it, and
+/// the walk never ends.
+#[test]
+fn a_walk_past_rows_outside_the_range_reaches_the_rows_inside_it() {
+    let log = log();
+    let outside: Vec<(i64, &str, u64)> = (0..300).map(|n| (5000 + n, A, 900_000)).collect();
+    log.write_timed(&outside);
+    let inside = log.write_timed(&[(100, A, 30), (101, B, 20), (102, A, 20)]);
+    let bound = Bound {
+        first: 4,
+        step: 16,
+        most: 32,
+    };
+    let range = Range { from: 0, to: 1000 };
+    let mut cursor = Cursor::Newest;
+    let (mut came, mut empty) = (Vec::new(), 0);
+    for step in 0.. {
+        assert!(step < 100, "the walk did not end");
+        let page = log
+            .reader
+            .walked(range, &Filter::default(), ORDERS[2], cursor, 10, bound)
+            .unwrap();
+        if page.rows.is_empty() {
+            empty += 1;
+        }
+        came.extend(ids(&page));
+        match page.before {
+            Some(position) => cursor = Cursor::Before(position),
+            None => break,
+        }
+    }
+    assert_eq!(came, [inside[0], inside[2], inside[1]]);
+    assert!(empty >= 300 / 32, "{empty} empty pages");
+}
+
+/// A newer read takes the same rows in every order, the rows past its `id`, and puts them on the
+/// page in that order. Break: walk the newer read along the index of the order, and the rows of a
+/// duration order come by duration from the start.
+#[test]
+fn a_newer_read_takes_the_same_rows_in_every_order() {
+    let log = log();
+    log.write_timed(&[(30, A, 9), (10, B, 1), (20, A, 5), (20, B, 5)]);
+    let mut sets = Vec::new();
+    for order in ORDERS {
+        let page = log.walk(order, Cursor::After(1), &Filter::default(), super::BOUND);
+        assert_eq!(page.after, 4);
+        let keys: Vec<(i64, i64, i64)> = page
+            .rows
+            .iter()
+            .map(|l| {
+                key_of(
+                    order,
+                    l.row.at,
+                    i64::try_from(l.row.elapsed_us).unwrap(),
+                    l.id,
+                )
+            })
+            .collect();
+        assert!(keys.windows(2).all(|pair| runs(order, pair)), "{order:?}");
+        let mut set = ids(&page);
+        set.sort_unstable();
+        sets.push(set);
+    }
+    assert!(sets.iter().all(|set| set == &[2, 3, 4]), "{sets:?}");
+}
+
+/// The duration walk reads `queries_by_duration` as a range of its key, and the oldest-first walk
+/// reads the index of its filter, each with no sort. Break: leave `at` out of the index, and the
+/// rows of a step need a sort by the key. Compare the key column by column, and the position is
+/// no range.
+#[test]
+fn each_sorted_walk_reads_along_its_index() {
+    let log = log();
+    let plan = |sql: String| -> String {
+        let mut explained = log
+            .reader
+            .connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let count = explained.parameter_count();
+        explained
+            .query_map(rusqlite::params_from_iter(vec![0_i64; count]), |row| {
+                row.get::<_, String>(3)
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<String>>()
+            .join("; ")
+    };
+    let range = Range { from: 0, to: 0 };
+    let far = Some(Edge {
+        value: 0,
+        at: 0,
+        id: 0,
+    });
+    let client = Filter {
+        client: Some(A.parse().unwrap()),
+        ..Filter::default()
+    };
+    let name = Filter {
+        name: Some(NameFilter::exact(&Name::from_text("example.").unwrap())),
+        ..Filter::default()
+    };
+    for (order, filter, index) in [
+        (ORDERS[1], Filter::default(), "queries_by_time"),
+        (ORDERS[1], client.clone(), "queries_by_client"),
+        (ORDERS[1], name.clone(), "queries_by_name"),
+        (ORDERS[2], name, "queries_by_duration"),
+        (ORDERS[2], Filter::default(), "queries_by_duration"),
+        (ORDERS[3], client, "queries_by_duration"),
+    ] {
+        let walk = Walk::Older(Position {
+            order,
+            ..Position::newest_first(0, 0, 0)
+        });
+        for (bounds, sql) in [
+            (2, between(walk, far, range, &filter).text),
+            (1, between(walk, None, range, &filter).text),
+            (1, edge(walk, range, &filter, 64).text),
+        ] {
+            let plan = plan(sql);
+            // The rows of a step between two ends seek on both: the position and the far end.
+            if order.sort == Sort::Duration {
+                assert_eq!(plan.matches("(elapsed_us,at").count(), bounds, "{plan}");
+            }
+            assert!(plan.contains(index), "{order:?}: {plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{order:?}: {plan}");
         }
     }
 }
