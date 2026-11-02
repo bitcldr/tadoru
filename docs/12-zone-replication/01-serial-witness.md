@@ -2677,7 +2677,7 @@ sees. Its line says so with "(ADR-194)".
         stands takes `--frozen-at` at its serial alone, and over it the two refusals never point at
         each other where W - H is 2^31 - 1 (C-001). An update, a command of no zone and a thaw that
         waits refuse a statement. Each has its control.
-- [ ] 15d. `config`: the steps of a statement and what it reports.
+- [x] 15d. `config`: the steps of a statement and what it reports.
       - Tests: `--not-frozen` writes its row and no frame, and the next start serves. `--frozen-at`
         appends one frame with the digest of its id at its place, and the next start serves the
         zone frozen: an update is refused, and a thaw lands. Over a freeze that stands, the
