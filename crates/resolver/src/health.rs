@@ -319,7 +319,7 @@ impl UpstreamHealth {
         let at = self.seconds(now);
         let until = at.saturating_add(lease_seconds(lease));
         self.probe_lease
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
                 (held <= at).then_some(until)
             })
             .ok()
@@ -351,7 +351,7 @@ impl UpstreamHealth {
             return;
         };
         let freed = cell
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
                 Rest::from_bits(bits).released(probe).map(Rest::bits)
             })
             .is_ok();
@@ -416,7 +416,7 @@ impl UpstreamHealth {
         };
         #[allow(clippy::cast_possible_truncation)]
         let sample = u32::try_from(rtt.as_micros()).unwrap_or(u32::MAX).max(1);
-        let _ = cell.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |average| {
+        let _ = cell.try_update(Ordering::Relaxed, Ordering::Relaxed, |average| {
             Some(blend(average, sample, self.alpha))
         });
     }
@@ -456,7 +456,7 @@ impl UpstreamHealth {
         };
         let at = self.seconds(now);
         let before = cell
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
                 Some(Rest::from_bits(bits).after(heard, at).bits())
             })
             .unwrap_or_else(|bits| bits);
