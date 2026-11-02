@@ -1,6 +1,6 @@
 # The differential test against BIND
 
-This server and BIND serve the same zone files, and both answer the same list of questions. Each
+This server and BIND serve the same zones, and both answer the same list of questions. Each
 answer must agree in its response code, its AA, TC and RA bits, and the records of each section,
 in any order. The test holds the zone lookup of
 `docs/09-authoritative-zones/01-zone-lookup.md`: cuts, glue, DS at a cut, wildcards and DNAME.
@@ -29,15 +29,45 @@ BIND answers, and before the questions, `named-checkzone` reads each export and 
 from. A line about the export that the file does not get stops the run. The fixture has
 delegations with no glue on purpose, and `named-checkzone` warns about those in both. So the run
 holds the export writer to two things: BIND reads its text, and the zone that BIND serves from it
-answers each question as this server does. The workflow runs both forms.
+answers each question as this server does. The workflow runs every form of this page.
+
+## BIND as a secondary
+
+```bash
+./differential/run.sh --secondary
+./differential/run.sh --control
+```
+
+`--secondary` makes BIND a secondary of every zone of the fixture, the zone with an ANAME included.
+BIND gets no zone file. It takes each zone over AXFR from this server, as a secondary on another
+machine would. Each `zone.toml` of the fixture has a rule that lets 127.0.0.1 transfer the zone.
+
+- BIND runs in the network of the host, so it reaches this server on 127.0.0.1, and this server
+  sees the address that the rules name. No port is published. `named.conf` binds BIND to
+  127.0.0.1 on the port of `--theirs` alone, with no control channel and no NOTIFY, and `-4` keeps
+  it to IPv4.
+- The run waits up to 30 seconds for BIND to load each zone that must load. A zone has loaded when
+  BIND answers its SOA with AA set. A zone that has not loaded stops the run, and the message names
+  it.
+- The zone with an ANAME must not load: no transfer carries an ANAME. The run checks that BIND
+  logged the refusal of its transfer, and that BIND does not hold it.
+- `sockets.py` reads the open sockets of BIND and of this server, and stops the run where either
+  listens beyond loopback. BIND gets `SYS_PTRACE` in its container for this, because named runs as
+  another user, and root in the container reads its open files only with it.
+- Then both servers answer every question, as in the other forms.
+
+`--control` checks that the run can fail. It drops the transfer rule of `sub.example.test`, and
+BIND must then load every other zone that it can serve, and not that one, within the 30 seconds,
+and log the refusal. The exit status is 0 where it does, and no question is asked.
 
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
-BIND never serves it, and `run.sh` leaves it out of `named.conf`. `compare.py --leave-out
-aname.test` asks neither server the questions of that zone, and the report names each one it left
-out. It stops where BIND answers the SOA of a zone left out with AA, which says that BIND serves
-it after all. `run.sh` finds such a zone by a line of its records file that holds the type ANAME.
+BIND never serves it. `run.sh` leaves it out of `named.conf` as a primary, and makes BIND a
+secondary of it with `--secondary`, to see the refusal. `compare.py --leave-out aname.test` asks
+neither server the questions of that zone, and the report names each one it left out. It stops
+where BIND answers the SOA of a zone left out with AA, which says that BIND serves it after all.
+`run.sh` finds such a zone by a line of its records file that holds the type ANAME.
 `tadoru/tests/differential.rs` reads the pattern of that `grep` out of `run.sh`, runs it on each
 records file, and holds it to what the zone reader finds.
 
@@ -51,6 +81,7 @@ records file, and holds it to what the zone reader finds.
 | `bind/`         | The image BIND runs in                                                    |
 | `run.sh`        | Starts both servers, writes `named.conf`, and runs the comparison         |
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
+| `sockets.py`    | Reads where a server listens, for `--secondary`, and refuses beyond loopback |
 
 ## The policy of both servers
 

@@ -10,6 +10,8 @@
 //! - Every question names a name and a type that this server reads.
 //! - `run.sh` finds the zones with an ANAME, which BIND cannot serve, by the same line rule that
 //!   finds them here, and the zone reader agrees with it.
+//! - Every zone lets 127.0.0.1 transfer it, for `run.sh --secondary`, with a rule that the control
+//!   of that run can drop, and the zone that the control names is one that BIND must load.
 //!
 //! See `differential/README.md`.
 
@@ -195,11 +197,12 @@ fn every_question_names_a_name_and_a_type() {
     assert!(asked > 0, "questions.txt asks nothing");
 }
 
-/// `run.sh` leaves a zone with an ANAME out of `named.conf`, and `compare.py` leaves its names out
-/// of the comparison. `run.sh` finds such a zone by a line of its records file, so its pattern
-/// must find each zone that the reader finds an ANAME in, and no other. A pattern that also took
-/// a comment or a TXT record that names ANAME would drop a zone from the test without a word. The
-/// fixture holds one such zone and others, so BIND has zones to serve.
+/// `run.sh` leaves a zone with an ANAME out of `named.conf` as a primary, and checks the refusal of
+/// its transfer as a secondary. `compare.py` leaves its names out of the comparison. `run.sh` finds
+/// such a zone by a line of its records file, so its pattern must find each zone that the reader
+/// finds an ANAME in, and no other. A pattern that also took a comment or a TXT record that names
+/// ANAME would drop a zone from the test without a word. The fixture holds one such zone, so
+/// `--secondary` has a refusal to check, and others, so BIND has zones to serve.
 #[test]
 fn run_sh_finds_each_zone_with_an_aname() {
     let pattern = aname_pattern();
@@ -236,4 +239,57 @@ fn the_line_rule_of_an_aname() {
     assert!(!holds("@ IN TXT \"x\" ; ANAME www\n"));
     assert!(!holds("aname IN A 192.0.2.1\n"));
     assert!(!holds("@ IN CNAME aname.example.\n"));
+}
+
+/// `run.sh --secondary` has BIND transfer each zone from 127.0.0.1, so each zone names it in a
+/// rule. The control deletes the zone's lines from its first `[[transfer.allow]]` to the end, so
+/// that block comes after every other key, and nothing else of the zone or of `server.toml` names
+/// a transfer. The zone that the control names exists, and holds no ANAME, so it is a zone that
+/// BIND must load in the run without the control.
+#[test]
+fn every_zone_lets_loopback_transfer_it_in_a_rule_the_control_can_drop() {
+    let uncommented = |text: &str| -> String {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let server =
+        std::fs::read_to_string(fixture().join("config/server.toml")).expect("a server.toml");
+    assert!(
+        !uncommented(&server).contains("transfer"),
+        "server.toml names a transfer rule, which the control does not drop"
+    );
+    for directory in zone_directories() {
+        let text = std::fs::read_to_string(directory.join("zone.toml")).expect("a zone.toml");
+        let (before, rule) = text
+            .split_once("\n[[transfer.allow]]\n")
+            .unwrap_or_else(|| panic!("{}: no [[transfer.allow]] block", directory.display()));
+        assert!(
+            !uncommented(before).contains("transfer"),
+            "{}: a transfer key before the block, which the control would leave",
+            directory.display()
+        );
+        assert_eq!(
+            uncommented(rule).trim(),
+            "from = [\"127.0.0.1\"]",
+            "{}: the rule is not the one rule for 127.0.0.1 alone",
+            directory.display()
+        );
+    }
+
+    let script = std::fs::read_to_string(fixture().join("run.sh")).expect("run.sh");
+    let dropped = script
+        .lines()
+        .find_map(|line| line.strip_prefix("DROPPED=\"")?.strip_suffix('"'))
+        .expect("run.sh names the zone of the control in DROPPED=\"...\"");
+    let directory = fixture().join("zones").join(dropped);
+    assert!(
+        directory.is_dir(),
+        "the zone {dropped} of the control is not in the fixture"
+    );
+    assert!(
+        read_zone(&directory).anames().is_empty(),
+        "the zone {dropped} of the control holds an ANAME, so BIND would not load it anyway"
+    );
 }
