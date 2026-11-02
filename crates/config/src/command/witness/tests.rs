@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use state::{
-    AuditState, ControlStore, IntendedRow, SerialWitness, WitnessCommandKind, WitnessContent,
-    WitnessIntent, WitnessRow, WitnessState,
+    AuditState, ControlStore, IntendedRow, IntentVersion, SerialWitness, WitnessCommandKind,
+    WitnessContent, WitnessIntent, WitnessRow, WitnessState,
 };
 
 use super::*;
@@ -660,7 +660,10 @@ fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
                     apex: wire("example.test"),
                     old: Some(content),
                     new: Some(content),
+                    stated: None,
+                    quarantine: None,
                 }],
+                version: IntentVersion::Two,
             };
             control
                 .record_witness_command(command, &intent, "uid:0", &store.file().unwrap(), NOW + 1)

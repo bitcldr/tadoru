@@ -3,8 +3,8 @@ use rusqlite::params;
 use super::*;
 use crate::witness::tests::{NOW, apex, by_hand, row, served, store};
 use crate::witness::{
-    APPLIED_KEEP_SECONDS, AppliedCommand, COLUMNS, FreezeHead, IntendedRow, WitnessCommandKind,
-    WitnessIntent, import_allows, settle_of, settle_restored_witness_commands,
+    APPLIED_KEEP_SECONDS, AppliedCommand, COLUMNS, FreezeHead, IntendedRow, IntentVersion,
+    WitnessCommandKind, WitnessIntent, import_allows, settle_of, settle_restored_witness_commands,
     settle_witness_commands,
 };
 
@@ -803,8 +803,11 @@ fn settles(store: &SerialWitness) -> Vec<(u128, AppliedState, Option<i64>)> {
 /// The intent of a raise of `a.test` to 7 with no row before.
 fn raise_intent() -> WitnessIntent {
     WitnessIntent {
+        version: IntentVersion::Two,
         kind: WitnessCommandKind::Raise,
         rows: vec![IntendedRow {
+            stated: None,
+            quarantine: None,
             apex: apex("a.test"),
             old: None,
             new: Some(raised(served("a.test", 7, 7)).content()),
@@ -1118,7 +1121,7 @@ fn a_restore_settles_the_audit_rows_in_place_before_it_replaces_the_ledger() {
             .record_witness_command([0x55; 16], &intent, "uid:1000", &file, NOW - 60)
             .unwrap();
         let command: AppliedCommand = audit.applied_command();
-        local.record_command(&command, &writes, NOW - 59).unwrap();
+        local.record_command(&command, &writes, NOW - 60).unwrap();
 
         if settle_first {
             let settled = settle_witness_commands(&control, &local, NOW - 1).unwrap();
