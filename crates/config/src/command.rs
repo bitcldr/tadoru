@@ -10676,6 +10676,7 @@ mod tests {
         );
     }
 
+    #[cfg(debug_assertions)]
     /// Apply `# two`, refused at the write of the pointer, past its stage, while the ledger refuses
     /// the write of `failed`, after an applied `# one`. Gives the revision of each, the pointer back
     /// on the first.
@@ -10725,6 +10726,7 @@ mod tests {
         (first, first + 1)
     }
 
+    #[cfg(debug_assertions)]
     /// A change refused after its stage, whose `failed` the ledger did not take, leaves its row at
     /// `staged` and deletes its generation, which never ran. So a manager opened again with no
     /// recovery, as the command line opens one with the server stopped, refuses a rollback to it,
@@ -10754,6 +10756,7 @@ mod tests {
         assert!(!reopened.kept().unwrap().contains(&refused));
     }
 
+    #[cfg(debug_assertions)]
     /// A discard whose deletion fails after the rename leaves no `generations/<revision>`: the
     /// tree waits under `.staging.discard.<revision>`, which no listing reads as a revision. The
     /// next start deletes it and writes the row off, with the pointer where it was. Break: delete
@@ -10781,6 +10784,7 @@ mod tests {
         assert_eq!(reopened.kept().unwrap(), [first]);
     }
 
+    #[cfg(debug_assertions)]
     /// Where the generation of such a refusal cannot be deleted either, the process keeps the row
     /// as failed: a rollback to it answers that it failed, and the directory stays. Break: drop the
     /// id from the set, and the rollback applies the change that was refused.
