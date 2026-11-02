@@ -182,6 +182,17 @@ pub(super) enum Head {
     Unsettled { known: JournalPlace },
 }
 
+/// Add each stop of a spent history of `spent` to `stops`: the reason of a zone that `stops`
+/// holds already takes it after its own, as the start composes them.
+fn compose_spent(stops: &mut Vec<(zone::ZoneId, Arc<str>)>, spent: Vec<(zone::ZoneId, Arc<str>)>) {
+    for (id, reason) in spent {
+        match stops.iter_mut().find(|(stopped, _)| *stopped == id) {
+            Some((_, stop)) => *stop = Arc::from(super::witness::with_witness_stop(stop, &reason)),
+            None => stops.push((id, reason)),
+        }
+    }
+}
+
 impl ConfigManager {
     /// Delete the copy of a prune, `updates.jnl.prune`, in every directory of a zone under `zones/`
     /// of the state root, as the start does before it reads any journal (ADR-151). A crash or a
@@ -2574,12 +2585,8 @@ impl ConfigManager {
             .collect();
         drop(stopped);
         // A spent history stops whichever zone serves its apex, by the apex and never by an id
-        // that the process keeps (R-W11-001).
-        for (id, reason) in self.witness_spent_of(&snapshot.zones) {
-            if !stops.iter().any(|(stopped, _)| *stopped == id) {
-                stops.push((id, reason));
-            }
-        }
+        // that the process keeps (R-W11-001, R-SP-001), with the reason that the start gives.
+        compose_spent(&mut stops, self.witness_spent_of(&snapshot.zones));
         // A wait does not mask a stop that the generation's own reading gave the zone, such as
         // one for its journal (R-W9-003).
         let read_stopped: Vec<zone::ZoneId> = snapshot
@@ -2986,12 +2993,15 @@ impl ConfigManager {
         // first.
         for (id, reason) in self.witness_stops_of(&snapshot.zones) {
             match replayed.stopped.iter_mut().find(|(zone, _)| *zone == id) {
-                Some((_, stop)) => {
-                    *stop = format!("{stop}. The serial witness stops it too: {reason}");
-                }
+                Some((_, stop)) => *stop = super::witness::with_witness_stop(stop, &reason),
                 None => replayed.stopped.push((id, reason.to_string())),
             }
         }
+        // A spent history that the store marks gives the line of the bound (task 11g2). Its stop
+        // holds the apex, so it stays out of the stops that this process keeps by zone id, and
+        // every publish works it out again (R-SP-001).
+        self.log_spent_at_start(&snapshot.zones);
+        let spent = self.witness_spent_of(&snapshot.zones);
         // The zones as the replay leaves them, before the stops take their records: the seed of
         // a first start reads their serials and their digests.
         let replayed_zones = Arc::clone(&snapshot.zones);
@@ -2999,7 +3009,17 @@ impl ConfigManager {
         // (ADR-194). A candidate past the bound stops its zone as the other stops of the start do.
         // A zone whose serial moves past its row waits for its `SerialMove`, stopped, and keeps
         // its head. Nothing is written yet.
-        let gate = self.judge_start(&snapshot, &replayed.stopped, &replayed.frozen, &|id| {
+        let held_back: Vec<(zone::ZoneId, String)> = replayed
+            .stopped
+            .iter()
+            .cloned()
+            .chain(
+                spent
+                    .iter()
+                    .map(|(id, reason)| (id.clone(), reason.to_string())),
+            )
+            .collect();
+        let gate = self.judge_start(&snapshot, &held_back, &replayed.frozen, &|id| {
             replayed.head_of(id)
         });
         replayed.stopped.extend(gate.stops.iter().cloned());
@@ -3011,6 +3031,7 @@ impl ConfigManager {
             .iter()
             .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str())))
             .collect();
+        compose_spent(&mut stops, spent);
         stops.extend(gate.waits());
         snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         // Each zone whose journal ends in a freeze answers frozen. A stopped zone stays thawed.

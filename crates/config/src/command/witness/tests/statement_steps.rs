@@ -177,13 +177,13 @@ fn stop_at_start(dir: &tempfile::TempDir, now: i64) -> Option<String> {
     stop_in(&live, "example-test").unwrap()
 }
 
-/// What a statement reports of the next start, from the row of the apex as the serial witness
-/// holds it: a row ahead of the zone moves it past the row; a fenced row, a row past the bound and
-/// a lost history with no row each name their stop and its way out; and a frozen zone behind its
-/// row names the thaw with `--serial-bump`. Each stop is the text that the next start publishes,
-/// word for word, since both come from the same functions (A-002). The controls are the rows at
-/// the head of the earlier tests, which serve. Breaks: a report that reads no row, and a copy of a
-/// text that drops a condition of its way out.
+/// What a statement reports of the next start, from the row of the apex as the serial witness holds
+/// it: a row ahead of the zone moves it past the row; a fenced row, a row past the bound, a row
+/// with the mark of a spent history (task 11g2) and a lost history with no row each name their stop
+/// and its way out; and a frozen zone behind its row names the thaw with `--serial-bump`. Each stop
+/// is the text that the next start publishes, word for word, since both come from the same
+/// functions (A-002). The controls are the rows at the head of the earlier tests, which serve.
+/// Breaks: a report that reads no row, and a copy of a text that drops a condition of its way out.
 #[test]
 fn a_statement_reports_each_stop_that_remains() {
     let dir = in_doubt();
@@ -209,6 +209,8 @@ fn a_statement_reports_each_stop_that_remains() {
             "DELETE FROM witness; UPDATE store SET history_lost = 1",
             STOP_HISTORY_LOST,
         ),
+        // The mark of a spent history, on a row with room as a hand edit leaves it (task 11g2).
+        ("UPDATE witness SET spent_at = 100", STOP_BOUND),
     ] {
         let dir = in_doubt();
         on_witness(&dir, sql);
@@ -232,10 +234,12 @@ fn a_statement_reports_each_stop_that_remains() {
 /// the stated zone takes an update that removes a delegation, and a `[[forward]]` to that name,
 /// added as a build before the replay of the check added one, then makes the replay break a check
 /// across the files. The report names that stop, which the next start gives. The control: with no
-/// forward, the zone serves. Break: a report that reads only the row of the witness.
+/// forward, the zone serves. With a spent history beside the stop of the replay, the report names
+/// both, as the next start does, word for word (R-SP-002). Breaks: a report that reads only the row
+/// of the witness, and one that gives the stop of the replay alone.
 #[test]
 fn a_statement_reports_a_stop_of_the_replay_first() {
-    for forward in [true, false] {
+    for (forward, spent) in [(true, false), (false, false), (true, true)] {
         let dir = in_doubt();
         crate::command::hand_edit::uncheck_hand_edits();
         let live = Arc::new(Live::starting());
@@ -269,6 +273,11 @@ fn a_statement_reports_a_stop_of_the_replay_first() {
             );
         }
         drop(manager);
+        // A spent history beside the stop of the replay: the report composes the two as the
+        // start does, word for word (R-SP-002).
+        if spent {
+            on_witness(&dir, "UPDATE witness SET spent_at = 100");
+        }
         let next = make(&dir, Stated::NotFrozen, "settle").unwrap().next;
         match forward {
             true => {
@@ -276,10 +285,12 @@ fn a_statement_reports_a_stop_of_the_replay_first() {
                     panic!("{next:?}");
                 };
                 assert!(stops[0].contains("across the files"), "{stops:?}");
-                assert!(
-                    stop_at_start(&dir, NOW + 100)
-                        .is_some_and(|stop| stop.contains("across the files"))
-                );
+                let start = stop_at_start(&dir, NOW + 100).unwrap();
+                assert!(start.contains("across the files"), "{start}");
+                assert_eq!(stops[0].contains("witness-bound: "), spent, "{stops:?}");
+                if spent {
+                    assert_eq!(stops.join(" "), start);
+                }
             }
             false => assert!(!matches!(next, NextStart::Stopped(_)), "{next:?}"),
         }

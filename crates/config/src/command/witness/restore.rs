@@ -424,12 +424,9 @@ pub enum RestoreOutcome {
     /// The serial of the zone moves from `from` to `to`, past the serial `past` that this node
     /// served.
     Moves { from: u32, to: u32, past: u32 },
-    /// The zone serves nothing, for the reason with its way out.
+    /// The zone serves nothing, for the reason with its way out. A row with the mark of a spent
+    /// history stops its zone so, with the way out of the reset (ADR-308, task 11g2).
     Stops(String),
-    /// The row of the apex holds the mark of a spent history at `serial` (ADR-308). The gate of
-    /// this build does not read the mark until task 11g2, so the zone serves: the preview says what
-    /// the revision does, and names the mark (C-002).
-    Spent { serial: u32 },
 }
 
 /// The preview of one restored zone that moves or stops. A zone that serves as it is has none.
@@ -452,12 +449,6 @@ impl RestoreJudgment {
             RestoreOutcome::Stops(reason) => {
                 format!("zone {} ({}) stops: {reason}", self.zone, self.apex)
             }
-            RestoreOutcome::Spent { serial } => format!(
-                "zone {} ({}): the serial witness holds the mark of a spent history at serial \
-                 {serial}. A change that finds no serial past it stops the zone until `tadoru \
-                 zone witness reset {}`",
-                self.zone, self.apex, self.apex
-            ),
         }
     }
 }
@@ -500,12 +491,11 @@ pub fn restore_judgments(
             max_expire: None,
             spent_at: row.spent_at,
         });
+        // The mark of a spent history stops the zone, whatever its text, as the start stops it
+        // (ADR-308, task 11g2).
         if let Some(row) = row.as_ref().filter(|row| row.spent_at.is_some()) {
-            judged.push(RestoreJudgment {
-                zone: zone.id().clone(),
-                apex: name.to_string(),
-                outcome: RestoreOutcome::Spent { serial: row.serial },
-            });
+            judged.push(stop(super::spent_reason(name, row.first, row.serial)));
+            continue;
         }
         let held = row.as_ref().and_then(super::witnessed_of);
         let scheme = zone.overrides().serial().unwrap_or(defaults);
