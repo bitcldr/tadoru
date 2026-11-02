@@ -30,7 +30,10 @@
   "feedback": {
     "cancel": "Cancel",
     "tryAgain": "Try again",
-    "loading": "Loading"
+    "loading": "Loading",
+    "close": "Close",
+    "discardChanges": "Discard changes",
+    "discardAgain": "Click again to close without your changes."
   },
   "problem": {
     "status": {
