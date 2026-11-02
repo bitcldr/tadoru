@@ -292,9 +292,15 @@ The page is `/zones/home-arpa/`. It takes the id from the path, because the id o
 - `firstPage()` asks with no `from` and no `version`.
 - `nextPage(page)` asks with `from` of `page.next` and `version` of `page.version`. Where `next`
   is absent, it gives `null`, and "Load the next 1000 records" goes.
-- `afterPage(loaded, result)` adds the lines of a page. A 409 gives an empty list and the first
-  page again, with the line "The records changed while they loaded. They are read again from the
-  start."
+- The pages are the infinite query `recordsQuery(id)` of `features/zones/reads.ts`, under
+  `["zones", "records", id]`, with `{ from, version }` as the page parameter. The tag of the first
+  page is the version of the records, which a save sends in `If-Match`.
+- `recordsView(data)` gives the lines, whether the server holds more, the size of the last page
+  and the tag of the first page. `loadNextRecords` reads the next page. A 409 of a page
+  (`recordsMoved`) resets the query, so the lines go and the first page reads again, with the line "The records changed while they loaded. They are read again from the
+  start." The page of the zone keeps that line, and the next page, "Read again" and a save clear
+  it. "Read again" and a save that lands reset the query too, so the records show their loading
+  rows until the first page comes.
 - The button says "Load the next N records". N is the size of the page that came last. The server
   sends at most 1000 lines, and only the last page is short. When the next page loads, the line
   about a restart goes.
@@ -484,7 +490,10 @@ draft as one request (ADR-038).
 - The code is in `features/zones/records-draft.ts`, `records-outcome.ts`, `review-rows.ts` and
   `records-save.ts`, `features/zones/use-records-save.ts`, and `features/zones/record-actions.tsx`,
   `record-dialog.tsx`, `new-records.tsx` and `records-review.tsx`. `records-save.ts` holds the
-  state around a save as pure functions, and the hook runs their effects.
+  state around a save as pure functions, and the hook runs their effects. The save is the
+  mutation `recordsChange(id)`. The page takes the outcome first, and where the outcome asks for
+  a read, the mutation reads the zone, the list and the first page of the records again. The
+  draft stays.
 
 `recordsStep(outcome, name, origins)` gives what the page does with each answer. The key rule
 is `recordsPendingAfter` (ADR-038).

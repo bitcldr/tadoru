@@ -601,7 +601,7 @@ gives the new path of each file.
       after a refused submission.
 - [x] Move the reads of the zones list and of one zone: `zonesQuery` and `zoneQuery` of
       `features/zones/reads.ts`, with the time of each read. (about 115)
-- [ ] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
+- [x] Move the records of a zone: the pages, the merge of a new answer under the draft, and the save of the
       draft. (about 380)
 - [ ] Move the actions of a zone onto mutations: add, remove, turn, freeze, thaw, import, replace
       and export. The changes of the page read the records again, so they follow the records.
@@ -636,7 +636,13 @@ gives the new path of each file.
   cache as they settle, with no timer. A change
   after the end of the session reads nothing.
 - `tests/features/zones/reads.test.ts`: the list and one zone under their keys, with the time and
-  the tag of the read, and a zone that is gone throws its problem.
+  the tag of the read, and a zone that is gone throws its problem. The records read page by page
+  with `from` and `version` and keep the tag of the first page. `recordsView` says more only
+  before the end. A next page with a 409 reads the first page alone again and gives the line of
+  the move, and another failure keeps the lines. The save tests load two pages first, and no page
+  with `from` is read after the save. A save that asks for a read reads the zone and the first page of the records again after
+  the page takes the outcome. One that asks for none, or that answers after the end of the
+  session, reads nothing.
 - `tests/features/history/reads.test.ts`: the pages of the list until the end, a server with no
   pages, each outcome of a rollback and what it reads again, "Read again" with the rows on the
   screen, a failed read again that keeps the rows, a late older page that a rollback drops, and a

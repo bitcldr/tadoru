@@ -1,11 +1,12 @@
+import { useMutation } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useCallback, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { changeRecords, type RecordLine } from "@/lib/api/zones"
+import type { RecordLine } from "@/lib/api/zones"
 import { info, notify, saved } from "@/lib/feedback/toast"
-import { sendKeyed } from "@/lib/drafts/save"
+import { recordsChange } from "@/features/zones/reads"
 import { emptySets, type RecordsDraft, type RecordsRead, saveBlock } from "@/features/zones/records-draft"
 import {
   afterSave,
@@ -25,24 +26,28 @@ type Options = {
   name: string
   // The ETag of the first page of the records, for If-Match.
   etag: string | undefined
-  // Reads the zone and its records again.
+  // Reads the zone and its records again, after "Discard" of a save with no
+  // known outcome. A save asks its mutation to read them again.
   reload: () => void
 }
 
 // The records draft of the page of a zone and its save: one request with the
 // key of the draft and the version of the records in If-Match (ADR-038). The
 // rules are the pure functions of features/zones/records-save.ts. This hook keeps
-// their state and runs their effects.
+// their state and runs their effects. The save is the mutation of
+// recordsChange, which reads the zone and its records again where the outcome
+// asks for it, and the draft stays.
 export function useRecordsSave({ id, name, etag, reload }: Options) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const alive = useUnmountSignal()
   const [state, setState] = useState(initialRecords)
-  const [saving, setSaving] = useState(false)
+  const { mutate: send, isPending: saving } = useMutation(recordsChange(id))
   const inFlight = useRef(false)
   // Stable, because the table calls it from an effect after each read.
   const readRecords = useCallback((read: RecordsRead) => setState((current) => withRead(current, read)), [])
 
+  // The toasts and the move of an outcome. The read again is the mutation's.
   function run(effect: RecordsEffect) {
     const { toast, notice } = effect
     if (toast?.kind === "info") info(t(toast.phrase.key, toast.phrase.values))
@@ -52,26 +57,27 @@ export function useRecordsSave({ id, name, etag, reload }: Options) {
     }
     if (notice) notify([notice], t)
     if (effect.leave) void navigate({ to: "/zones/", ignoreBlocker: true })
-    else if (effect.reload) reload()
   }
 
-  async function save() {
+  function save() {
     const start = inFlight.current ? null : startSave(state, etag)
     if (start === null) return
     inFlight.current = true
-    setSaving(true)
     setState(start.state)
-    const outcome = await sendKeyed(
-      (guard) => changeRecords(id, start.save.body, guard),
-      start.save.etag,
-      start.save.key,
-      { signal: alive() },
-    )
-    inFlight.current = false
-    setSaving(false)
-    const next = afterSave(start.state, start.save, outcome, name)
-    setState(next.state)
-    run(next.effect)
+    const { body, etag: tag, key } = start.save
+    send({
+      body,
+      etag: tag,
+      key,
+      signal: alive(),
+      settle: (outcome) => {
+        inFlight.current = false
+        const next = afterSave(start.state, start.save, outcome, name)
+        setState(next.state)
+        run(next.effect)
+        return next.effect.reload && !next.effect.leave
+      },
+    })
   }
 
   return {
