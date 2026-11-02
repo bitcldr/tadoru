@@ -9,20 +9,33 @@ import type * as Gen from "./gen/types.gen.ts"
 export type Queries = Gen.Queries
 export type Query = Gen.Query
 export type Cleared = Gen.Redacted
+export type QuerySort = Gen.QuerySort
+export type QueryOrder = Gen.QueryOrder
 // The names or the devices. The server calls the device `client`.
 export type ClearColumn = "name" | "client"
 
 // Each part is optional, and the read leaves out each part that it does not
 // get. With no `to`, the server reads up to its own clock. `device` is one IP
-// address, and the server calls it `client`.
-export type QueryFilter = { from?: number; to?: number; device?: string; limit?: number }
+// address, and the server calls it `client`. `sort` and `order` give another
+// order than newest first, and `before` is the cursor of the next page in
+// that order. `after` reads the rows written since an answer.
+export type QueryFilter = {
+  from?: number
+  to?: number
+  device?: string
+  limit?: number
+  sort?: QuerySort
+  order?: QueryOrder
+  before?: string
+  after?: string
+}
 
 export function readQueries(
-  { from, to, device, limit }: QueryFilter,
+  { from, to, device, limit, sort, order, before, after }: QueryFilter,
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<Queries>> {
-  return call(queries({ query: { from, to, client: device, limit }, signal, fetch: send }))
+  return call(queries({ query: { from, to, client: device, limit, sort, order, before, after }, signal, fetch: send }))
 }
 
 // The server takes no Idempotency-Key here, because a second clear of a

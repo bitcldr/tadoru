@@ -28,6 +28,9 @@ const BUILT = [
   "queries.empty",
   "queries.newRows",
   "queries.older",
+  "queries.more",
+  "queries.newSorted",
+  "queries.sorted.",
   "queries.path.",
   "queries.rule.",
 ]

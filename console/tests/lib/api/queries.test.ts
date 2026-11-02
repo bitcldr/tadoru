@@ -94,3 +94,11 @@ test("clearColumn sends POST /api/queries/redact with the column, purge and the 
   assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { column: "client", purge: true })
   assert.deepEqual(result, { ok: true, data: cleared, etag: undefined })
 })
+
+test("readQueries sends the sort, the order and a cursor", async () => {
+  const { calls, send } = stubFetch(() => json({ rows: [], dropped_in_range: 0 }))
+  await readQueries({ sort: "duration", order: "asc", before: "v2.x" }, undefined, send)
+  await readQueries({ after: "v1.9" }, undefined, send)
+  assert.equal(calls[0]?.url, "/api/queries?sort=duration&order=asc&before=v2.x")
+  assert.equal(calls[1]?.url, "/api/queries?after=v1.9")
+})

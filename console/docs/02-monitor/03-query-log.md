@@ -122,7 +122,7 @@ The rules live in `features/query-log/paging.ts`, and ADR-019 records them.
   `to`. `skip` counts the known rows at that millisecond. Those rows come last in the answer.
 - `takeOlder(answer, read)` and `takeNewer(answer, read)` drop the known rows from an answer.
 - `firstPage(filters, now)` gives the first read of the filters that `parseFilters(params)` reads
-  from `?range=` and `?device=`.
+  from `?range=`, `?device=`, `?sort=` and `?order=`.
 - A slow answer that the server writes after a newer row can be missed until the next first page.
   A cursor (D5) ends this.
 
@@ -160,6 +160,37 @@ first page is the query `logQuery(filters)`, under `["queries", filters]`. `poll
 and `readNewest` read around it and merge their answer into it, so the older rows stay after a
 poll. With no row, `pollLog` reads the first page through its query. A clear resets the query, so
 the page shows its loading rows and reads the first page again.
+
+### Sort
+
+The server sorts the rows (10.06 of the server). `GET /api/queries` takes `sort`, `time` or
+`duration`, and `order`, `desc` or `asc`. Its answer names both, and carries the cursors `before`
+and `after`. A `before` of another sort is a 400 of type `/problems/bad-cursor`.
+
+- `?sort=` and `?order=` hold the sort in the address, as `?sort=duration&order=desc` does.
+  `parseFilters` gives `time` and `desc` without them, and `logHref` leaves the defaults out. A
+  change of the range or the device keeps the sort.
+- The heads "Time" and "Time taken" are buttons in their `<th>`, and the `<th>` of the column that
+  sorts has `aria-sort`. `nextSort(filters, sort)` in `lib/polling/log-filters.ts` gives the sort
+  after a click: the column that sorts turns its order round, and another column starts at `desc`.
+  An arrow shows the order. No other head sorts. The phone table has no heads, so a phone cannot
+  change the sort. On a phone, and on a wide screen with no row, a line above the rows names a
+  sort other than newest first, such as "Sorted by time taken, slowest first.", with the link
+  "Show newest first".
+- Newest first sends no `sort` and no `order`, and pages and polls as above (ADR-019). Any other
+  sort sends both, and `LogState.cursor` holds its cursors. A new sort mounts a new panel under a
+  new key, so the cursor of the old sort goes, and the first page of the new sort loads.
+- "Load more queries" sends the `before` of the last answer with the same sort. An answer without
+  `before` is the last page. An answer can hold no row and still carry `before`, so the button
+  stays while `before` does.
+- A 400 of type `/problems/bad-cursor` from "Load more queries" or from the poll resets the query
+  of the first page, so the page reads it again, with no toast and no failure in the poll bar.
+- "Sort again" and "Show the newest" replace the rows of the first page that they started from.
+  `LogState.origin` names that read, so a poll or a next page that lands in between does not
+  throw the new first page away. A reset gives a new `origin`, so a late answer never replaces it.
+- The poll sends `after` and counts the rows that it gives. The rows do not join the table,
+  because their place in the sort can be anywhere. "3 new queries since this sort. Sort again"
+  reads the first page again.
 
 ### The table
 
@@ -353,6 +384,14 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 | `queries.newRows_one`               | {{count}} new query. Show it                             |
 | `queries.newRowsFull`               | More than 1,000 new queries. Show the newest             |
 | `queries.older`                     | Load older queries                                       |
+| `queries.more`                      | Load more queries                                        |
+| `queries.newSorted`                 | {{count}} new queries since this sort. Sort again        |
+| `queries.newSorted_one`             | {{count}} new query since this sort. Sort again          |
+| `queries.sorted.time.desc`          | Sorted by time, newest first.                            |
+| `queries.sorted.time.asc`           | Sorted by time, oldest first.                            |
+| `queries.sorted.duration.desc`      | Sorted by time taken, slowest first.                     |
+| `queries.sorted.duration.asc`       | Sorted by time taken, fastest first.                     |
+| `queries.sorted.reset`              | Show newest first                                        |
 | `queries.empty`                     | No queries in this time range.                           |
 | `queries.result.answered`           | Answered                                                 |
 | `queries.result.cached`             | Cached                                                   |
@@ -452,6 +491,11 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 - [x] Add "Allow this name" to a blocked row of the path panel, and "Block this name" to the
       other rows, with the name dialog of the Rules page moved to the core, at the request of the
       maintainer.
+- [x] The headers "Time" and "Time taken" of the query log sort on the server: a click sends
+      `sort=time|duration` and `order=desc|asc`, the URL keeps them (`?sort=duration&order=desc`),
+      a change of sort drops the held cursor and loads the first page, `before` loads the next page
+      in that order, and under a sort other than newest first the poll shows a count of new rows
+      instead of merging them. Other headers do not sort. (needs server 10.06 sort)
 
 ## Testing
 
@@ -472,6 +516,11 @@ for does not clear a block further along the chain. `ruleActionOf(row, role)` in
 - `tests/features/query-log/log.test.ts`: the first page, the poll at the top, further down and with a
   full page, the older read inside the range, and an answer that no longer fits. The rows that the
   range no longer holds, and `pollPlan`.
+- Sort: `tests/lib/polling/log-filters.test.ts` reads and writes `?sort=` and `?order=`, and
+  `nextSort`. `tests/features/query-log/paging.test.ts` and `tests/lib/api/queries.test.ts` check
+  the words of the request. `log.test.ts` checks the cursor pages and the count of the poll.
+  `reads.test.ts` checks that a change of sort reads a first page with no `before`, and the poll
+  under a sort.
 - `tests/features/query-log/reads.test.ts`: the older rows stay after a poll. A poll with no row
   joins the read of the first page, a failed poll keeps the rows, and a full table stops the poll.
   A poll that answers after a reset changes nothing and stops no read. "Load older queries" with

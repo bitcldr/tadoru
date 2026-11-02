@@ -7,13 +7,14 @@ import type { LogState } from "../../../features/query-log/log.ts"
 import { PAGE_SIZE } from "../../../features/query-log/paging.ts"
 import { clearChange, logQuery, pollLog, readNewest, readOlder } from "../../../features/query-log/reads.ts"
 import { keys } from "../../../lib/api/keys.ts"
+import type { LogFilters } from "../../../lib/polling/log-filters.ts"
 import type { Query } from "../../../lib/api/queries.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import * as session from "../../../lib/session/store.ts"
 import { json, problem } from "../../helpers.ts"
 
 const NOW = 1_760_000_000_000
-const ALL = { range: "all", device: null } as const
+const ALL = { range: "all", device: null, sort: "time", order: "desc" } as const
 const OPERATOR = { identity: { id: "1", user: "ada", role: "operator" as const }, csrf: "token-1" }
 
 afterEach(() => {
@@ -58,11 +59,10 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 20))
 const signal = () => new AbortController().signal
 const names = (state: LogState | undefined) => state?.rows.map((each) => each.name)
 
-function watch(send: typeof fetch) {
-  const client = makeQueryClient()
-  const observer = new QueryObserver(client, logQuery(ALL, send))
+function watch(send: typeof fetch, filters: LogFilters = ALL, client = makeQueryClient()) {
+  const observer = new QueryObserver(client, logQuery(filters, send))
   const stop = observer.subscribe(() => undefined)
-  const data = () => client.getQueryData<LogState>(keys.queryPage(ALL))
+  const data = () => client.getQueryData<LogState>(keys.queryPage(filters))
   return { client, observer, stop, data }
 }
 
@@ -140,7 +140,7 @@ test("a poll that answers after a reset changes nothing, and the new first page 
 test("an older read with no step left marks the log complete", async () => {
   const { urls, send } = server(page(row(NOW, "a")))
   const client = makeQueryClient()
-  const filters = { range: "1h", device: null } as const
+  const filters = { range: "1h", device: null, sort: "time", order: "desc" } as const
   const stop = new QueryObserver(client, logQuery(filters, send)).subscribe(() => undefined)
   await pause()
   client.setQueryData<LogState>(
@@ -227,3 +227,102 @@ test("a clear reads the first page again, and a refusal or an old session reads 
   assert.equal(urls.filter((url) => url.startsWith("GET")).length, 2)
   stop()
 })
+
+// A page of a sort, with the cursors of the server.
+const sortedPage =
+  (cursors: { before?: string; after: string }, ...rows: Query[]) =>
+  () =>
+    json({ rows, dropped_in_range: 0, ...cursors })
+
+const SLOWEST = { range: "all", device: null, sort: "duration", order: "desc" } as const
+
+test("a change of sort drops the cursor of the old sort and reads its own first page", async () => {
+  const { urls, send } = server(
+    sortedPage({ before: "b1", after: "a1" }, row(NOW, "slow")),
+    sortedPage({ after: "a1" }, row(NOW - 5, "less")),
+    sortedPage({ before: "c1", after: "a1" }, row(NOW - 5, "less")),
+  )
+  const slowest = watch(send, SLOWEST)
+  await pause()
+  assert.equal(await readOlder(slowest.client, SLOWEST, signal(), send), null)
+  assert.deepEqual(names(slowest.data()), ["slow", "less"])
+  assert.equal(slowest.data()?.complete, true)
+  const fastest = watch(send, { ...SLOWEST, order: "asc" }, slowest.client)
+  await pause()
+  assert.deepEqual(urls, [
+    "GET /api/queries?limit=1000&sort=duration&order=desc",
+    "GET /api/queries?limit=1000&sort=duration&order=desc&before=b1",
+    "GET /api/queries?limit=1000&sort=duration&order=asc",
+  ])
+  assert.deepEqual(fastest.data()?.cursor, { before: "c1", after: "a1", fresh: 0 })
+  assert.notDeepEqual(keys.queryPage(SLOWEST), keys.queryPage({ ...SLOWEST, order: "asc" }))
+  slowest.stop()
+  fastest.stop()
+})
+
+test("a poll under a sort counts the new rows, and sort again reads the first page", async () => {
+  const { urls, send } = server(
+    sortedPage({ after: "a1" }, row(NOW, "a")),
+    sortedPage({ after: "a2" }, row(NOW + 2, "n"), row(NOW + 1, "m")),
+    sortedPage({ after: "a3" }, row(NOW + 2, "n"), row(NOW, "a"), row(NOW + 1, "m")),
+  )
+  const { client, stop, data } = watch(send, SLOWEST)
+  await pause()
+  assert.equal(await pollLog(client, SLOWEST, () => true, signal(), send), null)
+  assert.equal(urls[1], "GET /api/queries?limit=1000&sort=duration&order=desc&after=a1")
+  assert.deepEqual(names(data()), ["a"])
+  assert.equal(data()?.cursor?.fresh, 2)
+  assert.equal(await readNewest(client, SLOWEST, signal(), send), null)
+  assert.deepEqual(names(data()), ["n", "a", "m"])
+  assert.deepEqual(data()?.cursor, { before: null, after: "a3", fresh: 0 })
+  stop()
+})
+
+// "Sort again" replaces the rows that it started from, even when a poll or a next page lands
+// while it reads.
+for (const between of ["count", "next page"] as const) {
+  test(`sort again keeps its first page when a ${between} lands while it reads`, async () => {
+    let answer: (response: Response) => void = () => undefined
+    const held = new Promise<Response>((resolve) => (answer = resolve))
+    const { send } = server(
+      sortedPage({ before: "b1", after: "a1" }, row(NOW, "a")),
+      () => held,
+      sortedPage({ after: "a2" }, row(NOW - 1, "b")),
+    )
+    const { client, stop, data } = watch(send, SLOWEST)
+    await pause()
+    const again = readNewest(client, SLOWEST, signal(), send)
+    await pause()
+    if (between === "count") await pollLog(client, SLOWEST, () => true, signal(), send)
+    else await readOlder(client, SLOWEST, signal(), send)
+    assert.notDeepEqual(names(data()), ["top"])
+    answer(json({ rows: [row(NOW + 1, "top")], dropped_in_range: 0, after: "a3" }))
+    assert.equal(await again, null)
+    assert.deepEqual(names(data()), ["top"])
+    assert.deepEqual(data()?.cursor, { before: null, after: "a3", fresh: 0 })
+    stop()
+  })
+}
+
+// A cursor that the server refuses reads the first page again, with no problem for the page.
+for (const read of ["count", "next page"] as const) {
+  test(`a refused cursor of the ${read} reads the first page again`, async () => {
+    const refused = () => problem(400, { type: "/problems/bad-cursor", title: "The cursor cannot be read" })
+    const { urls, send } = server(
+      sortedPage({ before: "b1", after: "a1" }, row(NOW, "a")),
+      refused,
+      sortedPage({ after: "a9" }, row(NOW + 1, "fresh")),
+    )
+    const { client, stop, data } = watch(send, SLOWEST)
+    await pause()
+    const given =
+      read === "count"
+        ? await pollLog(client, SLOWEST, () => true, signal(), send)
+        : await readOlder(client, SLOWEST, signal(), send)
+    assert.equal(given, null)
+    await pause()
+    assert.equal(urls[2], "GET /api/queries?limit=1000&sort=duration&order=desc")
+    assert.deepEqual(names(data()), ["fresh"])
+    stop()
+  })
+}

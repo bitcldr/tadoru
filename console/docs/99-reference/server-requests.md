@@ -18,6 +18,7 @@ maintainer decides where each request goes there. This file only tracks what the
 | A field that says a pass runs, in `GET /api/blocking/sources` (ADR-044)    | none    | Refresh all after a 202               |
 | The addresses that pick each device, in `GET /api/clients`                 | none    | A link from a device to the query log |
 | Query log filters by name, type, response and group, and a cursor          | D4, D5  | The query log                         |
+| Sort of the query log by time taken (10.06 sort)                           | none    | The query log                         |
 | The servers that recursion asked, in each row of the query log             | none    | The path of one answer                |
 | Routes that forward a per-node request to another node (14.09)             | none    | Phase 05                              |
 | Which list or rule blocks a name for a device (10.05)                      | E6      | Search lists                          |

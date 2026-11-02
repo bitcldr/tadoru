@@ -11,7 +11,7 @@ import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { useNow } from "@/hooks/use-now"
 import { formatAgo, formatDateTime } from "@/lib/format"
-import { type LogRange, logHref } from "@/lib/polling/log-filters"
+import { type LogFilters, type LogRange, logHref } from "@/lib/polling/log-filters"
 import { markValues, type PathLine, type PathStop, pathOf, splitMarks, typeInfoKey } from "@/features/query-log/path"
 import { HIDDEN_KEY, present, type ResultColor, resultOf, typeName } from "@/lib/query-rows"
 import { ruleActionOf } from "@/features/query-log/rule-add"
@@ -31,6 +31,8 @@ type PathPanelProps = {
   // The time of the open, in epoch milliseconds, from the click or the key.
   openedAt: number
   range: LogRange
+  // The sort of the page, which "Show queries of this device" keeps.
+  sort: Pick<LogFilters, "sort" | "order">
   onClose: () => void
   // The row that opened the panel. Focus goes back to it when the panel
   // closes.
@@ -42,7 +44,7 @@ type PathPanelProps = {
 // query was. Under it, the stops follow each other from top to bottom: the
 // device, its group and policy, the decision, and the answer. Each stop has a
 // label. Escape closes the sheet.
-export function PathPanel({ row, openedAt, range, onClose, opener }: PathPanelProps) {
+export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathPanelProps) {
   const { t } = useTranslation()
   // The panel keeps the last row while it closes, so its text does not
   // go away during the animation.
@@ -62,7 +64,7 @@ export function PathPanel({ row, openedAt, range, onClose, opener }: PathPanelPr
         finalFocus={opener}
         className="overflow-y-auto data-[side=right]:w-full data-[side=right]:sm:max-w-lg"
       >
-        {shown === null ? null : <PathBody row={shown} range={range} devices={devices} now={now} />}
+        {shown === null ? null : <PathBody row={shown} range={range} sort={sort} devices={devices} now={now} />}
         <SheetClose render={<Button variant="ghost" className="absolute top-3 right-3" size="icon-sm" />}>
           <RiCloseLine />
           <span className="sr-only">{t("queries.path.close")}</span>
@@ -72,9 +74,15 @@ export function PathPanel({ row, openedAt, range, onClose, opener }: PathPanelPr
   )
 }
 
-type PathBodyProps = { row: Query; range: LogRange; devices: DevicePolicy | null; now: number }
+type PathBodyProps = {
+  row: Query
+  range: LogRange
+  sort: Pick<LogFilters, "sort" | "order">
+  devices: DevicePolicy | null
+  now: number
+}
 
-function PathBody({ row, range, devices, now }: PathBodyProps) {
+function PathBody({ row, range, sort, devices, now }: PathBodyProps) {
   const { t, i18n } = useTranslation()
   const path = pathOf(row, devices, i18n.language)
   const decisionColor = resultOf(row).color
@@ -109,7 +117,7 @@ function PathBody({ row, range, devices, now }: PathBodyProps) {
           {rule === null ? null : <RuleButton key={`${rule.list} ${rule.name}`} action={rule} />}
           {present(row.client) ? (
             <NavLink
-              {...logHref({ range, device: row.client })}
+              {...logHref({ ...sort, range, device: row.client })}
               resetScroll={false}
               className={buttonVariants({ variant: "outline" })}
             >

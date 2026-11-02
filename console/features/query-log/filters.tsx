@@ -49,7 +49,7 @@ export function Filters({ filters, invalid, pollPlace }: FiltersProps) {
         label={t("queries.range.label")}
         ranges={LOG_RANGES}
         current={filters.range}
-        target={(range) => logHref({ range, device: filters.device })}
+        target={(range) => logHref({ ...filters, range })}
         text={(range) => t(`queries.range.${range}`)}
       />
       <div className="flex flex-col gap-2">
@@ -86,7 +86,7 @@ function DeviceFilter({ filters, errorId }: { filters: LogFilters; errorId: stri
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const text = String(new FormData(event.currentTarget).get("device") ?? "").trim()
-    void navigate({ ...logHref({ range: filters.range, device: text === "" ? null : text }), resetScroll: false })
+    void navigate({ ...logHref({ ...filters, device: text === "" ? null : text }), resetScroll: false })
   }
 
   return (

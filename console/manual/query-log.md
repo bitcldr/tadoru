@@ -70,6 +70,35 @@ row then says "Hidden by privacy settings" in that column.
 
 If the range has no queries, the page says "No queries in this time range.".
 
+## Sort the rows
+
+The rows come newest first. The column names "Time" and "Time taken" are buttons, and an arrow
+beside the name shows the order. The server sorts the whole time range, not only the rows on the
+page.
+
+- Click "Time taken" to show the slowest answers first. Click it again to show the fastest first.
+- Click "Time" to show the newest queries first again. Click it again to show the oldest first.
+
+The other columns do not sort. The address of the page keeps the sort, for example
+`/queries/?sort=duration`, so a bookmark opens the same order. A change of the time range or the
+device keeps the sort.
+
+In an order other than newest first:
+
+- The button under the rows is "Load more queries". It adds the next 1,000 rows in the same
+  order.
+- New queries do not go into the rows, because their place in the order can be anywhere. A line
+  above the rows counts them, for example "3 new queries since this sort. Sort again". Click it
+  to read the first page of the order again.
+
+On a phone, the table has no column names, so you cannot change the sort there. A link with
+`?sort=` still opens that order. A line above the rows then names it, for example "Sorted by time
+taken, slowest first.". Click "Show newest first" to go back. The same line shows on a wide screen
+when the sorted page has no rows.
+
+If the server no longer knows the place of the sort, for example after a restore of the query log,
+the page reads the first page of the sort again.
+
 ## Clear names or devices
 
 An operator or an administrator can clear the names or the devices from every row of the log.

@@ -9,6 +9,8 @@ import {
   logHref,
   logSearch,
   logSpan,
+  newestFirst,
+  nextSort,
   parseFilters,
   type WaitingFilter,
 } from "../../../lib/polling/log-filters.ts"
@@ -51,11 +53,16 @@ const NOW = 1_760_000_000_000
 const read = (query: string) => parseFilters(logSearch(parseSearch(query)))
 
 test("parseFilters reads the range and the device of the query string", () => {
-  assert.deepEqual(read("range=7d&device=192.168.1.20"), { range: "7d", device: "192.168.1.20" })
+  assert.deepEqual(read("range=7d&device=192.168.1.20"), {
+    range: "7d",
+    device: "192.168.1.20",
+    sort: "time",
+    order: "desc",
+  })
 })
 
 test("parseFilters gives the last hour and any device by default", () => {
-  assert.deepEqual(read(""), { range: "1h", device: null })
+  assert.deepEqual(read(""), { range: "1h", device: null, sort: "time", order: "desc" })
 })
 
 test("logSearch leaves out a key that the address does not hold, and an unknown range", () => {
@@ -72,7 +79,7 @@ test("parseFilters gives the last hour for an unknown range", () => {
 })
 
 test("parseFilters keeps a device that is not an address, so the field can name it", () => {
-  assert.deepEqual(read("device=laptop"), { range: "1h", device: "laptop" })
+  assert.deepEqual(read("device=laptop"), { range: "1h", device: "laptop", sort: "time", order: "desc" })
   assert.equal(read("device=").device, null)
 })
 
@@ -94,13 +101,34 @@ test("logHref keeps the filters in the query string, and leaves out the defaults
     const { to, search } = logHref(filters)
     return `${to}${stringifySearch(search)}`
   }
-  assert.equal(address({ range: "1h", device: null }), "/queries/")
-  assert.equal(address({ range: "24h", device: null }), "/queries/?range=24h")
-  assert.equal(address({ range: "1h", device: "10.0.0.7" }), "/queries/?device=10.0.0.7")
-  assert.equal(address({ range: "all", device: "fd00::1" }), "/queries/?range=all&device=fd00%3A%3A1")
+  assert.equal(address({ range: "1h", device: null, sort: "time", order: "desc" }), "/queries/")
+  assert.equal(address({ range: "24h", device: null, sort: "time", order: "desc" }), "/queries/?range=24h")
+  assert.equal(address({ range: "1h", device: "10.0.0.7", sort: "time", order: "desc" }), "/queries/?device=10.0.0.7")
+  assert.equal(
+    address({ range: "all", device: "fd00::1", sort: "time", order: "desc" }),
+    "/queries/?range=all&device=fd00%3A%3A1",
+  )
 })
 
 test("logHref gives back the filters that parseFilters reads", () => {
-  const filters = { range: "7d", device: "2001:db8::7" } as const
+  const filters = { range: "7d", device: "2001:db8::7", sort: "time", order: "desc" } as const
   assert.deepEqual(read(stringifySearch(logHref(filters).search)), filters)
+})
+
+test("the sort and the order live in the query string, and the defaults stay out", () => {
+  const slowest = read("sort=duration&order=desc")
+  assert.deepEqual(slowest, { range: "1h", device: null, sort: "duration", order: "desc" })
+  assert.equal(stringifySearch(logHref(slowest).search), "?sort=duration")
+  assert.equal(stringifySearch(logHref({ ...slowest, order: "asc" }).search), "?sort=duration&order=asc")
+  assert.equal(stringifySearch(logHref({ ...slowest, sort: "time" }).search), "")
+  assert.deepEqual(logSearch({ sort: "name", order: "up" }), {})
+  assert.equal(read("order=asc").sort, "time")
+  assert.equal(newestFirst(read("")), true)
+  assert.equal(newestFirst(read("order=asc")), false)
+})
+
+test("a click on the column that sorts turns its order round, and another column sorts from the top", () => {
+  assert.deepEqual(nextSort({ sort: "time", order: "desc" }, "time"), { sort: "time", order: "asc" })
+  assert.deepEqual(nextSort({ sort: "time", order: "asc" }, "time"), { sort: "time", order: "desc" })
+  assert.deepEqual(nextSort({ sort: "time", order: "asc" }, "duration"), { sort: "duration", order: "desc" })
 })
