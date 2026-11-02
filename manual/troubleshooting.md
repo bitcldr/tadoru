@@ -2145,12 +2145,23 @@ Through the API the answer is a `422`, with the `type` `invalid-configuration`.
 
 `GET /api/revisions` says which revisions a rollback can reach: the rows with `restorable` set to
 `true`. Choose one of them. `GET /api/revisions/N/difference` then says what the rollback changes:
-each file, each setting, the value that runs and the value that comes back. Send its `tag` in
-`If-Match` with the rollback, so a change that lands in between is refused with `409`. For a
-revision whose change failed, it answers the same `422` as the rollback, whose `file` is
-`generations/N`, relative to the state root. A refused rollback is a revision of its own, and its row says `failed`
-with these words. The same rollback with the same `If-Match` answers `409` after that, because
-the server refused that change already.
+each file, each setting, the value that runs and the value that comes back. A rollback that you send
+to the API yourself can carry that `tag` in `If-Match`, so a change that lands in between is refused
+with `409`. `tadoru config rollback` sends no `If-Match`: it puts the revision back over whatever
+runs, as `config apply` does. For a revision whose change failed, it answers the same `422` as the
+rollback, whose `file` is `generations/N`, relative to the state root. A refused rollback is a
+revision of its own, and its row says `failed` with these words. The same rollback with the same
+`If-Match` answers `409` after that, because the server refused that change already.
+
+`tadoru config rollback` sends the rollback again with one key of its run, where an answer is lost
+([Commands](cli.md) says when). Where a try was refused and its answer was lost, the next try prints
+the same reason, from a `409` with the type `/problems/already-refused`. Where no try settles, the
+command says that the rollback to revision N `can have landed`. It says the same where the server
+stops, or names a change that it has not settled, after a try whose answer was lost. Read
+`GET /api/revisions` before you run it again, and look for a row that says `roll back to revision
+N`, after the revision that ran when you started. Other changes can have landed after it, so it
+need not be the newest row. Where that row says `activated`, the rollback landed: do not run it again. A new
+run sends a new key, and makes a second revision with the same content.
 
 ## The lock of the prune of a journal
 
