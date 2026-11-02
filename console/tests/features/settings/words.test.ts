@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 // Holds the words of the settings forms to the tables "Words on the screen"
 // of docs/04-server/01-forms.md (the frame of the form) and
 // docs/04-server/02-dns.md (the DNS page) and docs/04-server/03-this-node.md
@@ -95,5 +96,18 @@ test("each member of an entry of a list of tables has a label and a help that ar
         assert.notEqual((text as string).trim(), "", `${table}.${member.key}.${part}`)
       }
     }
+  }
+})
+
+// The labels of the header (01-shell.md, the labels of the values): each key is in
+// the source and in the words table.
+test("the labels of the values use keys of the table", () => {
+  const source = ["features/settings/form.tsx"]
+    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .join("\n")
+  const table = new Set(wordsTable(FORMS).map(([key]) => key))
+  for (const key of ["settings.fileLabel"]) {
+    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
+    assert.ok(table.has(key), `the words table has no ${key}`)
   }
 })

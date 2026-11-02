@@ -176,3 +176,16 @@ function summaries(): (Phrase | null)[] {
     { key: "blocklists.saveWaits", values: {} },
   ]
 }
+
+// The labels of the header (01-shell.md, the labels of the values): each key is in
+// the source and in the words table.
+test("the labels of the values use keys of the table", () => {
+  const source = ["features/blocklists/page.tsx"]
+    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .join("\n")
+  const table = new Set(wordsTable(FEATURE).map(([key]) => key))
+  for (const key of ["blocklists.totalSize"]) {
+    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
+    assert.ok(table.has(key), `the words table has no ${key}`)
+  }
+})

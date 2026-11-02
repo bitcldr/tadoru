@@ -307,7 +307,7 @@ function Totals({ sources }: { sources: SourceReport[] }) {
     <p className="text-muted-foreground flex flex-wrap gap-x-3 tabular-nums">
       <span>{t("blocklists.totalLists", { count: totals.lists })}</span>
       <span>{t("blocklists.totalRules", { count: totals.rules })}</span>
-      <span>{formatBytes(totals.bytes, i18n.language)}</span>
+      <span>{t("blocklists.totalSize", { size: formatBytes(totals.bytes, i18n.language) })}</span>
     </p>
   )
 }

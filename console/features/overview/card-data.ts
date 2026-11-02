@@ -9,9 +9,11 @@ import type { Panel } from "../../lib/polling/panel.ts"
 import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 
 // Percentiles of hours cannot be added into one percentile of the range. So
-// the card gives the p95 of the newest hour, and the highest p95 of the range
-// with the start of its hour. With no hours, it is null.
-export type SlowestCard = { newest: number; worst: number; worstHour: number }
+// the card gives the p95 of the newest hour with the start of that hour, and
+// the highest p95 of the range with the start of its hour. The newest hour is
+// the newest that the server sent, which can be hours or days before now,
+// because an hour with no queries has no bucket. With no hours, it is null.
+export type SlowestCard = { newest: number; newestHour: number; worst: number; worstHour: number }
 
 // The four cards that come from the hours. The card "Rules on lists" comes
 // from its own read, so it has its own loading and error state: see
@@ -63,12 +65,19 @@ function slowestCard(hours: readonly Hour[]): SlowestCard | null {
   for (const hour of hours) {
     if (hour.p95_us > worst.p95_us) worst = hour
   }
-  return { newest: newest.p95_us, worst: worst.p95_us, worstHour: worst.hour }
+  return { newest: newest.p95_us, newestHour: newest.hour, worst: worst.p95_us, worstHour: worst.hour }
 }
 
-// The start of the worst hour, in the zone of the browser. A range of 24
+// The start of the newest or the worst hour, in the zone of the browser. A range of 24
 // hours gives the time of day. A longer range has more than one day, so it
 // gives the date too.
 export function worstHourTime(hour: number, range: OverviewRange): string {
   return range === "24h" ? formatHour(hour) : formatHourOfDate(hour)
+}
+
+// The times that the two lines of the slowest card name. The figure is the
+// p95 of the newest hour, so its line names the newest hour, which can differ
+// from the worst one.
+export function slowestTimes(slowest: SlowestCard, range: OverviewRange): { newest: string; worst: string } {
+  return { newest: worstHourTime(slowest.newestHour, range), worst: worstHourTime(slowest.worstHour, range) }
 }

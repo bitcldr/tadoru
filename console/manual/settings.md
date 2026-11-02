@@ -289,7 +289,7 @@ error above the tabs.
 ## The DNS page
 
 To open the DNS page, click "DNS" under "Settings" in the sidebar. The header says "DNS" and
-"server.toml, shared by every node". A change on this page applies to every node.
+"File server.toml, shared by every node". A change on this page applies to every node.
 
 The page has five tabs. Each tab holds these sections:
 
@@ -348,7 +348,7 @@ rows keep it until the query log removes them.
 ## The This node page
 
 To open the This node page, click "This node" under "Settings" in the sidebar. The header says
-"This node" and "node.toml of this node". A change on this page applies only to the node that the
+"This node" and "File node.toml of this node". A change on this page applies only to the node that the
 console talks to. The other nodes keep their own `node.toml`.
 
 The page has four tabs. Each tab holds these sections:
@@ -404,7 +404,7 @@ page shows the new revision number too.
 ## The Blocking page
 
 To open the Blocking page, click "Blocking" under "Settings" in the sidebar. The header says
-"Blocking" and "blocking.toml, shared by every node". The page holds the settings of the file that
+"Blocking" and "File blocking.toml, shared by every node". The page holds the settings of the file that
 are not lists. The [Blocklists](blocklists.md) page changes the lists that the server reads, and
 the [Rules](rules.md) page changes your own names and patterns.
 

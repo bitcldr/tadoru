@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 import { PanelSection, PanelState, type Retry } from "@/components/feedback/states"
 import type { Hour } from "@/lib/api/stats"
 import { formatCount, formatDuration, formatShare } from "@/lib/format"
-import { overviewCards, worstHourTime } from "@/features/overview/card-data"
+import { overviewCards, slowestTimes } from "@/features/overview/card-data"
 import type { OverviewRange } from "@/lib/polling/overview-range"
 import type { Panel } from "@/lib/polling/panel"
 
@@ -33,7 +33,7 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
           <div className="flex flex-wrap items-baseline gap-x-2">
             <Figure>{formatCount(cards.blocked, lang)}</Figure>
             <span className="text-muted-foreground tabular-nums">
-              {formatShare(cards.blocked, cards.queries, lang)}
+              {t("overview.cards.share", { share: formatShare(cards.blocked, cards.queries, lang) })}
             </span>
           </div>
         ) : null}
@@ -49,10 +49,14 @@ export function Cards({ hours, rules, range, retry }: CardsProps) {
         {cards?.slowest ? (
           <>
             <Figure>{formatDuration(cards.slowest.newest, lang)}</Figure>
-            <p className="text-muted-foreground flex flex-wrap gap-x-2 text-sm">
-              <span>{t("overview.cards.worstHour")}</span>
-              <span className="tabular-nums">{formatDuration(cards.slowest.worst, lang)}</span>
-              <span className="tabular-nums">{worstHourTime(cards.slowest.worstHour, range)}</span>
+            <p className="text-muted-foreground text-sm tabular-nums">
+              {t("overview.cards.newestAt", { time: slowestTimes(cards.slowest, range).newest })}
+            </p>
+            <p className="text-muted-foreground text-sm tabular-nums">
+              {t("overview.cards.worstAt", {
+                time: slowestTimes(cards.slowest, range).worst,
+                duration: formatDuration(cards.slowest.worst, lang),
+              })}
             </p>
           </>
         ) : null}

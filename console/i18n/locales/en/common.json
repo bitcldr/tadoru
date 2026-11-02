@@ -269,7 +269,8 @@
       "move": "Move {{entry}} from {{from, number}} to {{to, number}}",
       "remove": "Remove {{entry}}",
       "comments": "Comments in blocking.toml stay at their place in the file. After a removal or a move, a comment can sit above another entry. Comments inside an entry are lost."
-    }
+    },
+    "fileLabel": "File"
   },
   "settingsSections": {
     "server": {
@@ -1023,11 +1024,13 @@
     "cards": {
       "queries": "Queries",
       "blocked": "Blocked",
+      "share": "{{share}} of queries",
       "cached": "Answered from cache",
       "rules": "Rules on lists",
       "noLists": "No blocklists",
       "slowest": "Slowest answers",
-      "worstHour": "Worst hour"
+      "newestAt": "95 of 100 answers in the hour at {{time}} came within this time",
+      "worstAt": "Slowest hour, at {{time}}: {{duration}}"
     },
     "chart": {
       "title": "Queries per hour, by answer"
@@ -1250,6 +1253,7 @@
   "cache": {
     "title": "Cache",
     "totals": "{{count, number}} names",
+    "totalSize": "{{size}} in memory",
     "totals_one": "{{count, number}} name",
     "storeTailored": "{{count, number}} answers for client networks",
     "storeTailored_one": "{{count, number}} answer for client networks",
@@ -1271,6 +1275,8 @@
     "what": "What",
     "ttl": "TTL",
     "seconds": "{{ttl, number}} s",
+    "timeLeft": "Time left",
+    "soa": "Record of the zone (SOA)",
     "dnssec": "DNSSEC",
     "records": "Records",
     "noRecords": "No records",
@@ -1285,6 +1291,7 @@
       "other": "{{state}}"
     },
     "stale": "Stale",
+    "staleSent": "Stale, sent with a TTL of {{ttl, number}} s",
     "doesNotExist": "The name does not exist, for any type.",
     "deniedBy": "The cache holds a denial of {{name}}, which covers this name too.",
     "forward": "The cache keeps names under <name>{{name}}</name> apart.",
@@ -1294,6 +1301,7 @@
     "network": "Network",
     "delegation": "Zone cut",
     "servers": "Servers",
+    "addresses": "Addresses",
     "failing": "Every server of this zone fails now.",
     "below": "Below this name",
     "belowCount": "{{count, number}} names",
@@ -1328,6 +1336,7 @@
     "totalLists": "{{count, number}} lists",
     "totalLists_one": "{{count, number}} list",
     "totalRules": "{{count, number}} rules",
+    "totalSize": "{{size}} in memory",
     "totalRules_one": "{{count, number}} rule",
     "readAgain": "Read again",
     "list": "List",
@@ -1682,7 +1691,8 @@
       "needsAddress": "{{name}} is inside the zone, so it needs an address.",
       "oneLabel": "{{name}} is a name of its own, outside the zone. For a server inside the zone, write {{inside}}.",
       "addServer": "Add a server",
-      "removeServer": "Remove server {{number}}"
+      "removeServer": "Remove server {{number}}",
+      "addresses": "Addresses"
     },
     "aname": {
       "title": "ANAME records",

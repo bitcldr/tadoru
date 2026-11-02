@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 // Holds the words of the cache page to the table "Words on the screen" of
 // docs/02-monitor/04-cache.md. Each key of the table has its text in
 // common.json, and each key that the helpers of features/cache/view.ts can give
@@ -56,5 +57,25 @@ test("each key that the helpers give has a text", () => {
   phrases.push(invalid.error)
   for (const phrase of phrases) {
     assert.equal(typeof english(phrase.key), "string", phrase.key)
+  }
+})
+
+// The labels of the cache (01-shell.md, the labels of the values): each key is in
+// the source and in the words table.
+test("the labels of the values use keys of the table", () => {
+  const source = ["features/cache/page.tsx", "features/cache/entries.tsx"]
+    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
+    .join("\n")
+  const table = new Set(wordsTable(FEATURE).map(([key]) => key))
+  for (const key of [
+    "cache.totalSize",
+    "cache.timeLeft",
+    "cache.soa",
+    "cache.addresses",
+    "cache.staleSent",
+    "cache.ttl",
+  ]) {
+    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
+    assert.ok(table.has(key), `the words table has no ${key}`)
   }
 })

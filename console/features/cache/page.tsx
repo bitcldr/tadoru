@@ -210,7 +210,9 @@ function Totals({ view }: { view: CacheView }) {
     <div className="flex flex-col gap-1">
       <p className="flex flex-wrap gap-x-3 font-medium tabular-nums">
         <span>{t("cache.totals", { count: answers.names })}</span>
-        <span className="text-muted-foreground">{formatBytes(answers.bytes, i18n.language)}</span>
+        <span className="text-muted-foreground">
+          {t("cache.totalSize", { size: formatBytes(answers.bytes, i18n.language) })}
+        </span>
       </p>
       <ul className="text-muted-foreground flex flex-wrap gap-x-4 text-sm tabular-nums">
         <li>{t("cache.storeTailored", { count: tailored.answers })}</li>

@@ -170,6 +170,7 @@ test("the page and the table use the keys of the table", () => {
     "zones.stub.source",
     "zones.stub.primaries",
     "zones.stub.servers",
+    "zones.stub.addresses",
     "zones.stub.noServers",
     "zones.stub.refreshed",
     "zones.stub.notYet",

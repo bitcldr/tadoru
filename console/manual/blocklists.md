@@ -17,7 +17,7 @@ how.
 ## The header line
 
 Next to the title, one line gives the totals of all lists, for example "3 lists", "224,572 rules"
-and "5.2 MB". A rule that is in two lists counts twice. A list that serves nothing adds no rules
+and "5.2 MB in memory". A rule that is in two lists counts twice. A list that serves nothing adds no rules
 and no size.
 
 On the right is "Read again". Click it to read the lists again, for example after you changed

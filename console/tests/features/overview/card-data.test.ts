@@ -3,7 +3,7 @@ import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
 import type { SourceReport } from "../../../lib/api/blocklists.ts"
-import { overviewCards, rulesCard, worstHourTime } from "../../../features/overview/card-data.ts"
+import { overviewCards, rulesCard, slowestTimes, worstHourTime } from "../../../features/overview/card-data.ts"
 import { withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000
@@ -65,8 +65,30 @@ test("slowest answers give the p95 of the newest hour and the worst hour", () =>
   ]
   assert.deepEqual(overviewCards(hours).slowest, {
     newest: 14_000,
+    newestHour: START + 2 * HOUR_MS,
     worst: 41_000,
     worstHour: START + HOUR_MS,
+  })
+})
+
+// The server sends only the hours with queries, so the newest hour can be
+// hours or days before now. The card names the hour that its figure is of.
+test("the newest hour is the newest bucket, also when it is days old", () => {
+  const hours = [hour(0, { queries: 10, p95_us: 8_000 }), hour(30, { queries: 2, p95_us: 5_000 })]
+  const slowest = overviewCards(hours).slowest
+  assert.equal(slowest?.newest, 5_000)
+  assert.equal(slowest?.newestHour, START + 30 * HOUR_MS)
+})
+
+// The figure of the card is the p95 of the newest hour, so its line names the
+// newest hour, and the line of the worst hour names the worst one.
+test("the lines of the slowest card name the newest hour and the worst hour apart", () => {
+  withZone("UTC", () => {
+    const hours = [hour(0, { queries: 10, p95_us: 41_000 }), hour(30, { queries: 2, p95_us: 5_000 })]
+    const slowest = overviewCards(hours).slowest
+    assert.ok(slowest)
+    assert.deepEqual(slowestTimes(slowest, "7d"), { newest: "2026-10-19 06:00", worst: "2026-10-18 00:00" })
+    assert.deepEqual(slowestTimes(slowest, "24h"), { newest: "06:00", worst: "00:00" })
   })
 })
 

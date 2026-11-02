@@ -214,7 +214,8 @@ those servers. The panel shows:
   its files" means the list is in the files of the zone.
 - "Primaries": the addresses that a learned stub asks. A stub from its files has none, so the row
   is not there.
-- "Servers": the name of each server, and the addresses that this server holds for it. A server
+- "Servers": the name of each server, and after "Addresses", the addresses that this server
+  holds for it. A server
   outside the zone has no addresses here. If there is no server yet, the panel says "No servers
   yet."
 - "Last refresh": the date and time of the last refresh that worked, or "Not yet". A stub that

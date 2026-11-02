@@ -111,7 +111,9 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
       <header className="flex flex-col gap-2">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h1 className="text-2xl font-semibold">{t(`settings.${PAGE[file]}.title`)}</h1>
-          <p className="text-muted-foreground font-mono text-sm">{t(`settings.${PAGE[file]}.file`)}</p>
+          <p className="text-muted-foreground text-sm">
+            {t("settings.fileLabel")} <span className="font-mono">{t(`settings.${PAGE[file]}.file`)}</span>
+          </p>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-muted-foreground min-w-0 text-sm break-words tabular-nums">
