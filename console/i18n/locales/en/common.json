@@ -1039,6 +1039,12 @@
       "blocked": "Blocked",
       "failed": "Failed"
     },
+    "meaning": {
+      "cached": "Answered from the cache",
+      "answered": "Answered by another server or a local zone",
+      "blocked": "Blocked by a blocklist",
+      "failed": "SERVFAIL, a timeout, or no upstream that answered"
+    },
     "top": {
       "names": "Top names",
       "blocked": "Top blocked names",
@@ -1050,6 +1056,8 @@
     },
     "donut": {
       "answered": "How answered",
+      "queries_one": "query",
+      "queries": "queries",
       "waitingParts": "Authoritative, resolved and forwarded arrive with a later Tadoru release."
     },
     "devices": "Active devices per hour",

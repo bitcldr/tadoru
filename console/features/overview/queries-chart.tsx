@@ -107,8 +107,9 @@ function Bars({ points, range }: { points: SeriesPoint[]; range: OverviewRange }
 
 // The tip of one bar: the hour, the queries, and each part from the top of
 // the bar down, with its swatch and words. The queries are the count of the
-// server, as on the cards. A cached failure is in two parts, so the parts can
-// add up to more.
+// server, as on the cards. The server can count one query in two parts, such
+// as a cached failure, and Answered never goes below 0, so the parts can add
+// up to more.
 function Tip({ active, point }: { active: boolean; point: SeriesPoint | undefined }) {
   const { t, i18n } = useTranslation()
   if (!active || !point) return null

@@ -94,7 +94,8 @@ stacks four parts. This list gives them from the bottom up.
 - "Answered": the server got the answer from another server, or from its own zones. A gray closer
   to the color of the page.
 - "Blocked": a blocklist blocked the query. Pale red.
-- "Failed": the server answered with an error, such as SERVFAIL. Full red.
+- "Failed": the server answered SERVFAIL, after a timeout or because no upstream answered. Full
+  red.
 
 The legend above the chart names the four parts. The height of the bar is the number of queries in
 that hour. The axis on the left counts the queries. The axis at the bottom names every third hour
@@ -138,8 +139,30 @@ queries, the list says "No queries in this range".
 
 The panel "How answered" shows a ring with the parts of all queries in the time range. The parts
 and their colors are the same as in the chart of queries: "Cached", "Answered", "Blocked" and
-"Failed". The list beside the ring gives each part with its number of queries and its percent.
-The biggest part comes first. The percents add up to 100%.
+"Failed". The list beside or under the ring gives each part with its number of queries and its percent.
+The biggest part comes first. The percents add up to 100%. Under the name of each part, a line
+says what the part means:
+
+- "Cached": "Answered from the cache".
+- "Answered": "Answered by another server or a local zone".
+- "Blocked": "Blocked by a blocklist".
+- "Failed": "SERVFAIL, a timeout, or no upstream that answered".
+
+"Answered" is what is left of the queries after "Cached", "Blocked" and "Failed". The server can
+count one query in two parts, such as a cached answer with an error. Then "Answered" of that hour
+is 0, and the parts add up to more than the queries.
+
+The hole of the ring gives the number of queries in the time range, the same number as the card
+"Queries". The percents are shares of the sum of the parts. A part that is less than 0.1% shows
+"<0.1%".
+
+To see one part, put the pointer on it, or tap it on a phone. A box then gives its name, its number
+of queries, its percent and what it means. The box sits beside the ring, or under it when the list
+is beside the ring. The part grows out of the ring, and the other parts fade. Its line in the list
+is shaded. To close the box on a phone, tap the part again, or tap outside the ring. Escape closes
+it too. The pointer on a line of the list shows the part on the
+ring the same way. With the keyboard or a screen reader, read the list: it holds all that the box
+shows.
 
 Under the list, a line says "Authoritative, resolved and forwarded arrive with a later Tadoru
 release.". The server cannot yet tell these parts of "Answered" apart. The line goes away when the

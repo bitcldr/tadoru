@@ -2,7 +2,10 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
-import { answeredParts, type DonutPart, donutParts } from "../../../features/overview/donuts.ts"
+import { answeredDonut, type DonutPart, donutParts, partDetail } from "../../../features/overview/donuts.ts"
+import { overviewCards } from "../../../features/overview/card-data.ts"
+import { SERIES } from "../../../features/overview/series.ts"
+import { english } from "../../helpers.ts"
 
 function tenthsOf(parts: readonly DonutPart[]): number {
   return parts.reduce((sum, part) => sum + Math.round(part.percent * 10), 0)
@@ -77,7 +80,7 @@ test("the How answered parts sum the hours by answer", () => {
     // A cached failure counts twice, so answered of this hour is 0.
     hour(1, { queries: 10, cached: 6, blocked: 2, failed: 4 }),
   ]
-  const parts = answeredParts(hours)
+  const { parts } = answeredDonut(hours)
   assert.deepEqual(
     parts.map((part) => [part.key, part.count]),
     [
@@ -91,6 +94,64 @@ test("the How answered parts sum the hours by answer", () => {
 })
 
 test("the How answered parts leave out an answer of 0", () => {
-  const parts = answeredParts([hour(0, { queries: 8, cached: 8 })])
+  const { parts } = answeredDonut([hour(0, { queries: 8, cached: 8 })])
   assert.deepEqual(parts, [{ key: "cached", count: 8, percent: 100 }])
+})
+
+test("partDetail gives the words, the number and the percent of a part", () => {
+  const [answered, cached] = answeredDonut([hour(0, { queries: 48_210, cached: 8_678, blocked: 0, failed: 0 })]).parts
+  assert.deepEqual(partDetail(answered as DonutPart<"answered">, "en"), {
+    key: "answered",
+    label: "overview.series.answered",
+    meaning: "overview.meaning.answered",
+    swatch: "bg-series-answered",
+    count: "39,532",
+    share: "82.0%",
+  })
+  assert.equal(partDetail(cached as DonutPart<"cached">, "en").share, "18.0%")
+  assert.equal(partDetail(cached as DonutPart<"cached">, "de").count, "8.678")
+})
+
+test("each part of How answered has a meaning", () => {
+  for (const series of SERIES) {
+    const detail = partDetail({ key: series.key, count: 1, percent: 100 }, "en")
+    assert.equal(typeof english(detail.meaning), "string", detail.meaning)
+    assert.notEqual(detail.meaning, detail.label)
+  }
+})
+
+test("a part below one tenth of a percent shows <0.1%, never 0.0%", () => {
+  const { parts } = answeredDonut([hour(0, { queries: 100_000, failed: 3 })])
+  const failed = parts.find((part) => part.key === "failed")
+  assert.equal(failed?.percent, 0)
+  assert.equal(partDetail(failed as DonutPart<"failed">, "en").share, "<0.1%")
+  // One tenth is shown as it is.
+  assert.equal(partDetail({ key: "failed", count: 1, percent: 0.1 }, "en").share, "0.1%")
+})
+
+test("the hole gives the queries of the server, as the card does", () => {
+  assert.equal(answeredDonut([]).total, 0)
+  // A cached failure is in two parts: the parts add up to 12, the queries are 10.
+  const twice = answeredDonut([hour(0, { queries: 10, cached: 6, blocked: 2, failed: 4 })])
+  assert.equal(
+    twice.parts.reduce((sum, part) => sum + part.count, 0),
+    12,
+  )
+  assert.equal(twice.total, 10)
+  // An hour whose counts pass its queries gives an Answered of 0, not below.
+  const clamped = answeredDonut([
+    hour(0, { queries: 5, cached: 5, blocked: 3, failed: 2 }),
+    hour(1, { queries: 20, cached: 4 }),
+  ])
+  assert.equal(clamped.parts.find((part) => part.key === "answered")?.count, 16)
+  assert.equal(clamped.total, 25)
+})
+
+test("the hole gives the same number as the card Queries", () => {
+  const hours = [
+    hour(0, { queries: 100, cached: 40, blocked: 10, failed: 0 }),
+    hour(1, { queries: 10, cached: 6, blocked: 2, failed: 4 }),
+    hour(2, { queries: 5, cached: 5, blocked: 3, failed: 2 }),
+  ]
+  assert.equal(answeredDonut(hours).total, overviewCards(hours).queries)
 })
