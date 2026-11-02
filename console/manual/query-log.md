@@ -150,6 +150,29 @@ To see all the queries of the same device, click "Show queries of this device". 
 and the device filter gets the address of the device. The time range stays the same. If a privacy
 setting hid the address, the panel does not show this button.
 
+### Allow or block the name
+
+An operator or an admin sees one more button under the path. A viewer does not.
+
+- A blocked query has "Allow this name". In an alias chain, the dialog takes the name that
+  matched. Allowing the name that was asked for does not clear a block further along the chain.
+- Every other query has "Block this name". A query that blocking did not test has no such
+  button. For example, blocking was off, or the device skips blocking.
+- The root name "." has no button.
+- An update has no button. A query whose name a privacy setting hid has none either.
+- A name that the server answers by itself has no button. An example is the name that tells
+  Firefox that this network filters.
+
+The button opens the dialog of a name of the [Rules](rules.md) page, with the name filled in. You
+can change the name and add a note. "Add to allowed names" or "Add to blocked names" saves the
+name at once, with no review. A toast names the list and the new revision. Click "Show in Rules"
+in the toast to open that list.
+
+The dialog refuses a name that its list holds already. If the other list holds the name, a line
+says which one wins: an allowed name wins over every block. If somebody changed the rules while
+the dialog was open, the dialog reads them again and says so. Click the button again to add the
+name on top of the new rules.
+
 To close the panel, click the close button at the top right, click outside the panel, or press
 Escape.
 

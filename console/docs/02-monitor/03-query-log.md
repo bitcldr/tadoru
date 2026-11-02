@@ -19,6 +19,8 @@ log, the user cannot see what a device asked, what was blocked, or which rule bl
 | `GET /api/queries`         | Any role        | Fills the table, and the line of dropped rows                |
 | `GET /api/clients`         | Any role        | Names the group of a query that no rule blocked, in the path |
 | `POST /api/queries/redact` | Operator, admin | Clears the names or the devices of every row                 |
+| `GET /api/blocking`        | Any role        | Gives the names and the tag for "Allow this name"            |
+| `PATCH /api/blocking`      | Operator, admin | Adds the one name to the allowed or the blocked names        |
 
 - `GET /api/queries?from&to&client&limit`: `from` is 0 by default, and `to` is the clock of the
   server. Both ends are inside the range. `client` is one IP address. `limit` is 1,000 at most.
@@ -292,10 +294,38 @@ devices". Both are in the color of an action that removes.
   `clearColumn` in `lib/api/queries.ts`. The clear is the mutation `clearChange` of
   `features/query-log/reads.ts`. A clear that answers after its session ended reads nothing.
 
-### Deferred
+### Allow or block the name
 
-- "Allow this name" and "Block this name" in the path panel. They wait for the server to write
-  `blocking.toml` (ADR-007).
+An operator or an admin sees one more button under the path. A viewer does not (ADR-007). A
+blocked row has "Allow this name", and every other query row has "Block this name". An update,
+a row whose name a privacy setting cleared, the root name `.`, and a block of a built-in name
+(`block_origin` is `canary` or `private-relay`) have none. A query that blocking did not test
+(`policy` is `bypassed`, `disabled` or `group-off`) has no "Block this name". In an alias chain,
+the dialog takes the name that matched (`block_name`), because allowing the name that was asked
+for does not clear a block further along the chain. `ruleActionOf(row, role)` in
+`features/query-log/rule-add.ts` holds the rule, with the role.
+
+- The button opens the name dialog of the Rules page, `components/forms/name-dialog.tsx`, with
+  the name in "Name". The dialog moved to the core for this (ADR-048). It reads
+  `GET /api/blocking` as it opens. Only a read at or after the open counts, so the tag is never
+  one that another page left in the cache. After a 409, only a read after the conflict counts.
+  While a read runs, the button of the dialog waits. A failed read shows its problem in the
+  dialog, and the next click reads again. `ruleRead` holds the rule.
+- The dialog refuses a name that its list holds, and says which name wins where the other list
+  holds it, as on the Rules page. Its button says what it does: "Add to allowed names" or "Add to
+  blocked names". It saves at once, with no review.
+- The save is the mutation `listsSave` of `lib/drafts/lists-save.ts`, with the body that
+  `startRuleAdd` builds through the draft of `lib/drafts/lists-draft.ts`: the list of the read
+  with the name at its end, the tag of the read in `If-Match`, and the key of a save with no
+  answer where the body is the same (ADR-023). `afterRuleAdd` gives the step after the outcome.
+- A saved name closes the dialog. The toast names the list: "ads.example.com added to the allowed
+  names, as revision 42", with "Show in Rules", which opens the tab of that list.
+- A save that ends after its dialog closed still shows its toast, but changes nothing in a dialog
+  opened after it.
+- A 409 reads the file again, and the dialog says so. The next click sends the name on top of the
+  new read. A refusal and a body over the limit show the words of the server in the dialog. A
+  failure shows a toast. A save with no answer says so, and the next click asks again with the
+  same key.
 
 ### Words on the screen
 
@@ -349,6 +379,15 @@ devices". Both are in the color of an action that removes.
 | `queries.path.title`                | Path of this answer                                      |
 | `queries.path.byDevice`             | Show queries of this device                              |
 | `queries.path.close`                | Close                                                    |
+| `queries.rule.allow`                | Allow this name                                          |
+| `queries.rule.block`                | Block this name                                          |
+| `queries.rule.add.allow`            | Add to allowed names                                     |
+| `queries.rule.add.block`            | Add to blocked names                                     |
+| `queries.rule.show`                 | Show in Rules                                            |
+| `queries.rule.about.*`              | What the dialog does, for each list                      |
+| `queries.rule.saved.*`              | The toast of a saved name, which names its list          |
+| `queries.rule.unknown.*`            | A save with no answer, for each list                     |
+| `queries.rule.line.*`               | A line of the dialog: a newer read, or no revision       |
 | `queries.path.description`          | The query for {{name}}, record type {{type}}             |
 | `queries.path.meaning.*`            | The meaning of a code, for the rows of `answerMeaning`   |
 | `queries.path.stop.device`          | Device                                                   |
@@ -410,6 +449,9 @@ devices". Both are in the color of an action that removes.
 - [x] Show the path in a sheet at the right, from top to bottom, with a label on each fact and
       each stop, and a plain description of the record type and the response code, at the request
       of the maintainer.
+- [x] Add "Allow this name" to a blocked row of the path panel, and "Block this name" to the
+      other rows, with the name dialog of the Rules page moved to the core, at the request of the
+      maintainer.
 
 ## Testing
 
@@ -443,6 +485,9 @@ devices". Both are in the color of an action that removes.
 - `tests/features/query-log/words.test.ts`: each description of a record type and a response code
   has a text, and each text is one that the panel can give.
 - `tests/lib/format.test.ts`: `formatAgo` in each unit, and a time after now.
+- `tests/features/query-log/rule-add.test.ts`: which row offers which button, the names of the
+  dialog, the body and the tag of the save, the key after a save with no answer, and the step
+  after each outcome. `tests/lib/blocking/names.test.ts`: the entry of the name dialog.
 - By hand: load 10,000 rows from a stub, and check that the scroll stays smooth. Check the page at
   360 px and wide, in both themes. With the keyboard, Tab reaches the rows, Enter opens the
   panel, and Escape closes it. Check the loading, empty, error and paused states.
