@@ -1,8 +1,15 @@
 // The account routes: list, make, change and remove accounts, read the history
 // of the account changes, and set a password. Every route but the password
 // route needs an admin. Tests give their own fetch as the last parameter.
-import { type Result, request } from "./client.ts"
-import { withQuery } from "./query-string.ts"
+import { call, type Result } from "./client.ts"
+import {
+  accountHistory,
+  createAccount as postAccount,
+  deleteAccount,
+  patchAccount,
+  readAccounts as listAccounts,
+  setPassword as putPassword,
+} from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 
 export type AccountRow = Gen.AccountRow
@@ -17,22 +24,22 @@ export type NewPassword = Gen.NewPassword
 export type AccountHistoryPage = NonNullable<Gen.AccountHistoryData["query"]>
 
 export function readAccounts(signal?: AbortSignal, send?: typeof fetch): Promise<Result<AccountRow[]>> {
-  return request<AccountRow[]>("GET", "/api/accounts", { signal }, send)
+  return call(listAccounts({ signal, fetch: send }))
 }
 
 // The server answers 201 with the new row. The account has no password yet.
 export function createAccount(account: NewAccount, send?: typeof fetch): Promise<Result<AccountRow>> {
-  return request<AccountRow>("POST", "/api/accounts", { body: account }, send)
+  return call(postAccount({ body: account, fetch: send }))
 }
 
 // Send only the changed fields. An empty display clears it.
 export function changeAccount(id: string, change: ChangeAccount, send?: typeof fetch): Promise<Result<AccountRow>> {
-  return request<AccountRow>("PATCH", accountPath(id), { body: change }, send)
+  return call(patchAccount({ path: { account: id }, body: change, fetch: send }))
 }
 
 // The server answers 204. The tokens and the sessions of the account go too.
-export function removeAccount(id: string, send?: typeof fetch): Promise<Result<undefined>> {
-  return request<undefined>("DELETE", accountPath(id), {}, send)
+export function removeAccount(id: string, send?: typeof fetch): Promise<Result<void>> {
+  return call(deleteAccount({ path: { account: id }, fetch: send }))
 }
 
 // One page, the newest first. An empty page is the end of the history. An
@@ -42,8 +49,7 @@ export function readAccountHistory(
   signal?: AbortSignal,
   send?: typeof fetch,
 ): Promise<Result<AccountChangeRow[]>> {
-  const path = withQuery("/api/accounts/history", page)
-  return request<AccountChangeRow[]>("GET", path, { signal }, send)
+  return call(accountHistory({ query: page, signal, fetch: send }))
 }
 
 // The server answers 204 and ends every session of the account. In the
@@ -51,11 +57,7 @@ export function readAccountHistory(
 // must not end the session of the console, so the 401 handler does not run
 // then. An admin who sets the password of another account sends no current
 // password, so a 401 there means that the session ended.
-export function setPassword(id: string, password: NewPassword, send?: typeof fetch): Promise<Result<undefined>> {
+export function setPassword(id: string, password: NewPassword, send?: typeof fetch): Promise<Result<void>> {
   const ignoreUnauthorized = password.current !== undefined
-  return request<undefined>("PUT", `${accountPath(id)}/password`, { body: password, ignoreUnauthorized }, send)
-}
-
-function accountPath(id: string): string {
-  return `/api/accounts/${encodeURIComponent(id)}`
+  return call(putPassword({ path: { account: id }, body: password, meta: { ignoreUnauthorized }, fetch: send }))
 }

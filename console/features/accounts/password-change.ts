@@ -16,7 +16,7 @@ export type OwnPasswordOutcome = { kind: "changed" } | { kind: "refused"; proble
 export async function changeOwnPassword(
   id: string,
   password: NewPassword,
-  set: (id: string, password: NewPassword) => Promise<Result<undefined>>,
+  set: (id: string, password: NewPassword) => Promise<Result<void>>,
   // One read with the handler of an ended session on. A 401 can also be a
   // session that ended. The page reads nothing on a timer, so this read
   // ends the session of the console then. With a live session it changes

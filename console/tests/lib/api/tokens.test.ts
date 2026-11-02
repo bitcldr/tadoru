@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { createToken, readTokens, revokeToken } from "../../../lib/api/tokens.ts"
 import * as session from "../../../lib/session/store.ts"
-import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
+import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const VIEWER = { id: "3", user: "eve", role: "viewer" as const }
 
@@ -25,11 +25,10 @@ test("readTokens sends GET /api/tokens and gives the rows", async () => {
 })
 
 test("readTokens passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readTokens(controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("readTokens gives a network problem when fetch fails", async () => {

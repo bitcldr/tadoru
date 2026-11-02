@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { type Difference, readDifference, readRevisions, type Revision, rollBack } from "../../../lib/api/revisions.ts"
 import * as session from "../../../lib/session/store.ts"
-import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
+import { followsSignal, headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"
 
 const OPERATOR = { id: "1", user: "ada", role: "operator" as const }
 const GUARD = { ifMatch: '"41"', idempotencyKey: "key-1" }
@@ -82,11 +82,10 @@ test("readRevisions gives the problem of a 500 when the kept configurations do n
 })
 
 test("readRevisions passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readRevisions({}, controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 test("readRevisions gives a network problem when fetch fails", async () => {
@@ -116,11 +115,10 @@ test("rollBack sends POST to the path of the revision with If-Match, Idempotency
 })
 
 test("rollBack passes the signal of its guard to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void rollBack(38, { ...GUARD, signal: controller.signal }, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 const PROBLEMS = [
@@ -172,11 +170,10 @@ test("readDifference asks for the files after a path, encoded", async () => {
 })
 
 test("readDifference passes its signal to fetch", async () => {
-  const { calls, send } = heldFetch()
+  const { nextCall, send } = heldFetch()
   const controller = new AbortController()
   void readDifference(38, {}, controller.signal, send)
-  await Promise.resolve()
-  assert.equal(calls[0]?.init.signal, controller.signal)
+  assert.ok(followsSignal(await nextCall(), controller))
 })
 
 const DIFFERENCE_PROBLEMS = [

@@ -103,8 +103,8 @@ export async function sendKeyed<T>(
     const guard =
       etag === undefined ? ({ idempotencyKey: key, signal } as Guard) : { ifMatch: etag, idempotencyKey: key, signal }
     const result = await change(guard)
-    // request turns any abort into the network problem, so the signal of the
-    // page tells a closed page from a deadline.
+    // The client turns any abort into the network problem, so the signal of
+    // the page tells a closed page from a deadline.
     if (page?.aborted) return { kind: "aborted" }
     if (result.ok) return { kind: "saved", answer: result.data }
     const outcome = settled(result.problem)

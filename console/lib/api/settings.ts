@@ -7,8 +7,18 @@
 // Tests give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
-import { call, type Result, request, unwrap } from "./client.ts"
-import { readBlocking as getBlocking, readNode, readServer } from "./gen/sdk.gen.ts"
+import { call, type Result, unwrap } from "./client.ts"
+import {
+  checkBlocking as postCheckBlocking,
+  checkNode,
+  checkServer,
+  patchBlocking,
+  patchNode,
+  patchServer,
+  readBlocking as getBlocking,
+  readNode,
+  readServer,
+} from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import { keys } from "./keys.ts"
 
@@ -55,8 +65,10 @@ export function readServerSettings(
   return withTag(call(readServer({ signal, fetch: send })))
 }
 
+// A body holds the setting names of the table of fields, as an open record. The server checks
+// each name, so the body goes as the patch type of its file.
 export function changeServerSettings(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
-  return changeSettings("/api/server", body, guard, send)
+  return call(patchServer({ body: body as Gen.ServerPatch, ...guarded(guard), fetch: send }))
 }
 
 export function readNodeSettings(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Settings<NodeSettings>>> {
@@ -64,7 +76,7 @@ export function readNodeSettings(signal?: AbortSignal, send?: typeof fetch): Pro
 }
 
 export function changeNodeSettings(body: SettingsBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
-  return changeSettings("/api/node", body, guard, send)
+  return call(patchNode({ body: body as Gen.NodePatch, ...guarded(guard), fetch: send }))
 }
 
 // blocking.toml: the sources, the rules and the single settings of blocking
@@ -74,11 +86,11 @@ export function readBlocking(signal?: AbortSignal, send?: typeof fetch): Promise
 }
 
 export function changeBlocking(body: BlockingBody, guard: Guard, send?: typeof fetch): Promise<Result<Applied>> {
-  return changeSettings("/api/blocking", body, guard, send)
+  return call(patchBlocking({ body: body as Gen.BlockingPatch, ...guarded(guard), fetch: send }))
 }
 
 export function checkBlocking(body: BlockingBody, guard: Guard, send?: typeof fetch): Promise<Result<CheckedChange>> {
-  return checkSettings("/api/blocking/check", body, guard, send)
+  return call(postCheckBlocking({ body: body as Gen.BlockingPatch, ...guarded(guard), fetch: send }))
 }
 
 // The dry run of a change: the body of the PATCH, with the If-Match and the
@@ -89,7 +101,7 @@ export function checkServerSettings(
   guard: Guard,
   send?: typeof fetch,
 ): Promise<Result<CheckedChange>> {
-  return checkSettings("/api/server/check", body, guard, send)
+  return call(checkServer({ body: body as Gen.ServerPatch, ...guarded(guard), fetch: send }))
 }
 
 export function checkNodeSettings(
@@ -97,7 +109,7 @@ export function checkNodeSettings(
   guard: Guard,
   send?: typeof fetch,
 ): Promise<Result<CheckedChange>> {
-  return checkSettings("/api/node/check", body, guard, send)
+  return call(checkNode({ body: body as Gen.NodePatch, ...guarded(guard), fetch: send }))
 }
 
 const READS: { [F in keyof Files]: Read<Files[F]> } = {
@@ -126,23 +138,7 @@ async function withTag<T>(answer: Promise<Result<T>>): Promise<Result<Settings<T
   return { ok: true, data: { settings: result.data, etag: result.etag }, etag: result.etag }
 }
 
-// request sends the forgery token.
-function changeSettings(
-  path: string,
-  body: SettingsBody | BlockingBody,
-  guard: Guard,
-  send: typeof fetch | undefined,
-): Promise<Result<Applied>> {
-  const { ifMatch, idempotencyKey, signal } = guard
-  return request<Applied>("PATCH", path, { body, ifMatch, idempotencyKey, signal }, send)
-}
-
-function checkSettings(
-  path: string,
-  body: SettingsBody | BlockingBody,
-  guard: Guard,
-  send: typeof fetch | undefined,
-): Promise<Result<CheckedChange>> {
-  const { ifMatch, idempotencyKey, signal } = guard
-  return request<CheckedChange>("POST", path, { body, ifMatch, idempotencyKey, signal }, send)
+// The headers of a change of a settings file, and its signal. The client sends the forgery token.
+function guarded({ ifMatch, idempotencyKey, signal }: Guard) {
+  return { headers: { "if-match": ifMatch, "idempotency-key": idempotencyKey }, signal }
 }

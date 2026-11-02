@@ -1,11 +1,12 @@
 import { RiCloseLine } from "@remixicon/react"
-import { type RefObject, useEffect, useState } from "react"
+import { useQuery } from "@tanstack/react-query"
+import { type RefObject, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { type DevicePolicy, readDevices } from "@/lib/api/devices"
+import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
 import { useNow } from "@/hooks/use-now"
 import { formatAgo, formatDateTime } from "@/lib/format"
@@ -193,27 +194,9 @@ function Line({ line }: { line: PathLine }) {
 }
 
 // The devices of GET /api/clients, which name the group of a query that no
-// rule blocked. The first open of the panel reads them. A failed read gives
-// null, and the path then leaves out the group it cannot know. The next open
-// of the panel reads them again, until a read works.
+// rule blocked: the query of devicesQuery, which each open of the panel reads.
+// While it reads, and after a failed read, the path names no group it cannot
+// know, or keeps the devices of the read before.
 function useDevices(wanted: boolean): DevicePolicy | null {
-  const [devices, setDevices] = useState<DevicePolicy | null>(null)
-  // The count of reads asked for. Each open of the panel without the devices
-  // asks for one more.
-  const [attempt, setAttempt] = useState(0)
-  const [wasWanted, setWasWanted] = useState(false)
-  if (wanted !== wasWanted) {
-    setWasWanted(wanted)
-    if (wanted && devices === null) setAttempt(attempt + 1)
-  }
-  useEffect(() => {
-    if (attempt === 0) return
-    const controller = new AbortController()
-    void readDevices(controller.signal).then((result) => {
-      if (controller.signal.aborted) return
-      setDevices(result.ok ? result.data : null)
-    })
-    return () => controller.abort()
-  }, [attempt])
-  return devices
+  return useQuery({ ...devicesQuery(), enabled: wanted }).data ?? null
 }
