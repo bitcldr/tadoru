@@ -503,7 +503,7 @@ pub use witness::{
 pub use witness::{
     MoveOutcome, OpenedWitness, STOP_BOUND, STOP_FENCED, STOP_FREEZE_UNCERTAIN, STOP_HISTORY_LOST,
     STOP_WAITS, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
-    WitnessStartError, WitnessStarted, witness_list,
+    WitnessStartError, WitnessStarted, command_settle_line, witness_list,
 };
 
 /// The one writer of every config file.

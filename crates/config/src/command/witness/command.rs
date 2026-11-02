@@ -130,6 +130,8 @@ pub struct WitnessCommandDone {
     pub settled: Vec<SettledCommand>,
     /// The id of the command, which the audit row holds.
     pub command: [u8; 16],
+    /// Which command it was.
+    pub kind: WitnessCommandKind,
     /// Each apex with its row before and after, and its quarantine row, as the audit row holds it.
     pub rows: Vec<IntendedRow>,
     /// The quarantine row of each apex of `rows` after the command, for the end of its
@@ -894,6 +896,7 @@ impl ConfigManager {
             found,
             settled,
             command,
+            kind,
             rows: intent.rows,
             quarantine,
             unsettled,

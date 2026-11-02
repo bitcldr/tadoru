@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use state::{
-    AuditState, ControlStore, SerialWitness, SettledCommand, StoreError, WitnessContent,
-    WitnessFound, WitnessHere, WitnessMerge,
+    ControlStore, SerialWitness, SettledCommand, StoreError, WitnessContent, WitnessFound,
+    WitnessHere, WitnessMerge,
 };
 
 /// Where a restore stands when its witness refuses it, for the way out of a refusal.
@@ -388,34 +388,7 @@ impl WitnessRestore<'_> {
 /// The line of a restore for one settle of an audited command, in the words of the line of a
 /// start.
 pub fn restore_settle_line(settled: &SettledCommand) -> String {
-    let command: String = settled
-        .command
-        .iter()
-        .map(|octet| format!("{octet:02x}"))
-        .collect();
-    let Some(intent) = settled.summary.as_deref() else {
-        return format!(
-            "the restore settled entry {command} of the serial witness as unknown: its audit row \
-             is gone, so nothing says which rows its command intended. Read the rows of the \
-             witness after the restore, and run the command again where they are not what you \
-             meant"
-        );
-    };
-    match settled.state {
-        AuditState::Applied => format!(
-            "the restore settled command {command} of the serial witness, which did not finish: \
-             it landed ({intent})"
-        ),
-        AuditState::Failed => format!(
-            "the restore settled command {command} of the serial witness, which did not finish: \
-             it did not land, so run it again ({intent})"
-        ),
-        AuditState::Unknown | AuditState::Received => format!(
-            "the restore settled command {command} of the serial witness as unknown: nothing \
-             proves whether it landed. Compare the rows of the witness with {intent}, and run it \
-             again where they differ"
-        ),
-    }
+    super::lines::settle_line(super::lines::Settler::Restore, settled)
 }
 
 /// What the revision of a restore does with one zone, as its preview says it.
