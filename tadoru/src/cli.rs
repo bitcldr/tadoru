@@ -4050,6 +4050,11 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
             said.push_str(&format!(", {serving} of {sources} blocklists serving"));
         }
     }
+    // The query log, after the blocklists. The line says all three states, so a start that waits
+    // on a migration reads as that and not as a log that is missing.
+    if let Some(state) = health.get("query_log").and_then(serde_json::Value::as_str) {
+        said.push_str(&format!(", query log {state}"));
+    }
     let clock = health
         .get("clock")
         .and_then(|clock| clock.get("state"))
@@ -7533,6 +7538,7 @@ mod tests {
             clock: None,
             certificates: Vec::new(),
             discovery: None,
+            query_log: api::routes::QueryLogHealth::Ready,
             zones: vec![
                 zone(api::routes::ZoneHealthState::Off),
                 zone(api::routes::ZoneHealthState::Stopped),
@@ -7544,8 +7550,78 @@ mod tests {
         .unwrap();
         assert_eq!(
             super::health_line(12, &health),
-            "ok, revision 12, 1 zone turned off, 1 zone stopped, 1 zone serving files and taking \
-             no update, 1 zone unsettled and taking no update, 1 zone frozen, 1 for more than a day"
+            "ok, revision 12, query log ready, 1 zone turned off, 1 zone stopped, 1 zone serving \
+             files and taking no update, 1 zone unsettled and taking no update, 1 zone frozen, 1 \
+             for more than a day"
+        );
+    }
+
+    /// The line says the state of the query log as the route writes it, for each of the three
+    /// states: a `Health` of the route, serialized, is read back. Break: a state that the line
+    /// words as another.
+    #[test]
+    fn the_health_line_says_the_state_of_the_query_log() {
+        for (state, said) in [
+            (api::routes::QueryLogHealth::Opening, "opening"),
+            (api::routes::QueryLogHealth::Ready, "ready"),
+            (api::routes::QueryLogHealth::Off, "off"),
+        ] {
+            let health = serde_json::to_value(api::routes::Health {
+                live: true,
+                revision: 12,
+                listen: Vec::new(),
+                upstreams: 0,
+                last_failure: None,
+                blocking: None,
+                blocking_disabled: None,
+                dnssec: None,
+                clock: None,
+                certificates: Vec::new(),
+                discovery: None,
+                zones: Vec::new(),
+                query_log: state,
+            })
+            .unwrap();
+            assert_eq!(
+                super::health_line(12, &health),
+                format!("ok, revision 12, query log {said}")
+            );
+        }
+    }
+
+    /// The parts come in the order of the manual: blocklists, query log, clock, zones. Break: the
+    /// query log pushed after the clock or the zones.
+    #[test]
+    fn the_health_line_keeps_the_order_of_the_manual() {
+        let line = |health: serde_json::Value| super::health_line(12, &health);
+        // The two samples of `manual/cli.md`, word for word.
+        assert_eq!(
+            line(serde_json::json!({
+                "blocking": {"serving": 3, "sources": 3},
+                "query_log": "ready",
+                "clock": {"state": "unconfirmed"},
+            })),
+            "ok, revision 12, 3 of 3 blocklists serving, query log ready, clock unconfirmed: \
+             time servers answer unvalidated"
+        );
+        assert_eq!(
+            line(serde_json::json!({
+                "blocking": {"serving": 3, "sources": 3},
+                "query_log": "ready",
+                "zones": [{"zone": "z", "state": "stopped", "reason": "r"}],
+            })),
+            "ok, revision 12, 3 of 3 blocklists serving, query log ready, 1 zone stopped"
+        );
+        // And all of them at once: the log still comes before the clock and the zones.
+        assert_eq!(
+            line(serde_json::json!({
+                "blocking": {"serving": 3, "sources": 3},
+                "query_log": "ready",
+                "clock": {"state": "unconfirmed"},
+                "zones": [{"zone": "z", "state": "stopped", "reason": "r"}],
+            })),
+            "ok, revision 12, 3 of 3 blocklists serving, query log ready, clock unconfirmed: \
+             time servers answer unvalidated, 1 zone stopped"
         );
     }
 
