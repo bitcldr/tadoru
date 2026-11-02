@@ -283,7 +283,6 @@ test("a saved change reads again, and the read of the saved list shows no change
   const start = startListsSave(state, random)
   assert.ok(start)
   const saved = afterListsSave(start.state, start, { kind: "saved", revision: 42, stillStored: [] })
-  assert.equal(saved.reload, true)
   assert.deepEqual(saved.notices, [
     { kind: "saved", phrase: { key: "settings.savedAs", values: { revision: 42 } }, revision: 42 },
   ])
@@ -312,7 +311,6 @@ test("a refusal at a place marks the entry of the sent list, and a member alone 
     replay: false,
   })
   assert.equal(alone.state.refusal?.key, null)
-  assert.equal(alone.reload, false)
 })
 
 test("a conflict of the save reads again, and Discard goes back to the read", () => {
@@ -326,7 +324,6 @@ test("a conflict of the save reads again, and Discard goes back to the read", ()
     kind: "conflict",
     problem: { type: "/problems/stale-revision", title: "Moved", status: 409 },
   })
-  assert.equal(after.reload, true)
   assert.deepEqual(entryChanges(discardLists(after.state), "source"), [])
 })
 

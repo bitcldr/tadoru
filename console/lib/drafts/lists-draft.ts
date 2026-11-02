@@ -329,13 +329,13 @@ export function afterCheckClosed(state: ListsState, check: { check: Check; key: 
   return { ...closed, refusal: { problem: check.check.problem, key: check.key } }
 }
 
-// The state after the outcome of a save, the notices, and whether the page
-// reads again. It starts from the state that the save sent.
+// The state after the outcome of a save, and the notices. It starts from the
+// state that the save sent. What reads again is the mutation's (lists-save.ts).
 export function afterListsSave(
   state: ListsState,
   save: ListsSave,
   outcome: SaveOutcome,
-): { state: ListsState; notices: Notice[]; reload: boolean } {
+): { state: ListsState; notices: Notice[] } {
   const pending = pendingAfter(outcome, state.pending)
   // Each outcome of a save removes the check (ADR-036.2).
   const known = { ...state, pending, unknown: false, checked: null }
@@ -347,21 +347,20 @@ export function afterListsSave(
       )
       const saved = { ...known, lists, etag: undefined, revision: outcome.revision }
       const phrase = { key: "settings.savedAs", values: { revision: outcome.revision } }
-      return { state: saved, notices: [{ kind: "saved", phrase, revision: outcome.revision }], reload: true }
+      return { state: saved, notices: [{ kind: "saved", phrase, revision: outcome.revision }] }
     }
     case "conflict":
-      return { state: { ...known, stale: true }, notices: [], reload: true }
+      return { state: { ...known, stale: true }, notices: [] }
     case "refused": {
       // A replay holds the first refusal in its detail, and names no place.
       const entry = outcome.replay ? null : entryOfProblem(outcome.problem, sentLists(save))
       return {
         state: { ...known, refusal: { problem: outcome.problem, key: entry?.key ?? null } },
         notices: [],
-        reload: false,
       }
     }
     case "unknown":
-      return { state: { ...state, pending, unknown: true, checked: null }, notices: [], reload: false }
+      return { state: { ...state, pending, unknown: true, checked: null }, notices: [] }
     case "failed":
       // A body over the limit of the route shows above the list, and the
       // review stays open (ADR-040).
@@ -369,16 +368,14 @@ export function afterListsSave(
         return {
           state: { ...state, pending, checked: null, refusal: { problem: outcome.problem, key: null } },
           notices: [],
-          reload: false,
         }
       }
       return {
         state: { ...state, pending, checked: null },
         notices: [{ kind: "failed", problem: outcome.problem }],
-        reload: false,
       }
     case "aborted":
-      return { state, notices: [], reload: false }
+      return { state, notices: [] }
   }
 }
 

@@ -1,10 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { useUnsaved } from "@/contexts/unsaved"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
-import { changeBlocking, checkBlocking, settingsQuery } from "@/lib/api/settings"
+import { settingsQuery } from "@/lib/api/settings"
 import { notify, type ToastAction } from "@/lib/feedback/toast"
 import { type Check, checkSignal } from "@/lib/drafts/check"
 import type { Entry } from "@/lib/drafts/list-changes"
@@ -30,23 +30,27 @@ import {
   withListsRead,
 } from "@/lib/drafts/lists-draft"
 import { dropListsRead, type Landing, landsRead, listsOfRead } from "@/lib/drafts/lists-read"
+import { listsCheck, listsSave } from "@/lib/drafts/lists-save"
+import type { SaveOutcome } from "@/lib/drafts/save"
 import { panelOf } from "@/lib/polling/panel"
-import { sendGuarded } from "@/lib/drafts/save"
 
 // The draft of lists of tables of blocking.toml and its save (ADR-040), such
 // as the sources or the names of the Rules page. `specs` is the same for the
 // whole life of the page. The rules are the pure functions of
 // lib/drafts/lists-draft.ts. This hook keeps their state, watches the query
-// of blocking.toml, and runs their effects: the toasts and the read again.
-// `afterSave` runs where a save reads the file again, such as a read of the
-// state of the sources. A read that started before a save or a pick drops
-// its answer, so an old read never swaps the tag and the base under a shown
-// answer (ADR-036.9).
-export function useListsEdit(specs: readonly ListSpec[], keys: string, afterSave: () => void = () => undefined) {
+// of blocking.toml, and runs their effects: the toasts, the save and the dry
+// run as mutations. A saved save marks blocking.toml, the sources and the
+// rest of ["blocking"] stale (listsSave), so the page reads them again. A
+// read that started before a save or a pick drops its answer, so an old read
+// never swaps the tag and the base under a shown answer (ADR-036.9).
+export function useListsEdit(specs: readonly ListSpec[], keys: string) {
   const { t } = useTranslation()
   const alive = useUnmountSignal()
   const [state, setState] = useState<ListsState>(() => initialLists(specs))
-  const [saving, setSaving] = useState(false)
+  const saver = useMutation(listsSave())
+  const { mutateAsync: sendSave } = saver
+  const { mutateAsync: sendCheck } = useMutation(listsCheck())
+  const saving = saver.isPending
   // The dry run of the open review, and the key of the entry that a refusal
   // names. Null where the review is closed or the server has no dry run.
   const [check, setCheckState] = useState<{ check: Check; key: string | null } | null>(null)
@@ -118,10 +122,9 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, afterSave
     const controller = new AbortController()
     checking.current = controller
     setCheck({ check: { kind: "checking" }, key: null })
-    const result = await checkBlocking(start.body, {
-      ifMatch: start.etag,
-      idempotencyKey: start.key,
-      signal: checkSignal([alive(), controller.signal]),
+    const result = await sendCheck({
+      body: start.body,
+      guard: { ifMatch: start.etag, idempotencyKey: start.key, signal: checkSignal([alive(), controller.signal]) },
     })
     if (controller.signal.aborted) return
     const answer = listsCheckOf(start, result)
@@ -161,21 +164,19 @@ export function useListsEdit(specs: readonly ListSpec[], keys: string, afterSave
     landing.current = { ...landing.current, droppedAt: dropListsRead(client) }
     put(start.state)
     endCheck()
-    setSaving(true)
-    const outcome = await sendGuarded((guard) => changeBlocking(start.body, guard), start.etag, start.key, {
-      signal: alive(),
-    })
-    if (outcome.kind === "aborted") return false
-    setSaving(false)
-    const after = afterListsSave(start.state, start, outcome)
-    put(after.state)
-    notify(after.notices, t, show)
-    if (after.reload) {
-      readAgain()
-      afterSave()
+    let done = false
+    // The outcome goes into the draft before the mutation marks the file
+    // stale, so the read again lands on the draft of the save. A closed page
+    // gives aborted, and changes nothing.
+    const settle = (outcome: SaveOutcome) => {
+      if (outcome.kind === "aborted") return
+      const after = afterListsSave(start.state, start, outcome)
+      put(after.state)
+      notify(after.notices, t, show)
+      done = after.state.refusal === null && !after.state.unknown && !after.state.stale
+      if (done) reviewing.current = false
     }
-    const done = after.state.refusal === null && !after.state.unknown && !after.state.stale
-    if (done) reviewing.current = false
+    await sendSave({ body: start.body, etag: start.etag, key: start.key, signal: alive(), settle })
     return done
   }
 
