@@ -9169,6 +9169,10 @@ mod tests {
     mod restore_witness;
     /// The commands of `tadoru zone witness` and `zone journal settle-freeze` (13k, 15e, 15g).
     mod witness_commands;
+    /// The crashes of an audited command of the witness (task 14). Its seam exists only with debug
+    /// assertions, so a release build of the tests leaves it out.
+    #[cfg(debug_assertions)]
+    mod witness_crashes;
 
     /// A data directory with one adopted generation, the way a first start
     /// leaves it.
