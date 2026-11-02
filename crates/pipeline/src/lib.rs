@@ -3429,9 +3429,20 @@ fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
         authoritative: prefix.authoritative,
         verdict,
         held,
+        // The upstream of the joined path, as of any path: the last step of a question that a
+        // server replied to. A later half from the cache, or one that no server replied to,
+        // leaves the upstream of the first route.
+        upstream: upstream_of(path.as_deref()),
         path,
         ..chased
     }
+}
+
+/// The upstream that a path names: the server of its last step of the question that a server
+/// replied to ([`resolver::Path::answered`]), as the address and port.
+fn upstream_of(path: Option<&resolver::Path>) -> Option<String> {
+    path.and_then(resolver::Path::answered)
+        .map(|step| step.server.to_string())
 }
 
 /// The path of an answer that a chase across two routes joined: the steps of the first route,
@@ -6904,10 +6915,12 @@ impl DnsService {
                         Source::Local if !answer.records.is_empty() => source,
                         other => other,
                     };
+                    let path = joined_path(before.as_deref(), answer.path.as_deref());
                     Answer {
                         authoritative,
                         source,
-                        path: joined_path(before.as_deref(), answer.path.as_deref()),
+                        upstream: upstream_of(path.as_deref()),
+                        path,
                         ..answer
                     }
                 }
@@ -8855,7 +8868,16 @@ impl Forwarder {
         let answer = self
             .forward_traced(request, policy, seen, spend, &mut path)
             .await;
-        answer.with_path(path)
+        // The upstream whose reply the client got: the last attempt that a server replied to, a
+        // failure code included. A later attempt that timed out does not hide it, and a chain
+        // question is never it (`resolver::Path::answered`). Only where the answer stays the
+        // upstream's: a SERVFAIL that this server wrote, because a chain question failed or a
+        // budget ran out, is no upstream's reply, and its path says what happened.
+        let upstream = match answer.source {
+            Source::Forwarded => upstream_of(Some(&path)),
+            _ => None,
+        };
+        Answer { upstream, ..answer }.with_path(path)
     }
 
     /// [`Forwarder::forward`] over the upstreams, recording each exchange in `path`.
@@ -8982,10 +9004,7 @@ impl Forwarder {
                     resting: false,
                     rcode,
                     source: Source::Forwarded,
-                    // Which upstream answered is not in the reply. `resolve`
-                    // returns a message and the address that gave it is inside the
-                    // attempt loop, so naming it needs the resolver to report it
-                    // (`11-query-log.md` says which task is waiting on that).
+                    // Which upstream answered comes from the path, in `forward`.
                     upstream: None,
                     path: None,
                     cacheable: kept.sets,
@@ -10876,7 +10895,9 @@ fn row_for(
             .flatten(),
         answers: u32::try_from(response.answers.len()).unwrap_or(u32::MAX),
         elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
-        upstream,
+        // The servers of a `[[forward]]` name the suffix that the name is under, so the upstream
+        // follows `store_names` as the name does (`10-web-console/06-query-log.md`, "Privacy").
+        upstream: upstream.filter(|_| settings.store_names),
         policy,
         // Which list and which rule, for the operator asking why a name was blocked. The rule
         // is a name, so it follows `store_names`: a server told not to store the name asked
@@ -23339,6 +23360,277 @@ mod tests {
             .map(|path| path.steps().iter().map(|step| step.server).collect())
             .unwrap_or_default();
         assert_eq!(servers, vec![at]);
+    }
+
+    /// An upstream on loopback that answers every query with `rcode` and nothing else.
+    async fn coded_upstream(rcode: Rcode) -> std::net::SocketAddr {
+        let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let at = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; 4096];
+            while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                let mut reply = Message::response_to(&query, 1232).into_owned();
+                reply.set_rcode(rcode);
+                let mut out = Vec::new();
+                reply.write(&mut out).unwrap();
+                let _ = socket.send_to(&out, from).await;
+            }
+        });
+        at
+    }
+
+    /// The row of a forwarded answer names the upstream that answered, and not the one that failed
+    /// before it. With `store_names` off the row has none. The writer filters the upstream too, so
+    /// this holds the two together, and `row_for_leaves_out_the_upstream_with_names_off` holds
+    /// `row_for` alone. Break: drop the upstream of `forward`, and the first row has none.
+    #[tokio::test]
+    async fn a_forwarded_row_names_the_upstream_that_answered() {
+        let failing = coded_upstream(Rcode::SERVFAIL).await;
+        let (good, _) = answering_upstream(vec![a_record("www.example")]).await;
+        let good_at = good.addresses()[0].socket();
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = query_log(dir.path());
+        let settings = Settings {
+            forwarding: Forwarding::to(vec![Upstream::udp([failing]), good]),
+            ..settings()
+        };
+        let service = DnsService::new()
+            .built_with(settings)
+            .with_query_log(telemetry.log.clone());
+        let www = query_for(b"\x03www\x07example\x00", RecordType::A);
+        let answer = answer_from(&service, &www).await;
+        assert_eq!(answer.rcode(), Rcode::NOERROR);
+        let rows = wait_for_rows(&telemetry.store, 1);
+        assert_eq!(rows[0].upstream, Some(good_at.to_string()));
+
+        // Names off in the settings of the query, while the store still writes names: the row
+        // that `row_for` hands over carries no upstream.
+        service.reload(
+            2,
+            Settings {
+                store_names: false,
+                ..settings_of(&service)
+            },
+        );
+        let mail = query_for(b"\x04mail\x07example\x00", RecordType::A);
+        answer_from(&service, &mail).await;
+        let rows = wait_for_rows(&telemetry.store, 2);
+        let names_off = rows
+            .iter()
+            .find(|row| row.name.is_none())
+            .expect("the row with names off");
+        assert_eq!(names_off.upstream, None);
+    }
+
+    /// `row_for` leaves the upstream out where the settings of the query have `store_names` off,
+    /// before the row reaches the writer, and keeps it with names on, the control. Break: drop its
+    /// filter.
+    #[test]
+    fn row_for_leaves_out_the_upstream_with_names_off() {
+        let request = Message::parse(&query_for(b"\x03www\x07example\x00", RecordType::A))
+            .unwrap()
+            .into_owned();
+        let response = Message::response_to(&request, 512).into_owned();
+        let group = Group::default();
+        let asker = Asker {
+            client: tadoru_core::ClientId::FALLBACK,
+            group: &group,
+        };
+        let outcome = || Outcome {
+            source: Source::Forwarded,
+            validation: None,
+            upstream: Some(String::from("192.0.2.53:53")),
+            blocked: None,
+            policy: state::telemetry::Policy::default(),
+            extended_errors: Vec::new(),
+        };
+        for (store_names, upstream) in [(true, Some("192.0.2.53:53")), (false, None)] {
+            let settings = Settings {
+                store_names,
+                ..settings()
+            };
+            let row = row_for(
+                &request,
+                &response,
+                &context(Transport::Udp),
+                &settings,
+                asker,
+                outcome(),
+                Duration::ZERO,
+            );
+            assert_eq!(row.upstream.as_deref(), upstream, "names {store_names}");
+        }
+    }
+
+    /// A SERVFAIL that this server wrote names no upstream, though its path holds the steps: a
+    /// validating forward whose upstream refuses the DNSKEY question of the chase cannot build the
+    /// chain, and answers SERVFAIL of its own. The control is the same route with the DNSKEY
+    /// answered, whose answer stays the upstream's and names it. Break: take the upstream of the
+    /// path whatever the source.
+    #[tokio::test]
+    async fn a_failure_this_server_wrote_names_no_upstream() {
+        for refuses_dnskey in [true, false] {
+            let root = resolver::testing::Signed::around_now(".");
+            let example = resolver::testing::Signed::around_now("example");
+            let mut table = std::collections::HashMap::new();
+            table.insert((".".to_string(), RecordType::DNSKEY), root.key_set());
+            table.insert(
+                ("example.".to_string(), RecordType::DS),
+                root.sign(vec![example.ds()]),
+            );
+            table.insert(
+                ("example.".to_string(), RecordType::DNSKEY),
+                example.key_set(),
+            );
+            table.insert(
+                ("www.example.".to_string(), RecordType::A),
+                example.sign(vec![a_record("www.example")]),
+            );
+            let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+            let at = socket.local_addr().unwrap();
+            let log: Arc<Mutex<Vec<(String, RecordType)>>> = Arc::default();
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+                    let query = Message::parse(&buffer[..len]).unwrap();
+                    let out = match refuses_dnskey && query.questions[0].qtype == RecordType::DNSKEY
+                    {
+                        true => {
+                            let mut reply = Message::response_to(&query, 1232).into_owned();
+                            reply.set_rcode(Rcode::REFUSED);
+                            let mut out = Vec::new();
+                            reply.write(&mut out).unwrap();
+                            out
+                        }
+                        false => scripted_reply(&table, &[], &log, &buffer[..len]),
+                    };
+                    let _ = socket.send_to(&out, from).await;
+                }
+            });
+            let service = DnsService::new().built_with(Settings {
+                forwarding: Forwarding::to(vec![Upstream::udp([at])]),
+                dnssec: Some(validating(root.anchor())),
+                ..settings()
+            });
+            let policy = service.policy.load_full();
+            let forwarder = policy.forwarder.clone().unwrap();
+            let request = Request::new(Question {
+                name: Name::from_text("www.example").unwrap(),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let answer = forwarder.forward(&request, &policy, None, None).await;
+            assert!(answer.path.is_some(), "refuses {refuses_dnskey}");
+            match refuses_dnskey {
+                true => {
+                    assert_eq!(answer.source, Source::Local);
+                    assert_eq!(answer.rcode, Rcode::SERVFAIL);
+                    assert_eq!(answer.upstream, None);
+                }
+                false => {
+                    assert_eq!(answer.source, Source::Forwarded);
+                    assert_eq!(answer.upstream, Some(at.to_string()));
+                }
+            }
+        }
+    }
+
+    /// The upstream of a chase across two routes is the one its joined path names: where the
+    /// later half came from the cache, or no server replied to it, the server of the first route
+    /// that replied. Where the later half replied, its server. Break: keep the later half's
+    /// upstream.
+    #[test]
+    fn the_upstream_of_a_joined_chain_is_the_one_its_path_names() {
+        let single = |step: resolver::path::Step| {
+            let mut path = resolver::Path::new();
+            path.record(|| step);
+            Some(Arc::new(path))
+        };
+        let prefix = || Answer {
+            path: single(step_to(1)),
+            upstream: Some(String::from("192.0.2.1:53")),
+            ..Answer::code(Rcode::NOERROR)
+        };
+        let cached = Answer::code(Rcode::NOERROR);
+        assert_eq!(
+            joined_chain(prefix(), cached).upstream.as_deref(),
+            Some("192.0.2.1:53")
+        );
+        let silent = Answer {
+            path: single(resolver::path::Step {
+                outcome: resolver::path::Outcome::Timeout,
+                ..step_to(2)
+            }),
+            ..Answer::code(Rcode::SERVFAIL)
+        };
+        assert_eq!(
+            joined_chain(prefix(), silent).upstream.as_deref(),
+            Some("192.0.2.1:53")
+        );
+        let answered = Answer {
+            path: single(step_to(3)),
+            upstream: Some(String::from("192.0.2.3:53")),
+            ..Answer::code(Rcode::NOERROR)
+        };
+        assert_eq!(
+            joined_chain(prefix(), answered).upstream.as_deref(),
+            Some("192.0.2.3:53")
+        );
+    }
+
+    /// The upstream of a forward is the attempt whose reply the client got: where every upstream
+    /// failed, the last failure code, and not the silent upstream after it. A forward that no
+    /// server replied to names none. Break: take the server of the last step.
+    #[tokio::test]
+    async fn the_upstream_of_a_failed_forward_is_the_one_whose_code_came_back() {
+        let refusing = coded_upstream(Rcode::REFUSED).await;
+        let silent = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+        let silent_at = silent.local_addr().unwrap();
+        let request = Request::new(Question {
+            name: Name::from_text("www.example").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let fast = |upstreams: Vec<Upstream>| Settings {
+            forwarding: Forwarding {
+                resolution: resolver::Resolution::new(
+                    resolver::UpstreamClient::new().with_timeout(Duration::from_millis(60)),
+                    resolver::RetryPolicy {
+                        deadline: Duration::from_millis(500),
+                        max_retries: 0,
+                        backoff: Duration::from_millis(1),
+                    },
+                ),
+                ..Forwarding::to(upstreams)
+            },
+            ..settings()
+        };
+        let service = DnsService::new().built_with(fast(vec![
+            Upstream::udp([refusing]),
+            Upstream::udp([silent_at]),
+        ]));
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let answer = forwarder.forward(&request, &policy, None, None).await;
+        assert_eq!(answer.rcode, Rcode::REFUSED);
+        assert_eq!(answer.upstream, Some(refusing.to_string()));
+        let last = answer
+            .path
+            .as_deref()
+            .unwrap()
+            .steps()
+            .last()
+            .unwrap()
+            .server;
+        assert_eq!(last, silent_at, "the silent upstream was asked after");
+
+        let service = DnsService::new().built_with(fast(vec![Upstream::udp([silent_at])]));
+        let policy = service.policy.load_full();
+        let forwarder = policy.forwarder.clone().unwrap();
+        let answer = forwarder.forward(&request, &policy, None, None).await;
+        assert_eq!(answer.upstream, None);
+        drop(silent);
     }
 
     /// A step to `192.0.2.<last>` for the question, for the tests of a joined path.

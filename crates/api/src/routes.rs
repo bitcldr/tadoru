@@ -4356,9 +4356,12 @@ pub struct Query {
     /// entry, or from a privacy setting. `block_origin` is absent only for a query no rule
     /// matched, and for a row a build before this column wrote.
     pub policy: String,
-    /// Which upstream answered. Always absent today: the reply does not carry which
-    /// address gave it, and reporting that is an open task in the query log's own
-    /// design (`11-query-log.md`).
+    /// Which upstream answered a forwarded query: the address and port of the server whose reply
+    /// the client got, such as `9.9.9.9:853`, a failure code included. Absent where no upstream
+    /// replied, for an answer this server gave from its cache or its zones, for a recursed answer
+    /// in this build, for a row written with `store_names` off, and for a row an older build wrote.
+    /// It follows `store_names`, because the servers of a `[[forward]]` name the suffix that the
+    /// name is under, and the redaction of `name` clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
     /// Which group's policy applied to a blocked query, and `default` where no group claims
@@ -5744,7 +5747,9 @@ pub(crate) fn waits_for_restart(state: &ApiState, node: &config::Node) -> Vec<St
 /// A value the log still holds after the setting that writes it was turned off.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct StillStored {
-    /// `name` or `client`.
+    /// `name` or `client`. `name` covers the name asked for, the rule and the name that matched,
+    /// the alias chain, and the upstream that answered. `client` covers the address, the client's
+    /// name, the relay and the group.
     pub column: String,
     /// How many rows still carry it. Absent where the count is not known: the query log is
     /// still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with
@@ -13496,6 +13501,66 @@ mod tests {
         );
         // The name is a separate decision and it is still there.
         assert!(rows.iter().all(|row| row["name"].is_string()), "{body}");
+        drop(writer);
+    }
+
+    /// The upstream of a forwarded row comes back in its `Query`, and `name` covers it: turning
+    /// names off counts a row that holds an upstream alone as still carrying a name, and the
+    /// redaction of `name` clears it. Breaks: leave the upstream out of `carrying`, and the count
+    /// is 2. Leave it out of the redaction, and the row keeps it.
+    #[tokio::test]
+    async fn the_upstream_comes_back_and_the_name_covers_it() {
+        let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
+        // A third row with an upstream and no name, which only the upstream makes a row that
+        // carries a name.
+        state
+            .query_log
+            .as_ref()
+            .expect("a query log")
+            .record(state::QueryRow {
+                upstream: Some(String::from("192.0.2.54:53")),
+                ..state::QueryRow::new(3_000, 1, 0, state::telemetry::Source::Forwarded)
+            });
+        let router = crate::testing::router(state, crate::Door::Socket);
+        wait_for_rows(&router, 3).await;
+
+        let (_, body) = call(&router, get("/api/queries")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = answered["rows"].as_array().expect("rows");
+        let upstream_of = |name: &str| {
+            rows.iter()
+                .find(|row| row["name"] == name)
+                .and_then(|row| row.get("upstream").cloned())
+        };
+        assert_eq!(
+            upstream_of("two.example."),
+            Some(serde_json::json!("192.0.2.53:53"))
+        );
+        assert_eq!(upstream_of("one.example."), None, "{body}");
+
+        let (status, body) = call(&router, patch(r#"{"store_names":false}"#)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let applied: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let still = applied["still_stored"].as_array().expect("a list");
+        assert_eq!(still[0]["column"], "name");
+        assert_eq!(still[0]["rows"], 3, "{body}");
+
+        let redact = signed()
+            .method("POST")
+            .uri("/api/queries/redact")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"column":"name"}"#))
+            .unwrap();
+        let (status, body) = call(&router, redact).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = call(&router, get("/api/queries")).await;
+        let answered: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let rows = answered["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 3, "{body}");
+        assert!(
+            rows.iter().all(|row| row.get("upstream").is_none()),
+            "{body}"
+        );
         drop(writer);
     }
 
