@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { cancelStep, type CloseReason, closeStep } from "../../../lib/form-close.ts"
+
 import {
   changeBody,
   editOfRow,
@@ -10,7 +12,7 @@ import {
   withRowDialog,
   withSetTtl,
 } from "../../../features/zones/records-draft.ts"
-import { reviewRows, shownRecord } from "../../../features/zones/review-rows.ts"
+import { reviewFooter, reviewRows, shownRecord } from "../../../features/zones/review-rows.ts"
 
 const APEX = "home.arpa."
 const WWW = "www.home.arpa. 300 IN A 192.168.1.10"
@@ -94,4 +96,17 @@ test("the TTL of a set shows once in the review, as the body sends it, whatever 
     ],
   )
   assert.deepEqual(changeBody(draft).body.set_ttl, [{ owner: "www.home.arpa.", type: "A", ttl: 900 }])
+})
+
+const BY_USER: readonly CloseReason[] = ["escape-key", "outside-press", "close-press", "swipe", "close-watcher"]
+
+test("Back of the review closes at once and keeps no armed state, and the review holds while the save sends", () => {
+  const idle = reviewFooter(false)
+  assert.deepEqual(idle, { edited: false, sending: false })
+  assert.equal(cancelStep(idle.edited, "idle", idle.sending), "close")
+  for (const reason of BY_USER) assert.equal(closeStep(reason, idle.edited, "idle", idle.sending), "close", reason)
+  const sending = reviewFooter(true)
+  assert.deepEqual(sending, { edited: false, sending: true })
+  assert.equal(cancelStep(sending.edited, "idle", sending.sending), "hold")
+  for (const reason of BY_USER) assert.equal(closeStep(reason, sending.edited, "idle", sending.sending), "hold", reason)
 })

@@ -522,15 +522,17 @@ it, and the review says so. A new TTL needs one record of its name and type that
 remove or turn off all of them, the page says so under "New TTLs" and waits: undo the TTL or a
 removal. One save sends at most 1000 lines, and an edit of a record takes two.
 
-Click "Review and save" to see the list of your changes. Click "Save changes" to send them. The
-toast says "Changes saved to home.arpa, serial 2026102104", and the page reads the zone again. If
-the zone already had every change, the toast says "home.arpa already had these records. Nothing
-changed."
+Click "Review and save" to see the list of your changes. It opens in a panel at the right side of
+the page, beside the records. On a phone, it rises from the bottom. Click "Back" to close the
+panel: your changes stay on the page. Click "Save changes" to send them. The panel stays open
+until the server answers. The toast says "Changes saved to home.arpa, serial 2026102104", and
+the page reads the zone again. If the zone already had every change, the toast says "home.arpa
+already had these records. Nothing changed."
 
 When the server refuses the changes:
 
 - If it refuses one record, the review stays open, and the words of the server show under that
-  change. Undo or fix the change, then save again.
+  change. Click "Back", undo or fix the change, then save again.
 - If somebody changed the records after the page read them, the review closes and the page reads
   the records again. It says: The records changed since you read them. They are read again. Check
   your changes, then save again. Your changes stay.

@@ -79,6 +79,17 @@ export function cancelLook(state: CancelState, destructive: boolean): CancelLook
   return destructive ? "outlineRed" : "destructive"
 }
 
+// The word of Cancel, as a key of `feedback`: "cancel" in a form, "back" in
+// a review before a save, and "discardChanges" once armed. A review holds no
+// change, so its "Back" closes at once and does not arm, but the armed word
+// wins all the same.
+export type CancelWord = "cancel" | "back" | "discardChanges"
+
+export function cancelWord(state: CancelState, back: boolean): CancelWord {
+  if (state === "armed") return "discardChanges"
+  return back ? "back" : "cancel"
+}
+
 // The state of Cancel after the focus leaves it. The armed state ends when
 // the focus moves to another control, such as a field to change the form, or
 // the close button. A click on the page outside the drawer moves the focus

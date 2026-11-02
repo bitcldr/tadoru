@@ -21,6 +21,7 @@ import {
   cancelLook,
   type CancelState,
   cancelStep,
+  cancelWord,
   closeAction,
   closeByUser,
   closeStep,
@@ -225,13 +226,14 @@ export function FormDrawerFooter({
 // "Discard changes", and the second discards. The focus that moves to another
 // control makes it "Cancel" again. It is off while the form sends. In a
 // form whose action is destructive, the armed Cancel keeps the outline, with
-// red text.
-export function FormDrawerCancel() {
+// red text. A review before a save says "Back" in its place (`back`): the
+// review holds no change, so "Back" never arms, and it closes at once.
+export function FormDrawerCancel({ back = false }: { back?: boolean }) {
   const { t } = useTranslation()
   const footer = use(FooterContext)
   const { sending, destructive } = use(CancelContext)
-  const look = cancelLook(footer?.state ?? "idle", destructive)
-  const armed = look !== "outline"
+  const state = footer?.state ?? "idle"
+  const look = cancelLook(state, destructive)
   return (
     <Button
       ref={footer?.button}
@@ -242,7 +244,7 @@ export function FormDrawerCancel() {
       onClick={footer?.onCancel}
       onBlur={footer?.onBlur}
     >
-      {armed ? t("feedback.discardChanges") : t("feedback.cancel")}
+      {t(`feedback.${cancelWord(state, back)}`)}
     </Button>
   )
 }

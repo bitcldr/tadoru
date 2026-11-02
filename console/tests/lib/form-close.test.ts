@@ -5,6 +5,7 @@ import {
   afterBlur,
   cancelLook,
   cancelStep,
+  cancelWord,
   closeByUser,
   type CloseReason,
   closeAction,
@@ -129,4 +130,11 @@ test("the armed Cancel is the solid destructive button, and keeps the outline wi
   assert.equal(cancelLook("idle", true), "outline")
   assert.equal(cancelLook("armed", false), "destructive")
   assert.equal(cancelLook("armed", true), "outlineRed")
+})
+
+test("Cancel says Back in a review, and Discard changes once armed", () => {
+  assert.equal(cancelWord("idle", false), "cancel")
+  assert.equal(cancelWord("idle", true), "back")
+  assert.equal(cancelWord("armed", false), "discardChanges")
+  assert.equal(cancelWord("armed", true), "discardChanges")
 })
