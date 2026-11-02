@@ -112,20 +112,27 @@ An answer that says the name does not exist (NXDOMAIN) is an answer, not a failu
 ## The path of one answer
 
 To see how the server got the answer of one query, click its row. The panel "Path of this answer"
-opens at the right side of the page. At the top, it shows the name, the type and the date and time
-of the query.
+opens at the right side of the page. At the top, a list says what the query was. Each line has a
+label:
 
-A line of four stops shows the path, from left to right:
+- "Name": the name that the device asked for.
+- "Type": the record type, with a short word of what it holds, for example "AAAA IPv6 address".
+- "Time": the date and time of the query, and how long ago it was, for example "2 minutes ago".
+- "Result": the result word of the row, with the dot of its color.
 
-1. The device: its name and its IP address, for example "laptop (192.168.1.20)". If a proxy
+Under the list, four stops show the path, from top to bottom. Each stop has its label:
+
+1. "Device": its name and its IP address, for example "laptop (192.168.1.20)". If a proxy
    relayed the query, the line under the stop says "Relayed by" and the address of the proxy.
-2. The group and its policy, for example "Group kids. Blocking ran". The policy tells whether
-   blocking ran for this device.
-3. The decision of the server, for example "Answered from the cache", "Forwarded to an upstream
-   server" or "Resolved". If an upstream server answered, the line under the stop names it.
-4. The answer: the response code, the count of records and the time taken, for example
-   "NOERROR, 1 record, in 14 ms". If the server added extended DNS errors, each one has a line,
-   such as "Extended error 15: Blocked".
+2. "Group and policy": the group and its policy, for example "Group kids. Blocking ran". The
+   policy tells whether blocking ran for this device.
+3. "Decision": what the server did, for example "Answered from the cache", "Forwarded to an
+   upstream server" or "Resolved". If an upstream server answered, the line under the stop names
+   it.
+4. "Answer": the response code, the count of records and the time taken, for example
+   "NXDOMAIN, 0 records, in 14 ms". The line under it says what the code means, for example
+   "The name does not exist." If the server added extended DNS errors, each one has a line, such
+   as "Extended error 15: Blocked".
 
 If a rule blocked the name, the decision says "Blocked". The lines under it give the origin of the
 rule, the rule, the list, the name that matched, and the alias chain. A name, an address, a rule
@@ -156,10 +163,10 @@ Escape.
 ## On a phone
 
 On a narrow screen, such as a phone, each row has two lines. The top line gives the name and the
-result word. The line under it gives the device, the type and the time. The table has no column
-names.
+result word. The line under it gives the device, the type and the time, each with its label, for
+example "Device laptop", "Type AAAA" and "Time 18:56:07". The table has no column names.
 
-The panel "Path of this answer" fills the whole screen. Its stops go from top to bottom.
+The panel "Path of this answer" takes the whole width of the screen.
 
 ## Older queries
 

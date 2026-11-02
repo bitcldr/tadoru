@@ -6,7 +6,15 @@ import i18next from "i18next"
 
 import type { DevicePolicy } from "../../../lib/api/devices.ts"
 import type { Query } from "../../../lib/api/queries.ts"
-import { extendedErrorName, markValues, pathOf, splitMarks } from "../../../features/query-log/path.ts"
+import {
+  answerMeaning,
+  extendedErrorName,
+  markValues,
+  pathOf,
+  rcodeInfoKey,
+  splitMarks,
+  typeInfoKey,
+} from "../../../features/query-log/path.ts"
 
 function row(parts: Partial<Query> = {}): Query {
   return {
@@ -207,12 +215,13 @@ test("a device that a privacy setting cleared is hidden", () => {
   assert.deepEqual(path.device, { key: "queries.hidden", values: {}, details: [] })
 })
 
-test("the answer gives the code, the records, the time taken and the extended errors", () => {
+test("the answer gives the code, the records, the time taken, what the code means and the extended errors", () => {
   const path = pathOf(row({ rcode: 2, answers: 0, elapsed_us: 1_200_000, extended_errors: [6, 22, 99] }), devices, "en")
   assert.deepEqual(path.answer, {
     key: "queries.path.answer",
     values: { code: "SERVFAIL", count: 0, elapsed: "1.2 s" },
     details: [
+      { key: "queries.path.rcodeInfo.SERVFAIL", values: {} },
       { key: "queries.path.extendedError", values: { code: 6, name: "DNSSEC Bogus" } },
       { key: "queries.path.extendedError", values: { code: 22, name: "No Reachable Authority" } },
       { key: "queries.path.extendedErrorUnknown", values: { code: 99 } },
@@ -220,12 +229,89 @@ test("the answer gives the code, the records, the time taken and the extended er
   })
 })
 
-test("an answer with no extended errors, or from an old build, has no detail", () => {
+test("an answer with no extended errors, or from an old build, says only what its code means", () => {
   for (const extended_errors of [[], undefined, null]) {
     const path = pathOf(row({ extended_errors }), devices, "en")
-    assert.deepEqual(path.answer.details, [])
+    assert.deepEqual(path.answer.details, [{ key: "queries.path.rcodeInfo.NOERROR", values: {} }])
     assert.deepEqual(path.answer.values, { code: "NOERROR", count: 2, elapsed: "14 ms" })
   }
+})
+
+test("an answer with a code that has no description gives no line for it", () => {
+  const path = pathOf(row({ rcode: 23 }), devices, "en")
+  assert.equal(path.answer.values.code, "RCODE23")
+  assert.deepEqual(path.answer.details, [])
+})
+
+test("a blocked row never says that the name does not exist", () => {
+  const nxdomain = row({ source: "blocked", rcode: 3, answers: 0, extended_errors: [15] })
+  assert.deepEqual(answerMeaning(nxdomain), { key: "queries.path.meaning.blocked", values: {} })
+  assert.deepEqual(pathOf(nxdomain, devices, "en").answer.details[0], {
+    key: "queries.path.meaning.blocked",
+    values: {},
+  })
+  // A block that answers with an empty address says nothing about the name.
+  assert.equal(answerMeaning(row({ source: "blocked", rcode: 0, answers: 1 })), null)
+})
+
+test("an answer with an extended error of a filter names the upstream filter", () => {
+  for (const code of [15, 16, 17]) {
+    const filtered = row({ source: "forwarded", rcode: 3, answers: 0, extended_errors: [code] })
+    assert.deepEqual(answerMeaning(filtered), { key: "queries.path.meaning.filtered", values: {} }, String(code))
+  }
+  assert.deepEqual(answerMeaning(row({ rcode: 3, answers: 0, extended_errors: [22] })), {
+    key: "queries.path.rcodeInfo.NXDOMAIN",
+    values: {},
+  })
+})
+
+test("NOERROR with no record says that the name has no record of this type", () => {
+  assert.deepEqual(answerMeaning(row({ rcode: 0, answers: 0 })), { key: "queries.path.meaning.noRecords", values: {} })
+  assert.deepEqual(answerMeaning(row({ rcode: 0, answers: 2 })), { key: "queries.path.rcodeInfo.NOERROR", values: {} })
+  for (const source of ["cache", "stale", "recursed", "local"]) {
+    assert.deepEqual(answerMeaning(row({ source, rcode: 0, answers: 0 })), {
+      key: "queries.path.meaning.noRecords",
+      values: {},
+    })
+  }
+  // An empty answer that this server made says nothing about the name: a
+  // block in a null or nodata mode, the canary name, a synthesized answer and
+  // a source that a later server adds.
+  assert.equal(answerMeaning(row({ source: "blocked", rcode: 0, answers: 0 })), null)
+  assert.equal(
+    answerMeaning(
+      row({ source: "blocked", block_origin: "canary", name: "use-application-dns.net", rcode: 0, answers: 0 }),
+    ),
+    null,
+  )
+  assert.equal(answerMeaning(row({ source: "synthesized", rcode: 0, answers: 0 })), null)
+  assert.equal(answerMeaning(row({ source: "prefetched", rcode: 0, answers: 0 })), null)
+  // An update has no records to answer.
+  assert.deepEqual(answerMeaning(row({ kind: "update", rcode: 0, answers: 0 })), {
+    key: "queries.path.rcodeInfo.NOERROR",
+    values: {},
+  })
+})
+
+test("YXDOMAIN on a query is a name made too long, and on an update a name that exists", () => {
+  assert.deepEqual(answerMeaning(row({ rcode: 6, answers: 0 })), {
+    key: "queries.path.meaning.nameTooLong",
+    values: {},
+  })
+  assert.deepEqual(answerMeaning(row({ kind: "update", rcode: 6, answers: 0 })), {
+    key: "queries.path.rcodeInfo.YXDOMAIN",
+    values: {},
+  })
+})
+
+test("typeInfoKey and rcodeInfoKey give the key of a description, or null", () => {
+  assert.equal(typeInfoKey(28), "queries.path.typeInfo.AAAA")
+  assert.equal(typeInfoKey(1), "queries.path.typeInfo.A")
+  // A known type with no description, and a type the console does not know.
+  assert.equal(typeInfoKey(41), null)
+  assert.equal(typeInfoKey(65280), null)
+  assert.equal(rcodeInfoKey(3), "queries.path.rcodeInfo.NXDOMAIN")
+  assert.equal(rcodeInfoKey(23), null)
 })
 
 test("extendedErrorName gives the name of the IANA registry, or null", () => {

@@ -87,3 +87,24 @@ export function formatHourOfDate(ms: number): string {
 export function formatDayClock(ms: number): string {
   return format(ms, "MM-dd HH:mm:ss")
 }
+
+// From the smallest unit to the largest, with the count of seconds in one.
+const AGO_UNITS = [
+  { unit: "second", seconds: 1, below: 60 },
+  { unit: "minute", seconds: 60, below: 60 * 60 },
+  { unit: "hour", seconds: 60 * 60, below: 24 * 60 * 60 },
+  { unit: "day", seconds: 24 * 60 * 60, below: Infinity },
+] as const
+
+// How long ago epoch milliseconds `ms` were, as `Intl` words it: "now",
+// "12 seconds ago", "2 minutes ago", "1 day ago". The unit is the largest
+// that the time fills once. Days are always a number, because "yesterday"
+// would be false for a time 25 hours ago at one in the morning. A time after
+// `now`, from a clock of the server that runs ahead of the browser, gives
+// "now".
+export function formatAgo(ms: number, now: number, lang: string): string {
+  const seconds = Math.max(0, Math.floor((now - ms) / 1000))
+  const { unit, seconds: size } = AGO_UNITS.find((each) => seconds < each.below) ?? AGO_UNITS[3]
+  const numeric = unit === "day" ? "always" : "auto"
+  return new Intl.RelativeTimeFormat(lang, { numeric }).format(-Math.floor(seconds / size), unit)
+}

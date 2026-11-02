@@ -99,8 +99,10 @@ function ResultCell({ row }: { row: Query }) {
 }
 
 // The one cell of a row on a phone, in two lines: the name and the result on
-// top, and the device, the type and the time below.
+// top, and the device, the type and the time below. The phone table has no
+// column names, so each value of the second line has its label.
 function PhoneCell({ row, range }: { row: Query; range: LogRange }) {
+  const { t } = useTranslation()
   return (
     <td className="px-3">
       <div className="flex items-baseline justify-between gap-3">
@@ -113,11 +115,13 @@ function PhoneCell({ row, range }: { row: Query; range: LogRange }) {
       </div>
       <div className="text-muted-foreground flex items-baseline gap-3 text-xs">
         <span className="min-w-0 truncate">
-          <DeviceCell row={row} />
+          {t("queries.device")} <DeviceCell row={row} />
         </span>
-        <span className="shrink-0 font-mono">{typeName(row.qtype)}</span>
+        <span className="shrink-0">
+          {t("queries.type")} <span className="font-mono">{typeName(row.qtype)}</span>
+        </span>
         <span className="ml-auto shrink-0 tabular-nums">
-          <TimeCell row={row} range={range} />
+          {t("queries.time")} <TimeCell row={row} range={range} />
         </span>
       </div>
     </td>
@@ -142,16 +146,20 @@ type QueryTableProps = {
 export function QueryTable({ rows, box, range }: QueryTableProps) {
   const phone = useIsMobile()
   const [open, setOpen] = useState<Query | null>(null)
+  // The time of the last open, so "2 minutes ago" is fresh from the first
+  // frame of the panel.
+  const [openedAt, setOpenedAt] = useState(0)
   const opener = useRef<HTMLElement | null>(null)
   const onOpen = (row: Query, element: HTMLElement) => {
     opener.current = element
     setOpen(row)
+    setOpenedAt(Date.now())
   }
   return (
     <>
       {/* A new layout counts new row heights, so the table mounts again. */}
       <RowTable key={phone ? "phone" : "wide"} rows={rows} box={box} phone={phone} range={range} onOpen={onOpen} />
-      <PathPanel row={open} range={range} opener={opener} onClose={() => setOpen(null)} />
+      <PathPanel row={open} openedAt={openedAt} range={range} opener={opener} onClose={() => setOpen(null)} />
     </>
   )
 }
