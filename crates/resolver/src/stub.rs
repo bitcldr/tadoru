@@ -572,6 +572,18 @@ impl StubWalk {
         request: &Request<'_>,
         deadline: Instant,
     ) -> Result<Walked, IterationError> {
+        self.resolve_traced(request, deadline, &mut crate::Path::off())
+            .await
+    }
+
+    /// [`StubWalk::resolve`], recording each exchange of the walk in `path`, on an error too
+    /// (`10-web-console/06-query-log.md`, "The path of an answer").
+    pub async fn resolve_traced(
+        &self,
+        request: &Request<'_>,
+        deadline: Instant,
+        path: &mut crate::Path,
+    ) -> Result<Walked, IterationError> {
         if !request.question.name.is_subdomain_of(&self.start.apex) {
             return Err(IterationError::OutsideStub {
                 apex: self.start.apex.clone(),
@@ -584,7 +596,7 @@ impl StubWalk {
         // server that does not know EDNS.
         self.unexpired()?;
         self.seed();
-        let walked = self.iteration.resolve(request, deadline).await;
+        let walked = self.iteration.resolve_traced(request, deadline, path).await;
         self.unexpired()?;
         walked
     }

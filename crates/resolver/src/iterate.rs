@@ -28,8 +28,10 @@ use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
 use crate::minimise::{Disbelieved, Minimiser, Mode};
+use crate::path::{Outcome, Path, Purpose};
 use crate::priming::{Priming, PrimingError, ROOT_HINTS};
 use crate::request::{Recursion, Request};
+use crate::resolution::{error_outcome, outcome_of};
 use crate::selection::{Family, Server, ServerHealth, servers_of};
 use crate::signature::CryptoBudget;
 use crate::step::{
@@ -694,15 +696,29 @@ impl Iteration {
         request: &Request<'_>,
         deadline: Instant,
     ) -> Result<Walked, IterationError> {
+        self.resolve_traced(request, deadline, &mut Path::off())
+            .await
+    }
+
+    /// [`Iteration::resolve`], recording each exchange of the walk in `path`, on an error too
+    /// (`10-web-console/06-query-log.md`, "The path of an answer").
+    pub async fn resolve_traced(
+        &self,
+        request: &Request<'_>,
+        deadline: Instant,
+        path: &mut Path,
+    ) -> Result<Walked, IterationError> {
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
-        let mut walk = Walk::new(self.limits).seeing(seen);
+        let mut walk = Walk::new(self.limits).seeing(seen).tracing(path.nested());
         let mut judging = self
             .validator
             .as_ref()
             .map(|validator| Judging::new(validator, &request.question.name, walk.seen()));
         let resolved = self
             .walk(&mut walk, request, deadline, judging.as_mut())
-            .await?;
+            .await;
+        path.absorb(walk.take_path(), Purpose::Answer);
+        let resolved = resolved?;
         let mut reply = reply_of(request, resolved);
         // The widest SCOPE a server returned to the client subnet option, carried back on the
         // option that went out, so the caller can store the answer under that network
@@ -723,23 +739,25 @@ impl Iteration {
     /// [`Iteration::resolve`], spending from `share`, the chain questions and the crypto budget of a
     /// client question whose aliases crossed routes before this walk, and giving back what is left
     /// (ADR-179). The walk keeps its own bound of queries besides. A walk that validates nothing
-    /// gives the share back as it came.
+    /// gives the share back as it came. Each exchange of the walk is recorded in `path`.
     pub async fn resolve_sharing(
         &self,
         request: &Request<'_>,
         deadline: Instant,
         share: Share,
+        path: &mut Path,
     ) -> (Result<Walked, IterationError>, Share) {
         let Some(validator) = self.validator.as_ref() else {
-            return (self.resolve(request, deadline).await, share);
+            return (self.resolve_traced(request, deadline, path).await, share);
         };
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
-        let mut walk = Walk::new(self.limits).seeing(seen);
+        let mut walk = Walk::new(self.limits).seeing(seen).tracing(path.nested());
         let mut judging =
             Judging::new(validator, &request.question.name, walk.seen()).sharing(share);
         let resolved = self
             .walk(&mut walk, request, deadline, Some(&mut judging))
             .await;
+        path.absorb(walk.take_path(), Purpose::Answer);
         let back = Share {
             asked: judging.asked.unwrap_or(0),
             budget: std::mem::take(&mut judging.budget),
@@ -765,15 +783,19 @@ impl Iteration {
     /// Walk to the reply for one chain question of another driver, and judge nothing of it: the
     /// chase that asked checks the sets itself. The forwarding driver asks the walk this way for a
     /// chain question its route sends to the walk (`07-dnssec-validation/01-chain-of-trust.md`).
+    ///
+    /// Each exchange of the walk is recorded in `path`, on an error too.
     pub async fn resolve_unjudged(
         &self,
         request: &Request<'_>,
         deadline: Instant,
+        path: &mut Path,
     ) -> Result<Message<'static>, IterationError> {
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
-        let mut walk = Walk::new(self.limits).seeing(seen);
-        let resolved = self.walk(&mut walk, request, deadline, None).await?;
-        Ok(reply_of(request, resolved))
+        let mut walk = Walk::new(self.limits).seeing(seen).tracing(path.nested());
+        let resolved = self.walk(&mut walk, request, deadline, None).await;
+        path.absorb(walk.take_path(), Purpose::Answer);
+        Ok(reply_of(request, resolved?))
     }
 
     /// Ask each server of the zone that holds `name` for the SOA record at `name`, and judge each
@@ -1818,8 +1840,12 @@ impl Iteration {
                 // rest of this loop reads, so `address` and `socket` name the server that sent it.
                 // The budget is asked again here, because a lookup before this can have spent
                 // the room for two. Found by review.
+                // A hedge records its halves itself, in a later task of the path of an answer, so
+                // only an exchange outside one is a step here.
+                let mut hedged = false;
                 let (address, socket, exchange, took) = match hedge.take() {
                     Some(plan) if plan.lead == address && walk.permits(2).is_ok() => {
+                        hedged = true;
                         let sent = Outgoing {
                             asking,
                             asked,
@@ -1858,29 +1884,55 @@ impl Iteration {
                             .await;
                         let exchange = match carries {
                             true => {
-                                self.checked_subnet(
-                                    walk,
-                                    asking,
-                                    &plain,
-                                    address,
-                                    exchange,
-                                    until,
-                                    on_mismatch,
-                                    allowance,
-                                )
-                                .await?
+                                // The first exchange is a step where the retry without the
+                                // option cannot follow it, because the bound of the walk is
+                                // spent.
+                                let first = Exchanged::of(
+                                    &exchange,
+                                    socket,
+                                    UpstreamProtocol::Udp,
+                                    now.elapsed(),
+                                );
+                                let said = outcome_of(&exchange.reply);
+                                match self
+                                    .checked_subnet(
+                                        walk,
+                                        asking,
+                                        &plain,
+                                        address,
+                                        exchange,
+                                        until,
+                                        on_mismatch,
+                                        allowance,
+                                    )
+                                    .await
+                                {
+                                    Ok(exchange) => exchange,
+                                    Err(error) => {
+                                        if let Some(first) = first {
+                                            first.record(walk, zone.apex(), asking, said);
+                                        }
+                                        return Err(error);
+                                    }
+                                }
                             }
                             false => exchange,
                         };
                         (address, socket, exchange, now.elapsed())
                     }
                 };
+                // The step of this exchange, recorded once what its reply was is known.
+                let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, took)
+                    .filter(|_| !hedged);
                 match query {
                     Query::Whole => walk.charge(socket, &asking.question, exchange.used),
                     Query::Shortened => walk.spend_on(socket, &asking.question, exchange.used),
                 }
                 // The bound of the walk stopped the exchange. No other server can relieve it.
                 if spent_bound(&exchange) {
+                    if let Some(step) = step {
+                        step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
+                    }
                     return Err(IterationError::Spent(Bound::Queries));
                 }
                 tried = true;
@@ -1893,11 +1945,18 @@ impl Iteration {
                 }
                 let reply = match exchange.reply {
                     Ok(reply) => reply,
-                    // Ours rather than the server's, so another address cannot relieve it.
+                    // Ours rather than the server's, so another address cannot relieve it. An
+                    // exchange whose retry found no socket after its first query left is a step.
                     Err(UpstreamError::NoSocketsLeft { limit }) => {
+                        if let Some(step) = step {
+                            step.record(walk, zone.apex(), asking, Outcome::Failed);
+                        }
                         return Err(IterationError::NoSocketsLeft { limit });
                     }
                     Err(error) => {
+                        if let Some(step) = step {
+                            step.record(walk, zone.apex(), asking, error_outcome(&error));
+                        }
                         tracing::debug!(%error, %socket, "name server did not answer");
                         // A second attempt follows a reply, so a timeout after it is not silence.
                         // Review found a server that truncates and then drops TCP put to rest.
@@ -1955,10 +2014,24 @@ impl Iteration {
                 let judged = match unwalkable_reply(&reply, asked, socket) {
                     true => {
                         unwalkable = true;
+                        if let Some(step) = step {
+                            step.record(walk, zone.apex(), asking, Outcome::Unusable);
+                        }
                         None
                     }
                     false => {
-                        self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
+                        let judged =
+                            self.judge(walk, &reply, asked, zone, asking, query, address, socket);
+                        // A reply that ends the walk, such as one past the bound of aliases, is
+                        // a reply the walk could not use.
+                        let outcome = match &judged {
+                            Ok(judged) => read_outcome(&reply, judged.as_ref()),
+                            Err(_) => Outcome::Unusable,
+                        };
+                        if let Some(step) = step {
+                            step.record(walk, zone.apex(), asking, outcome);
+                        }
+                        judged?
                     }
                 };
                 if let Some(step) = judged {
@@ -2029,23 +2102,46 @@ impl Iteration {
                     .await;
                 let exchange = match carries {
                     true => {
-                        self.checked_subnet(
-                            walk,
-                            asking,
-                            &plain,
-                            address,
-                            exchange,
-                            until,
-                            OnMismatch::Escalate,
-                            allowance,
-                        )
-                        .await?
+                        let first =
+                            Exchanged::of(&exchange, socket, UpstreamProtocol::Tcp, now.elapsed());
+                        let said = outcome_of(&exchange.reply);
+                        match self
+                            .checked_subnet(
+                                walk,
+                                asking,
+                                &plain,
+                                address,
+                                exchange,
+                                until,
+                                OnMismatch::Escalate,
+                                allowance,
+                            )
+                            .await
+                        {
+                            Ok(exchange) => exchange,
+                            Err(error) => {
+                                if let Some(first) = first {
+                                    first.record(walk, zone.apex(), asking, said);
+                                }
+                                return Err(error);
+                            }
+                        }
                     }
                     false => exchange,
                 };
                 walk.spend_on(socket, &asking.question, exchange.used);
+                // The rest of the case sequence, over TCP, is one exchange and one step.
+                let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Tcp, now.elapsed());
                 if spent_bound(&exchange) {
+                    if let Some(step) = step {
+                        step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
+                    }
                     return Err(IterationError::Spent(Bound::Queries));
+                }
+                if let Err(error) = &exchange.reply
+                    && let Some(step) = step
+                {
+                    step.record(walk, zone.apex(), asking, error_outcome(error));
                 }
                 if let Ok(reply) = exchange.reply {
                     let arrived = std::time::Instant::now();
@@ -2053,10 +2149,22 @@ impl Iteration {
                     let judged = match unwalkable_reply(&reply, asked, socket) {
                         true => {
                             unwalkable = true;
+                            if let Some(step) = step {
+                                step.record(walk, zone.apex(), asking, Outcome::Unusable);
+                            }
                             None
                         }
                         false => {
-                            self.judge(walk, &reply, asked, zone, asking, query, address, socket)?
+                            let judged = self
+                                .judge(walk, &reply, asked, zone, asking, query, address, socket);
+                            let outcome = match &judged {
+                                Ok(judged) => read_outcome(&reply, judged.as_ref()),
+                                Err(_) => Outcome::Unusable,
+                            };
+                            if let Some(step) = step {
+                                step.record(walk, zone.apex(), asking, outcome);
+                            }
+                            judged?
                         }
                     };
                     if let Some(step) = judged {
@@ -3172,6 +3280,93 @@ struct Heard {
     step: Step,
     from: IpAddr,
     arrived: std::time::Instant,
+}
+
+/// What the walk keeps of one exchange until its reply is read: where it went and what it cost
+/// (`10-web-console/06-query-log.md`, "The path of an answer").
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Exchanged {
+    server: SocketAddr,
+    protocol: UpstreamProtocol,
+    queries: u32,
+    elapsed: Duration,
+}
+
+impl Exchanged {
+    /// `exchange` over `protocol` to `server`, where it is a step of the path: where a query left,
+    /// a reply came, or the server cost the exchange its wait (`resolution::is_step`). The transport
+    /// is the one that carried its last query.
+    pub(crate) fn of(
+        exchange: &Exchange,
+        server: SocketAddr,
+        protocol: UpstreamProtocol,
+        elapsed: Duration,
+    ) -> Option<Self> {
+        crate::resolution::is_step(exchange).then(|| Self {
+            server,
+            protocol: crate::resolution::carried_by(protocol, exchange.used),
+            queries: exchange.queries,
+            elapsed,
+        })
+    }
+
+    /// Record it in the path of `walk` as `outcome`: the question of `asking`, sent to a server
+    /// of `zone`, with the purpose the walk has now.
+    fn record(self, walk: &mut Walk, zone: &Name<'_>, asking: &Request<'_>, outcome: Outcome) {
+        let purpose = walk.purpose();
+        self.record_as(walk, zone, asking, outcome, purpose);
+    }
+
+    /// [`Exchanged::record`], with `purpose` rather than the walk's: the priming of the root,
+    /// which is no part of the question whatever the walk is asking.
+    pub(crate) fn record_as(
+        self,
+        walk: &mut Walk,
+        zone: &Name<'_>,
+        asking: &Request<'_>,
+        outcome: Outcome,
+        purpose: Purpose,
+    ) {
+        walk.path_mut().record(|| crate::path::Step {
+            server: self.server,
+            protocol: self.protocol,
+            zone: Some(zone.clone().into_owned()),
+            name: asking.question.name.clone().into_owned(),
+            qtype: asking.question.qtype,
+            outcome,
+            queries: self.queries,
+            elapsed: self.elapsed,
+            purpose,
+        });
+    }
+}
+
+/// What a reply was to the walk, by what the walk read of it, `judged`: `None` where the rules
+/// refused it or it cannot be walked. An answer or an alias the walk follows is an answer, a
+/// referral is one, and a denial is no data or no name. A reply that the walk passed over is its
+/// code where that is a failure code such as SERVFAIL, and unusable otherwise, such as a lame
+/// referral.
+fn read_outcome(reply: &Message<'_>, judged: Option<&Step>) -> Outcome {
+    match judged {
+        Some(Step::Referred(_)) => Outcome::Referral,
+        Some(
+            Step::Answered { .. }
+            | Step::Restart { .. }
+            | Step::StopShortening(Intermediate::Records(_)),
+        ) => Outcome::Answer,
+        Some(Step::StopShortening(Intermediate::NoData(_))) => Outcome::NoData,
+        Some(Step::Denied { denial, .. }) => match denial.kind {
+            DenialKind::NoName => Outcome::NxDomain,
+            DenialKind::NoData => Outcome::NoData,
+        },
+        Some(Step::TooLong { .. }) => Outcome::of_reply(reply.rcode(), true),
+        Some(Step::Useless(_)) | None => {
+            match Outcome::of_reply(reply.rcode(), !reply.answers.is_empty()) {
+                Outcome::Code(code) => Outcome::Code(code),
+                _ => Outcome::Unusable,
+            }
+        }
+    }
 }
 
 /// The reply of a hedge that the walk reads, and what became of the other half.
@@ -4305,7 +4500,7 @@ mod tests {
         };
         let (walked, back) = namespace
             .iteration
-            .resolve_sharing(&request, deadline, start)
+            .resolve_sharing(&request, deadline, start, &mut Path::off())
             .await;
         let verdict = walked.expect("a walk").verdict.expect("the walk validates");
         assert_eq!(verdict.validation, tadoru_core::Validation::Secure);
@@ -4317,7 +4512,7 @@ mod tests {
         };
         let (walked, back) = namespace
             .iteration
-            .resolve_sharing(&request, deadline, spent)
+            .resolve_sharing(&request, deadline, spent, &mut Path::off())
             .await;
         assert!(
             matches!(walked, Err(IterationError::Spent(Bound::Chain))),
@@ -4686,6 +4881,161 @@ mod tests {
             .unwrap();
         assert_eq!(reply.rcode(), Rcode::NOERROR);
         assert_eq!(root.queries(), 1, "no lookup of a.gtld-servers.net");
+    }
+
+    /// A traced walk of `qname` for its A record: the walk's answer or error, and its path.
+    async fn traced(namespace: &Namespace, qname: &str) -> (Result<Walked, IterationError>, Path) {
+        let request = Request::new(Question {
+            name: name(qname),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut path = Path::new();
+        let walked = namespace
+            .iteration
+            .resolve_traced(&request, deadline, &mut path)
+            .await;
+        (walked, path)
+    }
+
+    /// The server, the zone and the outcome of each step of `path`, in order.
+    fn steps_of(path: &Path) -> Vec<(SocketAddr, String, Outcome)> {
+        path.steps()
+            .iter()
+            .map(|step| {
+                let zone = step
+                    .zone
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                (step.server, zone, step.outcome)
+            })
+            .collect()
+    }
+
+    /// A walk records each exchange: the referral of the root, the referral of `com`, and the
+    /// answer of `example.com`, each with the zone asked, the name that went out, UDP, one query,
+    /// and the purpose of the question. Break: record no step in `ask`.
+    #[tokio::test]
+    async fn a_walk_records_each_exchange_with_the_zone_it_asked() {
+        let (root, com) = root_and_com().await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(2), &com), (ip(3), &example)],
+            Limits::default(),
+        );
+        let (walked, path) = traced(&namespace, "www.example.com").await;
+        assert_eq!(walked.unwrap().reply.rcode(), Rcode::NOERROR);
+        assert_eq!(
+            steps_of(&path),
+            vec![
+                (root.socket, ".".to_string(), Outcome::Referral),
+                (com.socket, "com.".to_string(), Outcome::Referral),
+                (example.socket, "example.com.".to_string(), Outcome::Answer),
+            ]
+        );
+        for step in path.steps() {
+            assert_eq!(step.name.to_string(), "www.example.com.");
+            assert_eq!(step.qtype, RecordType::A);
+            assert_eq!(step.protocol, UpstreamProtocol::Udp);
+            assert_eq!(step.queries, 1);
+            assert_eq!(step.purpose, Purpose::Answer);
+        }
+        assert_eq!(
+            path.answered().map(|step| step.server),
+            Some(example.socket)
+        );
+    }
+
+    /// A denial is a step with its word, and a walk that fails keeps its steps: a zone whose one
+    /// server is silent gives a timeout, and the error of the walk comes back with the path filled.
+    /// Break: absorb the path of the walk only where it answered.
+    #[tokio::test]
+    async fn a_denial_and_a_failure_keep_their_steps() {
+        let (root, com) = root_and_com().await;
+        let example = example_com().await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(2), &com), (ip(3), &example)],
+            Limits::default(),
+        );
+        let (walked, path) = traced(&namespace, "nx.example.com").await;
+        assert_eq!(walked.unwrap().reply.rcode(), Rcode::NXDOMAIN);
+        assert_eq!(
+            steps_of(&path).last(),
+            Some(&(
+                example.socket,
+                "example.com.".to_string(),
+                Outcome::NxDomain
+            ))
+        );
+
+        let dead = FakeServer::serve(Box::new(|_| None)).await;
+        let namespace = Namespace::new(
+            &[(ip(1), &root), (ip(2), &com), (ip(3), &dead)],
+            Limits::default(),
+        );
+        let (walked, path) = traced(&namespace, "www.example.com").await;
+        assert!(walked.is_err());
+        assert_eq!(
+            steps_of(&path).last(),
+            Some(&(dead.socket, "example.com.".to_string(), Outcome::Timeout))
+        );
+        assert_eq!(path.answered().map(|step| step.server), Some(com.socket));
+    }
+
+    /// A server that answers SERVFAIL is a step with its code, and the next server answers. A lame
+    /// server, one that refers the walk back up to `com`, is a step `unusable`. The server that
+    /// fails leads by its sample, so the order is known. Breaks: record a reply the walk passed
+    /// over as unusable whatever its code, or record a lame referral as a referral.
+    #[tokio::test]
+    async fn a_failure_code_and_a_lame_referral_are_steps_and_the_next_answers() {
+        let lame = |query: &Message<'_>| Some(referral(query, "com", &[("ns.com", Some(ip(2)))]));
+        let failing = |query: &Message<'_>| {
+            let mut reply = reply(query, false);
+            reply.set_rcode(Rcode::SERVFAIL);
+            Some(reply)
+        };
+        let cases: [(Box<Table>, Outcome); 2] = [
+            (Box::new(failing), Outcome::Code(Rcode::SERVFAIL)),
+            (Box::new(lame), Outcome::Unusable),
+        ];
+        for (table, outcome) in cases {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(3))),
+                    ],
+                ))
+            }))
+            .await;
+            let first = FakeServer::serve(table).await;
+            let example = example_com().await;
+            let mut namespace = Namespace::new(
+                &[(ip(1), &root), (ip(6), &first), (ip(3), &example)],
+                Limits::default(),
+            );
+            namespace.iteration = namespace.iteration.clone().with_hedge(false);
+            let now = std::time::Instant::now();
+            let health = &namespace.iteration.health;
+            health.record(IpAddr::V4(ip(6)), Duration::from_millis(10), now);
+            health.record(IpAddr::V4(ip(3)), Duration::from_millis(20), now);
+            let (walked, path) = traced(&namespace, "www.example.com").await;
+            assert_eq!(walked.unwrap().reply.rcode(), Rcode::NOERROR);
+            assert_eq!(first.queries(), 1, "{outcome:?}");
+            let zone: Vec<(SocketAddr, Outcome)> = steps_of(&path)
+                .into_iter()
+                .filter(|(_, zone, _)| zone == "example.com.")
+                .map(|(server, _, outcome)| (server, outcome))
+                .collect();
+            assert_eq!(
+                zone,
+                vec![(first.socket, outcome), (example.socket, Outcome::Answer)]
+            );
+        }
     }
 
     /// `example.com`, which holds `www` and denies everything else.
@@ -6043,6 +6393,83 @@ mod tests {
             namespace.iteration.root(&mut walk, deadline).await
         }
 
+        /// The priming of a walk on a cold store is in its path: the question for the servers of
+        /// the root, `. NS`, as a lookup of the zone `.`, then the steps of the walk. The queries
+        /// over the path are every query the servers heard, which is what the walk was charged.
+        /// A validating walk adds the question for the root's keys as a chain step. Break: record
+        /// no step in `prime_from`, and the sum falls short.
+        #[tokio::test]
+        async fn the_priming_of_a_walk_is_in_its_path() {
+            let (root, _) = root(ONE, the_root_itself).await;
+            let example = example_com().await;
+            let namespace = Namespace::cold(
+                &[(ip(1), &root), (ip(3), &example)],
+                &[ip(1)],
+                Duration::from_secs(5),
+            );
+            let request = Request::new(Question {
+                name: name("www.example.com"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let mut path = Path::new();
+            let walked = namespace
+                .iteration
+                .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
+                .await;
+            assert_eq!(walked.unwrap().reply.rcode(), Rcode::NOERROR);
+            let first = &path.steps()[0];
+            assert_eq!(
+                (
+                    first.server,
+                    first.zone.as_ref().map(ToString::to_string),
+                    first.name.to_string(),
+                    first.qtype,
+                    first.outcome,
+                    first.purpose,
+                ),
+                (
+                    root.socket,
+                    Some(".".to_string()),
+                    ".".to_string(),
+                    RecordType::NS,
+                    Outcome::Answer,
+                    Purpose::Lookup,
+                )
+            );
+            let charged: u32 = path.steps().iter().map(|step| step.queries).sum();
+            let heard = u32::try_from(root.queries() + example.queries()).unwrap();
+            assert_eq!(charged, heard);
+
+            let signer = crate::chase::testing::Signed::around_now(".");
+            let (server, namespace, _) = signed_priming(&signer, &signer).await;
+            let root_request = Request::new(Question {
+                name: Name::root(),
+                qtype: RecordType::NS,
+                qclass: Class::IN,
+            });
+            let mut path = Path::new();
+            let _ = namespace
+                .iteration
+                .resolve_traced(
+                    &root_request,
+                    Instant::now() + Duration::from_secs(3),
+                    &mut path,
+                )
+                .await;
+            assert!(
+                path.steps()
+                    .iter()
+                    .any(|step| step.purpose == Purpose::Chain
+                        && step.qtype == RecordType::DNSKEY
+                        && step.server == server.socket),
+                "{:?}",
+                path.steps()
+            );
+            let charged: u32 = path.steps().iter().map(|step| step.queries).sum();
+            assert_eq!(charged, u32::try_from(server.queries()).unwrap());
+        }
+
         /// One forged hint does not poison the root. Its keys make its reply Bogus, the next hint
         /// primes, and the chain store keeps nothing of the forgery.
         #[tokio::test]
@@ -6959,6 +7386,44 @@ mod tests {
                     (String::from("a.b.example.com"), RecordType::MX),
                 ],
                 "every shortened query carries A, and the client's own type goes out once"
+            );
+        }
+
+        /// A step names the name that went out, so a shortened query shows its shortened name and
+        /// the type it carried, and the real question shows the whole one. Break: record the
+        /// client's question rather than the one sent.
+        #[tokio::test]
+        async fn a_step_names_the_shortened_name_that_went_out() {
+            let ([_root, _com, _example], namespace) = three_zones(&[]).await;
+            let (namespace, _) = minimising(namespace, Mode::Strict);
+            let request = Request::new(Question {
+                name: name("a.b.example.com"),
+                qtype: RecordType::MX,
+                qclass: Class::IN,
+            });
+            let mut path = Path::new();
+            namespace
+                .iteration
+                .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
+                .await
+                .unwrap();
+            let sent: Vec<(String, RecordType, Outcome)> = path
+                .steps()
+                .iter()
+                .map(|step| (step.name.to_string(), step.qtype, step.outcome))
+                .collect();
+            assert_eq!(
+                sent,
+                vec![
+                    ("com.".to_string(), RecordType::A, Outcome::Referral),
+                    ("example.com.".to_string(), RecordType::A, Outcome::Referral),
+                    ("b.example.com.".to_string(), RecordType::A, Outcome::NoData),
+                    (
+                        "a.b.example.com.".to_string(),
+                        RecordType::MX,
+                        Outcome::NoData
+                    ),
+                ]
             );
         }
 
@@ -8650,6 +9115,57 @@ mod tests {
             assert_eq!(zone.counts(), (3, 3), "datagrams and streams");
         }
 
+        /// An exchange with the option that a server refused, whose retry without it the bound of
+        /// the walk withholds, is still a step, with its code: the walk ends with its bound spent,
+        /// and the path says what the server said. Break: let the error of the retry return
+        /// before the step of the first exchange.
+        #[tokio::test]
+        async fn a_refusal_whose_retry_the_bound_withholds_is_a_step() {
+            let (root, _) =
+                recording(|query| Some(referral(query, "co.uk", &[("ns.co.uk", Some(ip(2)))])))
+                    .await;
+            let (suffix, _) = recording(|query| {
+                Some(referral(
+                    query,
+                    "example.co.uk",
+                    &[("ns1.example.co.uk", Some(ip(3)))],
+                ))
+            })
+            .await;
+            let (zone, _) = recording(|query| {
+                let mut refused = reply(query, true);
+                refused.set_rcode(Rcode::REFUSED);
+                Some(refused)
+            })
+            .await;
+            let namespace = Namespace::new(
+                &[(ip(1), &root), (ip(2), &suffix), (ip(3), &zone)],
+                Limits {
+                    queries: 3,
+                    ..Limits::default()
+                },
+            );
+            let request = Request {
+                client_subnet: Some(ClientSubnet::new(CLIENT.parse().unwrap(), 24)),
+                ..Request::new(Question {
+                    name: name("www.example.co.uk"),
+                    qtype: RecordType::A,
+                    qclass: Class::IN,
+                })
+            };
+            let mut path = Path::new();
+            let failed = namespace
+                .iteration
+                .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
+                .await;
+            assert!(
+                matches!(failed, Err(IterationError::Spent(Bound::Queries))),
+                "{failed:?}"
+            );
+            let last = path.steps().last().map(|step| (step.server, step.outcome));
+            assert_eq!(last, Some((zone.socket, Outcome::Code(Rcode::REFUSED))));
+        }
+
         /// Both exchanges of a question with the option spend from the bound of the walk. Here the
         /// bound is seven: the root and the suffix take two, the question with the option one, and
         /// the retry without it four of the five it wants. The sixth query to the zone is
@@ -9207,6 +9723,63 @@ mod tests {
                 3,
                 "one datagram in the loop, then a stream, and then the caller's case"
             );
+        }
+
+        /// The case escalation is one step over TCP with its two queries, after the datagram that
+        /// came back in another case and the server that stayed silent. Break: record no step of
+        /// the escalation.
+        #[tokio::test]
+        async fn the_case_escalation_is_one_step_over_tcp() {
+            let root = FakeServer::serve(Box::new(|query| {
+                Some(referral(
+                    query,
+                    "example.com",
+                    &[
+                        ("ns1.example.com", Some(ip(6))),
+                        ("ns2.example.com", Some(ip(7))),
+                    ],
+                ))
+            }))
+            .await;
+            let rewriting = FakeServer::serve(Box::new(lowering)).await;
+            let dead = FakeServer::serve(Box::new(|_| None)).await;
+            let namespace = randomising(Namespace::new(
+                &[(ip(1), &root), (ip(6), &rewriting), (ip(7), &dead)],
+                Limits::default(),
+            ));
+            let request = Request::new(Question {
+                name: name("www.example.com"),
+                qtype: RecordType::A,
+                qclass: Class::IN,
+            });
+            let mut path = Path::new();
+            let walked = namespace
+                .iteration
+                .resolve_traced(&request, Instant::now() + Duration::from_secs(3), &mut path)
+                .await;
+            assert_eq!(walked.unwrap().reply.rcode(), Rcode::NOERROR);
+            let zone: Vec<_> = path
+                .steps()
+                .iter()
+                .filter(|step| {
+                    step.zone
+                        .as_ref()
+                        .is_some_and(|zone| zone.to_string() == "example.com.")
+                })
+                .map(|step| (step.server, step.protocol, step.outcome, step.queries))
+                .collect();
+            assert_eq!(zone.len(), 3, "{zone:?}");
+            assert_eq!(
+                zone.last(),
+                Some(&(rewriting.socket, UpstreamProtocol::Tcp, Outcome::Answer, 2))
+            );
+            assert!(zone.contains(&(
+                rewriting.socket,
+                UpstreamProtocol::Udp,
+                Outcome::Unusable,
+                1
+            )));
+            assert!(zone.contains(&(dead.socket, UpstreamProtocol::Udp, Outcome::Timeout, 1)));
         }
 
         /// A lone server that refuses the OPT record and rewrites the case still resolves. The

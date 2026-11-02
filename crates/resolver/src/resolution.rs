@@ -116,18 +116,24 @@ fn heard_from(outcome: &Exchange, full: bool) -> Option<Heard> {
 pub(crate) fn outcome_of(reply: &Result<Message<'_>, UpstreamError>) -> Outcome {
     match reply {
         Ok(reply) => Outcome::of_reply(reply.rcode(), !reply.answers.is_empty()),
-        Err(UpstreamError::TimedOut { .. }) => Outcome::Timeout,
-        Err(
-            UpstreamError::Unparsable { .. }
-            | UpstreamError::TruncatedOverStream { .. }
-            | UpstreamError::CaseMismatch { .. }
-            | UpstreamError::SubnetMismatch { .. }
-            | UpstreamError::Referral { .. }
-            | UpstreamError::Unwalkable { .. }
-            | UpstreamError::EdnsRefused { .. }
-            | UpstreamError::Bounded { replied: true, .. },
-        ) => Outcome::Unusable,
-        Err(_) => Outcome::Failed,
+        Err(error) => error_outcome(error),
+    }
+}
+
+/// What an exchange that ended in `error` was, as [`outcome_of`] reads it. The walk reads its
+/// replies itself, and its errors by this.
+pub(crate) fn error_outcome(error: &UpstreamError) -> Outcome {
+    match error {
+        UpstreamError::TimedOut { .. } => Outcome::Timeout,
+        UpstreamError::Unparsable { .. }
+        | UpstreamError::TruncatedOverStream { .. }
+        | UpstreamError::CaseMismatch { .. }
+        | UpstreamError::SubnetMismatch { .. }
+        | UpstreamError::Referral { .. }
+        | UpstreamError::Unwalkable { .. }
+        | UpstreamError::EdnsRefused { .. }
+        | UpstreamError::Bounded { replied: true, .. } => Outcome::Unusable,
+        _ => Outcome::Failed,
     }
 }
 
