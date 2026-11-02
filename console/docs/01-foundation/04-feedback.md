@@ -49,6 +49,22 @@ the JSON files of i18next.
 action removes, such as "Flush 4 120 entries from the cache?". The button says what it does.
 The question opens with the focus on Cancel. The action button has the destructive style.
 
+### The form drawer
+
+`components/forms/form-drawer.tsx` holds a form that adds or edits one item (ADR-049). It slides
+in from the right on a screen of 768 px and wider, and rises from the bottom on a phone, above
+its keyboard. The title and the footer stay, and only the fields scroll. The form puts its
+`FormDrawerBody` and its `FormDrawerFooter` in one `<form>`, with `FormDrawerCancel` in the
+footer, and tells the footer whether it holds a change (`edited`).
+
+A form with no change closes at once. With a change, the first click on Cancel arms it: the
+button says `feedback.discardChanges` in the destructive style, and the footer shows the line
+`feedback.discardAgain` in a polite live region. The second click discards and closes. Escape, a
+click outside, the close button and a swipe arm the same button and move the focus to it, so a
+second Escape or a click discards. The button says "Cancel" again when the focus moves to another
+control. Arming drops an action that the form waits to run (`onCloseAsked`). `closeStep`,
+`cancelStep`, `afterBlur`, `afterHold` and `nextShown` in `lib/form-close.ts` hold the rules.
+
 ### The states
 
 `components/feedback/states.tsx` has three states for a page or a panel:
@@ -59,24 +75,27 @@ The question opens with the focus on Cancel. The action button has the destructi
 
 ### Words on the screen
 
-| Key                    | Text                                                                         |
-| ---------------------- | ---------------------------------------------------------------------------- |
-| `feedback.cancel`      | Cancel                                                                       |
-| `feedback.tryAgain`    | Try again                                                                    |
-| `feedback.loading`     | Loading                                                                      |
-| `problem.status.400`   | The server cannot read this request.                                         |
-| `problem.status.401`   | Your session ended. Log in again.                                            |
-| `problem.status.403`   | Your role cannot do this.                                                    |
-| `problem.status.404`   | The server cannot find this.                                                 |
-| `problem.status.409`   | Another change came first. Read the page again.                              |
-| `problem.status.429`   | Too many attempts. Wait, then try again.                                     |
-| `problem.status.500`   | The server failed. Try again later.                                          |
-| `problem.status.503`   | The server is busy. Try again soon.                                          |
-| `problem.status.other` | The server answered with status {{status}}.                                  |
-| `problem.network`      | The console cannot reach the server.                                         |
-| `problem.badBody`      | The server sent an answer that the console cannot read.                      |
-| `problem.superseded`   | A newer request replaced this one.                                           |
-| `problem.unknownRole`  | The server named a role that this console does not know. Update the console. |
+| Key                       | Text                                                                         |
+| ------------------------- | ---------------------------------------------------------------------------- |
+| `feedback.cancel`         | Cancel                                                                       |
+| `feedback.tryAgain`       | Try again                                                                    |
+| `feedback.loading`        | Loading                                                                      |
+| `feedback.close`          | Close                                                                        |
+| `feedback.discardChanges` | Discard changes                                                              |
+| `feedback.discardAgain`   | Click again to close without your changes.                                   |
+| `problem.status.400`      | The server cannot read this request.                                         |
+| `problem.status.401`      | Your session ended. Log in again.                                            |
+| `problem.status.403`      | Your role cannot do this.                                                    |
+| `problem.status.404`      | The server cannot find this.                                                 |
+| `problem.status.409`      | Another change came first. Read the page again.                              |
+| `problem.status.429`      | Too many attempts. Wait, then try again.                                     |
+| `problem.status.500`      | The server failed. Try again later.                                          |
+| `problem.status.503`      | The server is busy. Try again soon.                                          |
+| `problem.status.other`    | The server answered with status {{status}}.                                  |
+| `problem.network`         | The console cannot reach the server.                                         |
+| `problem.badBody`         | The server sent an answer that the console cannot read.                      |
+| `problem.superseded`      | A newer request replaced this one.                                           |
+| `problem.unknownRole`     | The server named a role that this console does not know. Update the console. |
 
 ## Tasks
 

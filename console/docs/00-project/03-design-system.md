@@ -75,6 +75,13 @@ neither must `0` and `O`. This family was drawn for that. The fonts are files in
 - The overview opens with one health line, then cards of numbers (ADR-014). The cards differ by
   content. They do not share one shadow, and they carry no gradient.
 - A form is one column. Each field shows its name, its help text and its error, in that order.
+- A form that adds or edits one item opens in a drawer (ADR-049). On a wide screen, the drawer
+  slides in from the right, beside the table, over a light dim with no blur. On a phone, it rises
+  from the bottom. Its title and its buttons stay in place, and only the fields scroll. The review
+  before a save takes the place of the form in the same drawer. To close a form with changes, the
+  first Cancel turns into "Discard changes", in the destructive style, with a line that says what
+  a second click does. There is no dialog for it. A question before an action, such as "Remove
+  this record?", stays a small dialog in the middle.
 - A settings form is the exception (ADR-025). When the form is 56rem wide or more, each setting
   is a row of two columns. The name, the help text and the error are on the left, at most about
   60 characters wide. The input is on the right and fills the rest of the row. A thin line

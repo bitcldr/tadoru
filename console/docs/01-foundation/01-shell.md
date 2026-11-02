@@ -264,6 +264,30 @@ no i18next, so `vite.config.ts` reads them from `i18n/locales/en/common.json` di
         pointer open: the cache and the records of a zone, and the labels Type and TTL of a
         record on a phone. A row of the query log opens the path sheet, which describes its type
         and its code, so its cells hold no second control. (about 250)
+- [ ] Open each form that adds or edits an item in a drawer, and keep each question a dialog
+      (ADR-049). The design is in "The form drawer" of `04-feedback.md`.
+  - [x] Add the shared form drawer, `components/forms/form-drawer.tsx`, from the shadcn drawer:
+        the right side from 768 px, a bottom sheet above the keyboard below, the sticky footer, the
+        backdrop with no blur, and a Cancel that a change arms as "Discard changes". Its rules go in
+        `lib/form-close.ts`, with their tests. (about 400)
+  - [ ] Move the record form of a zone to the form drawer, with `formEdited`, its tests and the
+        manual page. (about 250)
+  - [ ] Move "Add zone" and "Replace records from a file" to the form drawer. (about 300)
+  - [ ] Show the review of the records of a zone in a form drawer, with "Back" in place of
+        "Cancel". (about 200)
+  - [ ] Move the name form and the pattern form of the Rules page to the form drawer. Check the
+        name form opened from the path panel of the query log: Escape and a click outside close
+        the name form only, and the focus goes back to "Allow this name". Move the path panel to
+        the drawer primitive if Base UI does not stack a drawer on a sheet. (about 300)
+  - [ ] Move the source form of the Blocklists page to the form drawer, and show the review of
+        the lists of Blocklists and Rules in a form drawer with "Back". (about 300)
+  - [ ] Move the entry form of a list of tables in a settings form to the form drawer, and show
+        the review of a settings form in a form drawer with "Back". (about 300)
+  - [ ] Move the four account forms to the form drawer: New account, Edit, Set password and New
+        token. New token counts a token that it shows as a change, so a close asks before it drops
+        the token. (about 300)
+  - [ ] Remove the word "dialog" for a form or a review from the manual pages, and check the
+        design system. (about 100)
 
 ## Testing
 

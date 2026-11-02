@@ -1351,3 +1351,66 @@ The entries below were made on 2026-10-17 with the maintainer, before the first 
   - `components.json`, `tsconfig.json` and the alias of Vite stay the same. Each alias names a
     folder of the core, and `@/` still names the root.
   - The commit scopes `revisions` and `queries` become `history` and `query-log`.
+
+## ADR-049: A form that adds or edits an item opens in a drawer, and a question stays a dialog
+
+- **Context:** Each form that adds or edits one item, such as a record, a zone, a source, a pattern
+  or an account, opens in a dialog in the middle of the screen. The dialog and the blur of its
+  backdrop hide the table that the item belongs to. A long form, such as an MX or an SVCB record,
+  grows past the screen, and its buttons scroll out of sight. On 2026-11-02 the maintainer asked
+  for a drawer in place of the dialog, with a light dim and no blur behind it, so that the table
+  stays readable beside the form.
+- **Decision:**
+  1. A form that adds or edits an item opens in a drawer, `FormDrawer` of
+     `components/forms/form-drawer.tsx`. On a screen 768 px wide or more, it slides in from the
+     right, beside the table, 32rem wide and full height. On a narrower screen, it rises from the
+     bottom, full width, with a handle, and it stays above the keyboard of the phone.
+  2. The drawer is the Drawer of shadcn in the `base-nova` style, on the Drawer of Base UI. It adds
+     no package. Its backdrop dims the page a little, with no blur. The Sheet stays for a panel
+     that only shows facts, such as the path of an answer.
+  3. The title and the footer stay in place, and only the fields scroll. The footer holds Cancel
+     and the action of the form.
+  4. Cancel, Escape, a click outside, the close button and a swipe close a form with no change at
+     once. When the form holds a change, the confirmation stays in the drawer, with no dialog over
+     it, as the maintainer asked on 2026-11-02. The first click on Cancel arms it: the button says
+     "Discard changes", in the destructive style, and a line beside it says "Click again to close
+     without your changes.", which a screen reader reads. The second click discards and closes.
+     Escape, a click outside, the close button and a swipe do not close an edited form: they arm
+     the same button and move the focus to it, so a second Escape, a click on it or a click outside
+     discards. The armed button says "Cancel" again when the focus moves to another control, such
+     as a field. It has no timer. A button that changes the form, such as "Add a string", counts
+     as a change. A change that the user takes back does not. The back gesture of Android cannot
+     be held, so it closes the form at once.
+  5. The review before a save shows in the same drawer: it takes the place of the form, and "Back"
+     returns to the form with what the user typed. "Replace records from a file" moves to the
+     drawer too. The forms and reviews move in later tasks.
+  6. A question before an action stays a small dialog in the middle: `Ask`, the discard question
+     of the save bar, a rollback and Thaw.
+  7. The aim: a form does not open another form, and a form that opens from a panel, such as a
+     name from the path of an answer, stacks on the panel, and Escape closes the top one only. The
+     task that moves that form checks it.
+- **Options rejected:**
+  - A dialog on a wide screen and a drawer on a phone, as the docs of shadcn show. It keeps the
+    hidden table and the cut footer on a wide screen, which the maintainer asked to change.
+  - The Sheet for forms. It has no swipe, no stack of nested panels and no care for the keyboard of
+    a phone.
+  - The drawer of the vaul package. The `base-nova` style has its own drawer on Base UI, which the
+    console already ships.
+  - A page for each form. It loses the table beside the form, and it needs a route for each form.
+  - A review in a dialog over the drawer. It hides the form again, and it puts a dialog on a
+    drawer for each save.
+  - A question "Discard this new record?" in a dialog over the drawer, with "Discard" and "Keep
+    editing". The first build of the pilot had it. The maintainer found it heavy: it hides the
+    form for one decision that the button can take.
+  - A timer that ends the armed state. The design system names no timer, and a user who reads
+    the line slowly would lose it.
+- **Consequences:**
+  - "Layout" in `03-design-system.md` names the drawer for forms and reviews, and the dialog for
+    questions.
+  - Each form moves in its own commit. Until the last one lands, some forms are still dialogs.
+  - A form tells the drawer whether it holds a change, by a comparison with the values it opened
+    with, such as `formEdited` of the record form.
+  - The manual pages say "panel" for a form drawer, as the query log says for the path of an
+    answer.
+  - It supersedes no ADR. The word "dialog" for a form or a review in the design notes of a
+    feature, such as ADR-038 and ADR-036, now means the form drawer.
