@@ -703,3 +703,166 @@ fn refusal(done: Result<WitnessCommandDone, WitnessCommandError>) -> String {
         other => panic!("{other:?}"),
     }
 }
+
+/// From F at 0, a `raise` to 2^31 - 1 is refused, because no serial would be left after it, and a
+/// `raise` to 2^31 - 2 is taken and keeps F. The next start moves the zone to 2^31 - 1 and serves
+/// it. Break: hold the room to W alone, and the first raise is taken.
+#[test]
+fn a_raise_keeps_room_for_one_more_serial() {
+    let (dir, manager, _live) = serving();
+    add_zone(&manager, "other", 0, 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let words = refusal(stopped(&dir).raise_witness(
+        "other.test",
+        (1 << 31) - 1,
+        None,
+        "uid:1000",
+        NOW + 10,
+    ));
+    assert!(words.contains("is 2147483646"), "{words}");
+    stopped(&dir)
+        .raise_witness("other.test", (1 << 31) - 2, None, "uid:1000", NOW + 10)
+        .unwrap();
+    let raised = row(&rows_of(&dir), "other.test").unwrap().clone();
+    assert_eq!((raised.first, raised.serial), (0, (1 << 31) - 2));
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
+    replayed.unwrap();
+    manager.run_serial_moves(NOW + 20);
+    assert_eq!(stop_in(&live, "other-test"), Some(None));
+    assert_eq!(served(&live, "other-test").0, (1 << 31) - 1);
+}
+
+/// A `raise` of an apex with no row starts its history at the serial, F and W both. One of an apex
+/// that no zone serves needs `--max-expire`, and its quarantine row counts the stated value. The
+/// control: an apex with a zone takes the EXPIRE of its SOA by default. Break: default to the
+/// largest EXPIRE where no zone serves the apex, and the first raise is taken.
+#[test]
+fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let words = refusal(stopped(&dir).raise_witness("new.test", 70, None, "uid:1000", NOW));
+    assert!(words.contains("--max-expire"), "{words}");
+    let done = stopped(&dir)
+        .raise_witness("new.test", 70, Some(100), "uid:1000", NOW)
+        .unwrap();
+    assert_eq!(done.rows[0].stated, Some(100));
+    assert_eq!(
+        done.quarantine
+            .iter()
+            .map(|row| row.until)
+            .collect::<Vec<_>>(),
+        [NOW + 100]
+    );
+    let new = row(&rows_of(&dir), "new.test").unwrap().clone();
+    assert_eq!((new.first, new.serial, new.digest), (70, 70, None));
+    let done = stopped(&dir)
+        .raise_witness("example.test", 9, None, "uid:1000", NOW)
+        .unwrap();
+    assert_eq!(done.rows[0].stated, Some(604_800));
+}
+
+/// After a lost witness, a `raise` of one apex lifts that zone alone: the next start moves it past
+/// the serial and serves it, and every other zone stays stopped with `witness-history-lost`. The
+/// control: the start before the raise stops both. Break: let `raise` write a row for each zone.
+#[test]
+fn a_raise_after_a_lost_witness_lifts_its_apex_alone() {
+    let (dir, manager, _live) = serving();
+    add_zone(&manager, "lab", 3, 110);
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 10, |_| {});
+    replayed.unwrap();
+    for id in ["example-test", "lab-test"] {
+        let stop = stop_in(&live, id).unwrap().unwrap();
+        assert!(stop.starts_with(STOP_HISTORY_LOST), "{stop}");
+    }
+    drop(manager);
+    stopped(&dir)
+        .raise_witness("example.test", 5, None, "uid:1000", NOW + 20)
+        .unwrap();
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
+    replayed.unwrap();
+    manager.run_serial_moves(NOW + 30);
+    assert_eq!(stop_in(&live, "example-test"), Some(None));
+    assert!(zone::is_ahead(served(&live, "example-test").0, 5));
+    let stop = stop_in(&live, "lab-test").unwrap().unwrap();
+    assert!(stop.starts_with(STOP_HISTORY_LOST), "{stop}");
+}
+
+/// On a frozen zone at H, and on a zone whose freeze state is not certain with H at the head of
+/// its journal, a `raise` to H plus 2^31 and to H plus 2^31 plus 1 is refused and names the thaw,
+/// and none of the refusals names `reset`. A `raise` to H plus 2^31 - 2 is taken. The control: the
+/// same zone not frozen is refused at H plus 2^31 with the words of the bound from F, which name
+/// no thaw. Break: give a zone in doubt `NotFrozen`, and its raise to H plus 2^31 names no thaw.
+#[test]
+fn a_raise_of_a_frozen_zone_keeps_one_step_from_its_head() {
+    for case in ["frozen", "uncertain", "free"] {
+        let dir = super::freeze::seeded_pair();
+        match case {
+            "frozen" => offline(&dir, NOW + 5, |manager| {
+                super::thaws::freeze(manager, "example-test", NOW + 5);
+            }),
+            "uncertain" => std::fs::remove_file(super::freeze::example_journal(&dir)).unwrap(),
+            _ => {}
+        }
+        let head = row(&rows_of(&dir), "example.test").unwrap().serial;
+        for past in [1u32 << 31, (1 << 31) + 1] {
+            let words = refusal(stopped(&dir).raise_witness(
+                "example.test",
+                head.wrapping_add(past),
+                None,
+                "uid:1000",
+                NOW + 10,
+            ));
+            assert!(!words.contains("reset"), "{words}");
+            assert_eq!(
+                words.contains("Thaw the zone first"),
+                case != "free",
+                "{words}"
+            );
+        }
+        if case != "free" {
+            stopped(&dir)
+                .raise_witness(
+                    "example.test",
+                    head.wrapping_add((1 << 31) - 2),
+                    None,
+                    "uid:1000",
+                    NOW + 10,
+                )
+                .unwrap();
+        }
+    }
+}
+
+/// A zone in doubt whose journal does not read has no head to hold the bound from, so a `raise`
+/// of its apex is refused with the words of a head that does not read. The control: the same zone
+/// with its journal whole takes the raise.
+#[test]
+fn a_raise_of_a_zone_whose_head_does_not_read_is_refused() {
+    for damaged in [false, true] {
+        let dir = super::freeze::seeded_pair();
+        if damaged {
+            std::fs::write(super::freeze::example_journal(&dir), b"not a journal").unwrap();
+        }
+        let done = stopped(&dir).raise_witness("example.test", 9, None, "uid:1000", NOW + 10);
+        match damaged {
+            true => {
+                let words = refusal(done);
+                assert!(words.contains("does not read"), "{words}");
+            }
+            false => {
+                done.unwrap();
+            }
+        }
+    }
+}
